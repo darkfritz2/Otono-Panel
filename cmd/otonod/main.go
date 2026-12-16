@@ -1,0 +1,237 @@
+// otonod is the control plane. It opens the database, starts the job worker and the
+// schedulers, and serves the administrator panel (2087), the account panel (2083)
+// and the LiteSpeed WebAdmin gate (2089).
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"otonopanel/v3/internal/agent"
+	"otonopanel/v3/internal/api"
+	"otonopanel/v3/internal/autossl"
+	"otonopanel/v3/internal/backupssched"
+	"otonopanel/v3/internal/config"
+	"otonopanel/v3/internal/detectsched"
+	"otonopanel/v3/internal/metricssched"
+	"otonopanel/v3/internal/monitorsched"
+	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/securitysched"
+	"otonopanel/v3/internal/store"
+	"otonopanel/v3/internal/updatesched"
+	"otonopanel/v3/internal/webhooks"
+	"otonopanel/v3/internal/worker"
+)
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "api" { // `otono api ...` (cli.go)
+		os.Exit(runCLI(os.Args[2:]))
+	}
+	log.SetFlags(log.LstdFlags | log.LUTC)
+	cfg := config.Load()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+
+	// The ports open first, on the recovery console (api/recovery.go): the panel stays
+	// reachable while MariaDB does not answer, and switches to the normal handler once it does.
+	// Recovery sign-in opens 2FA secrets, so the key is loaded before the database.
+	_ = security.LoadTOTPKey(security.TOTPKeyFile)
+	rec := api.NewRecovery(cfg)
+	// atomic.Value needs one concrete type: the recovery console and the panel differ.
+	type box struct{ h http.Handler }
+	var current atomic.Value
+	current.Store(box{rec})
+	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { current.Load().(box).h.ServeHTTP(w, r) })
+	srv := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           root,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       90 * time.Second,
+	}
+	// HTTPS unless OTONO_TLS=0 (a TLS-terminating proxy in front). Without a certificate the
+	// panel cannot start safely, so a TLS error is fatal rather than a fall back to plain HTTP.
+	serve := func(s *http.Server) error { return s.ListenAndServe() }
+	if cfg.TLS {
+		tlsConf, err := api.PanelTLS(cfg.TLSCert, cfg.TLSKey)
+		if err != nil {
+			log.Fatalf("panel TLS: %v", err)
+		}
+		srv.TLSConfig = tlsConf
+		// Plain http:// on the panel ports is redirected to https:// (api/https_redirect.go).
+		serve = func(s *http.Server) error {
+			ln, err := net.Listen("tcp", s.Addr)
+			if err != nil {
+				return err
+			}
+			return s.ServeTLS(api.HTTPSRedirectListener(ln), "", "")
+		}
+	}
+	go func() {
+		log.Printf("otonod listening on %s (tls=%v)", cfg.Addr, cfg.TLS)
+		if err := serve(srv); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("listen: %v", err)
+		}
+	}()
+	// The account panel port: the same handler, its own session cookie (api/sso.go).
+	var userSrv *http.Server
+	if cfg.UserAddr != "" {
+		userSrv = &http.Server{Addr: cfg.UserAddr, Handler: srv.Handler, TLSConfig: srv.TLSConfig, ReadHeaderTimeout: srv.ReadHeaderTimeout, ReadTimeout: srv.ReadTimeout, WriteTimeout: srv.WriteTimeout, IdleTimeout: srv.IdleTimeout}
+		go func() {
+			log.Printf("otonod account panel listening on %s", cfg.UserAddr)
+			if err := serve(userSrv); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("account panel listen: %v", err) // the administrator panel keeps running
+			}
+		}()
+	}
+	shutdown := func(extra ...*http.Server) {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer shutdownCancel()
+		for _, s := range append([]*http.Server{srv, userSrv}, extra...) {
+			if s != nil {
+				_ = s.Shutdown(shutdownCtx)
+			}
+		}
+	}
+
+	// The database: retried every 5 seconds, in recovery mode, until it answers.
+	db, err := store.Open(cfg)
+	for err != nil {
+		rec.SetDown(err)
+		select {
+		case <-stop:
+			shutdown()
+			return
+		case <-time.After(5 * time.Second):
+		}
+		db, err = store.Open(cfg)
+	}
+	defer db.Close()
+	// TOTP secrets: encrypted with a key outside the database once the agent made it.
+	// On a first start the agent may not have made the key yet: retried every minute.
+	go func() {
+		for logged := false; ; logged = true {
+			err := security.LoadTOTPKey(security.TOTPKeyFile)
+			if err == nil {
+				break
+			}
+			if !logged {
+				log.Printf("2FA secrets stay unencrypted until %s exists: %v", security.TOTPKeyFile, err)
+			}
+			time.Sleep(time.Minute)
+		}
+		if n, err := sealTOTPSecrets(db); err != nil {
+			log.Printf("2FA secrets: %v", err)
+		} else if n > 0 {
+			log.Printf("2FA secrets: %d encrypted", n)
+		}
+	}()
+
+	// Remote agents use the mTLS material stored with their node row. Without a full
+	// set (CA, certificate, key) the client falls back to the files in
+	// /etc/otono/agent-tls, and a stored fingerprint is then not checked.
+	agent.SetCredentialResolver(func(endpoint string) (agent.Credentials, bool) {
+		var ca, cert, key, fingerprint string
+		err := db.DB.QueryRow("SELECT COALESCE(agent_ca,''),COALESCE(agent_client_cert,''),COALESCE(agent_client_key,''),COALESCE(cert_fingerprint,'') FROM nodes WHERE endpoint=?", endpoint).Scan(&ca, &cert, &key, &fingerprint)
+		if err != nil || ca == "" || cert == "" || key == "" {
+			return agent.Credentials{}, false
+		}
+		return agent.Credentials{CACert: ca, ClientCert: cert, ClientKey: key, Fingerprint: fingerprint}, true
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	queue := &worker.Worker{Store: db, Agent: agent.Client{}}
+	queue.Start(ctx)
+	autossl.Start(ctx, db.DB, 6*time.Hour)
+	backupssched.Start(ctx, db.DB)
+	metricssched.Start(ctx, db.DB)
+	securitysched.Start(ctx, db.DB)
+	detectsched.Start(ctx, db.DB)
+	monitorsched.Start(ctx, db.DB)
+	updatesched.Start(ctx, db.DB)
+	webhooks.Start(ctx, db.DB)
+
+	apiServer := api.New(db, cfg)
+	current.Store(box{rec.Wrap(apiServer.Handler())})
+	rec.SetDown(nil)
+	go rec.Probe(ctx, cfg.DSN)
+	// The recovery sign-in copy follows password, 2FA and role changes within a minute.
+	go func() {
+		for {
+			if !rec.Down() {
+				if err := api.WriteRecoveryAdmins(db.DB); err != nil {
+					log.Printf("recovery sign-in copy: %v", err)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Minute):
+			}
+		}
+	}()
+
+	// The LiteSpeed WebAdmin gate (api/lsgate.go): TLS, its own origin.
+	var gateSrv *http.Server
+	if cfg.LSAdminAddr != "" {
+		if tlsConf, err := api.LSGateTLS(); err != nil {
+			log.Printf("WebAdmin gate off: %v", err)
+		} else {
+			gateSrv = &http.Server{Addr: cfg.LSAdminAddr, Handler: apiServer.LSGateHandler(), TLSConfig: tlsConf, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+			go func() {
+				log.Printf("otonod WebAdmin gate listening on %s", cfg.LSAdminAddr)
+				if err := gateSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					log.Printf("WebAdmin gate listen: %v", err) // the panels keep running
+				}
+			}()
+		}
+	}
+	// On SIGINT or SIGTERM the HTTP servers get 15 seconds to finish their requests.
+	// The worker and the schedulers are not waited for.
+	<-stop
+	shutdown(gateSrv)
+}
+
+// sealTOTPSecrets encrypts the user_totp secrets still stored in plain text.
+func sealTOTPSecrets(db *store.Store) (int, error) {
+	rows, err := db.DB.Query("SELECT user_id,secret FROM user_totp WHERE secret<>'' AND secret NOT LIKE 'enc:v1:%'")
+	if err != nil {
+		return 0, err
+	}
+	type row struct {
+		id     int64
+		secret string
+	}
+	var list []row
+	for rows.Next() {
+		var r row
+		if rows.Scan(&r.id, &r.secret) == nil {
+			list = append(list, r)
+		}
+	}
+	rows.Close()
+	done := 0
+	for _, r := range list {
+		sealed, err := security.SealTOTP(r.id, r.secret)
+		if err != nil {
+			return done, err
+		}
+		// Only the row as read: a secret replaced meanwhile is left for the next start.
+		if res, err := db.DB.Exec("UPDATE user_totp SET secret=? WHERE user_id=? AND secret=?", sealed, r.id, r.secret); err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				done++
+			}
+		}
+	}
+	return done, nil
+}

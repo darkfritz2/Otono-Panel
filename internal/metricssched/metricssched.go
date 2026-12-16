@@ -1,0 +1,216 @@
+// Package metricssched samples every node once a minute: server load, per-account
+// usage and service state. It opens and resolves monitor events, and e-mails the
+// administrator when a condition starts.
+package metricssched
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"time"
+
+	"otonopanel/v3/internal/agent"
+	"otonopanel/v3/internal/notify"
+)
+
+// Collect takes one sample from every node. A node that does not answer is marked
+// offline and skipped. Samples older than the retention time are deleted at the end.
+func Collect(db *sql.DB) error {
+	var enabled, retentionDays int
+	var diskWarn, memWarn float64
+	if err := db.QueryRow("SELECT enabled,disk_warn_pct,memory_warn_pct,retention_days FROM monitor_settings WHERE id=1").Scan(&enabled, &diskWarn, &memWarn, &retentionDays); err != nil {
+		return err
+	}
+	if enabled == 0 {
+		return nil
+	}
+	rows, err := db.Query("SELECT id,endpoint FROM nodes ORDER BY id")
+	if err != nil {
+		return err
+	}
+	type node struct {
+		id       int64
+		endpoint string
+	}
+	nodes := []node{}
+	for rows.Next() {
+		var n node
+		if rows.Scan(&n.id, &n.endpoint) == nil {
+			nodes = append(nodes, n)
+		}
+	}
+	rows.Close()
+	for _, n := range nodes {
+		metrics, err := agent.Client{}.Call(n.endpoint, "metrics.snapshot", map[string]any{})
+		if err != nil {
+			_, _ = db.Exec("UPDATE nodes SET status='offline' WHERE id=?", n.id)
+			continue
+		}
+		_, _ = db.Exec("UPDATE nodes SET status='online',last_seen_at=UTC_TIMESTAMP(3) WHERE id=?", n.id)
+		mailAlertsDue(db, n.id, n.endpoint)
+		cpu := number(metrics["cpuPct"])
+		memUsed := int64(number(metrics["memoryUsedMb"]))
+		memTotal := int64(number(metrics["memoryTotalMb"]))
+		load := number(metrics["load1"])
+		disk := number(metrics["diskUsedPct"])
+		free := int64(number(metrics["diskFreeMb"]))
+		rx := number(metrics["netRxMb"])
+		tx := number(metrics["netTxMb"])
+		uptime := int64(number(metrics["uptimeSeconds"]))
+		_, _ = db.Exec(`INSERT INTO metric_samples(node_id,cpu_pct,memory_used_mb,memory_total_mb,load1,disk_used_pct,disk_free_mb,net_rx_mb,net_tx_mb,uptime_seconds) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+			n.id, cpu, memUsed, memTotal, load, disk, free, rx, tx, uptime)
+		if disk >= diskWarn {
+			alert(db, n.id, "disk", "warning", fmt.Sprintf("disk usage %.1f%% (threshold %.1f%%)", disk, diskWarn))
+		} else {
+			resolve(db, n.id, "disk")
+		}
+		memPct := 0.0
+		if memTotal > 0 {
+			memPct = float64(memUsed) / float64(memTotal) * 100
+		}
+		if memPct >= memWarn {
+			alert(db, n.id, "memory", "warning", fmt.Sprintf("memory usage %.1f%% (threshold %.1f%%)", memPct, memWarn))
+		} else {
+			resolve(db, n.id, "memory")
+		}
+		services, _ := metrics["services"].(map[string]any)
+		// The agent leaves out services that are not enabled; close their old alerts.
+		if services != nil {
+			if rows, err := db.Query("SELECT DISTINCT kind FROM monitor_events WHERE node_id=? AND kind LIKE 'service:%' AND resolved_at IS NULL", n.id); err == nil {
+				var gone []string
+				for rows.Next() {
+					var kind string
+					if rows.Scan(&kind) == nil {
+						if _, ok := services[strings.TrimPrefix(kind, "service:")]; !ok {
+							gone = append(gone, kind)
+						}
+					}
+				}
+				rows.Close()
+				for _, kind := range gone {
+					resolve(db, n.id, kind)
+				}
+			}
+		}
+		for name, raw := range services {
+			up, _ := raw.(bool)
+			kind := "service:" + name
+			if !up {
+				alert(db, n.id, kind, "critical", name+" is not active")
+			} else {
+				resolve(db, n.id, kind)
+			}
+		}
+		if accounts, ok := metrics["accounts"].([]any); ok {
+			for _, raw := range accounts {
+				entry, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				username, _ := entry["username"].(string)
+				var accountID int64
+				if err := db.QueryRow("SELECT id FROM accounts WHERE username=?", username).Scan(&accountID); err != nil {
+					continue
+				}
+				memory := int64(number(entry["memoryMb"]))
+				limit := int64(number(entry["memoryLimitMb"]))
+				cpuUsec := int64(number(entry["cpuUsec"]))
+				uid := int64(number(entry["uid"]))
+				ioRead, ioWrite, ioOps := int64(number(entry["ioReadBytes"])), int64(number(entry["ioWriteBytes"])), int64(number(entry["ioOps"]))
+				var previousUsec, prevRead, prevWrite, prevOps int64
+				var previousAt time.Time
+				_ = db.QueryRow("SELECT cpu_usec,io_read_total,io_write_total,io_ops_total,created_at FROM account_metric_samples WHERE account_id=? ORDER BY id DESC LIMIT 1", accountID).Scan(&previousUsec, &prevRead, &prevWrite, &prevOps, &previousAt)
+				// The agent reports total CPU time. The percentage is the difference from the
+				// last sample over the time between the two.
+				cpuPct := 0.0
+				if previousUsec > 0 && cpuUsec > previousUsec {
+					elapsed := time.Since(previousAt).Seconds()
+					if elapsed <= 0 {
+						elapsed = 60
+					}
+					cpuPct = (float64(cpuUsec-previousUsec) / 1e6 / elapsed) * 100
+				}
+				// I/O counters, like CPU time, only grow: a rate is the difference over the time
+				// between the two samples. A counter that went down (the slice was made again)
+				// or a first sample gives 0.
+				elapsed := time.Since(previousAt).Seconds()
+				rate := func(now, before int64) float64 {
+					if before <= 0 || now < before || elapsed <= 0 {
+						return 0
+					}
+					return float64(now-before) / elapsed
+				}
+				_, _ = db.Exec(`INSERT INTO account_metric_samples(account_id,node_id,uid,memory_mb,memory_limit_mb,cpu_pct,cpu_usec,
+					ep,nproc,nproc_max,io_read_bps,io_write_bps,iops,io_read_total,io_write_total,io_ops_total) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+					accountID, n.id, uid, memory, limit, cpuPct, cpuUsec,
+					int64(number(entry["ep"])), int64(number(entry["nproc"])), int64(number(entry["nprocMax"])),
+					int64(rate(ioRead, prevRead)), int64(rate(ioWrite, prevWrite)), rate(ioOps, prevOps), ioRead, ioWrite, ioOps)
+			}
+		}
+	}
+	_, _ = db.Exec(fmt.Sprintf("DELETE FROM metric_samples WHERE created_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL %d DAY)", retentionDays))
+	_, _ = db.Exec(fmt.Sprintf("DELETE FROM account_metric_samples WHERE created_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL %d DAY)", retentionDays))
+	return nil
+}
+
+// alert opens a monitor event and notifies the administrator, unless an open event of
+// this kind already exists for the node. So a lasting condition sends one message.
+func alert(db *sql.DB, nodeID int64, kind, severity, message string) {
+	var count int
+	_ = db.QueryRow("SELECT COUNT(*) FROM monitor_events WHERE node_id=? AND kind=? AND resolved_at IS NULL", nodeID, kind).Scan(&count)
+	if count == 0 {
+		_, _ = db.Exec("INSERT INTO monitor_events(node_id,severity,kind,message) VALUES (?,?,?,?)", nodeID, severity, kind, message)
+		sendNotification(db, "["+severity+"] "+kind, message)
+	}
+}
+
+// sendNotification sends a monitor message. The "monitor" event cannot be switched off.
+func sendNotification(db *sql.DB, subject, message string) {
+	notify.Admin(db, "monitor", subject, message)
+}
+
+// SendTestAlert exercises the configured notification transports.
+func SendTestAlert(db *sql.DB) {
+	sendNotification(db, "[info] test", "Otono Panel monitoring test alert")
+}
+
+// resolve closes the open event of this kind, if there is one.
+func resolve(db *sql.DB, nodeID int64, kind string) {
+	_, _ = db.Exec("UPDATE monitor_events SET resolved_at=UTC_TIMESTAMP(3) WHERE node_id=? AND kind=? AND resolved_at IS NULL", nodeID, kind)
+}
+
+// number reads a JSON value as a float. Anything that is not a number gives 0.
+func number(value any) float64 {
+	switch v := value.(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	case string:
+		var parsed float64
+		_, _ = fmt.Sscan(v, &parsed)
+		return parsed
+	}
+	return 0
+}
+
+// Start collects now and then every minute, on one goroutine. The API can also call
+// Collect (the manual refresh); nothing stops that call from running beside this one.
+func Start(ctx context.Context, db *sql.DB) {
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		_ = Collect(db)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = Collect(db)
+			}
+		}
+	}()
+}

@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Install or update Radicale (CalDAV/CardDAV for mailboxes) on the local node, over HTTPS.
+# Run as root on AlmaLinux 10; email-suite.sh runs it. Safe to run again.
+#
+# Radicale serves TLS on :5232 itself with the server hostname's certificate
+# (/etc/otono/ssl/_hostname.*, from Server > Hostname). It is not proxied by the web server:
+# the panel keeps Apache's HTTP proxy modules off (account .htaccess files could use them).
+# systemd hands the certificate to the service (LoadCredential), so the key stays root-only;
+# the agent restarts Radicale when the certificate is renewed (hostCertInstall).
+set -euo pipefail
+
+CRT=/etc/otono/ssl/_hostname.crt
+KEY=/etc/otono/ssl/_hostname.key
+if [ ! -s "$CRT" ] || [ ! -s "$KEY" ]; then
+  echo "Radicale not installed: get the server hostname's certificate first (Server > Hostname), then run $0 again" >&2
+  exit 1
+fi
+
+python3 -m pip --version >/dev/null 2>&1 || dnf install -y python3-pip
+python3 -m pip install --break-system-packages -U radicale 'bcrypt>=4.1'
+
+id radicale >/dev/null 2>&1 || useradd -r -s /sbin/nologin radicale
+mkdir -p /etc/radicale /var/lib/radicale/collections
+chmod 0750 /var/lib/radicale # calendars and contacts: not for local accounts
+if [ ! -s /etc/radicale/users ]; then
+  install -m 0640 -o root -g radicale /dev/null /etc/radicale/users
+fi
+cat > /etc/radicale/config <<'EOF'
+[server]
+hosts = 0.0.0.0:5232
+ssl = True
+certificate = /run/credentials/radicale.service/crt
+key = /run/credentials/radicale.service/key
+[auth]
+type = htpasswd
+htpasswd_filename = /etc/radicale/users
+htpasswd_encryption = bcrypt
+[storage]
+filesystem_folder = /var/lib/radicale/collections
+[rights]
+type = owner_only
+EOF
+chown -R radicale:radicale /var/lib/radicale
+cat > /etc/systemd/system/radicale.service <<EOF
+[Unit]
+Description=Radicale CalDAV/CardDAV (HTTPS)
+After=network.target
+[Service]
+User=radicale
+Group=radicale
+LoadCredential=crt:$CRT
+LoadCredential=key:$KEY
+ExecStart=/usr/local/bin/radicale --config /etc/radicale/config
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/radicale
+UMask=0077
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable radicale
+systemctl restart radicale
+firewall-cmd --add-port=5232/tcp --permanent 2>/dev/null || true
+firewall-cmd --reload 2>/dev/null || true
+
+# Port 5232 takes mailbox passwords from the internet: fail2ban (Firewall page) bans an
+# address after repeated failed logins. The pattern is anchored at the start of Radicale's
+# journal line, so a login name that contains the same text cannot get another address
+# banned. fail2ban's systemd backend puts "host radicale[pid]: " before the message, so the
+# anchor goes through common.conf's __prefix_line; a bare "^[" never matched. CSF's lfd does
+# not read it.
+mkdir -p /etc/fail2ban/filter.d /etc/fail2ban/jail.d
+cat > /etc/fail2ban/filter.d/otono-radicale.conf <<'EOF'
+# Written by deploy/radicale.sh; changes here are overwritten.
+[INCLUDES]
+before = common.conf
+
+[Definition]
+_daemon = radicale
+failregex = ^%(__prefix_line)s(?:\[[^\]]*\] ){1,2}\[WARNING\] Failed login attempt from <ADDR>(?::| \()
+datepattern = {NONE}
+EOF
+cat > /etc/fail2ban/jail.d/otono-radicale.conf <<'EOF'
+# Written by deploy/radicale.sh; changes here are overwritten.
+[otono-radicale]
+enabled = true
+backend = systemd
+journalmatch = _SYSTEMD_UNIT=radicale.service
+filter = otono-radicale
+port = 5232
+EOF
+if systemctl is-active --quiet fail2ban; then
+  fail2ban-client reload || echo "fail2ban did not take the Radicale jail: check fail2ban-client -t" >&2
+fi
+
+sleep 2
+if ! systemctl is-active --quiet radicale; then
+  echo "Radicale did not stay up: journalctl -u radicale" >&2
+  exit 1
+fi
+echo "Radicale ready: https://$(hostname):5232/"

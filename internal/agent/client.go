@@ -1,0 +1,306 @@
+// Package agent is the control plane's client for the node agent (otono-agent).
+//
+// A request is one JSON line {"op","payload"}; the answer is one JSON line
+// {"ok","result","error"}. The local agent listens on a Unix socket, where the file
+// permissions decide who may connect. Remote agents use mutual TLS 1.3.
+package agent
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"time"
+)
+
+// Client has no state: every call opens its own connection.
+type Client struct {
+	// Job, when set, is the job this client works for: every call carries it as "_job", and
+	// while a call runs the agent's progress lines for it ("job.progress") go to Progress.
+	Job      int64
+	Progress func(lines []string, percent int)
+}
+
+// Credentials are the per-node mTLS material stored in the nodes table.
+type Credentials struct {
+	CACert, ClientCert, ClientKey, Fingerprint string
+}
+
+// credentialResolver is set once at start-up, before the first call.
+var credentialResolver func(endpoint string) (Credentials, bool)
+
+// SetCredentialResolver installs the control plane's per-node credential lookup.
+func SetCredentialResolver(fn func(endpoint string) (Credentials, bool)) { credentialResolver = fn }
+
+// response is the agent's one-line answer.
+type response struct {
+	OK     bool           `json:"ok"`
+	Result map[string]any `json:"result"`
+	Error  string         `json:"error"`
+}
+
+// tlsAgentConfig builds the mutual-TLS settings for a remote agent. Per-node material
+// from the resolver wins; without it the files under /etc/otono/agent-tls (or the
+// OTONO_AGENT_* paths) are used. A stored fingerprint pins the agent's certificate
+// on top of the CA check.
+func tlsAgentConfig(serverName, endpoint string) (*tls.Config, error) {
+	creds := Credentials{}
+	if credentialResolver != nil {
+		if found, ok := credentialResolver(endpoint); ok {
+			creds = found
+		}
+	}
+	var cert tls.Certificate
+	var caRaw []byte
+	var err error
+	if creds.ClientCert != "" && creds.ClientKey != "" && creds.CACert != "" {
+		cert, err = tls.X509KeyPair([]byte(creds.ClientCert), []byte(creds.ClientKey))
+		if err != nil {
+			return nil, err
+		}
+		caRaw = []byte(creds.CACert)
+	} else {
+		certPath := os.Getenv("OTONO_AGENT_CLIENT_CERT")
+		if certPath == "" {
+			certPath = "/etc/otono/agent-tls/client.crt"
+		}
+		keyPath := os.Getenv("OTONO_AGENT_CLIENT_KEY")
+		if keyPath == "" {
+			keyPath = "/etc/otono/agent-tls/client.key"
+		}
+		caPath := os.Getenv("OTONO_AGENT_CA")
+		if caPath == "" {
+			caPath = "/etc/otono/agent-tls/ca.crt"
+		}
+		cert, err = tls.LoadX509KeyPair(certPath, keyPath)
+		if err != nil {
+			return nil, err
+		}
+		caRaw, err = os.ReadFile(caPath)
+		if err != nil {
+			return nil, err
+		}
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caRaw) {
+		return nil, fmt.Errorf("invalid agent CA")
+	}
+	config := &tls.Config{Certificates: []tls.Certificate{cert}, RootCAs: pool, ServerName: serverName, MinVersion: tls.VersionTLS13}
+	if creds.Fingerprint != "" {
+		expected := strings.TrimPrefix(creds.Fingerprint, "sha256:")
+		config.VerifyConnection = func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 {
+				return fmt.Errorf("agent presented no certificate")
+			}
+			sum := sha256.Sum256(state.PeerCertificates[0].Raw)
+			actual := hex.EncodeToString(sum[:])
+			if subtle.ConstantTimeCompare([]byte(strings.ToLower(actual)), []byte(strings.ToLower(expected))) != 1 {
+				return fmt.Errorf("agent certificate fingerprint mismatch")
+			}
+			return nil
+		}
+	}
+	return config, nil
+}
+
+// Stream opens a long-lived op (pty.root). After the agent's OK line the connection is the
+// stream; read it through the returned reader, which may already hold the first output bytes.
+func (Client) Stream(endpoint, op string, payload map[string]any) (net.Conn, *bufio.Reader, error) {
+	conn, err := dialAgent(endpoint)
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	request, _ := json.Marshal(map[string]any{"op": op, "payload": payload})
+	if _, err := conn.Write(append(request, '\n')); err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	reader := bufio.NewReader(conn)
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	var result response
+	if err := json.Unmarshal(line, &result); err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	if !result.OK {
+		conn.Close()
+		return nil, nil, fmt.Errorf("%s", result.Error)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, reader, nil
+}
+
+// dialAgent connects to a tls:// or unix:// endpoint with a 5-second connect timeout.
+func dialAgent(endpoint string) (net.Conn, error) {
+	if strings.HasPrefix(endpoint, "tls://") {
+		host := strings.TrimPrefix(endpoint, "tls://")
+		serverName := host
+		if h, _, splitErr := net.SplitHostPort(host); splitErr == nil {
+			serverName = h
+		}
+		config, err := tlsAgentConfig(serverName, endpoint)
+		if err != nil {
+			return nil, err
+		}
+		return tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", host, config)
+	}
+	if strings.HasPrefix(endpoint, "unix://") {
+		return net.DialTimeout("unix", strings.TrimPrefix(endpoint, "unix://"), 5*time.Second)
+	}
+	return nil, fmt.Errorf("unsupported agent endpoint %q", endpoint)
+}
+
+// longOps run past the usual 10 minutes: whole-account copies and package installs. A
+// deadline shorter than the work made the job fail while the agent was still working, and a
+// retry then ran the same copy twice.
+var longOps = map[string]bool{
+	"backup.create": true, "backup.home": true, "backup.home.restore": true, "backup.account.restore": true,
+	"backup.restore": true, "backup.partial": true, "backup.archive": true, "backup.destination": true,
+	"migration.inspect": true, "migration.restore": true, "migration.transfer": true, "account.move": true, "account.convert.copy": true,
+	"mail.home.move": true, "security.scan": true, "mail.scan": true, "web.stack": true, "php.stack": true,
+	"catalog.install": true, "wordpress.install": true, "mail.mailscanner": true, "mail.scanners": true, "panel.backup": true, "panel.backup.pack": true,
+	"backup.prune": true, "backup.engine": true, // restic forget --prune, the restic install
+	// Detections that walk whole homes, many databases or many sites (docs/DETECTIONS.md).
+	"detect.files": true, "detect.wpverify": true, "detect.db": true, "detect.weblog": true, "detect.cloak": true,
+	"phptrace.install": true, // dnf plus an Excimer build from source (docs/MONITOR.md)
+}
+
+// LongOp reports whether op is one of longOps (the agent keeps such a connection open as long).
+func LongOp(op string) bool { return longOps[op] }
+
+// callDeadline is how long one exchange may take: 6 hours for longOps, otherwise 10 minutes.
+func callDeadline(op string) time.Duration {
+	if op == "job.progress" {
+		return 10 * time.Second // a progress read must never hold up the job's own call
+	}
+	if longOps[op] {
+		return 6 * time.Hour
+	}
+	return 10 * time.Minute
+}
+
+// Call sends one request and waits for its answer, within callDeadline(op): past it the
+// call fails with a timeout while the agent may still be working.
+// Call repeats dialAgent's connection code.
+func (c Client) Call(endpoint, op string, payload map[string]any) (map[string]any, error) {
+	if c.Job <= 0 || c.Progress == nil || op == "job.progress" {
+		return call(endpoint, op, payload)
+	}
+	withJob := make(map[string]any, len(payload)+1)
+	for k, v := range payload {
+		withJob[k] = v
+	}
+	withJob["_job"] = c.Job
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	started := time.Now()
+	go func() {
+		defer close(stopped)
+		ticked := false
+		// The agent hands each line out once (agent jobs.go), so the several calls of one
+		// job, a requeued job or a restarted otonod never copy a line twice.
+		poll := func() bool {
+			res, err := call(endpoint, "job.progress", map[string]any{"job": c.Job})
+			if err != nil {
+				// An agent without the operation (an older remote node) or a busy socket:
+				// the job runs on, without detail.
+				return !strings.Contains(err.Error(), "is not allowed")
+			}
+			lines := []string{}
+			if raw, ok := res["lines"].([]any); ok {
+				for _, l := range raw {
+					if s, ok := l.(string); ok {
+						lines = append(lines, s)
+					}
+				}
+			}
+			percent := -1
+			if p, ok := res["percent"].(float64); ok {
+				percent = int(p)
+			}
+			if len(lines) > 0 || percent >= 0 {
+				c.Progress(lines, percent)
+			}
+			return true
+		}
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				// The lines written just before the call returned; a quick call that no
+				// tick saw is spared the extra round trip.
+				if ticked || time.Since(started) >= 2*time.Second {
+					poll()
+				}
+				return
+			case <-ticker.C:
+				ticked = true
+				if !poll() {
+					<-stop
+					return
+				}
+			}
+		}
+	}()
+	result, err := call(endpoint, op, withJob)
+	close(stop)
+	<-stopped
+	return result, err
+}
+
+// call is one request and its answer.
+func call(endpoint, op string, payload map[string]any) (map[string]any, error) {
+	var conn net.Conn
+	var err error
+	if strings.HasPrefix(endpoint, "tls://") {
+		host := strings.TrimPrefix(endpoint, "tls://")
+		serverName := host
+		if h, _, splitErr := net.SplitHostPort(host); splitErr == nil {
+			serverName = h
+		}
+		config, configErr := tlsAgentConfig(serverName, endpoint)
+		if configErr != nil {
+			return nil, configErr
+		}
+		dialer := &net.Dialer{Timeout: 5 * time.Second}
+		conn, err = tls.DialWithDialer(dialer, "tcp", host, config)
+	} else if strings.HasPrefix(endpoint, "unix://") {
+		path := strings.TrimPrefix(endpoint, "unix://")
+		conn, err = net.DialTimeout("unix", path, 5*time.Second)
+	} else {
+		return nil, fmt.Errorf("unsupported agent endpoint %q", endpoint)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(callDeadline(op)))
+	request, _ := json.Marshal(map[string]any{"op": op, "payload": payload})
+	if _, err := conn.Write(append(request, '\n')); err != nil {
+		return nil, err
+	}
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		return nil, err
+	}
+	var result response
+	if err := json.Unmarshal(line, &result); err != nil {
+		return nil, err
+	}
+	if !result.OK {
+		return nil, fmt.Errorf("%s", result.Error)
+	}
+	return result.Result, nil
+}

@@ -1,0 +1,2 @@
+ALTER TABLE accounts ADD COLUMN provisioned_at DATETIME(3) NULL;
+ALTER TABLE accounts ADD COLUMN provision_error VARCHAR(1000) NOT NULL DEFAULT '';

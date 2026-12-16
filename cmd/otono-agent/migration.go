@@ -1,0 +1,496 @@
+package main
+
+// Import of cPanel account archives (migration.inspect, migration.restore): cpmove-<user>
+// or a full home-folder backup (backup-<date>_<user>), tar or tar.gz. The archive comes
+// from another server: treat its content as untrusted. Path checks: migration_archives.go.
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// migrationInspect lists a cpmove archive: the cPanel user name and the components it holds.
+func migrationInspect(payload map[string]any) (map[string]any, error) {
+	archive, err := migrationArchivePath(str(payload, "archivePath"))
+	if err != nil {
+		return nil, err
+	}
+	if account, domain, ok := otonoBackupAccount(archive); ok {
+		return map[string]any{"username": account, "domain": domain, "format": "otono", "components": map[string]bool{"homedir": true, "mysql": true}}, nil
+	}
+	// GNU tar detects gzip by itself, so .tar and .tar.gz both work.
+	listing, err := exec.Command("tar", "-tf", archive).Output()
+	if err != nil {
+		return nil, errors.New("archive is unreadable")
+	}
+	root := ""
+	for _, line := range strings.Split(string(listing), "\n") {
+		first := strings.Split(strings.TrimPrefix(strings.TrimSpace(line), "./"), "/")[0]
+		if user, ok := archiveRootUser(first); ok {
+			root = user
+			break
+		}
+	}
+	if root == "" {
+		entries := map[string]bool{}
+		first := ""
+		for _, line := range strings.Split(string(listing), "\n") {
+			line = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(line), "./"), "/")
+			if line == "" {
+				continue
+			}
+			entries[line] = true
+			if first == "" {
+				first = strings.Split(line, "/")[0]
+			}
+		}
+		if user, ok := scheduledRootUser(first, func(rel string) bool { return entries[rel] }); ok {
+			root = user
+		}
+	}
+	if root == "" {
+		return nil, errors.New("not a recognized account archive (cpmove-<user>, backup-<date>_<user> or a scheduled backup <user>/)")
+	}
+	components := map[string]bool{}
+	for _, line := range strings.Split(string(listing), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.Contains(line, "/") {
+			continue
+		}
+		parts := strings.Split(line, "/")
+		if len(parts) > 1 {
+			components[parts[1]] = true
+		}
+	}
+	// The main domain prefills the new account's domain; the folder name is the one listed.
+	domain := ""
+	for _, line := range strings.Split(string(listing), "\n") {
+		line = strings.TrimPrefix(strings.TrimSpace(line), "./")
+		if strings.HasSuffix(line, "/userdata/main") && strings.Count(line, "/") == 2 {
+			if text, ok := archiveMember(archive, line, 1<<20, 1<<30); ok {
+				domain = strings.ToLower(cpYAMLValue(text, "main_domain"))
+			}
+			break
+		}
+	}
+	if !domainRE.MatchString(domain) {
+		domain = ""
+	}
+	return map[string]any{"username": root, "domain": domain, "format": "cpanel", "components": components}, nil
+}
+
+// migrationRestore unpacks a cpmove archive and restores its home, databases, mail, DNS
+// zones, the domain's certificate and the crontab into an existing account.
+func migrationRestore(payload map[string]any) (map[string]any, error) {
+	archive := str(payload, "archivePath")
+	username := str(payload, "username")
+	home, homeErr := cleanManagedHome(str(payload, "homeDir"))
+	domain := strings.ToLower(str(payload, "domain"))
+	if !usernameRE.MatchString(username) || homeErr != nil {
+		return nil, errors.New("invalid account")
+	}
+	archive, err := migrationArchivePath(archive)
+	if err != nil {
+		return nil, err
+	}
+	staging, err := os.MkdirTemp("/var/lib/otono-agent", "migration-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(staging)
+	listing, err := exec.Command("tar", "-tf", archive).Output()
+	if err != nil {
+		return nil, errors.New("archive is unreadable")
+	}
+	for _, entry := range strings.Split(string(listing), "\n") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.HasPrefix(entry, "/") || strings.Contains(entry, "..") {
+			return nil, errors.New("unsafe archive entry")
+		}
+	}
+	// The panel's own backup has no account folder at its top (homedir/, mysql/,
+	// manifest.json): it is unpacked into one, so the checks and copies below are the same.
+	// Its database names carry the account's name, so it restores only into that account.
+	extractTo := staging
+	otonoAccount := ""
+	if account, _, ok := otonoBackupAccount(archive); ok {
+		otonoAccount = account
+		if account != username {
+			return nil, fmt.Errorf("this backup is of the account %s; it restores only into an account of that name", account)
+		}
+		extractTo = filepath.Join(staging, "cpmove-"+account)
+		if err := os.Mkdir(extractTo, 0700); err != nil {
+			return nil, err
+		}
+	}
+	if out, err := exec.Command("tar", "--no-same-owner", "-xf", archive, "-C", extractTo).CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("extract: %s", strings.TrimSpace(string(out)))
+	}
+	// The panel's own backup holds a home and databases only: anything else in it (DNS
+	// zones, mail, certificates in cPanel's layout) is not restored from it.
+	if otonoAccount != "" {
+		if entries, err := os.ReadDir(extractTo); err == nil {
+			for _, entry := range entries {
+				if entry.Name() != "homedir" && entry.Name() != "mysql" {
+					_ = os.RemoveAll(filepath.Join(extractTo, entry.Name()))
+				}
+			}
+		}
+	}
+	// The archive comes from another server and is untrusted. Root later copies, chowns and
+	// chmods its files by path, so a link (cron/<user> -> /etc/shadow) would be followed.
+	// Links are allowed only inside homedir/, which rsync copies as links.
+	if err := cpmoveEntriesSafe(staging); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(staging)
+	if err != nil {
+		return nil, err
+	}
+	source := ""
+	for _, entry := range entries {
+		if _, ok := archiveRootUser(entry.Name()); ok && entry.IsDir() {
+			source = filepath.Join(staging, entry.Name())
+			break
+		}
+	}
+	if source == "" {
+		for _, entry := range entries {
+			has := func(rel string) bool { _, err := os.Lstat(filepath.Join(staging, rel)); return err == nil }
+			if _, ok := scheduledRootUser(entry.Name(), has); ok && entry.IsDir() {
+				source = filepath.Join(staging, entry.Name())
+				break
+			}
+		}
+	}
+	if source == "" {
+		return nil, errors.New("account folder (cpmove-<user>, backup-<date>_<user> or a scheduled backup <user>/) missing")
+	}
+	if err := os.MkdirAll(home, 0755); err != nil {
+		return nil, err
+	}
+	if info, err := os.Stat(filepath.Join(source, "homedir")); err == nil && info.IsDir() {
+		if out, err := exec.Command("rsync", "-a", filepath.Join(source, "homedir")+"/", home+"/").CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("home: %s", strings.TrimSpace(string(out)))
+		}
+	}
+	if out, err := exec.Command("chown", "-R", username+":"+username, home).CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("chown home: %s", strings.TrimSpace(string(out)))
+	}
+	// cPanel gives public_html to group nobody at 0750; here the web server reaches it as
+	// "other", like a new account's 0755. And cPanel's ~/mail/<domain>/<box> is our mailbox
+	// layout (mail_home.go): label it so a mailbox created with the same name delivers. Both
+	// run as the user, who now owns the tree.
+	if info, err := os.Lstat(filepath.Join(home, "public_html")); err == nil && info.IsDir() {
+		_, _ = userRun(username, home, time.Minute, "", nil, "chmod", "o+rx", "--", filepath.Join(home, "public_html"))
+	}
+	labelProblem := ""
+	// The new account's placeholder page (account.provision) would hide a site whose own
+	// public_html has no index.html (a framework routed by .htaccess): it goes, as the user.
+	if info, err := os.Lstat(filepath.Join(source, "homedir", "public_html")); err == nil && info.IsDir() {
+		if _, err := os.Lstat(filepath.Join(source, "homedir", "public_html", "index.html")); os.IsNotExist(err) {
+			placeholder := filepath.Join(home, "public_html", "index.html")
+			if _, err := userRun(username, home, time.Minute, "", nil, "grep", "-qF", "<p>Hosted by Otono Panel v3.</p>", "--", placeholder); err == nil {
+				_, _ = userRun(username, home, time.Minute, "", nil, "rm", "-f", "--", placeholder)
+			}
+		}
+	}
+	if info, err := os.Lstat(filepath.Join(home, "mail")); err == nil && info.IsDir() {
+		ensureMailHomeLabel()
+		// Full path: userRun's PATH has no /usr/sbin. A failure is reported, not hidden: with
+		// the wrong label Dovecot cannot read the imported mail.
+		if out, err := userRun(username, home, 10*time.Minute, "", nil, "/usr/sbin/restorecon", "-R", filepath.Join(home, "mail")); err != nil {
+			labelProblem = "the mail folder label (restorecon: " + lastLines(out, 1) + "); run restorecon -R ~/mail as the user"
+		}
+	}
+	databases := []string{}
+	databaseUsers := map[string]string{}
+	skippedDatabases := []string{}
+	// Databases the target account owns already (a restore over it): their dumps replace
+	// them. Any other database that exists may be another account's and is skipped.
+	owned := map[string]bool{}
+	for _, db := range stringList(payload["ownedDatabases"]) {
+		if databaseIdent(db) {
+			owned[db] = true
+		}
+	}
+	replacedDatabases := []string{}
+	mysqlEntries, err := os.ReadDir(filepath.Join(source, "mysql"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if entries := mysqlEntries; len(entries) > 0 {
+		for _, entry := range entries {
+			if !strings.HasSuffix(entry.Name(), ".sql") {
+				continue
+			}
+			db := strings.TrimSuffix(entry.Name(), ".sql")
+			if !databaseIdent(db) {
+				continue
+			}
+			// Never a system schema or a database that exists already (it may be another
+			// account's): CREATE DATABASE IF NOT EXISTS would import into it.
+			sqlPath := filepath.Join(source, "mysql", entry.Name())
+			// The panel's databases are named <account> or <account>_<name>; a dump under
+			// another name in its own backup is not this account's to create.
+			if otonoAccount != "" && db != otonoAccount && !strings.HasPrefix(db, otonoAccount+"_") {
+				skippedDatabases = append(skippedDatabases, db)
+				continue
+			}
+			if owned[db] && !cpmoveSystemSchemas[db] {
+				// The account's own database: its dump replaces it (created again if it was
+				// dropped meanwhile). The home is restored already, so a failing dump is
+				// reported and the rest goes on.
+				err := exec.Command("mysql", "-uroot", "-e", "CREATE DATABASE IF NOT EXISTS `"+db+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci").Run()
+				if err == nil {
+					err = importSQLFile(db, sqlPath)
+				}
+				if err != nil {
+					skippedDatabases = append(skippedDatabases, db+" (import failed: "+lastLines(err.Error(), 1)+")")
+					continue
+				}
+				replacedDatabases = append(replacedDatabases, db)
+				continue
+			}
+			if cpmoveSystemSchemas[db] || databaseExists(db) {
+				skippedDatabases = append(skippedDatabases, db)
+				continue
+			}
+			if out, err := exec.Command("mysql", "-uroot", "-e", "CREATE DATABASE IF NOT EXISTS `"+db+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci").CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("create database %s: %s", db, strings.TrimSpace(string(out)))
+			}
+			if err := importSQLFile(db, sqlPath); err != nil {
+				return nil, err
+			}
+			databases = append(databases, db)
+		}
+	}
+	// The archive's own database users, with their password hashes (migration_cpanel.go);
+	// a database none of them may use gets a new user with a random password.
+	primaryUsers, extraDatabaseUsers, skipped := cpDatabaseUsers(source, username, databases)
+	for _, db := range databases {
+		if user, ok := primaryUsers[db]; ok {
+			databaseUsers[db] = user
+			continue
+		}
+		dbUser := "cp_" + username + "_" + db
+		if len(dbUser) > 32 {
+			dbUser = dbUser[:32]
+		}
+		password := randomAgentPassword()
+		sql := fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED BY '%s'; ALTER USER '%s'@'localhost' IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost'; FLUSH PRIVILEGES;", dbUser, password, dbUser, password, db, dbUser)
+		if out, err := exec.Command("mysql", "-uroot", "-e", sql).CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("database user %s: %s", db, strings.TrimSpace(string(out)))
+		}
+		databaseUsers[db] = dbUser
+	}
+	mailEntries, err := os.ReadDir(filepath.Join(source, "mail"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if entries := mailEntries; len(entries) > 0 {
+		if err := os.MkdirAll("/var/vmail", 0770); err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || !domainRE.MatchString(entry.Name()) {
+				continue
+			}
+			target := filepath.Join("/var/vmail", entry.Name())
+			// Existing mail of another domain may belong to another account: leave it alone.
+			if entry.Name() != domain && fileExists(target) {
+				continue
+			}
+			if err := os.MkdirAll(target, 0770); err != nil {
+				return nil, err
+			}
+			if out, err := exec.Command("rsync", "-a", filepath.Join(source, "mail", entry.Name())+"/", target+"/").CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("mail: %s", strings.TrimSpace(string(out)))
+			}
+			if out, err := exec.Command("chown", "-R", "vmail:vmail", target).CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("mail ownership: %s", strings.TrimSpace(string(out)))
+			}
+			_ = exec.Command("chcon", "-R", "-t", "mail_spool_t", target).Run()
+		}
+	}
+	dnsEntries, err := os.ReadDir(filepath.Join(source, "dnszones"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	// The records of each zone go to the worker, which puts them in the panel's zone
+	// (dns.apply then writes the zone file from the database).
+	zoneRecords := map[string]any{}
+	if entries := dnsEntries; len(entries) > 0 {
+		if err := os.MkdirAll("/var/named/otono", 0750); err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if !strings.HasSuffix(entry.Name(), ".db") {
+				continue
+			}
+			zoneDomain := strings.TrimSuffix(entry.Name(), ".db")
+			if !domainRE.MatchString(zoneDomain) {
+				continue
+			}
+			// The archive is the tenant's: no symlink is followed (it could name a root file).
+			if raw, err := readNoFollow(filepath.Join(source, "dnszones", entry.Name())); err == nil && len(raw) <= 4<<20 {
+				if recs, err := parseCPanelZone(zoneDomain, string(raw)); err == nil {
+					zoneRecords[zoneDomain] = recs
+				} else {
+					skipped = append(skipped, "DNS zone "+zoneDomain+": "+err.Error())
+				}
+			}
+			target := filepath.Join("/var/named/otono", zoneDomain+".zone")
+			// An existing zone of another domain may belong to another account.
+			if zoneDomain != domain && fileExists(target) {
+				continue
+			}
+			if out, err := exec.Command("cp", "-a", filepath.Join(source, "dnszones", entry.Name()), target).CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("dns: %s", strings.TrimSpace(string(out)))
+			}
+			if out, err := exec.Command("chown", "root:named", target).CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("dns ownership: %s", strings.TrimSpace(string(out)))
+			}
+			if err := os.Chmod(target, 0640); err != nil {
+				return nil, err
+			}
+			_ = exec.Command("chcon", "-t", "named_zone_t", target).Run()
+			if out, err := exec.Command("named-checkzone", zoneDomain, target).CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("named-checkzone: %s", strings.TrimSpace(string(out)))
+			}
+		}
+		if err := exec.Command("systemctl", "reload", "named").Run(); err != nil {
+			return nil, fmt.Errorf("reload named: %w", err)
+		}
+	}
+	for _, ext := range []string{".crt", ".key"} {
+		sourceFile := filepath.Join(source, "ssl", domain+ext)
+		if _, err := os.Stat(sourceFile); err == nil {
+			if err := os.MkdirAll("/etc/otono/ssl", 0700); err != nil {
+				return nil, err
+			}
+			target := filepath.Join("/etc/otono/ssl", domain+ext)
+			if out, err := exec.Command("cp", "-a", sourceFile, target).CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("ssl copy: %s", strings.TrimSpace(string(out)))
+			}
+			mode := os.FileMode(0644)
+			if ext == ".key" {
+				mode = 0600
+			}
+			if err := os.Chmod(target, mode); err != nil {
+				return nil, err
+			}
+			if out, err := exec.Command("chown", "root:otono", target).CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("ssl ownership: %s", strings.TrimSpace(string(out)))
+			}
+			_ = exec.Command("chcon", "-t", "cert_t", target).Run()
+		}
+	}
+	if sourceCron := filepath.Join(source, "cron", username); fileExists(sourceCron) {
+		if err := os.MkdirAll("/var/spool/cron", 0700); err != nil {
+			return nil, err
+		}
+		target := filepath.Join("/var/spool/cron", username)
+		if out, err := exec.Command("cp", "-a", sourceCron, target).CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("cron copy: %s", strings.TrimSpace(string(out)))
+		}
+		if out, err := exec.Command("chown", username+":"+username, target).CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("cron ownership: %s", strings.TrimSpace(string(out)))
+		}
+		if err := os.Chmod(target, 0600); err != nil {
+			return nil, err
+		}
+	}
+	// The rest of the account (migration_cpanel.go); the worker makes the panel rows.
+	sites, more := cpSites(source, username, home, domain)
+	mainPHP := ""
+	if text, ok := cpReadSmall(filepath.Join(source, "userdata", domain)); ok {
+		mainPHP = cpPHPVersion(text)
+	}
+	skipped = append(skipped, more...)
+	domains := []string{domain}
+	for _, site := range sites {
+		domains = append(domains, site["domain"].(string))
+		// cPanel's document roots are 0750 for group nobody, like public_html above.
+		if root := site["documentRoot"].(string); root != home+"/public_html" {
+			if info, err := os.Lstat(root); err == nil && info.IsDir() {
+				_, _ = userRun(username, home, time.Minute, "", nil, "chmod", "o+rx", "--", root)
+			}
+		}
+	}
+	certificates, more := cpCertificates(source, domains)
+	skipped = append(skipped, more...)
+	mailboxes, more := cpMailboxes(source, domains)
+	skipped = append(skipped, more...)
+	forwarders, catchall, more := cpForwarders(source, domains)
+	skipped = append(skipped, more...)
+	if labelProblem != "" {
+		skipped = append(skipped, labelProblem)
+	}
+	phpMoved, phpProblems := cpMovePHPDirectives(username, home)
+	skipped = append(skipped, phpProblems...)
+	var ftpLogins, autoresponders []map[string]any
+	oldFTPHome := ""
+	if otonoAccount == "" { // cPanel's logins, autoresponders and password: not in the panel's own backups
+		ftpLogins, oldFTPHome, more = cpFTPLogins(source, username, domain, domains)
+		skipped = append(skipped, more...)
+		autoresponders, more = cpAutoresponders(source, domains)
+		skipped = append(skipped, more...)
+		skipped = append(skipped, cpNotImported()...)
+	}
+	return map[string]any{"username": username, "home": home, "domain": domain, "restored": true, "databases": databases, "databaseUsers": databaseUsers, "extraDatabaseUsers": extraDatabaseUsers, "skippedDatabases": skippedDatabases, "replacedDatabases": replacedDatabases,
+		"sites": sites, "mainPhpVersion": mainPHP, "phpDirectivesMoved": phpMoved, "certificates": certificates, "mailboxes": mailboxes, "forwarders": forwarders, "ftpLogins": ftpLogins, "oldHome": oldFTPHome, "autoresponders": autoresponders, "catchall": catchall, "contactEmail": cpContactEmail(source, username), "dnsRecords": zoneRecords, "serverIP": cpServerIP(source, username), "skipped": skipped}, nil
+}
+
+// randomAgentPassword returns 36 random hex characters.
+func randomAgentPassword() string {
+	buf := make([]byte, 18)
+	if _, err := rand.Read(buf); err != nil {
+		panic("crypto/rand: " + err.Error()) // never a fixed password
+	}
+	return hex.EncodeToString(buf)
+}
+
+var _ = json.Marshal
+
+// cpmoveEntriesSafe refuses an extracted cpmove tree with a link or special file outside
+// cpmove-*/homedir/, or with a homedir that is itself a link.
+func cpmoveEntriesSafe(staging string) error {
+	return filepath.WalkDir(staging, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		mode := entry.Type()
+		if mode.IsRegular() || mode.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(staging, path)
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		inHome := len(parts) > 2 && parts[1] == "homedir"
+		if mode&os.ModeSymlink != 0 && inHome {
+			return nil
+		}
+		return fmt.Errorf("unsafe archive entry: %s", rel)
+	})
+}
+
+// cpmoveSystemSchemas are MariaDB's own schemas; an archive must never restore into them.
+var cpmoveSystemSchemas = map[string]bool{"mysql": true, "information_schema": true, "performance_schema": true, "sys": true}
+
+// databaseExists reports whether a database of that name exists. name has passed
+// databaseIdent. A failed query counts as "exists", so nothing is overwritten.
+func databaseExists(name string) bool {
+	out, err := exec.Command("mysql", "-uroot", "-N", "-e", "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+name+"'").Output()
+	return err != nil || strings.TrimSpace(string(out)) != "0"
+}

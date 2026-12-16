@@ -1,0 +1,5 @@
+ALTER TABLE backups ADD COLUMN archive_path VARCHAR(500) NOT NULL DEFAULT '';
+ALTER TABLE backups ADD COLUMN archive_format VARCHAR(10) NOT NULL DEFAULT '';
+ALTER TABLE backup_settings ADD COLUMN compressed TINYINT(1) NOT NULL DEFAULT 1;
+ALTER TABLE backup_settings ADD COLUMN database_mode VARCHAR(20) NOT NULL DEFAULT 'account';
+ALTER TABLE backup_settings ADD COLUMN frequency VARCHAR(20) NOT NULL DEFAULT 'daily';

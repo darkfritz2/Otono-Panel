@@ -1,0 +1,30 @@
+CREATE TABLE IF NOT EXISTS login_failures (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  username VARCHAR(64) NOT NULL DEFAULT '',
+  ip VARCHAR(64) NOT NULL DEFAULT '',
+  service VARCHAR(32) NOT NULL DEFAULT 'panel',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_login_failures_user (username, created_at),
+  INDEX idx_login_failures_ip (ip, created_at)
+);
+
+CREATE TABLE IF NOT EXISTS security_allowlist (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  cidr VARCHAR(64) NOT NULL UNIQUE,
+  note VARCHAR(255) NOT NULL DEFAULT '',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+);
+
+CREATE TABLE IF NOT EXISTS country_policies (
+  country_code CHAR(2) NOT NULL PRIMARY KEY,
+  policy VARCHAR(20) NOT NULL DEFAULT 'unspecified',
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+);
+
+CREATE TABLE IF NOT EXISTS country_cidrs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  country_code CHAR(2) NOT NULL,
+  cidr VARCHAR(64) NOT NULL UNIQUE,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_country_cidrs_country (country_code)
+);

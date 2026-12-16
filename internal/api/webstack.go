@@ -1,0 +1,216 @@
+package api
+
+// Server-wide web stack (see cmd/otono-agent/webstack.go). The stack decides which
+// engines a site may use; switching it re-renders every site in a background job.
+
+import (
+	"encoding/json"
+	"net/http"
+	"regexp"
+)
+
+// stackEngines lists the per-site engines of each stack; the first is the default.
+var stackEngines = map[string][]string{
+	"apache":        {"apache"},
+	"nginx_apache":  {"apache", "nginx"},
+	"openlitespeed": {"openlitespeed"},
+	"lsws":          {"lsws"},
+}
+
+var stackLabels = map[string]string{"apache": "Apache", "nginx_apache": "NGINX + Apache", "openlitespeed": "OpenLiteSpeed", "lsws": "LiteSpeed Enterprise"}
+
+// webStack is the server's stack. The worker stores it after each switch; until then
+// the agent's answer (read from the server's configuration) is stored once.
+func (s *Server) webStack() string {
+	if v, _ := s.Store.Setting("web.stack", "").(string); stackEngines[v] != nil {
+		return v
+	}
+	if endpoint, err := s.localEndpoint(); err == nil {
+		if result, err := s.Agent.Call(endpoint, "web.stack", map[string]any{"action": "status"}); err == nil {
+			if v, _ := result["stack"].(string); stackEngines[v] != nil {
+				_ = s.Store.SetSetting("web.stack", v)
+				return v
+			}
+		}
+	}
+	return "apache"
+}
+
+func engineIn(engines []string, engine string) bool {
+	for _, e := range engines {
+		if e == engine {
+			return true
+		}
+	}
+	return false
+}
+
+// siteEngine checks a requested engine against the stack; "" gives the default.
+func (s *Server) siteEngine(requested string) (string, bool) {
+	engines := stackEngines[s.webStack()]
+	if requested == "" {
+		return engines[0], true
+	}
+	return requested, engineIn(engines, requested)
+}
+
+func (s *Server) engineRefused(w http.ResponseWriter) {
+	writeError(w, 400, "validation_failed", "This server runs the "+stackLabels[s.webStack()]+" web stack; that engine is not available. An administrator can change the stack under Server configuration.")
+}
+
+// stackPreflight says what a switch to target changes.
+func (s *Server) stackPreflight(target string) map[string]any {
+	count := func(query string, args ...any) int {
+		n := 0
+		_ = s.Store.DB.QueryRow(query, args...).Scan(&n)
+		return n
+	}
+	local := "JOIN nodes n ON n.id=s.node_id AND n.is_local=1"
+	engines := stackEngines[target]
+	moved := 0
+	rows, err := s.Store.DB.Query("SELECT s.engine FROM sites s " + local + " JOIN accounts a ON a.id=s.account_id WHERE a.status='active' AND s.status NOT IN ('suspended','terminated')")
+	if err == nil {
+		for rows.Next() {
+			var e string
+			if rows.Scan(&e) == nil && !engineIn(engines, e) {
+				moved++
+			}
+		}
+		rows.Close()
+	}
+	result := map[string]any{
+		"stack":          target,
+		"label":          stackLabels[target],
+		"engines":        engines,
+		"sites":          count("SELECT COUNT(*) FROM sites s " + local + " JOIN accounts a ON a.id=s.account_id WHERE a.status='active' AND s.status NOT IN ('suspended','terminated')"),
+		"movedToApache":  moved, // moved to the stack's first engine
+		"suspendedSites": count("SELECT COUNT(*) FROM sites s " + local + " JOIN accounts a ON a.id=s.account_id WHERE a.status<>'active' OR s.status IN ('suspended','terminated')"),
+		"unavailable":    []string{},
+	}
+	if target == "apache" {
+		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1")
+		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT account_id) FROM webdisk_accounts")
+		result["unavailable"] = []string{"NGINX page cache", "Web Disk", "mail client autoconfiguration (autoconfig.<domain>)"}
+	}
+	if target == "openlitespeed" {
+		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1")
+		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT account_id) FROM webdisk_accounts")
+		result["unavailable"] = []string{"NGINX page cache", "Web Disk", "mail client autoconfiguration (autoconfig.<domain>)",
+			".htaccess password protection and deny rules (sites using them block the switch)", "dedicated IP per site (every site answers on all addresses)",
+			"Apache handlers and custom MIME types", "ModSecurity (WAF)", "IP blocker", "custom error pages",
+			"full account isolation for static files (a document root swapped for a symlink serves another account's files, see ISOLATION.md)"}
+	}
+	if target == "lsws" {
+		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1")
+		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT account_id) FROM webdisk_accounts")
+		result["unavailable"] = []string{"NGINX page cache", "Web Disk", "mail client autoconfiguration (autoconfig.<domain>)",
+			"per-site PHP extensions (one php.ini per lsphp version)", "entry processes per site (LiteSpeed's own lsphp limits apply)", "PHP 8.6", "Options in .htaccess",
+			"SELinux confinement of web server and PHP (LiteSpeed runs unconfined, see LITESPEED.md)",
+			"sites beyond the licence's domain limit (the switch is undone)"}
+	}
+	return result
+}
+
+// GET  /api/server/webstack  stack, packages, task state and what each switch changes
+// POST /api/server/webstack  {"stack": "apache"|"nginx_apache"|"openlitespeed"|"lsws"}  queues web.stack
+func (s *Server) serverWebStack(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if r.Method == http.MethodGet {
+		result, ok := s.serverCall(w, "web.stack", map[string]any{"action": "status"})
+		if !ok {
+			return
+		}
+		// While a switch runs the agent already names the target; it may still roll back.
+		if task, _ := result["task"].(map[string]any); task == nil || task["busy"] != true {
+			if v, _ := result["stack"].(string); stackEngines[v] != nil {
+				_ = s.Store.SetSetting("web.stack", v)
+			}
+		}
+		options := []map[string]any{}
+		for _, name := range []string{"apache", "nginx_apache", "openlitespeed", "lsws"} {
+			options = append(options, s.stackPreflight(name))
+		}
+		result["options"] = options
+		writeJSON(w, 200, result)
+		return
+	}
+	var body struct{ Stack string }
+	if !decode(w, r, &body) {
+		return
+	}
+	if stackEngines[body.Stack] == nil {
+		writeError(w, 400, "validation_failed", "Stack must be apache, nginx_apache, openlitespeed or lsws")
+		return
+	}
+	var running int
+	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='web.stack' AND status IN ('queued','running')").Scan(&running)
+	if running > 0 {
+		writeError(w, 409, "busy", "A web server switch is already queued or running")
+		return
+	}
+	raw, _ := json.Marshal(map[string]any{"stack": body.Stack})
+	res, err := s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('web.stack','queued',?)`, string(raw))
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	id, _ := res.LastInsertId()
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "web.stack", "server", "web", map[string]any{"stack": body.Stack, "from": s.webStack()})
+	writeJSON(w, 202, map[string]any{"jobId": id})
+}
+
+// GET  /api/server/litespeed            LiteSpeed Enterprise: installed, running, licence, install task
+// POST /api/server/litespeed            {"action":"install"|"licence", "serial":"..."} or {"action":..., "trial":true}
+//
+//	{"action":"restart"|"php-restart"} (OpenLiteSpeed too)
+//
+// The serial goes straight to the agent: never into jobs, the audit log or a response.
+func (s *Server) serverLiteSpeed(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if r.Method == http.MethodGet {
+		result, ok := s.serverCall(w, "lsws", map[string]any{"action": "status", "check": r.URL.Query().Get("check") == "1"})
+		if ok {
+			writeJSON(w, 200, result)
+		}
+		return
+	}
+	var body struct {
+		Action, Serial string
+		Trial          bool
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Action == "restart" || body.Action == "php-restart" {
+		if result, ok := s.serverCall(w, "lsws", map[string]any{"action": body.Action}); ok {
+			_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "litespeed."+body.Action, "server", "litespeed", nil)
+			writeJSON(w, 200, result)
+		}
+		return
+	}
+	if body.Action != "install" && body.Action != "licence" {
+		writeError(w, 400, "validation_failed", "Action must be install, licence, restart or php-restart")
+		return
+	}
+	if !body.Trial && !lswsSerialRE.MatchString(body.Serial) {
+		writeError(w, 400, "validation_failed", "Enter the LiteSpeed serial number, or ask for a trial key")
+		return
+	}
+	payload := map[string]any{"action": body.Action, "trial": body.Trial}
+	if !body.Trial {
+		payload["serial"] = body.Serial
+	}
+	result, ok := s.serverCall(w, "lsws", payload)
+	if !ok {
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "litespeed."+body.Action, "server", "litespeed", map[string]any{"trial": body.Trial, "ip": clientIP(r)})
+	writeJSON(w, 200, result)
+}
+
+// lswsSerialRE matches the agent's check: letters, digits and + / = - only.
+var lswsSerialRE = regexp.MustCompile(`^[A-Za-z0-9+/=-]{12,64}$`)

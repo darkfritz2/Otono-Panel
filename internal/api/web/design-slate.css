@@ -1,0 +1,1031 @@
+/* Slate: the second design (html[data-design="slate"]), cool blue-grey with an indigo-blue accent, light sidebar,
+   6-8px corners, borders instead of shadows, monospace for numbers and labels. Loads after app.css.
+
+   Contrast (WCAG 2.x, computed; text needs 4.5:1, UI parts and large text 3:1):
+   Light                                    Dark
+   ink #0f1729 / panel #fff      17.87      ink #e5eaf1 / panel #121821       14.74
+   ink / bg #f3f5f8              16.37      ink / bg #0b0f15                  15.89
+   muted #4f5d72 / panel          6.69      muted #97a3b6 / panel              6.98
+   muted / panel-2 #f6f8fb        6.28      muted / panel-2 #0e141c            7.25
+   muted / bg                     6.12      muted / bg                         7.53
+   accent #2f5bd3 / panel         5.90      accent #8aa4ff / panel             7.50
+   on-accent #fff / accent        5.90      on-accent #0a1020 / accent         7.97
+   link (accent 75% ink) / panel  7.98      link / panel                       9.01
+   on-accent / primary hover      7.01      (hover mixes 14% ink into accent)
+   danger #c42b3c / panel         5.59      danger #ff7b8a / panel             7.17
+   on-danger #fff / danger        5.59      on-danger #1a0609 / danger         7.87
+   warn #a65b06 / panel           5.10      warn #f5c04a / panel              10.63
+   nav-ink #1f2a3d / nav #fff    14.41      nav-ink #d3dbe6 / nav #0e131a     13.35
+   nav-muted #566377 / nav        6.09      nav-muted #8f9bb0 / nav            6.64
+   active nav ink / accent 10%   15.52      active nav ink / accent 16%       11.81
+   ok #146c3c / #e2f5ea           5.70      ok #74e0a4 / #0f2a1c               9.46
+   warn #8a4b00 / #fdf0d5         6.03      warn #f7cf60 / #2d2209            10.45
+   danger #a3172b / #fde7ea       6.55      danger #ffa3b0 / #3a1219           8.68
+   toast panel / ink             17.87      toast panel / ink                 14.74
+   terminal #e2e8f0 / #0f1729    14.50      terminal #dfe6ef / #070a0f        15.77
+   focus ring (accent 60% ink)    9.55      focus ring / panel                 9.94
+   field border #848fa1 / panel   3.27      field border #5d6b84 / panel-2     3.44
+   switch off #8994a6 / panel     3.07      switch off #66738a / panel         3.72
+   CodeMirror tokens / panel  >= 4.76       CodeMirror tokens / panel      >= 5.72
+   tokens / active line, selection >= 4.54   tokens / selection #2a3a5c     >= 5.14
+   Custom accent: the focus ring mixes 60% of --teal into --ink, so it stays >= 3.1:1 even for pale yellow
+   (#f5d90a) or near-black accents; links mix 75% and pass for mid tones, but a very pale or very dark brand
+   colour can drop links under 4.5:1 (app.css has the same limit with the raw accent). */
+
+/* Fonts are the same in both themes, so they stay out of the two palette blocks. */
+html[data-design="slate"] {
+  --slate-sans:
+    "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Roboto, "Noto Sans",
+    Arial, sans-serif;
+  --slate-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  /* app.css's font tokens (otono), pointed at slate's stacks. */
+  --font-sans: var(--slate-sans);
+  --font-display: var(--slate-sans);
+  --font-mono: var(--slate-mono);
+}
+
+/* Light palette. Every variable here is set again in the dark block below: this selector has the same
+   specificity as app.css's html[data-theme="dark"] and loads later, so a missing one would leak into dark. */
+html[data-design="slate"] {
+  color-scheme: light;
+  --bg: #f3f5f8;
+  --panel: #ffffff;
+  --panel-2: #f6f8fb;
+  --line: #d9dfe7;
+  --ink: #0f1729;
+  --muted: #4f5d72;
+  --teal: #2f5bd3;
+  --on-accent: #fff;
+  /* Derived from --teal so a custom brand colour (inline style on <html>) carries through. */
+  --brand-2: color-mix(in srgb, var(--teal) 65%, var(--ink));
+  --glow: color-mix(in srgb, var(--teal) 8%, transparent);
+  --accent-soft: color-mix(in srgb, var(--teal) 10%, transparent);
+  --danger: #c42b3c;
+  --on-danger: #fff;
+  --warn: #a65b06;
+  --nav: #ffffff;
+  --nav-2: #eef1f5;
+  --nav-ink: #1f2a3d;
+  --nav-muted: #566377;
+  --nav-accent: var(--teal);
+  --shadow: 0 1px 2px rgb(15 23 42/0.05);
+  --radius: 8px;
+  --ok-bg: #e2f5ea;
+  --ok-ink: #146c3c;
+  --warn-bg: #fdf0d5;
+  --warn-ink: #8a4b00;
+  --danger-bg: #fde7ea;
+  --danger-ink: #a3172b;
+  --term-bg: #0f1729;
+  --term-fg: #e2e8f0;
+  /* Mixing toward --ink always moves away from the page colour, so the ring and link text stay visible
+     whatever accent the admin picks. */
+  --slate-ring: color-mix(in srgb, var(--teal) 60%, var(--ink));
+  --slate-link: color-mix(in srgb, var(--teal) 75%, var(--ink));
+  --slate-field: #848fa1;
+  --slate-input-bg: #ffffff;
+  --slate-track: #8994a6;
+  --slate-float: 0 12px 32px -14px rgb(15 23 42/0.3);
+}
+
+html[data-design="slate"][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b0f15;
+  --panel: #121821;
+  --panel-2: #0e141c;
+  --line: #253041;
+  --ink: #e5eaf1;
+  --muted: #97a3b6;
+  --teal: #8aa4ff;
+  --on-accent: #0a1020;
+  --brand-2: color-mix(in srgb, var(--teal) 65%, var(--ink));
+  --glow: color-mix(in srgb, var(--teal) 10%, transparent);
+  --accent-soft: color-mix(in srgb, var(--teal) 16%, transparent);
+  --danger: #ff7b8a;
+  --on-danger: #1a0609;
+  --warn: #f5c04a;
+  --nav: #0e131a;
+  --nav-2: #182030;
+  --nav-ink: #d3dbe6;
+  --nav-muted: #8f9bb0;
+  --nav-accent: var(--teal);
+  --shadow: 0 1px 0 rgb(0 0 0/0.35);
+  --radius: 8px;
+  --ok-bg: #0f2a1c;
+  --ok-ink: #74e0a4;
+  --warn-bg: #2d2209;
+  --warn-ink: #f7cf60;
+  --danger-bg: #3a1219;
+  --danger-ink: #ffa3b0;
+  --term-bg: #070a0f;
+  --term-fg: #dfe6ef;
+  --slate-ring: color-mix(in srgb, var(--teal) 60%, var(--ink));
+  --slate-link: color-mix(in srgb, var(--teal) 75%, var(--ink));
+  --slate-field: #5d6b84;
+  --slate-input-bg: #0e141c;
+  --slate-track: #66738a;
+  --slate-float: 0 16px 40px -16px rgb(0 0 0/0.8);
+}
+
+/* Base. Element-level rules go through :where() so they stay at app.css's specificity and component classes
+   (.nav, .crumbs a, .tool-links a ...) still win over them. */
+html[data-design="slate"] body {
+  font: 13.5px/1.45 var(--slate-sans);
+  letter-spacing: 0.002em;
+}
+:where(html[data-design="slate"]) a {
+  color: var(--slate-link);
+}
+:where(html[data-design="slate"])
+  :where(
+    input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+    select,
+    textarea
+  ) {
+  background-color: var(--slate-input-bg);
+  border-color: var(--slate-field);
+  border-radius: 6px;
+}
+/* Its own ring, not the accent: a pale brand colour would make an accent ring invisible. */
+html[data-design="slate"] :focus-visible {
+  outline: 2px solid var(--slate-ring);
+  outline-offset: 2px;
+}
+html[data-design="slate"] .switch input:focus-visible + span {
+  outline: 2px solid var(--slate-ring);
+  outline-offset: 2px;
+}
+html[data-design="slate"] .jump-box input:focus-visible {
+  outline: none;
+}
+html[data-design="slate"] kbd,
+html[data-design="slate"] .mono,
+html[data-design="slate"] pre {
+  font-family: var(--slate-mono);
+}
+html[data-design="slate"] kbd {
+  border-radius: 4px;
+  border-bottom-width: 1px;
+  background: var(--panel-2);
+}
+
+/* Shell: a light sidebar framed by one border, instead of design 1's dark column. */
+html[data-design="slate"] .shell {
+  grid-template-columns: 236px minmax(0, 1fr);
+}
+html[data-design="slate"] .sidebar {
+  border-right: 1px solid var(--line);
+  padding: 12px 10px;
+  scrollbar-color: color-mix(in srgb, var(--nav-muted) 40%, transparent) transparent;
+}
+html[data-design="slate"] .brand {
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: -0.005em;
+  padding: 4px 8px 14px;
+}
+html[data-design="slate"] .brand b {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--teal);
+  box-shadow: none;
+  color: var(--on-accent);
+  font-size: 15px;
+}
+html[data-design="slate"] .nav-group summary {
+  padding: 7px 8px;
+  border-radius: 6px;
+  color: var(--nav-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+html[data-design="slate"] .nav-group summary:hover {
+  background: var(--nav-2);
+}
+html[data-design="slate"] .nav-group summary::after {
+  width: 5px;
+  height: 5px;
+  border-width: 0 1.5px 1.5px 0;
+}
+/* Sub-items hang off a thin guide line; the active one turns it into an accent bar. */
+html[data-design="slate"] .nav {
+  margin-left: 16px;
+  padding: 5px 10px 5px 17px;
+  border-left: 1px solid var(--line);
+  border-radius: 0 6px 6px 0;
+  color: var(--nav-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+html[data-design="slate"] .nav:hover {
+  background: var(--nav-2);
+  color: var(--nav-ink);
+}
+html[data-design="slate"] .nav.active {
+  background: color-mix(in srgb, var(--teal) 10%, var(--nav));
+  color: var(--ink);
+  font-weight: 600;
+  border-left: 2px solid var(--teal);
+  padding-left: 16px;
+}
+html[data-design="slate"] .nav.active::before {
+  display: none;
+}
+/* .nav-solo also carries .nav, so it undoes the guide line. */
+html[data-design="slate"] .nav.nav-solo {
+  margin-left: 0;
+  gap: 10px;
+  padding: 7px 8px;
+  border-left: 0;
+  border-radius: 6px;
+  color: var(--nav-ink);
+  font-weight: 600;
+}
+html[data-design="slate"] .nav.nav-solo.active {
+  background: color-mix(in srgb, var(--teal) 10%, var(--nav));
+  box-shadow: inset 2px 0 0 var(--teal);
+  color: var(--ink);
+}
+html[data-design="slate"] .nav-solo.active .ico {
+  color: var(--slate-link);
+}
+html[data-design="slate"][data-theme="dark"] .nav.active,
+html[data-design="slate"][data-theme="dark"] .nav.nav-solo.active {
+  background: color-mix(in srgb, var(--teal) 16%, var(--nav));
+}
+html[data-design="slate"] .sidebar :focus-visible {
+  outline-color: var(--slate-ring);
+}
+html[data-design="slate"] .foot {
+  border-top: 1px solid var(--line);
+  padding: 10px 4px 0;
+}
+html[data-design="slate"] .avatar {
+  border-radius: 50%;
+  background: var(--teal);
+  color: var(--on-accent);
+}
+html[data-design="slate"] .user strong {
+  color: var(--nav-ink);
+}
+html[data-design="slate"] .foot .btn.ghost {
+  color: var(--nav-ink);
+  border-color: var(--line);
+  padding: 5px 10px;
+}
+html[data-design="slate"] .foot .btn.ghost:hover {
+  background: var(--nav-2);
+}
+
+/* Top bar: solid, shorter, part of the same white frame as the sidebar. */
+html[data-design="slate"] .top {
+  height: 52px;
+  padding: 0 20px;
+  background: var(--panel);
+  backdrop-filter: none;
+}
+html[data-design="slate"] .crumbs span {
+  opacity: 0.7;
+}
+html[data-design="slate"] .jump-box {
+  border-radius: 6px;
+  border-color: var(--slate-field);
+}
+/* The input inside has no outline, so the box carries the ring. */
+html[data-design="slate"] .jump-box:focus-within {
+  border-color: var(--slate-ring);
+  box-shadow: none;
+  outline: 2px solid var(--slate-ring);
+  outline-offset: 1px;
+}
+html[data-design="slate"] .jump-list {
+  border-radius: 8px;
+  box-shadow: var(--slate-float);
+  padding: 4px;
+}
+html[data-design="slate"] .jump-item {
+  border-radius: 5px;
+  padding: 7px 10px;
+}
+html[data-design="slate"] .jump-item.active .ico {
+  color: var(--slate-link);
+}
+
+/* Page headings */
+html[data-design="slate"] .page-head h1 {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+html[data-design="slate"] .section-title {
+  margin: 28px 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ink);
+  font-weight: 650;
+}
+
+/* Cards: flat, bordered */
+html[data-design="slate"] .card {
+  padding: 16px;
+}
+html[data-design="slate"] .list-card {
+  padding: 4px 16px;
+}
+html[data-design="slate"] .card > .table-wrap {
+  box-shadow: none;
+}
+html[data-design="slate"] .card h2 {
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: 0;
+}
+
+/* Tabs: a segmented control instead of underlined text. */
+html[data-design="slate"] .tabs {
+  width: fit-content;
+  max-width: 100%;
+  gap: 2px;
+  padding: 3px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+html[data-design="slate"] .tab {
+  border: 0;
+  margin: 0;
+  padding: 5px 12px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+html[data-design="slate"] .tab:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+html[data-design="slate"] .tab[aria-selected="true"] {
+  color: var(--ink);
+  background: var(--panel);
+  box-shadow:
+    0 0 0 1px var(--line),
+    inset 0 -2px 0 var(--teal);
+}
+html[data-design="slate"] .tab:focus-visible {
+  outline: 2px solid var(--slate-ring);
+  outline-offset: 1px;
+}
+
+/* Number tiles: monospace labels and tabular figures */
+html[data-design="slate"] .kpi .label,
+html[data-design="slate"] .stat-label {
+  font-family: var(--slate-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+html[data-design="slate"] .kpi .value,
+html[data-design="slate"] .stat {
+  font-size: 26px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+html[data-design="slate"] a.kpi:hover {
+  border-color: var(--teal);
+  transform: none;
+}
+
+/* Dashboard */
+html[data-design="slate"] .quick-action {
+  border-radius: 8px;
+}
+html[data-design="slate"] .quick-action .ico {
+  border-radius: 6px;
+  color: var(--slate-link);
+}
+html[data-design="slate"] .quick-action:hover {
+  border-color: var(--teal);
+  background: color-mix(in srgb, var(--teal) 4%, var(--panel));
+}
+html[data-design="slate"] .tool-group h2 .ico {
+  color: var(--slate-link);
+}
+html[data-design="slate"] .tool-links a {
+  border-radius: 4px;
+}
+html[data-design="slate"] .tool-links a:hover {
+  color: var(--slate-link);
+}
+
+/* Tables: denser rows, monospace column heads */
+html[data-design="slate"] .table-wrap {
+  border-radius: 8px;
+}
+html[data-design="slate"] th {
+  padding: 8px 12px;
+  font-family: var(--slate-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  font-weight: 600;
+}
+html[data-design="slate"] td {
+  padding: 8px 12px;
+}
+html[data-design="slate"] tr:last-child td {
+  border: 0;
+}
+html[data-design="slate"] .mon-breakdown td {
+  padding: 4px 6px;
+  border: 0;
+}
+html[data-design="slate"] .fm-menu {
+  border-radius: 8px;
+  box-shadow: var(--slate-float);
+}
+html[data-design="slate"] .fm-menu button {
+  border-radius: 5px;
+}
+
+/* Buttons. Setting a property on .btn here outranks app.css's .btn.primary/.sm/.icon-btn, so each
+   modifier that sets the same property is restated below. */
+html[data-design="slate"] .btn {
+  border-radius: 6px;
+  padding: 7px 12px;
+  font-weight: 600;
+  border-color: color-mix(in srgb, var(--slate-field) 55%, var(--line));
+  background: var(--panel);
+  box-shadow: 0 1px 0 rgb(15 23 42/0.04);
+}
+html[data-design="slate"] .btn:hover {
+  background: var(--panel-2);
+  border-color: var(--slate-field);
+}
+html[data-design="slate"] .btn.primary {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: var(--on-accent);
+}
+html[data-design="slate"] .btn.primary:hover {
+  filter: none;
+  /* A halo, not a darker fill: app.js picks --on-accent from the accent alone, so shifting the fill can
+     break its contrast with a mid-grey brand colour. */
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--teal) 30%, transparent);
+}
+html[data-design="slate"] .btn.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-danger);
+}
+html[data-design="slate"] .btn.danger:hover {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 30%, transparent);
+}
+html[data-design="slate"] .btn.ghost {
+  background: transparent;
+  box-shadow: none;
+}
+html[data-design="slate"] .btn.ghost:hover {
+  background: var(--panel-2);
+}
+html[data-design="slate"] .btn.sm {
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+html[data-design="slate"] .icon-btn {
+  padding: 6px;
+  border-color: transparent;
+}
+html[data-design="slate"] .icon-btn:hover {
+  border-color: var(--line);
+}
+html[data-design="slate"][data-theme="dark"] .btn {
+  box-shadow: none;
+}
+html[data-design="slate"] select.sm {
+  border-radius: 6px;
+  border-color: var(--slate-field);
+  background: var(--slate-input-bg);
+}
+
+/* Form fields: white boxes with a 3:1 border, labels in ink. */
+html[data-design="slate"] .field label {
+  color: var(--ink);
+  font-weight: 600;
+}
+html[data-design="slate"] .field input,
+html[data-design="slate"] .field select,
+html[data-design="slate"] .field textarea {
+  border-color: var(--slate-field);
+  background: var(--slate-input-bg);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+/* The 8px padding above leaves a colour picker a sliver of swatch. */
+html[data-design="slate"] .field input[type="color"] {
+  height: 38px;
+  padding: 3px;
+}
+html[data-design="slate"] label.small > select,
+html[data-design="slate"] label.small > input:not([type="checkbox"]):not([type="radio"]) {
+  border-color: var(--slate-field);
+  background: var(--slate-input-bg);
+  border-radius: 6px;
+}
+/* The ring from :focus-visible marks focus; the accent border only confirms it. */
+html[data-design="slate"] .field input:focus,
+html[data-design="slate"] .field select:focus,
+html[data-design="slate"] .field textarea:focus {
+  border-color: var(--teal);
+  box-shadow: none;
+}
+html[data-design="slate"] .field :is(input, select, textarea):focus-visible {
+  outline-offset: 1px;
+}
+
+/* Badges: square tags with a tinted outline, not pills. */
+html[data-design="slate"] .badge {
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-family: var(--slate-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: var(--panel-2);
+  border-color: var(--line);
+  color: var(--muted);
+}
+/* The Monitor health score is a .badge; the rule above outranks app.css's .mon-score. */
+html[data-design="slate"] .badge.mon-score {
+  font-size: 22px;
+  padding: 4px 12px;
+}
+html[data-design="slate"] .badge.ok {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border-color: color-mix(in srgb, var(--ok-ink) 25%, transparent);
+}
+html[data-design="slate"] .badge.warn {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-color: color-mix(in srgb, var(--warn-ink) 25%, transparent);
+}
+html[data-design="slate"] .badge.danger {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  border-color: color-mix(in srgb, var(--danger-ink) 25%, transparent);
+}
+
+/* Login: a dot grid instead of the warm glow, and an accent edge on the card. */
+html[data-design="slate"] .login {
+  background:
+    radial-gradient(color-mix(in srgb, var(--ink) 10%, transparent) 1px, transparent 1.5px) 0 0 / 18px 18px,
+    var(--bg);
+}
+html[data-design="slate"] .login-card {
+  border-radius: 10px;
+  border-top: 3px solid var(--teal);
+  padding: 28px;
+  box-shadow: var(--slate-float);
+}
+html[data-design="slate"] .login-brand {
+  font-weight: 650;
+  font-size: 20px;
+  letter-spacing: -0.01em;
+}
+html[data-design="slate"] .alert {
+  border-radius: 6px;
+  border-left: 3px solid var(--danger-ink);
+}
+
+/* Toast: inverted ink, because --nav is white here and app.css writes #fff on it. */
+html[data-design="slate"] .toast {
+  background: var(--ink);
+  color: var(--panel);
+  border-radius: 8px;
+  box-shadow: var(--slate-float);
+}
+
+/* Modal */
+html[data-design="slate"] .modal-backdrop {
+  background: rgb(15 23 42/0.45);
+  backdrop-filter: none;
+}
+html[data-design="slate"][data-theme="dark"] .modal-backdrop {
+  background: rgb(0 0 0/0.6);
+}
+html[data-design="slate"] .modal {
+  border-radius: 10px;
+  box-shadow: var(--slate-float);
+}
+html[data-design="slate"] .modal h2 {
+  font-size: 17px;
+  font-weight: 650;
+}
+
+/* On/off switch: squarer, and an off track dark enough for 3:1. */
+html[data-design="slate"] .switch span {
+  border-radius: 6px;
+  background: var(--slate-track);
+}
+html[data-design="slate"] .switch span::after {
+  border-radius: 4px;
+}
+html[data-design="slate"] .switch input:checked + span {
+  background: var(--teal);
+}
+/* The knob takes --on-accent so it shows on a light accent too (white on #8aa4ff is under 3:1). */
+html[data-design="slate"] .switch input:checked + span::after {
+  background: var(--on-accent);
+}
+
+/* Activity panel and Monitor bars */
+html[data-design="slate"] .activity {
+  box-shadow: var(--slate-float);
+}
+html[data-design="slate"] .act-bar,
+html[data-design="slate"] .act-bar span {
+  border-radius: 2px;
+}
+html[data-design="slate"] .activity pre {
+  border-radius: 6px;
+  font-family: var(--slate-mono);
+}
+html[data-design="slate"] .mon-bar,
+html[data-design="slate"] .mon-bar span {
+  border-radius: 2px;
+}
+html[data-design="slate"] .mon-bar span {
+  background: var(--teal);
+}
+html[data-design="slate"] .mon-spark span {
+  border-radius: 2px 2px 0 0;
+}
+
+/* CodeMirror (File Manager editor). Every light token rule has a dark twin: the light selector ties
+   app.css's html[data-theme="dark"] .cm-* rules and loads later, so without a twin it would win in dark.
+   The active line is neutral, not --accent-soft, so token contrast does not depend on the brand colour. */
+html[data-design="slate"] .modal .CodeMirror {
+  border-radius: 6px;
+  font-family: var(--slate-mono);
+  font-size: 13px;
+}
+html[data-design="slate"] .CodeMirror-activeline-background {
+  background: var(--panel-2);
+}
+html[data-design="slate"] .CodeMirror-selected,
+html[data-design="slate"] .CodeMirror-focused .CodeMirror-selected {
+  background: #e6ecff;
+}
+html[data-design="slate"] .cm-keyword {
+  color: #8b2fc9;
+}
+html[data-design="slate"] .cm-def,
+html[data-design="slate"] .cm-variable-2,
+html[data-design="slate"] .cm-header,
+html[data-design="slate"] .cm-link {
+  color: #0b5cad;
+}
+html[data-design="slate"] .cm-variable,
+html[data-design="slate"] .cm-property,
+html[data-design="slate"] .cm-variable-3,
+html[data-design="slate"] .cm-type {
+  color: #1e293b;
+}
+html[data-design="slate"] .cm-string,
+html[data-design="slate"] .cm-string-2,
+html[data-design="slate"] .cm-quote {
+  color: #18794e;
+}
+html[data-design="slate"] .cm-number,
+html[data-design="slate"] .cm-atom {
+  color: #a14f00;
+}
+html[data-design="slate"] .cm-comment {
+  color: #5b6b82;
+}
+html[data-design="slate"] .cm-tag,
+html[data-design="slate"] .cm-error {
+  color: #b4233a;
+}
+html[data-design="slate"] .cm-attribute,
+html[data-design="slate"] .cm-qualifier {
+  color: #9a3412;
+}
+html[data-design="slate"] .cm-meta,
+html[data-design="slate"] .cm-builtin {
+  color: #0e7490;
+}
+html[data-design="slate"] .cm-operator,
+html[data-design="slate"] .cm-bracket {
+  color: #475569;
+}
+html[data-design="slate"] div.CodeMirror span.CodeMirror-matchingbracket {
+  color: var(--ink);
+  background: #c7d2fe;
+}
+html[data-design="slate"][data-theme="dark"] .CodeMirror-selected,
+html[data-design="slate"][data-theme="dark"] .CodeMirror-focused .CodeMirror-selected {
+  background: #2a3a5c;
+}
+html[data-design="slate"][data-theme="dark"] .cm-keyword {
+  color: #c4a5ff;
+}
+html[data-design="slate"][data-theme="dark"] .cm-def,
+html[data-design="slate"][data-theme="dark"] .cm-variable-2,
+html[data-design="slate"][data-theme="dark"] .cm-header,
+html[data-design="slate"][data-theme="dark"] .cm-link {
+  color: #7cc4ff;
+}
+html[data-design="slate"][data-theme="dark"] .cm-variable,
+html[data-design="slate"][data-theme="dark"] .cm-property,
+html[data-design="slate"][data-theme="dark"] .cm-variable-3,
+html[data-design="slate"][data-theme="dark"] .cm-type {
+  color: #dbe3ef;
+}
+html[data-design="slate"][data-theme="dark"] .cm-string,
+html[data-design="slate"][data-theme="dark"] .cm-string-2,
+html[data-design="slate"][data-theme="dark"] .cm-quote {
+  color: #8fd694;
+}
+html[data-design="slate"][data-theme="dark"] .cm-number,
+html[data-design="slate"][data-theme="dark"] .cm-atom {
+  color: #f0b86e;
+}
+html[data-design="slate"][data-theme="dark"] .cm-comment {
+  color: #a3b0c2;
+}
+html[data-design="slate"][data-theme="dark"] .cm-tag,
+html[data-design="slate"][data-theme="dark"] .cm-error {
+  color: #ff8fa3;
+}
+html[data-design="slate"][data-theme="dark"] .cm-attribute,
+html[data-design="slate"][data-theme="dark"] .cm-qualifier {
+  color: #ffb38a;
+}
+html[data-design="slate"][data-theme="dark"] .cm-meta,
+html[data-design="slate"][data-theme="dark"] .cm-builtin {
+  color: #5fd4e8;
+}
+html[data-design="slate"][data-theme="dark"] .cm-operator,
+html[data-design="slate"][data-theme="dark"] .cm-bracket {
+  color: #a8c7ff;
+}
+html[data-design="slate"][data-theme="dark"] div.CodeMirror span.CodeMirror-matchingbracket {
+  color: #fff;
+  background: #34476e;
+}
+
+/* Mail filter chart (pages-extra.js injects a <style> with its own colours after this file). The extra
+   "body" lifts these above both its .mf-* and html[data-theme=dark] .mf-* rules. */
+html[data-design="slate"] body .mf-clean {
+  background: #3b5bdb;
+}
+html[data-design="slate"] body .mf-spam {
+  background: #d9480f;
+}
+html[data-design="slate"] body .mf-high {
+  background: #0c8a64;
+}
+html[data-design="slate"] body .mf-blocked {
+  background: #b7791f;
+}
+html[data-design="slate"][data-theme="dark"] body .mf-clean {
+  background: #7b93ff;
+}
+html[data-design="slate"][data-theme="dark"] body .mf-spam {
+  background: #ff8a4c;
+}
+html[data-design="slate"][data-theme="dark"] body .mf-high {
+  background: #38c99a;
+}
+html[data-design="slate"][data-theme="dark"] body .mf-blocked {
+  background: #e5b032;
+}
+
+/* Otono's sizes, put back. The otono redesign (app.css, 2026-12) grew controls, type and spacing; slate keeps
+   the sizes it was designed with. :where() keeps these at app.css's specificity: this file loads later, so
+   they beat app.css, and slate's own rules above still beat them. Breakpoint values follow below; the font
+   tokens sit in the font block at the top. */
+:where(html[data-design="slate"])
+  :is(
+    .nav,
+    .nav-solo,
+    .nav-group summary,
+    .jump-box,
+    .quick-action,
+    .btn,
+    .icon-btn,
+    select.sm,
+    .tab,
+    .field input,
+    .field select,
+    .field textarea
+  ) {
+  min-height: auto;
+}
+:where(html[data-design="slate"]) .icon-btn {
+  min-width: 0;
+}
+:where(html[data-design="slate"]) .btn:active:not(:disabled) {
+  transform: none;
+}
+:where(html[data-design="slate"]) .brand {
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+:where(html[data-design="slate"]) .brand b {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  font-size: 18px;
+}
+:where(html[data-design="slate"]) .nav-group summary,
+:where(html[data-design="slate"]) .nav-solo {
+  padding: 8px 10px;
+}
+:where(html[data-design="slate"]) .nav {
+  padding: 6px 10px 6px 36px;
+}
+:where(html[data-design="slate"]) .content {
+  padding: 26px 28px 48px;
+}
+:where(html[data-design="slate"]) .page-head {
+  margin-bottom: 20px;
+}
+:where(html[data-design="slate"]) .page-head h1 {
+  line-height: 1.2;
+}
+:where(html[data-design="slate"]) .page-head p {
+  font-size: 13px;
+}
+:where(html[data-design="slate"]) .section-title {
+  font-size: 12px;
+}
+:where(html[data-design="slate"]) .grid {
+  gap: 14px;
+}
+:where(html[data-design="slate"]) .card {
+  padding: 18px;
+}
+:where(html[data-design="slate"]) .tabs {
+  margin-bottom: 12px;
+}
+:where(html[data-design="slate"]) .tab {
+  font-size: 12.5px;
+}
+:where(html[data-design="slate"]) .card h2 {
+  font-size: 14px;
+}
+:where(html[data-design="slate"]) .kpi .value,
+:where(html[data-design="slate"]) .stat {
+  line-height: 1.2;
+}
+:where(html[data-design="slate"]) .kpi .sub {
+  font-size: 11.5px;
+}
+:where(html[data-design="slate"]) .quick-action {
+  padding: 12px 14px;
+  border-radius: 10px;
+}
+:where(html[data-design="slate"]) .quick-action .ico {
+  width: 30px;
+  height: 30px;
+}
+:where(html[data-design="slate"]) .tool-groups {
+  gap: 14px;
+}
+:where(html[data-design="slate"]) .tool-group h2 {
+  font-size: 13px;
+}
+:where(html[data-design="slate"]) .table-wrap {
+  border-radius: 10px;
+}
+:where(html[data-design="slate"]) table {
+  font-size: 12.5px;
+}
+:where(html[data-design="slate"]) th {
+  padding: 10px 12px;
+  font-size: 10px;
+}
+:where(html[data-design="slate"]) td {
+  padding: 10px 12px;
+}
+:where(html[data-design="slate"]) .fm-menu {
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+:where(html[data-design="slate"]) .btn {
+  padding: 8px 13px;
+  font-size: 12.5px;
+}
+:where(html[data-design="slate"]) .btn.sm {
+  min-height: auto;
+  padding: 5px 9px;
+  font-size: 11.5px;
+}
+:where(html[data-design="slate"]) select.sm {
+  font-size: 11.5px;
+}
+:where(html[data-design="slate"]) .field {
+  gap: 5px;
+  margin-bottom: 12px;
+}
+:where(html[data-design="slate"]) .field label {
+  font-size: 12px;
+}
+:where(html[data-design="slate"]) :is(.field input, .field select, .field textarea) {
+  padding: 9px 11px;
+}
+:where(html[data-design="slate"]) :is(input[type="checkbox"], input[type="radio"]) {
+  width: 15px;
+  height: 15px;
+  vertical-align: -2px;
+}
+:where(html[data-design="slate"]) .badge {
+  gap: 0;
+  font-size: 10.5px;
+}
+:where(html[data-design="slate"]) .small {
+  font-size: 11.5px;
+}
+:where(html[data-design="slate"]) .jump-box {
+  border-radius: 9px;
+}
+:where(html[data-design="slate"]) .jump-list {
+  border-radius: 12px;
+}
+:where(html[data-design="slate"]) .login-card {
+  padding: 30px;
+}
+:where(html[data-design="slate"]) .login-brand {
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: normal;
+  margin: 18px 0 4px;
+}
+:where(html[data-design="slate"]) .login-sub {
+  font-size: 12px;
+  margin: 0 0 22px;
+}
+:where(html[data-design="slate"]) .toast {
+  font-size: 12.5px;
+}
+:where(html[data-design="slate"]) .modal {
+  padding: 22px;
+  border-radius: 16px;
+}
+:where(html[data-design="slate"]) .modal h2 {
+  font-size: 18px;
+  letter-spacing: -0.01em;
+}
+:where(html[data-design="slate"]) .modal .sub {
+  font-size: 12.5px;
+}
+:where(html[data-design="slate"]) .modal .actions {
+  bottom: -22px;
+}
+:where(html[data-design="slate"]) .activity {
+  box-shadow: var(--shadow);
+}
+
+/* Responsive. Media queries add no specificity, so app.css's breakpoints lose to the rules above:
+   every property set above that app.css also changes at a breakpoint is restated here. */
+@media (max-width: 900px) {
+  html[data-design="slate"] .shell {
+    grid-template-columns: 1fr;
+  }
+  html[data-design="slate"] .drawer-open .sidebar {
+    box-shadow: 16px 0 48px -20px rgb(15 23 42/0.45);
+  }
+  html[data-design="slate"] .top {
+    padding: 0 12px;
+  }
+  html[data-design="slate"] .page-head h1 {
+    font-size: 20px;
+  }
+  :where(html[data-design="slate"]) .content {
+    padding: 18px 14px 40px;
+  }
+}
+@media (max-width: 560px) {
+  html[data-design="slate"] .modal {
+    border-radius: 10px 10px 0 0;
+  }
+  :where(html[data-design="slate"]) .modal {
+    padding: 18px;
+  }
+  :where(html[data-design="slate"]) .modal .actions {
+    bottom: -18px;
+  }
+  :where(html[data-design="slate"]) .quick-action {
+    padding: 10px;
+  }
+  html[data-design="slate"] .kpi .value,
+  html[data-design="slate"] .stat {
+    font-size: 22px;
+  }
+}

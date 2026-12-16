@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Deploy prebuilt Otono binaries on this server, backing up the running ones first.
+# Run as root on the server:
+#
+#   deploy/deploy.sh [-d BUILD_DIR] otonod otono-agent otono-mailfilter
+#
+# BUILD_DIR (default /root/build) holds the new binaries, built for linux/amd64.
+# For each name it:
+#   1. counts today's SELinux denials;
+#   2. copies the running binary to /root/otono-bin-backup-<timestamp>/;
+#   3. installs the new one in /usr/local/bin (mode 0755);
+#   4. restarts its service (otono-agent before otonod; the mail filter is started by
+#      Postfix per message, so nothing restarts for it);
+#   5. checks the services and the API health.
+# A failed check puts every backed-up binary back and restarts the services, then exits 1.
+# Exit 2: deployed and healthy, but SELinux logged new denials; look at them before going on.
+set -euo pipefail
+
+BUILD_DIR=/root/build
+BIN_DIR=/usr/local/bin
+HEALTH_URL=https://127.0.0.1:2087/api/health
+
+usage() {
+	echo "usage: $0 [-d BUILD_DIR] {otonod|otono-agent|otono-mailfilter}..." >&2
+	exit 64
+}
+
+while getopts "d:h" opt; do
+	case "$opt" in
+	d) BUILD_DIR=$OPTARG ;;
+	*) usage ;;
+	esac
+done
+shift $((OPTIND - 1))
+[ $# -gt 0 ] || usage
+[ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
+
+# Only the panel's own binaries; each name once.
+declare -A seen=()
+names=()
+for name in "$@"; do
+	case "$name" in
+	otonod | otono-agent | otono-mailfilter) ;;
+	*) echo "unknown binary: $name" >&2; usage ;;
+	esac
+	[ -n "${seen[$name]:-}" ] && continue
+	seen[$name]=1
+	names+=("$name")
+	new="$BUILD_DIR/$name"
+	[ -f "$new" ] && [ ! -L "$new" ] || { echo "missing: $new" >&2; exit 1; }
+	head -c 4 "$new" | grep -q $'\x7fELF' || { echo "not an executable: $new" >&2; exit 1; }
+done
+
+# --input-logs and </dev/null: without a terminal, ausearch reads stdin instead of the log.
+denials() { ausearch --input-logs -m avc -ts today </dev/null 2>/dev/null | grep -c denied || true; }
+
+# Restart order: the agent first, so otonod's start-up calls reach the new agent.
+services() {
+	for s in otono-agent otonod; do
+		for name in "${names[@]}"; do
+			[ "$name" = "$s" ] && echo "$s"
+		done
+	done
+	return 0
+}
+
+# A service that exits at once still shows "active" for a moment and is restarted by
+# systemd: it must keep the same main process for 5 seconds.
+healthy() {
+	local s pid
+	declare -A pids=()
+	sleep 2
+	for s in $(services); do
+		pids[$s]=$(systemctl show -p MainPID --value "$s")
+	done
+	sleep 5
+	for s in $(services); do
+		pid=$(systemctl show -p MainPID --value "$s")
+		if ! systemctl is-active --quiet "$s" || [ "$pid" = 0 ] || [ "$pid" != "${pids[$s]}" ]; then
+			echo "$s is not running steadily" >&2
+			return 1
+		fi
+	done
+	for _ in $(seq 1 15); do
+		curl -fsk --max-time 5 "$HEALTH_URL" | grep -q '"status":"ok"' && return 0
+		sleep 2
+	done
+	echo "health check failed: $HEALTH_URL" >&2
+	return 1
+}
+
+before=$(denials)
+backup="/root/otono-bin-backup-$(date +%Y%m%d%H%M%S)"
+mkdir -m 0700 "$backup"
+for name in "${names[@]}"; do
+	if [ -f "$BIN_DIR/$name" ]; then cp -a "$BIN_DIR/$name" "$backup/"; fi
+done
+# The 2FA secrets as they are now: a new otonod encrypts plain ones at start, which an older
+# binary cannot read. A rollback puts this copy back (restore it by hand too when you go
+# back to a build older than the 2FA encryption later: mysql otono_v3 < <backup>/user_totp.sql).
+mysqldump --single-transaction otono_v3 user_totp >"$backup/user_totp.sql" 2>/dev/null || rm -f "$backup/user_totp.sql"
+echo "backup: $backup"
+
+for name in "${names[@]}"; do
+	install -m 0755 "$BUILD_DIR/$name" "$BIN_DIR/$name"
+done
+for s in $(services); do
+	systemctl restart "$s"
+done
+
+if ! healthy; then
+	echo "rolling back from $backup" >&2
+	for name in "${names[@]}"; do
+		if [ -f "$backup/$name" ]; then install -m 0755 "$backup/$name" "$BIN_DIR/$name"; fi
+	done
+	if [ -s "$backup/user_totp.sql" ]; then mysql otono_v3 <"$backup/user_totp.sql" || echo "user_totp not restored" >&2; fi
+	for s in $(services); do
+		systemctl restart "$s" || true
+	done
+	if healthy; then echo "rolled back; the old binaries run" >&2; else echo "rolled back, but still unhealthy" >&2; fi
+	exit 1
+fi
+
+after=$(denials)
+echo "deployed: ${names[*]}"
+echo "SELinux denials today: before $before, after $after"
+if [ "$after" -gt "$before" ]; then
+	echo "new SELinux denials: ausearch --input-logs -m avc -ts today" >&2
+	exit 2
+fi

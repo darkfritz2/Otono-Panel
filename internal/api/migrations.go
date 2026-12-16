@@ -1,0 +1,454 @@
+package api
+
+// cPanel migrations (admin): transfer from a remote cPanel server, or restore from an
+// archive in /home/backups or /var/backups/otono/migrations, creating the target account
+// if needed. The agent checks the archive path again (migration_archives.go).
+
+import (
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/store"
+)
+
+// listMigrations returns the migrations and their progress.
+func (s *Server) listMigrations(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	rows, err := s.Store.DB.Query("SELECT id,kind,source_host,source_account,domain,username,status,progress,message,archive_path,account_id,created_at,finished_at FROM migrations ORDER BY id DESC LIMIT 100")
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	defer rows.Close()
+	items := []map[string]any{}
+	for rows.Next() {
+		var id int64
+		var kind, host, source, domain, username, status, message, archive string
+		var progress int
+		var accountID sql.NullInt64
+		var created time.Time
+		var finished sql.NullTime
+		if rows.Scan(&id, &kind, &host, &source, &domain, &username, &status, &progress, &message, &archive, &accountID, &created, &finished) == nil {
+			items = append(items, map[string]any{"id": id, "kind": kind, "sourceHost": host, "sourceAccount": source, "domain": domain, "username": username, "status": status, "progress": progress, "message": message, "archivePath": archive, "accountId": accountID.Int64, "createdAt": created, "finishedAt": finished.Time})
+		}
+	}
+	writeJSON(w, 200, map[string]any{"items": items})
+}
+
+// createMigrationTransfer queues the download of an account from a remote cPanel server.
+func (s *Server) createMigrationTransfer(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		Host, Port, CpanelUser, Password, Token string
+		UseExisting                             bool
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	body.Host = strings.TrimSpace(body.Host)
+	body.CpanelUser = strings.ToLower(strings.TrimSpace(body.CpanelUser))
+	if body.Host == "" || body.CpanelUser == "" || (body.Password == "" && body.Token == "") {
+		writeError(w, 400, "validation_failed", "host, cPanel user and a password or API token are required")
+		return
+	}
+	res, err := s.Store.DB.Exec("INSERT INTO migrations(kind,source_host,source_account,status,progress,message) VALUES ('transfer',?,?,'queued',0,'')", body.Host, body.CpanelUser)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	id, _ := res.LastInsertId()
+	// The password and token stay in the job only until it ends (finish removes them).
+	payload, _ := json.Marshal(map[string]any{"migrationId": id, "host": body.Host, "port": body.Port, "cpanelUser": body.CpanelUser, "password": body.Password, "token": body.Token, "useExisting": fmt.Sprint(body.UseExisting)})
+	_, _ = s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.transfer','queued',?)", payload)
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.transfer", "migration", security.Itoa(id), map[string]any{"host": body.Host, "cpanelUser": body.CpanelUser})
+	writeJSON(w, 202, map[string]any{"id": id})
+}
+
+// listMigrationArchives: GET /api/migrations/archives. The archives the agent finds in
+// /home/backups and /var/backups/otono/migrations, with the account name of each one it
+// recognizes.
+func (s *Server) listMigrationArchives(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	var endpoint string
+	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	result, err := s.Agent.Call(endpoint, "migration.archives", map[string]any{})
+	if err != nil {
+		writeError(w, 502, "agent_error", err.Error())
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+// createMigrationRestore restores an archive into an existing account or creates
+// the target account (user, site, DNS zone and provisioning job) first.
+func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		ArchivePath, Domain, Email, Username, Password string
+		AccountID, PackageID, NodeID, FeatureListID    int64
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	body.ArchivePath = filepath.Clean(body.ArchivePath)
+	// The agent reads this path as root: only the two restore folders are allowed (the
+	// agent also checks owner and type).
+	if dir := filepath.Dir(body.ArchivePath); dir != "/home/backups" && dir != "/var/backups/otono/migrations" {
+		writeError(w, 400, "validation_failed", "Archive must be in /home/backups or /var/backups/otono/migrations")
+		return
+	}
+	var endpoint string
+	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	if endpoint == "" {
+		writeError(w, 400, "no_node", "No node is configured")
+		return
+	}
+	result, err := s.Agent.Call(endpoint, "migration.inspect", map[string]any{"archivePath": body.ArchivePath})
+	if err != nil {
+		writeError(w, 400, "inspect_failed", err.Error())
+		return
+	}
+	// The panel's own backups hold databases named after their account, so they restore
+	// only into an account of that name (the agent checks again).
+	// shortcut: no renaming of an Otono backup's account; add it with database renaming.
+	otonoAccount := ""
+	if result["format"] == "otono" {
+		otonoAccount = fmt.Sprint(result["username"])
+	}
+	if body.AccountID != 0 && otonoAccount != "" {
+		var target string
+		_ = s.Store.DB.QueryRow("SELECT username FROM accounts WHERE id=?", body.AccountID).Scan(&target)
+		if target != otonoAccount {
+			writeError(w, 400, "validation_failed", "This backup is of the account "+otonoAccount+"; it restores only into that account")
+			return
+		}
+	}
+	if body.AccountID == 0 {
+		if body.Username == "" {
+			body.Username = fmt.Sprint(result["username"])
+		}
+		body.Username = strings.ToLower(strings.TrimSpace(body.Username))
+		if otonoAccount != "" && body.Username != otonoAccount {
+			writeError(w, 400, "validation_failed", "This backup is of the account "+otonoAccount+"; a new account for it must have that user name")
+			return
+		}
+		// Blank: the archive's main domain (cPanel's main_domain, or the Otono backup's domain).
+		body.Domain = strings.ToLower(strings.TrimSpace(body.Domain))
+		if body.Domain == "" {
+			if d, ok := result["domain"].(string); ok {
+				body.Domain = d
+			}
+		}
+		if body.Domain == "" || !strings.Contains(body.Domain, ".") {
+			writeError(w, 400, "validation_failed", "The archive names no main domain; enter the new account's domain")
+			return
+		}
+		if !validMigrationUsername(body.Username) {
+			writeError(w, 400, "validation_failed", "Invalid user name")
+			return
+		}
+		// No owner email: a placeholder the restore replaces with the archive's contact
+		// address (worker importCPanelParts); .invalid never receives mail.
+		if strings.TrimSpace(body.Email) == "" {
+			body.Email = body.Username + "@migration.invalid"
+		}
+		if !strings.Contains(body.Email, "@") {
+			writeError(w, 400, "validation_failed", "Invalid owner email")
+			return
+		}
+		generated := false
+		if body.Password == "" {
+			body.Password = "Migrate!" + security.RandomToken(16)
+			generated = true
+		}
+		if !security.StrongPassword(body.Password, body.Username, body.Domain) {
+			writeError(w, 400, "weak_password", "Restore password must be strong")
+			return
+		}
+		if body.PackageID == 0 {
+			_ = s.Store.DB.QueryRow("SELECT id FROM packages WHERE is_default=1 LIMIT 1").Scan(&body.PackageID)
+		}
+		if body.PackageID == 0 {
+			_ = s.Store.DB.QueryRow("SELECT id FROM packages ORDER BY id LIMIT 1").Scan(&body.PackageID)
+		}
+		if body.PackageID == 0 {
+			writeError(w, 400, "invalid_package", "No package is available")
+			return
+		}
+		if body.NodeID == 0 {
+			_ = s.Store.DB.QueryRow("SELECT id FROM nodes ORDER BY id LIMIT 1").Scan(&body.NodeID)
+		}
+		if body.NodeID == 0 {
+			writeError(w, 400, "invalid_node", "No node is available")
+			return
+		}
+		var pkgName string
+		if err := s.Store.DB.QueryRow("SELECT name FROM packages WHERE id=?", body.PackageID).Scan(&pkgName); err != nil {
+			writeError(w, 400, "invalid_package", "Package not found")
+			return
+		}
+		if body.FeatureListID == 0 {
+			_ = s.Store.DB.QueryRow("SELECT COALESCE(feature_list_id,0) FROM packages WHERE id=?", body.PackageID).Scan(&body.FeatureListID)
+		}
+		if body.FeatureListID == 0 {
+			_ = s.Store.DB.QueryRow("SELECT id FROM feature_lists WHERE name='default'").Scan(&body.FeatureListID)
+		}
+		ip := "127.0.0.1"
+		if value, ok := s.Store.Setting("server.ip", "127.0.0.1").(string); ok && value != "" {
+			ip = value
+		}
+		if reservedAccountName(w, body.Username) {
+			return
+		}
+		if reason := s.preHook(r, "pre.account.create", map[string]any{"domain": body.Domain, "username": body.Username, "email": body.Email, "packageId": body.PackageID, "source": "migration"}); reason != "" {
+			writeError(w, 403, "hook_denied", reason)
+			return
+		}
+		hash, err := security.HashPassword(body.Password)
+		if err != nil {
+			writeError(w, 500, "internal_error", "Password hashing failed")
+			return
+		}
+		home := "/home/" + body.Username
+		tx, err := s.Store.DB.Begin()
+		if err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		defer tx.Rollback()
+		res, err := tx.Exec(`INSERT INTO users(username,email,password_hash,role,status) VALUES (?,?,?,'account','active')`, body.Username, body.Email, hash)
+		if err != nil {
+			if isUnique(err) {
+				writeError(w, 409, "conflict", "Username or email already exists")
+			} else {
+				writeError(w, 500, "internal_error", err.Error())
+			}
+			return
+		}
+		userID, _ := res.LastInsertId()
+		res, err = tx.Exec(`INSERT INTO accounts(user_id,package_id,node_id,feature_list_id,domain,username,home_dir,status,ip_address) VALUES (?,?,?,?,?,?,?,'pending',?)`, userID, body.PackageID, body.NodeID, body.FeatureListID, body.Domain, body.Username, home, ip)
+		if err != nil {
+			if isUnique(err) {
+				writeError(w, 409, "conflict", "Domain or username already exists")
+			} else {
+				writeError(w, 500, "internal_error", err.Error())
+			}
+			return
+		}
+		accountID, _ := res.LastInsertId()
+		if _, err := tx.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status) VALUES (?,?,?,'main',?, '8.3','apache','pending')`, accountID, body.NodeID, body.Domain, home+"/public_html"); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		zoneRes, err := tx.Exec(`INSERT INTO dns_zones(account_id,node_id,domain,primary_ns,admin_email,serial,status) VALUES (?,?,?,?,?,1,'pending')`, accountID, body.NodeID, body.Domain, "ns1."+body.Domain, "hostmaster@"+body.Domain)
+		if err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		zoneID, _ := zoneRes.LastInsertId()
+		defaultRecords := [][4]any{{"@", "NS", "ns1." + body.Domain, 0}, {"@", "NS", "ns2." + body.Domain, 0}, {"ns1", "A", ip, 0}, {"ns2", "A", ip, 0}, {"@", "A", ip, 0}, {"www", "CNAME", body.Domain, 0}, {"mail", "A", ip, 0}, {"@", "MX", "mail." + body.Domain, 10}, {"@", "TXT", "v=spf1 a mx ~all", 0}}
+		for _, record := range defaultRecords {
+			if _, err := tx.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`, zoneID, record[0], record[1], record[2], store.DefaultDNSTTL, record[3]); err != nil {
+				writeError(w, 500, "internal_error", err.Error())
+				return
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('account.provision','queued',?)`, fmt.Sprintf(`{"accountId":%d,"zoneId":%d}`, accountID, zoneID)); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		migRes, err := tx.Exec(`INSERT INTO migrations(kind,domain,username,status,progress,message,archive_path,account_id) VALUES ('restore',?,?,'queued',0,'',?,?)`, body.Domain, body.Username, body.ArchivePath, accountID)
+		if err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		migrationID, _ := migRes.LastInsertId()
+		payload, _ := json.Marshal(map[string]any{"migrationId": migrationID})
+		if _, err := tx.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)`, payload); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.account.create", "account", security.Itoa(accountID), map[string]any{"domain": body.Domain, "package": pkgName})
+		response := map[string]any{"id": migrationID, "accountId": accountID, "username": body.Username, "status": "queued"}
+		if generated {
+			response["password"] = body.Password
+		}
+		writeJSON(w, 202, response)
+		return
+	}
+	var domain, username, home string
+	if err := s.Store.DB.QueryRow("SELECT domain,username,home_dir FROM accounts WHERE id=? AND status<>'terminated'", body.AccountID).Scan(&domain, &username, &home); err != nil {
+		writeError(w, 404, "account_not_found", "Target account not found")
+		return
+	}
+	res, err := s.Store.DB.Exec("INSERT INTO migrations(kind,domain,username,status,progress,message,archive_path,account_id) VALUES ('restore',?,?,'queued',0,'',?,?)", domain, username, body.ArchivePath, body.AccountID)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	id, _ := res.LastInsertId()
+	payload, _ := json.Marshal(map[string]any{"migrationId": id})
+	_, _ = s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)", payload)
+	writeJSON(w, 202, map[string]any{"id": id, "accountId": body.AccountID, "status": "queued"})
+}
+
+// reservedAccountName refuses user names whose /home folder the panel keeps for itself
+// (/home/backups holds archives for a restore). The agent refuses them too.
+func reservedAccountName(w http.ResponseWriter, username string) bool {
+	if username == "backups" {
+		writeError(w, 400, "validation_failed", "The user name "+username+" is reserved")
+		return true
+	}
+	return false
+}
+
+// validMigrationUsername accepts a cPanel-style user name: a letter, then letters, digits or "_".
+func validMigrationUsername(value string) bool {
+	if len(value) < 2 || len(value) > 32 {
+		return false
+	}
+	if value[0] < 'a' || value[0] > 'z' {
+		return false
+	}
+	for _, ch := range value {
+		if ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// migrationInspect asks the agent what an archive contains, without restoring it.
+func (s *Server) migrationInspect(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	var body struct{ ArchivePath string }
+	if !decode(w, r, &body) {
+		return
+	}
+	body.ArchivePath = filepath.Clean(body.ArchivePath)
+	// The same two folders as a restore (the agent checks owner and type again).
+	if dir := filepath.Dir(body.ArchivePath); (dir != "/home/backups" && dir != "/var/backups/otono/migrations") || strings.Contains(body.ArchivePath, "..") {
+		writeError(w, 400, "validation_failed", "Archive must be in /home/backups or /var/backups/otono/migrations")
+		return
+	}
+	var endpoint string
+	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	result, err := s.Agent.Call(endpoint, "migration.inspect", map[string]any{"archivePath": body.ArchivePath})
+	if err != nil {
+		writeError(w, 500, "inspect_failed", err.Error())
+		return
+	}
+	// The account of the same name, if there is one: the dialog offers to restore over it.
+	var id int64
+	var domain string
+	if s.Store.DB.QueryRow("SELECT id,domain FROM accounts WHERE username=? AND status<>'terminated'", fmt.Sprint(result["username"])).Scan(&id, &domain) == nil {
+		result["existingAccount"] = map[string]any{"id": id, "domain": domain}
+	}
+	writeJSON(w, 200, result)
+}
+
+// uploadMigrationArchive streams an archive the administrator uploads into
+// /var/backups/otono/migrations, in 1 MB chunks through the agent (which owns the folder
+// and checks the name again). It answers with the archive's path for inspect and restore.
+func (s *Server) uploadMigrationArchive(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	endpoint, err := s.localEndpoint()
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	reader, err := r.MultipartReader()
+	if err != nil {
+		writeError(w, 400, "bad_multipart", "A multipart file upload is required")
+		return
+	}
+	for {
+		part, err := reader.NextPart()
+		if err != nil {
+			writeError(w, 400, "bad_multipart", "No file in the upload")
+			return
+		}
+		if part.FormName() != "file" || part.FileName() == "" {
+			part.Close()
+			continue
+		}
+		name := path.Base(part.FileName())
+		send := func(extra map[string]any) (map[string]any, error) {
+			extra["name"] = name
+			return s.Agent.Call(endpoint, "migration.upload.chunk", extra)
+		}
+		fail := func(message string) {
+			part.Close()
+			_, _ = send(map[string]any{"abort": true}) // no half file left behind
+			writeError(w, 400, "upload_failed", message)
+		}
+		buf := make([]byte, 1<<20)
+		offset := 0
+		for {
+			extendUploadDeadlines(w)
+			n, readErr := io.ReadFull(part, buf)
+			if n > 0 {
+				if _, err := send(map[string]any{"data": base64.StdEncoding.EncodeToString(buf[:n]), "offset": offset}); err != nil {
+					fail(err.Error())
+					return
+				}
+				offset += n
+			}
+			if readErr == io.EOF {
+				break
+			}
+			if readErr == io.ErrUnexpectedEOF {
+				// A short last chunk, or a body cut off half way: only the end of the part
+				// (io.EOF on the next read) says the file is complete.
+				if _, err := part.Read(buf[:1]); err != io.EOF {
+					fail("The upload was cut off; start it again")
+					return
+				}
+				break
+			}
+			if readErr != nil {
+				fail(readErr.Error())
+				return
+			}
+		}
+		if offset == 0 {
+			fail("The file is empty")
+			return
+		}
+		part.Close()
+		result, err := send(map[string]any{"done": true})
+		if err != nil {
+			writeError(w, 400, "upload_failed", err.Error())
+			return
+		}
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.upload", "migration", name, map[string]any{"bytes": offset, "ip": clientIP(r)})
+		writeJSON(w, 201, result)
+		return
+	}
+}

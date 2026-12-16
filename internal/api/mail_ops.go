@@ -1,0 +1,192 @@
+package api
+
+// Mail operations: the Postfix queue and mail log search (admin), an account's own mail
+// log view, and small helpers other mail files use.
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// mailQueue lists the Postfix queue (GET) or acts on messages (POST). Admin only.
+func (s *Server) mailQueue(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	endpoint, err := s.localEndpoint()
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if r.Method == http.MethodGet {
+		q := r.URL.Query()
+		payload := map[string]any{"action": "list", "queue": q.Get("queue"), "sender": q.Get("sender"), "recipient": q.Get("recipient"), "bounces": q.Get("bounces") == "1"}
+		if h, err := strconv.Atoi(q.Get("olderHours")); err == nil {
+			payload["olderHours"] = h
+		}
+		if a, err := strconv.ParseInt(q.Get("account"), 10, 64); err == nil && a > 0 {
+			if !s.queueAccountFilter(w, a, payload) {
+				return
+			}
+		}
+		result, err := s.Agent.Call(endpoint, "mail.queue", payload)
+		if err != nil {
+			writeError(w, 502, "agent_error", err.Error())
+			return
+		}
+		writeJSON(w, 200, result)
+		return
+	}
+	var body struct {
+		Action, ID, Op, Queue, Sender, Recipient string
+		OlderHours                               int
+		Account                                  int64
+		Bounces, All                             bool
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	payload := map[string]any{"action": body.Action, "id": body.ID, "op": body.Op, "queue": body.Queue,
+		"sender": body.Sender, "recipient": body.Recipient, "olderHours": body.OlderHours, "bounces": body.Bounces, "all": body.All}
+	if body.Account > 0 && !s.queueAccountFilter(w, body.Account, payload) {
+		return
+	}
+	result, err := s.Agent.Call(endpoint, "mail.queue", payload)
+	if err != nil {
+		writeError(w, 502, "agent_error", err.Error())
+		return
+	}
+	target := body.ID
+	if body.Action == "bulk" {
+		target = body.Op
+	}
+	s.mailFilterAudit(r, "mail.queue."+body.Action, target, map[string]any{"queue": body.Queue, "sender": body.Sender, "recipient": body.Recipient,
+		"olderHours": body.OlderHours, "bounces": body.Bounces, "account": body.Account, "count": result["count"]})
+	writeJSON(w, 200, result)
+}
+
+// queueAccountFilter limits a queue request to one account's mail: senders at its mail
+// domains, its mailboxes, or its own name at this server (sendmail's default sender).
+func (s *Server) queueAccountFilter(w http.ResponseWriter, accountID int64, payload map[string]any) bool {
+	var username string
+	if err := s.Store.DB.QueryRow(`SELECT username FROM accounts WHERE id=? AND status<>'terminated'`, accountID).Scan(&username); err != nil {
+		writeError(w, 404, "not_found", "Account not found")
+		return false
+	}
+	domains, err := s.accountMailDomainList(accountID)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return false
+	}
+	senders := []string{}
+	if host, err := os.Hostname(); err == nil && strings.Contains(host, ".") {
+		senders = append(senders, username+"@"+strings.ToLower(host))
+	}
+	payload["account"], payload["senderDomains"], payload["senders"] = true, domains, senders
+	return true
+}
+
+// mailTracking searches the mail log (admin).
+func (s *Server) mailTracking(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	endpoint, err := s.localEndpoint()
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	filter := strings.TrimSpace(r.URL.Query().Get("q"))
+	result, err := s.Agent.Call(endpoint, "mail.tracking", map[string]any{"filter": filter, "limit": 500})
+	if err != nil {
+		writeError(w, 502, "agent_error", err.Error())
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+// accountMailTracking shows the deliveries whose sender or recipient domain is exactly one
+// of the account's domains: its primary domain and its mail domains (which must be the
+// account's own, see createMailDomain). q narrows the result inside that scope only.
+func (s *Server) accountMailTracking(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := s.requireAccountFeature(w, r, "mail_accounts")
+	if !ok {
+		return
+	}
+	rows, err := s.Store.DB.Query(`SELECT domain FROM accounts WHERE id=? UNION SELECT domain FROM mail_domains WHERE account_id=?`, accountID, accountID)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	domains := []string{}
+	for rows.Next() {
+		var d string
+		if rows.Scan(&d) == nil && d != "" {
+			domains = append(domains, strings.ToLower(d))
+		}
+	}
+	rows.Close()
+	endpoint, err := s.localEndpoint()
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	filter := strings.TrimSpace(r.URL.Query().Get("q"))
+	result, err := s.Agent.Call(endpoint, "mail.tracking", map[string]any{"filter": filter, "domains": domains, "limit": 300})
+	if err != nil {
+		writeError(w, 502, "agent_error", err.Error())
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+// webmailURL is Roundcube's address. The server's catch-all HTTPS host serves /webmail/
+// with the hostname's certificate (00-otono-stack.conf), so the link is
+// https://<hostname>/webmail/: a password never crosses the network in clear text. Port
+// 2090 (also TLS, with the same certificate) is the fallback when the hostname is not a
+// domain name: no certificate can match it, so the browser warns, but the password is still
+// encrypted. OTONO_WEBMAIL_URL overrides both.
+func webmailURL(r *http.Request) string {
+	if v := os.Getenv("OTONO_WEBMAIL_URL"); v != "" {
+		return v
+	}
+	if host, err := os.Hostname(); err == nil && strings.Count(host, ".") >= 1 && net.ParseIP(host) == nil && validHostname(host) {
+		return "https://" + strings.ToLower(host) + "/webmail/"
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]" // a bare IPv6 address, from SplitHostPort or the header
+	}
+	return "https://" + host + ":2090/webmail/"
+}
+
+// validHostname: letters, digits, dots and hyphens only (it goes into a link).
+func validHostname(host string) bool {
+	if len(host) > 253 {
+		return false
+	}
+	for _, c := range host {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// localEndpoint is the agent endpoint of the node the panel itself runs on.
+func (s *Server) localEndpoint() (string, error) {
+	var endpoint string
+	if err := s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+		return "", fmt.Errorf("local node: %w", err)
+	}
+	return endpoint, nil
+}
+
+func (s *Server) mailQueueHelp() string { return "postfix queue and maillog" }

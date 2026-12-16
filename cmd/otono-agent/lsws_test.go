@@ -1,0 +1,103 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"otonopanel/v3/internal/phprt"
+)
+
+func TestLSWSHandlersXML(t *testing.T) {
+	config := "<httpServerConfig>\n  <phpConfig>\n    <phpHandler>\n      <id>php74</id>\n      <command>/old</command>\n      <suffixes>php74</suffixes>\n    </phpHandler>\n    <maxConns>35</maxConns>\n  </phpConfig>\n</httpServerConfig>\n"
+	out, err := lswsHandlersXML(config, []string{"8.3", "8.4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "/old") || strings.Count(out, "<phpHandler>") != 2 {
+		t.Fatalf("old handler kept or wrong count:\n%s", out)
+	}
+	for _, want := range []string{"<id>php83</id>", "<command>/usr/local/lsws/lsphp83/bin/lsphp</command>", "<suffixes>php84</suffixes>", "<maxConns>35</maxConns>"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if again, _ := lswsHandlersXML(out, []string{"8.3", "8.4"}); again != out {
+		t.Error("not idempotent")
+	}
+	if _, err := lswsHandlersXML("<x/>", nil); err == nil {
+		t.Error("missing <phpConfig> accepted")
+	}
+}
+
+func TestLSWSSetXML(t *testing.T) {
+	out, err := lswsSetXML("<a><apachePortOffset>2000</apachePortOffset></a>", map[string]string{"apachePortOffset": "0"})
+	if err != nil || out != "<a><apachePortOffset>0</apachePortOffset></a>" {
+		t.Fatalf("%q %v", out, err)
+	}
+	if _, err := lswsSetXML("<a></a>", map[string]string{"phpSuExec": "1"}); err == nil {
+		t.Error("missing tag accepted")
+	}
+}
+
+func TestLSWSVhost(t *testing.T) {
+	vhost := "<VirtualHost 127.0.0.1:8008>\n    <Directory /home/u/public_html>\n        Options -Indexes +SymLinksIfOwnerMatch\n        AllowOverride AuthConfig Indexes Limit Options=Indexes,SymLinksIfOwnerMatch\n        AllowOverrideList Redirect RewriteEngine\n        Require all granted\n    </Directory>\n    ProxyFCGISetEnvIf \"true\" !PHP_ADMIN_VALUE\n    ProxyFCGISetEnvIf \"true\" !PHP_VALUE\n</VirtualHost>\n"
+	out := lswsVhostDirectory(vhost)
+	for _, gone := range []string{"Options=", "AllowOverrideList", "ProxyFCGISetEnvIf"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("%s kept:\n%s", gone, out)
+		}
+	}
+	for _, want := range []string{"        AllowOverride FileInfo AuthConfig Indexes Limit\n", "Options -Indexes -ExecCGI -Includes +SymLinksIfOwnerMatch"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+
+	rt, err := phprt.Get("8.3", phprt.LSPHP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := phpSiteOpts{Basedir: "/home/u/public_html:/home/u/tmp", SessionPath: "/home/u/tmp", Lines: []string{"php_admin_value memory_limit 256M", "php_value include_path .:/usr/share/pear", "php_admin_value mail.force_extra_parameters \"-f a@b.c\""}}
+	php := lswsVhostPHP("u", &rt, opts, "/home/u/tmp")
+	for _, want := range []string{"SuexecUserGroup u u", "AddHandler application/x-httpd-php83 .php", "php_admin_value open_basedir \"/home/u/public_html:/home/u/tmp\"", "php_admin_value memory_limit \"256M\"", "php_value include_path \".:/usr/share/pear\"", "mail.force_extra_parameters \"-f a@b.c\"\n"} {
+		if !strings.Contains(php, want) {
+			t.Errorf("missing %q:\n%s", want, php)
+		}
+	}
+	// lswsSitesUsing finds the handler by this text.
+	if m := lswsHandlerUseRE.FindStringSubmatch(php); m == nil || m[1] != "83" {
+		t.Error("handler line not matched by lswsHandlerUseRE")
+	}
+	if none := lswsVhostPHP("u", nil, phpSiteOpts{}, "/home/u/tmp"); !strings.Contains(none, "Require all denied") || strings.Contains(none, "AddHandler") {
+		t.Errorf("no-PHP block wrong:\n%s", none)
+	}
+	if lswsVhostSafe(out) != nil || lswsVhostSafe(vhost) == nil {
+		t.Error("lswsVhostSafe")
+	}
+	if lswsVersionOK("8.6") || !lswsVersionOK("8.5") {
+		t.Error("version range")
+	}
+}
+
+// TestLSWSRealXML runs the install's XML edits on a real httpd_config.xml (LSWS_XML=path).
+func TestLSWSRealXML(t *testing.T) {
+	path := os.Getenv("LSWS_XML")
+	if path == "" {
+		t.Skip("LSWS_XML not set")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := lswsSetXML(string(raw), map[string]string{"phpSuExec": "1", "checkSymbolLink": "1", "autoUpdateDownloadPkg": "0", "apachePortOffset": "2000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err = lswsHandlersXML(c, []string{"8.3"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(c, "<id>php83</id>") || !strings.Contains(c, "<autoUpdateDownloadPkg>0</autoUpdateDownloadPkg>") {
+		t.Fatal("edits missing")
+	}
+}

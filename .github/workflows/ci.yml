@@ -1,0 +1,30 @@
+# Release gate on every push and pull request: the same checks as deploy/release-check.sh
+# (tests, vet, gofmt, builds, JavaScript and shell syntax, release key, migrations).
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  release-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: "0"
+      GOFLAGS: -mod=mod
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Release gate
+        run: bash deploy/release-check.sh
+      - name: UI formatting
+        run: npx --yes prettier@3 --print-width 120 --single-quote --check internal/api/web/app.js internal/api/web/pages-extra.js

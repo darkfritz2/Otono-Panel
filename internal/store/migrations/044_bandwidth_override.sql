@@ -1,0 +1,1 @@
+ALTER TABLE accounts ADD COLUMN bandwidth_limit_mb BIGINT NOT NULL DEFAULT 0;

@@ -1,0 +1,25 @@
+[Unit]
+Description=Otono Panel v3 control plane
+After=network-online.target mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=otono
+Group=otono
+WorkingDirectory=/opt/otono-v3
+EnvironmentFile=/etc/otono/v3.env
+ExecStart=/usr/local/bin/otonod
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/otono-v3
+RestrictSUIDSGID=true
+LockPersonality=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

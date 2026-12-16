@@ -1,0 +1,179 @@
+package main
+
+import (
+	"bytes"
+	"crypto/tls"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The catch-all TLS host has the *:80 host's body and the given certificate.
+func TestApacheCatchAllTLS(t *testing.T) {
+	body := "    DocumentRoot /var/www/html\n    Alias /webmail /usr/share/roundcubemail\n"
+	got := apacheCatchAllTLS("panel.example.com", body, "/etc/otono/ssl/_hostname.crt", "/etc/otono/ssl/_hostname.key")
+	want := "<VirtualHost *:443>\n    ServerName panel.example.com\n" + body +
+		"    SSLEngine on\n    SSLCertificateFile /etc/otono/ssl/_hostname.crt\n    SSLCertificateKeyFile /etc/otono/ssl/_hostname.key\n</VirtualHost>\n"
+	if !strings.HasSuffix(got, want) || strings.Count(got, "<VirtualHost") != 1 {
+		t.Fatalf("rendered:\n%s\nwant suffix:\n%s", got, want)
+	}
+}
+
+// Configs an older build bound to an address go back to every address; other ports stay.
+func TestUnbindConf(t *testing.T) {
+	apache := "<VirtualHost 127.0.0.1:80>\n    ServerName a.test\n</VirtualHost>\n<VirtualHost [2001:db8::1]:443>\n</VirtualHost>\n" +
+		"<VirtualHost *:80>\n</VirtualHost>\n<VirtualHost 127.0.0.1:8008>\n</VirtualHost>\n<VirtualHost 203.0.113.5:2090>\n</VirtualHost>\n"
+	wantApache := "<VirtualHost *:80>\n    ServerName a.test\n</VirtualHost>\n<VirtualHost *:443>\n</VirtualHost>\n" +
+		"<VirtualHost *:80>\n</VirtualHost>\n<VirtualHost 127.0.0.1:8008>\n</VirtualHost>\n<VirtualHost 203.0.113.5:2090>\n</VirtualHost>\n"
+	if got := unbindApacheConf(apache); got != wantApache {
+		t.Fatalf("apache:\n%s", got)
+	}
+	nginx := "server {\n    listen 127.0.0.1:80;\n    listen 127.0.0.1:443 ssl;\n    listen [2001:db8::1]:443 ssl;\n    listen 80;\n    listen 2090 default_server;\n    proxy_pass http://127.0.0.1:8008;\n}\n"
+	wantNginx := "server {\n    listen 80;\n    listen 443 ssl;\n    listen [::]:443 ssl;\n    listen 80;\n    listen 2090 default_server;\n    proxy_pass http://127.0.0.1:8008;\n}\n"
+	if got := unbindNginxConf(nginx); got != wantNginx {
+		t.Fatalf("nginx:\n%s", got)
+	}
+}
+
+// A certificate adds a 443 listen on the site's address family, once.
+func TestNginxAddTLSListen(t *testing.T) {
+	for in, want := range map[string]string{
+		"server {\n    listen 80;\n}\n":                      "server {\n    listen 80;\n    listen 443 ssl;\n}\n",
+		"server {\n    listen [::]:80;\n}\n":                 "server {\n    listen [::]:80;\n    listen [::]:443 ssl;\n}\n",
+		"server {\n    listen 80;\n    listen 443 ssl;\n}\n": "server {\n    listen 80;\n    listen 443 ssl;\n}\n",
+		"server {\n    listen 2090;\n}\n":                    "server {\n    listen 2090;\n}\n",
+	} {
+		if got := nginxAddTLSListen(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+// unbindSites puts every file back when the config test fails.
+func TestUnbindSitesRestores(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "otono-a_test.conf")
+	before := "<VirtualHost 127.0.0.1:80>\n</VirtualHost>\n"
+	_ = os.WriteFile(path, []byte(before), 0644)
+	if changed, err := unbindSites(filepath.Join(dir, "otono-*.conf"), "", unbindApacheConf, "false"); changed || err == nil || string(mustRead(path)) != before {
+		t.Fatalf("failed test kept the change: %v %v %q", changed, err, mustRead(path))
+	}
+	if changed, err := unbindSites(filepath.Join(dir, "otono-*.conf"), "", unbindApacheConf, "true"); !changed || err != nil || string(mustRead(path)) != "<VirtualHost *:80>\n</VirtualHost>\n" {
+		t.Fatalf("passing test: %v %v %q", changed, err, mustRead(path))
+	}
+}
+
+func TestCatchAllCert(t *testing.T) {
+	dir := t.TempDir()
+	host := "panel.example.com"
+	crt, key, err := catchAllCert(dir, host)
+	if err != nil || crt != filepath.Join(dir, "_fallback.crt") || key != filepath.Join(dir, "_fallback.key") {
+		t.Fatalf("no hostname certificate: got %s %s %v, want the self-signed fallback", crt, key, err)
+	}
+	pair, err := tls.LoadX509KeyPair(crt, key)
+	if err != nil || pair.Leaf.Subject.CommonName != host || pair.Leaf.VerifyHostname(host) != nil {
+		t.Fatalf("fallback pair: %v", err)
+	}
+	if info, err := os.Stat(key); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("fallback key mode: %v %v", info.Mode(), err)
+	}
+	first, _ := os.ReadFile(crt)
+	if crt, _, _ = catchAllCert(dir, host); !bytes.Equal(first, mustRead(crt)) {
+		t.Fatal("the fallback is made once, not on every render")
+	}
+
+	// A hostname pair whose key does not match is passed over (httpd -t would fail).
+	certPEM, keyPEM, err := selfSignedPEM([]string{host}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dir, hostCertFile+".crt"), certPEM, 0644)
+	_ = os.WriteFile(filepath.Join(dir, hostCertFile+".key"), mustRead(key), 0600)
+	if crt, _, _ := catchAllCert(dir, host); crt != filepath.Join(dir, "_fallback.crt") {
+		t.Fatalf("mismatched hostname pair used: %s", crt)
+	}
+
+	// A good hostname pair wins over the fallback.
+	_ = os.WriteFile(filepath.Join(dir, hostCertFile+".key"), keyPEM, 0600)
+	if crt, key, err := catchAllCert(dir, host); err != nil || crt != filepath.Join(dir, hostCertFile+".crt") || key != filepath.Join(dir, hostCertFile+".key") {
+		t.Fatalf("hostname pair not used: %s %s %v", crt, key, err)
+	}
+}
+
+// NGINX's default servers hand every name no site has to Apache's catch-all on 8008.
+func TestNginxStackConfig(t *testing.T) {
+	got := nginxStackConfig("/etc/otono/ssl/_hostname.crt", "/etc/otono/ssl/_hostname.key", true)
+	for _, want := range []string{
+		"server {\n    listen 80 default_server;\n    listen 443 ssl default_server;\n    ssl_certificate /etc/otono/ssl/_hostname.crt;\n    ssl_certificate_key /etc/otono/ssl/_hostname.key;\n    server_name _;\n",
+		"server {\n    listen 2090 ssl default_server;\n    ssl_certificate /etc/otono/ssl/_hostname.crt;\n    ssl_certificate_key /etc/otono/ssl/_hostname.key;\n" +
+			"    error_page 497 =301 https://$host:2090$request_uri;\n    server_name _;\n    location = / { return 302 /webmail/; }\n",
+		"        proxy_set_header Host otono-catchall.invalid;\n",
+		"        proxy_set_header X-Forwarded-For $remote_addr;\n",
+		"        proxy_redirect http://otono-catchall.invalid:8008/ /;\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in:\n%s", want, got)
+		}
+	}
+	if n := strings.Count(got, "proxy_pass http://127.0.0.1:8008;"); n != 2 {
+		t.Fatalf("%d proxies:\n%s", n, got)
+	}
+	if strings.Contains(got, "[::]") || strings.Contains(got, "$host;\n        proxy_set_header X-Real") {
+		t.Fatalf("IPv6 listen or client Host to Apache:\n%s", got)
+	}
+	// No certificate, no labelled webmail port: port 80 only.
+	got = nginxStackConfig("", "", false)
+	if strings.Contains(got, "443") || strings.Contains(got, "2090") || !strings.Contains(got, "    listen 80 default_server;\n    server_name _;\n") {
+		t.Fatalf("minimal:\n%s", got)
+	}
+	// No certificate: no webmail server at all, never a plain one (fail closed).
+	if got = nginxStackConfig("", "", true); strings.Contains(got, "2090") {
+		t.Fatalf("webmail without certificate:\n%s", got)
+	}
+}
+
+// The webmail host is TLS with the certificate, sends plain-HTTP requests (mod_ssl's 400)
+// to its https:// address, and never redirects to "localhost".
+func TestApacheWebmailHost(t *testing.T) {
+	got := apacheWebmailHost("panel.example.com", "", "/c.crt", "/c.key")
+	for _, want := range []string{"<VirtualHost *:2090>\n", "    ErrorDocument 400 https://panel.example.com:2090/webmail/\n", "    SSLEngine on\n    SSLCertificateFile /c.crt\n    SSLCertificateKeyFile /c.key\n</VirtualHost>\n"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in:\n%s", want, got)
+		}
+	}
+	if got := apacheWebmailHost("localhost", "", "/c.crt", "/c.key"); strings.Contains(got, "ErrorDocument") || !strings.Contains(got, "SSLEngine on") {
+		t.Fatalf("localhost:\n%s", got)
+	}
+	if got := apacheWebmailHost("panel.example.com", "", "", ""); strings.Contains(got, "SSL") || strings.Contains(got, "ErrorDocument") {
+		t.Fatalf("no certificate:\n%s", got)
+	}
+}
+
+// With NGINX in front, Apache's first host on 127.0.0.1:8008 is the catch-all with the tools
+// and the certificate check folder; nothing listens on 80, 443 or 2090.
+func TestApacheStackConfigNginx(t *testing.T) {
+	got := apacheStackConfig("nginx_apache")
+	if !strings.Contains(got, "Listen 127.0.0.1:8008\n<VirtualHost 127.0.0.1:8008>\n    ServerName otono-catchall.invalid\n") || !strings.Contains(got, apacheToolsBlock) ||
+		!strings.Contains(got, apacheACMEBlock) || strings.Contains(got, "RequestHeader unset") {
+		t.Fatalf("rendered:\n%s", got)
+	}
+	for _, l := range []string{"Listen 80", "Listen 443", "Listen 2090"} {
+		if strings.Contains(got, l+"\n") {
+			t.Fatalf("%s in:\n%s", l, got)
+		}
+	}
+	if !strings.Contains(apacheStackConfig("openlitespeed"), apacheACMEBlock) {
+		t.Fatal("OpenLiteSpeed's otonotools host proxies the hostname's certificate check here")
+	}
+}
+
+// phpMyAdmin's Alias is inside the tools block, beside the LiteSpeed PHP handler: from the
+// package's server-level Alias alone, LiteSpeed Enterprise sent the PHP source.
+func TestApacheToolsBlockAliases(t *testing.T) {
+	for _, alias := range []string{"Alias /phpmyadmin /usr/share/phpMyAdmin\n", "Alias /webmail /usr/share/roundcubemail\n"} {
+		if !strings.Contains(apacheToolsBlock, alias) {
+			t.Errorf("tools block lacks %q", alias)
+		}
+	}
+}

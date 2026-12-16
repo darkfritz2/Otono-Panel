@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<style>
+  body { margin: 0; font-family: Georgia, serif; color: #102a43; }
+  header { background: #243b53; color: #fff; padding: 72px 24px; text-align: center; }
+  header h1 { margin: 0; font-size: 2.6rem; letter-spacing: .02em; }
+  header p { margin: 12px 0 0; color: #bcccdc; font-size: 1.15rem; }
+  section { max-width: 760px; margin: 48px auto; padding: 0 24px; line-height: 1.7; font-size: 1.05rem; }
+  footer { background: #f0f4f8; padding: 32px 24px; text-align: center; font-family: system-ui, sans-serif; color: #486581; }
+  footer span { display: inline-block; margin: 0 16px; }
+  a { color: #186faf; }
+</style>
+</head>
+<body>
+<header>
+  <h1>{{.Title}}</h1>
+  {{if .Tagline}}<p>{{.Tagline}}</p>{{end}}
+</header>
+{{if .About}}<section><p>{{.About}}</p></section>{{end}}
+{{if or .Email .Phone}}<footer>
+  {{if .Email}}<span><a href="mailto:{{.Email}}">{{.Email}}</a></span>{{end}}
+  {{if .Phone}}<span>{{.Phone}}</span>{{end}}
+</footer>{{end}}
+</body>
+</html>

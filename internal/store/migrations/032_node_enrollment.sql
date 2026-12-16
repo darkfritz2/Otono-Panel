@@ -1,0 +1,5 @@
+ALTER TABLE nodes ADD COLUMN agent_ca TEXT NULL;
+ALTER TABLE nodes ADD COLUMN agent_client_cert TEXT NULL;
+ALTER TABLE nodes ADD COLUMN agent_client_key TEXT NULL;
+ALTER TABLE nodes ADD COLUMN cert_fingerprint VARCHAR(128) NOT NULL DEFAULT '';
+ALTER TABLE nodes ADD COLUMN cert_expires_at DATETIME(3) NULL;

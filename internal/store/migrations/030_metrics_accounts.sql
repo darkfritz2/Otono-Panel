@@ -1,0 +1,17 @@
+ALTER TABLE monitor_settings ADD COLUMN alert_webhook VARCHAR(500) NOT NULL DEFAULT '';
+ALTER TABLE monitor_settings ADD COLUMN alert_email VARCHAR(255) NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS account_metric_samples (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  account_id BIGINT UNSIGNED NOT NULL,
+  node_id BIGINT UNSIGNED NOT NULL,
+  uid BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  memory_mb BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  memory_limit_mb BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  cpu_pct DECIMAL(6,2) NOT NULL DEFAULT 0,
+  cpu_usec BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_account_metric_time (account_id, created_at),
+  CONSTRAINT fk_account_metric_account FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+  CONSTRAINT fk_account_metric_node FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
+);

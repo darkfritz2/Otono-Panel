@@ -1,0 +1,25 @@
+[Unit]
+Description=Otono Panel v3 privileged agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=otono
+RuntimeDirectory=otono
+RuntimeDirectoryMode=0750
+Environment=OTONO_AGENT_SOCKET=/run/otono/agent.sock
+ExecStart=/usr/local/bin/otono-agent
+Restart=always
+RestartSec=3
+PrivateTmp=true
+ProtectHome=false
+ProtectSystem=false
+RestrictSUIDSGID=true
+LockPersonality=true
+LimitNOFILE=65536
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

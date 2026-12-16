@@ -1,0 +1,47 @@
+CREATE TABLE IF NOT EXISTS mail_forwarders (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  domain_id BIGINT UNSIGNED NOT NULL,
+  source VARCHAR(320) NOT NULL,
+  destination VARCHAR(500) NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'pending',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uq_forwarder (domain_id, source),
+  CONSTRAINT fk_mail_forwarders_domain FOREIGN KEY (domain_id) REFERENCES mail_domains(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mail_autoresponders (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  mailbox_id BIGINT UNSIGNED NOT NULL UNIQUE,
+  subject VARCHAR(255) NOT NULL DEFAULT 'Auto-reply',
+  body TEXT NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'pending',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  CONSTRAINT fk_mail_autoresponders_mailbox FOREIGN KEY (mailbox_id) REFERENCES mailboxes(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mail_filters (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  mailbox_id BIGINT UNSIGNED NOT NULL,
+  name VARCHAR(80) NOT NULL DEFAULT '',
+  field VARCHAR(20) NOT NULL DEFAULT 'subject',
+  operator VARCHAR(20) NOT NULL DEFAULT 'contains',
+  value VARCHAR(500) NOT NULL,
+  action VARCHAR(20) NOT NULL DEFAULT 'fileinto',
+  action_value VARCHAR(255) NOT NULL DEFAULT '',
+  status VARCHAR(20) NOT NULL DEFAULT 'pending',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_mail_filters_mailbox (mailbox_id),
+  CONSTRAINT fk_mail_filters_mailbox FOREIGN KEY (mailbox_id) REFERENCES mailboxes(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mail_security (
+  domain_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  spamassassin TINYINT(1) NOT NULL DEFAULT 0,
+  boxtrapper TINYINT(1) NOT NULL DEFAULT 0,
+  greylisting TINYINT(1) NOT NULL DEFAULT 1,
+  archiving TINYINT(1) NOT NULL DEFAULT 0,
+  mailscanner TINYINT(1) NOT NULL DEFAULT 0,
+  archive_address VARCHAR(320) NOT NULL DEFAULT '',
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  CONSTRAINT fk_mail_security_domain FOREIGN KEY (domain_id) REFERENCES mail_domains(id) ON DELETE CASCADE
+);

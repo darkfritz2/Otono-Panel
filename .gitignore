@@ -1,0 +1,17 @@
+# Secrets never go in the repository (AGENTS.md): local env files, keys, certificates.
+.env
+.env.*
+*.env
+!.env.example
+*.pem
+*.key
+
+# Build outputs (go build -o at the root, go test -c).
+/otonod
+/otono-agent
+/otono-mailfilter
+/otono-release
+*.test
+
+# Per-person Claude Code settings.
+.claude/settings.local.json

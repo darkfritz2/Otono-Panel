@@ -1,0 +1,1 @@
+ALTER TABLE ssl_settings ADD COLUMN challenge VARCHAR(10) NOT NULL DEFAULT 'http-01';

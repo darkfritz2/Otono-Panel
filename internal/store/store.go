@@ -1,0 +1,687 @@
+// Package store is the control plane's database layer. It opens MariaDB, runs the
+// embedded migrations, seeds the first rows, and holds the helpers several packages
+// share: settings, the audit log and feature lists.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"otonopanel/v3/internal/config"
+	"otonopanel/v3/internal/security"
+)
+
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+// Store wraps the database handle. Most callers run their own SQL on DB.
+type Store struct{ DB *sql.DB }
+
+type User struct {
+	ID          int64      `json:"id"`
+	Username    string     `json:"username"`
+	Email       string     `json:"email"`
+	Role        string     `json:"role"`
+	Status      string     `json:"status"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	LastLoginAt *time.Time `json:"lastLoginAt,omitempty"`
+}
+
+type Package struct {
+	ID             int64  `json:"id"`
+	Name           string `json:"name"`
+	Description    string `json:"description"`
+	DiskMB         int64  `json:"diskMb"`
+	BandwidthMB    int64  `json:"bandwidthMb"`
+	MaxDomains     int    `json:"maxDomains"`
+	MaxEmail       int    `json:"maxEmail"`
+	MaxDatabases   int    `json:"maxDatabases"`
+	MaxFTP         int    `json:"maxFtp"`
+	MaxCron        int    `json:"maxCron"`
+	PHPMemoryMB    int    `json:"phpMemoryMb"`
+	LVECPUPct      int    `json:"lveCpuPct"`
+	LVEMemoryMB    int    `json:"lveMemoryMb"`
+	LVEIOPS        int    `json:"lveIops"`
+	LVEIOMbps      int    `json:"lveIoMbps"`
+	IsDefault      bool   `json:"isDefault"`
+	FeatureListID  int64  `json:"featureListId"`
+	FeatureList    string `json:"featureList"`
+	MaxInodes      int    `json:"maxInodes"`
+	MaxProcesses   int    `json:"maxProcesses"`
+	EntryProcesses int    `json:"entryProcesses"`
+	ResellerID     int64  `json:"resellerId"`
+}
+
+type Node struct {
+	ID          int64      `json:"id"`
+	Name        string     `json:"name"`
+	Hostname    string     `json:"hostname"`
+	Role        string     `json:"role"`
+	Endpoint    string     `json:"endpoint"`
+	Fingerprint string     `json:"fingerprint"`
+	Status      string     `json:"status"`
+	IsLocal     bool       `json:"isLocal"`
+	LastSeenAt  *time.Time `json:"lastSeenAt,omitempty"`
+}
+
+type Account struct {
+	ID               int64      `json:"id"`
+	UserID           int64      `json:"userId"`
+	PackageID        int64      `json:"packageId"`
+	NodeID           int64      `json:"nodeId"`
+	FeatureListID    int64      `json:"featureListId"`
+	Domain           string     `json:"domain"`
+	Username         string     `json:"username"`
+	OwnerEmail       string     `json:"ownerEmail"`
+	HomeDir          string     `json:"homeDir"`
+	Status           string     `json:"status"`
+	SuspendReason    string     `json:"suspendReason"`
+	PreventUnsuspend bool       `json:"preventUnsuspend"`
+	DiskUsedMB       int64      `json:"diskUsedMb"`
+	BandwidthUsedMB  int64      `json:"bandwidthUsedMb"`
+	Notes            string     `json:"notes"`
+	Package          string     `json:"package"`
+	Node             string     `json:"node"`
+	FeatureList      string     `json:"featureList"`
+	ResellerID       *int64     `json:"resellerId,omitempty"`
+	Reseller         string     `json:"reseller,omitempty"`
+	IPAddress        string     `json:"ipAddress"`
+	QuotaOverrideMB  *int64     `json:"quotaOverrideMb,omitempty"`
+	QuotaEnforced    bool       `json:"quotaEnforced"`
+	QuotaNote        string     `json:"quotaNote,omitempty"`
+	SuspendedAt      *time.Time `json:"suspendedAt,omitempty"`
+	TerminatedAt     *time.Time `json:"terminatedAt,omitempty"`
+	ProvisionedAt    *time.Time `json:"provisionedAt,omitempty"`
+	ProvisionError   string     `json:"provisionError,omitempty"`
+	CreatedAt        time.Time  `json:"createdAt"`
+}
+
+type Feature struct {
+	Key      string `json:"key"`
+	Name     string `json:"name"`
+	Category string `json:"category"`
+}
+
+type FeatureList struct {
+	ID             int64           `json:"id"`
+	Name           string          `json:"name"`
+	Preset         string          `json:"preset"`
+	GlobalDisabled bool            `json:"globalDisabled"`
+	Items          map[string]bool `json:"items"`
+	AccountCount   int             `json:"accountCount"`
+	PackageCount   int             `json:"packageCount"`
+}
+
+// UnavailableFeatures are catalog placeholders that do not yet have a working
+// handler. They remain visible in the Feature Manager so the gap is explicit,
+// but effective feature maps always report them as disabled.
+var UnavailableFeatures = map[string]bool{
+	"spam_box": true, "calendar_delegation": true,
+	"api_shell":  true,
+	"api_tokens": true,
+	"sitejet":    true, "ai_assistant": true, "site_quality": true,
+	"ftp_settings": true,
+}
+
+// FeatureAvailable reports whether a feature has a working handler.
+func FeatureAvailable(key string) bool { return !UnavailableFeatures[key] }
+
+// FeatureCatalogView is the catalog as the Feature Manager shows it, with the available flag.
+func FeatureCatalogView() []map[string]any {
+	items := make([]map[string]any, 0, len(FeatureCatalog))
+	for _, feature := range FeatureCatalog {
+		items = append(items, map[string]any{"key": feature.Key, "name": feature.Name, "category": feature.Category, "available": FeatureAvailable(feature.Key)})
+	}
+	return items
+}
+
+// FeatureCatalog lists every feature a feature list can switch. The keys are stored
+// in feature_items.
+var FeatureCatalog = []Feature{
+	{"databases", "Databases", "Files"},
+	{"ip_blocker", "IP Blocker", "Security"},
+	{"file_manager", "File Manager", "Files"},
+	{"mail_accounts", "Email Accounts", "Email"},
+	{"ssl_certificates", "SSL/TLS", "Security"},
+	{"metrics", "Metrics", "Statistics"},
+	{"addon_domains", "Addon Domains", "Domains"},
+	{"alias_domains", "Alias Domains", "Domains"},
+	{"subdomains", "Subdomains", "Domains"},
+	{"redirects", "Redirects", "Domains"},
+	{"advanced_zone_editor", "Advanced Zone Editor", "Domains"},
+	{"zone_editor", "Zone Editor", "Domains"},
+	{"modsecurity_waf", "ModSecurity WAF", "Security"},
+	{"malware_scanner", "Malware Scanner", "Security"},
+	{"nodejs_apps", "Node.js App Hosting", "Software"},
+	{"python_apps", "Python App Hosting", "Software"},
+	{"wordpress_installer", "WordPress Installer", "Software"},
+	{"browser_terminal", "Browser Terminal", "Software"},
+	{"spamassassin", "Apache SpamAssassin", "Email"},
+	{"spam_box", "Spam Box", "Email"},
+	{"boxtrapper", "BoxTrapper", "Email"},
+	{"email_archiving", "Email Archiving", "Email"},
+	{"email_routing", "Email Routing (MX Entry)", "Email"},
+	{"forwarders", "Forwarder Manager", "Email"},
+	{"greylisting", "Greylisting", "Email"},
+	{"calendar_delegation", "Calendar Delegation", "Email"},
+	{"backup_manager", "Backup Manager", "Files"},
+	{"ftp_accounts", "FTP Account Manager", "Files"},
+	{"ftp_settings", "FTP Settings", "Files"},
+	{"directory_privacy", "Directory Privacy", "Files"},
+	{"disk_usage", "Disk Usage Viewer", "Files"},
+	{"app_manager", "Application Manager", "Software"},
+	{"app_catalog", "Application Catalog", "Software"},
+	{"perl_modules", "Perl Modules", "Software"},
+	{"pear_packages", "PHP PEAR Packages", "Software"},
+	{"php_selectors", "PHP version selector", "Software"},
+	{"nginx_cache", "NGINX Caching", "Software"},
+	{"api_shell", "API Shell", "Software"},
+	{"api_tokens", "API Tokens", "Software"},
+	{"cron_jobs", "Cron Jobs", "Software"},
+	{"autossl", "AutoSSL", "Security"},
+	{"ssh_access", "SSH Access", "Security"},
+	{"hotlink_protection", "Hotlink Protection", "Security"},
+	{"error_pages", "Error Pages", "Advanced"},
+	{"indexes", "Indexes", "Advanced"},
+	{"mime_types", "MIME Types", "Advanced"},
+	{"network_tools", "Track DNS / Network Tools", "Advanced"},
+	{"optimize_website", "Optimize Website", "Software"},
+	{"default_address", "Default Address", "Email"},
+	{"mailing_lists", "Mailing Lists", "Email"},
+	{"email_encryption", "Encryption (GPG)", "Email"},
+	{"web_disk", "Web Disk", "Files"},
+	{"two_factor", "Two-Factor Authentication", "Security"},
+	{"awstats", "AWStats", "Statistics"},
+	{"analog_stats", "Analog Stats", "Statistics"},
+	{"bandwidth", "Bandwidth", "Statistics"},
+	{"raw_access", "Raw Access Logs", "Statistics"},
+	{"sitejet", "Sitejet Builder", "Others"},
+	{"ai_assistant", "AI Assistant", "Others"},
+	{"site_quality", "Site Quality Monitoring", "Others"},
+}
+
+// SeedFeatures creates the three built-in feature lists and adds any catalog feature
+// they lack. INSERT IGNORE keeps the choices an administrator already made.
+func (s *Store) SeedFeatures() error {
+	presets := []struct {
+		Name           string
+		Preset         string
+		GlobalDisabled bool
+	}{
+		{"default", "default", false},
+		{"Mail Only", "mail_only", false},
+		{"disabled", "disabled", true},
+	}
+	for _, preset := range presets {
+		if _, err := s.DB.Exec(`INSERT IGNORE INTO feature_lists(name,preset,global_disabled) VALUES (?,?,?)`,
+			preset.Name, preset.Preset, preset.GlobalDisabled); err != nil {
+			return err
+		}
+		var listID int64
+		if err := s.DB.QueryRow("SELECT id FROM feature_lists WHERE name=?", preset.Name).Scan(&listID); err != nil {
+			return err
+		}
+		for _, feature := range FeatureCatalog {
+			enabled := FeatureAvailable(feature.Key)
+			if preset.Preset == "disabled" {
+				enabled = false
+			}
+			if preset.Preset == "mail_only" {
+				enabled = FeatureAvailable(feature.Key) && feature.Category == "Email"
+			}
+			if _, err := s.DB.Exec(`INSERT IGNORE INTO feature_items(list_id,feature_key,enabled) VALUES (?,?,?)`, listID, feature.Key, enabled); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type Site struct {
+	ID           int64  `json:"id"`
+	AccountID    int64  `json:"accountId"`
+	NodeID       int64  `json:"nodeId"`
+	Domain       string `json:"domain"`
+	Type         string `json:"type"`
+	DocumentRoot string `json:"documentRoot"`
+	PHPVersion   string `json:"phpVersion"`
+	Engine       string `json:"engine"`
+	Status       string `json:"status"`
+	Account      string `json:"account"`
+}
+
+type Database struct {
+	ID          int64    `json:"id"`
+	AccountID   int64    `json:"accountId"`
+	Engine      string   `json:"engine"`
+	Name        string   `json:"name"`
+	Username    string   `json:"username"`
+	Status      string   `json:"status"`
+	Account     string   `json:"account"`
+	Charset     string   `json:"charset"`
+	RemoteHosts []string `json:"remoteHosts"`
+}
+
+type Reseller struct {
+	ID              int64    `json:"id"`
+	UserID          int64    `json:"userId"`
+	Username        string   `json:"username"`
+	Email           string   `json:"email"`
+	Company         string   `json:"company"`
+	Status          string   `json:"status"`
+	MaxAccounts     int      `json:"maxAccounts"`
+	MaxDiskMB       int64    `json:"maxDiskMb"`
+	MaxBandwidthMB  int64    `json:"maxBandwidthMb"`
+	Nameserver1     string   `json:"nameserver1"`
+	Nameserver2     string   `json:"nameserver2"`
+	Privileges      []string `json:"privileges"`
+	AccountCount    int      `json:"accountCount"`
+	DiskUsedMB      int64    `json:"diskUsedMb"`
+	BandwidthUsedMB int64    `json:"bandwidthUsedMb"`
+	IPs             []string `json:"ips"`
+}
+
+type DNSZone struct {
+	ID         int64  `json:"id"`
+	AccountID  int64  `json:"accountId"`
+	NodeID     int64  `json:"nodeId"`
+	Domain     string `json:"domain"`
+	PrimaryNS  string `json:"primaryNs"`
+	AdminEmail string `json:"adminEmail"`
+	Serial     int64  `json:"serial"`
+	Status     string `json:"status"`
+	Account    string `json:"account"`
+	Records    int    `json:"records"`
+	DNSSEC     bool   `json:"dnssec"`
+	DDNS       bool   `json:"ddns"`
+	DDNSKey    string `json:"ddnsKey,omitempty"`
+}
+
+type DNSRecord struct {
+	ID       int64  `json:"id"`
+	ZoneID   int64  `json:"zoneId"`
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Content  string `json:"content"`
+	TTL      int    `json:"ttl"`
+	Priority int    `json:"priority"`
+	Status   string `json:"status"`
+}
+
+type Backup struct {
+	ID            int64      `json:"id"`
+	AccountID     int64      `json:"accountId"`
+	Account       string     `json:"account"`
+	Username      string     `json:"username"` // kept when the account is terminated (AccountID 0)
+	Type          string     `json:"type"`
+	Kind          string     `json:"kind"`
+	Status        string     `json:"status"`
+	Uploads       int        `json:"uploads"`
+	Path          string     `json:"path"`
+	EncryptedPath string     `json:"encryptedPath"`
+	ArchivePath   string     `json:"archivePath"`
+	ArchiveFormat string     `json:"archiveFormat"`
+	SizeMB        float64    `json:"sizeMb"`
+	Checksum      string     `json:"checksum"`
+	Error         string     `json:"error"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	FinishedAt    *time.Time `json:"finishedAt,omitempty"`
+}
+
+type Job struct {
+	ID         int64      `json:"id"`
+	Type       string     `json:"type"`
+	Status     string     `json:"status"`
+	Error      string     `json:"error"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	StartedAt  *time.Time `json:"startedAt,omitempty"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+}
+
+type AuditLog struct {
+	ID         int64     `json:"id"`
+	ActorName  string    `json:"actorName"`
+	Action     string    `json:"action"`
+	TargetType string    `json:"targetType"`
+	TargetID   string    `json:"targetId"`
+	Metadata   string    `json:"metadata"`
+	Hash       string    `json:"hash"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// Open connects, migrates and seeds. otonod does not start without a current schema.
+func Open(cfg config.Config) (*Store, error) {
+	if cfg.DSN == "" {
+		return nil, fmt.Errorf("OTONO_DB_DSN is required")
+	}
+	db, err := sql.Open("mysql", cfg.DSN)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(15)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxLifetime(30 * time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// A failed open closes its pool: otonod retries every few seconds in recovery mode.
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	s := &Store{DB: db}
+	if err := s.Migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.Seed(cfg); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Migrate runs every embedded .sql file that is not yet in schema_migrations, in name
+// order. Statements run one by one and outside a transaction (MariaDB commits DDL at
+// once), so a file that fails half way stays half applied.
+func (s *Store) Migrate() error {
+	if _, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		version VARCHAR(64) PRIMARY KEY,
+		applied_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+	)`); err != nil {
+		return err
+	}
+	entries, err := migrations.ReadDir("migrations")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		var count int
+		if err := s.DB.QueryRow("SELECT COUNT(*) FROM schema_migrations WHERE version = ?", entry.Name()).Scan(&count); err != nil {
+			return err
+		}
+		if count > 0 {
+			continue
+		}
+		raw, err := migrations.ReadFile("migrations/" + entry.Name())
+		if err != nil {
+			return err
+		}
+		// Comment lines go first: a ';' inside a comment would split a statement.
+		lines := []string{}
+		for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(line), "--") {
+				lines = append(lines, line)
+			}
+		}
+		for _, statement := range strings.Split(strings.Join(lines, "\n"), ";") {
+			if strings.TrimSpace(statement) == "" {
+				continue
+			}
+			if _, err := s.DB.Exec(statement); err != nil {
+				return fmt.Errorf("migration %s: %w", entry.Name(), err)
+			}
+		}
+		if _, err := s.DB.Exec("INSERT INTO schema_migrations(version) VALUES (?)", entry.Name()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Seed creates what an empty database needs: the admin user, a starter package, the
+// local node, the feature lists and the default settings. Existing rows are left alone.
+func (s *Store) Seed(cfg config.Config) error {
+	var count int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM users").Scan(&count); err != nil {
+		return err
+	}
+	if count == 0 {
+		if cfg.AdminPassword == "" {
+			return fmt.Errorf("OTONO_ADMIN_PASSWORD is required to create the initial administrator")
+		}
+		hash, err := security.HashPassword(cfg.AdminPassword)
+		if err != nil {
+			return err
+		}
+		res, err := s.DB.Exec(`INSERT INTO users(username,email,password_hash,role,status) VALUES ('admin',?,?,'admin','active')`, cfg.AdminEmail, hash)
+		if err != nil {
+			return err
+		}
+		_, _ = res.LastInsertId()
+	}
+	var pkgCount int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM packages").Scan(&pkgCount); err != nil {
+		return err
+	}
+	if pkgCount == 0 {
+		_, err := s.DB.Exec(`INSERT INTO packages(name,description,disk_mb,bandwidth_mb,max_domains,max_email,max_databases,max_ftp,max_cron,php_memory_mb,lve_cpu_pct,lve_memory_mb,lve_iops,is_default)
+			VALUES ('Starter','Default starter package',10240,102400,5,10,5,5,5,256,100,1024,1024,1)`)
+		if err != nil {
+			return err
+		}
+	}
+	var nodeCount int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM nodes").Scan(&nodeCount); err != nil {
+		return err
+	}
+	if nodeCount == 0 {
+		hostname := "localhost"
+		_, err := s.DB.Exec(`INSERT INTO nodes(name,hostname,role,endpoint,status,is_local) VALUES ('control-1',?,'edge','unix:///run/otono/agent.sock','unknown',1)`, hostname)
+		if err != nil {
+			return err
+		}
+	}
+	if err := s.SeedFeatures(); err != nil {
+		return err
+	}
+	for key, value := range map[string]any{
+		"panel.company":             cfg.Company,
+		"panel.support_email":       "support@localhost",
+		"server.default_php":        "8.3",
+		"server.default_web_server": "nginx",
+	} {
+		raw, _ := json.Marshal(value)
+		_, _ = s.DB.Exec("INSERT IGNORE INTO settings(setting_key,setting_value) VALUES (?,?)", key, raw)
+	}
+	return nil
+}
+
+// Close closes the database pool.
+func (s *Store) Close() error { return s.DB.Close() }
+
+// Setting returns the JSON-decoded value of key, or fallback when the key is missing
+// or its value is not valid JSON.
+func (s *Store) Setting(key string, fallback any) any {
+	var raw []byte
+	if err := s.DB.QueryRow("SELECT setting_value FROM settings WHERE setting_key = ?", key).Scan(&raw); err != nil {
+		return fallback
+	}
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return fallback
+	}
+	return value
+}
+
+// SetSetting stores value as JSON under key and replaces any earlier value.
+func (s *Store) SetSetting(key string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(`INSERT INTO settings(setting_key,setting_value) VALUES (?,?)
+		ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`, key, raw)
+	return err
+}
+
+// auditMu makes read-last-hash and insert one step. Without it two concurrent entries
+// store the same prev_hash and the chain check reports tampering from there on.
+var auditMu sync.Mutex
+
+// Audit appends one entry to the audit log. The hash of each entry covers the hash of
+// the entry before it, so the log is a chain that the audit verify endpoint can check.
+// Reading the last hash and inserting the new entry run under auditMu.
+func (s *Store) Audit(actorID int64, actorName, action, targetType, targetID string, metadata map[string]any) error {
+	raw, _ := json.Marshal(metadata)
+	auditMu.Lock()
+	defer auditMu.Unlock()
+	var previous string
+	err := s.DB.QueryRow("SELECT hash FROM audit_logs ORDER BY id DESC LIMIT 1").Scan(&previous)
+	if errors.Is(err, sql.ErrNoRows) {
+		previous = ""
+	} else if err != nil {
+		return err
+	}
+	// The hash uses millisecond precision because created_at is DATETIME(3).
+	created := time.Now().UTC()
+	hash := security.AuditHash(previous, actorName, action, targetType, targetID, string(raw), created.Format("2006-01-02 15:04:05.000"))
+	_, err = s.DB.Exec(`INSERT INTO audit_logs(actor_id,actor_name,action,target_type,target_id,metadata,prev_hash,hash,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?)`, nullInt(actorID), actorName, action, targetType, targetID, raw, previous, hash, created)
+	if err == nil {
+		s.queueWebhooks(action, actorName, targetType, targetID, created)
+	}
+	return err
+}
+
+// RetryableJobs rebuild everything from the database by id and set their row's status
+// again when they run, so running one twice is safe: the Jobs page may retry or cancel
+// them, and a panel restart puts one cut off mid-run back in the queue (worker.Start).
+// Other types may need a password, key or token that finish removed from the payload, or
+// have their own guards; they are started again from their own page.
+// DefaultDNSTTL is the TTL of records the panel creates and of records added without one
+// (4 hours, the usual hosting default; also the column default since migration 067).
+const DefaultDNSTTL = 14400
+
+var RetryableJobs = map[string]bool{"site.apply": true, "dns.apply": true, "mail.domain": true, "mail.auth": true, "mail.senderips": true, "account.package": true, "account.convert": true}
+
+// WebhookEvents are the audit actions sent to webhooks. Payloads name the event and its
+// target only: audit metadata and job payloads can hold secrets and are never sent.
+var WebhookEvents = []string{
+	"account.provisioned", "account.suspend.applied", "account.unsuspend.applied", "account.terminate.applied",
+	"account.package.change", "account.owner.change", "account.moved", "account.resources.failed",
+	"package.create", "package.update", "security.prockill.killed", "webhook.test",
+}
+
+// isWebhookEvent reports whether action is on the WebhookEvents list.
+func isWebhookEvent(action string) bool {
+	for _, event := range WebhookEvents {
+		if event == action {
+			return true
+		}
+	}
+	return false
+}
+
+// queueWebhooks adds one delivery per enabled webhook subscribed to action ("*" = all).
+func (s *Store) queueWebhooks(action, actorName, targetType, targetID string, at time.Time) {
+	if !isWebhookEvent(action) || action == "webhook.test" {
+		return
+	}
+	body, _ := json.Marshal(map[string]any{
+		"event": action, "occurredAt": at.Format(time.RFC3339Nano), "actor": actorName,
+		"target": map[string]string{"type": targetType, "id": targetID},
+	})
+	_, _ = s.DB.Exec(`INSERT INTO webhook_deliveries(webhook_id,event,payload,next_attempt_at,created_at) SELECT id,?,?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3) FROM webhooks
+		WHERE enabled=1 AND (JSON_CONTAINS(events, JSON_QUOTE(?)) OR JSON_CONTAINS(events, '"*"'))`, action, string(body), action)
+}
+
+// nullInt stores 0 as NULL: system actions have no actor.
+func nullInt(v int64) any {
+	if v == 0 {
+		return nil
+	}
+	return v
+}
+
+// IsDuplicate reports whether err is MariaDB's duplicate-key error (1062).
+func IsDuplicate(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062
+}
+
+// EffectiveFeatures: the account's feature list (own or its package's), minus globally disabled
+// and unavailable features.
+func (s *Store) EffectiveFeatures(accountID int64) (map[string]bool, error) {
+	var listID int64
+	if err := s.DB.QueryRow(`SELECT COALESCE(a.feature_list_id,p.feature_list_id,0) FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?`, accountID).Scan(&listID); err != nil {
+		return nil, err
+	}
+	result := map[string]bool{}
+	for _, feature := range FeatureCatalog {
+		result[feature.Key] = FeatureAvailable(feature.Key)
+	}
+	if listID > 0 {
+		// A failed query leaves the defaults above in place: every available feature is on.
+		rows, _ := s.DB.Query("SELECT feature_key,enabled FROM feature_items WHERE list_id=?", listID)
+		if rows != nil {
+			for rows.Next() {
+				var key string
+				var enabled int
+				if rows.Scan(&key, &enabled) == nil {
+					result[key] = enabled != 0
+				}
+			}
+			rows.Close()
+		}
+	}
+	disabled, _ := s.DB.Query("SELECT feature_key FROM feature_items WHERE list_id IN (SELECT id FROM feature_lists WHERE global_disabled=1) AND enabled=1")
+	if disabled != nil {
+		for disabled.Next() {
+			var key string
+			if disabled.Scan(&key) == nil {
+				result[key] = false
+			}
+		}
+		disabled.Close()
+	}
+	for key := range UnavailableFeatures {
+		result[key] = false
+	}
+	// Shell access "disabled" removes the browser terminal, whatever the feature list says.
+	var shellMode string
+	if s.DB.QueryRow("SELECT shell_mode FROM accounts WHERE id=?", accountID).Scan(&shellMode) == nil && shellMode == "disabled" {
+		result["browser_terminal"] = false
+	}
+	return result, nil
+}
+
+// PHPExtChoices reads site_php_settings.extensions: {"on": [...], "off": [...]}, the
+// extensions a site turns on or off against the server's own setting, or the older plain
+// list, whose names were all turned on.
+func PHPExtChoices(raw string) (on, off []string) {
+	on, off = []string{}, []string{}
+	var c struct{ On, Off []string }
+	if json.Unmarshal([]byte(raw), &c) == nil {
+		return append(on, c.On...), append(off, c.Off...)
+	}
+	_ = json.Unmarshal([]byte(raw), &on)
+	return on, off
+}
+
+// PHPExtChoicesJSON is the stored form of PHPExtChoices: "[]" for none, which
+// QueuePHPSiteApply skips.
+func PHPExtChoicesJSON(on, off []string) string {
+	if len(on)+len(off) == 0 {
+		return "[]"
+	}
+	raw, _ := json.Marshal(map[string][]string{"on": on, "off": off})
+	return string(raw)
+}
+
+// QueuePHPSiteApply applies again the sites with account PHP selector choices (accountID 0: all),
+// so a removed domain, a disabled feature or a package change reaches their PHP pools.
+func (s *Store) QueuePHPSiteApply(accountID int64) {
+	_, _ = s.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',CONCAT('{"siteId":',p.site_id,'}')
+		FROM site_php_settings p JOIN sites s ON s.id=p.site_id WHERE (?=0 OR s.account_id=?) AND (p.settings<>'{}' OR p.extensions<>'[]')`, accountID, accountID)
+}

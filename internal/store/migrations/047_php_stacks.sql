@@ -1,0 +1,2 @@
+ALTER TABLE php_versions ADD COLUMN IF NOT EXISTS handler VARCHAR(10) NOT NULL DEFAULT 'fpm' AFTER version;
+ALTER TABLE php_versions DROP PRIMARY KEY, ADD PRIMARY KEY (version, handler);

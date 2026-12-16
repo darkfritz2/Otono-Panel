@@ -1,0 +1,4 @@
+ALTER TABLE accounts ADD COLUMN ip_address VARCHAR(45) NOT NULL DEFAULT '';
+ALTER TABLE accounts ADD COLUMN quota_override_mb BIGINT NULL;
+ALTER TABLE accounts ADD COLUMN suspended_at DATETIME(3) NULL;
+ALTER TABLE accounts ADD COLUMN terminated_at DATETIME(3) NULL;
