@@ -154,6 +154,7 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
+	body.FeatureListID = 0 // the package's list: a chosen one could grant what the administrator withheld
 	body.Domain = strings.ToLower(strings.TrimSpace(body.Domain))
 	body.Email = strings.TrimSpace(body.Email)
 	body.Username = strings.ToLower(strings.TrimSpace(body.Username))
@@ -163,6 +164,10 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Username == "" {
 		body.Username = strings.Split(body.Domain, ".")[0]
+	}
+	if message := newAccountNameError(body.Username, body.Domain); message != "" {
+		writeError(w, 400, "validation_failed", message)
+		return
 	}
 	if !security.StrongPassword(body.Password, body.Username, body.Domain) {
 		writeError(w, 400, "weak_password", passwordPolicyMessage())
@@ -208,6 +213,15 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 	if reservedAccountName(w, body.Username) {
 		return
 	}
+	// Its own zone here would answer for the name instead of the owner's. No account has the
+	// id -1 (0 would own the zones kept after a terminate).
+	if taken, err := s.domainBelongsToOther(-1, body.Domain); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	} else if taken {
+		writeError(w, 409, "conflict", "This name is, or is inside, a domain of another account: ask the administrator")
+		return
+	}
 	if reason := s.preHook(r, "pre.account.create", map[string]any{"domain": body.Domain, "username": body.Username, "email": body.Email, "packageId": body.PackageID, "reseller": reseller.Username}); reason != "" {
 		writeError(w, 403, "hook_denied", reason)
 		return
@@ -234,6 +248,20 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID, _ := res.LastInsertId()
+	// Counted again with the reseller's row locked: two requests at once must not both fit.
+	var accounts int
+	var disk, bandwidth int64
+	if err = tx.QueryRow("SELECT id FROM resellers WHERE id=? FOR UPDATE", reseller.ID).Scan(&reseller.ID); err == nil {
+		err = tx.QueryRow(`SELECT COUNT(*),COALESCE(SUM(p.disk_mb),0),COALESCE(SUM(p.bandwidth_mb),0) FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.reseller_id=?`, reseller.ID).Scan(&accounts, &disk, &bandwidth)
+	}
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if reseller.MaxAccounts > 0 && accounts >= reseller.MaxAccounts || reseller.MaxDiskMB > 0 && disk+pkg.DiskMB > reseller.MaxDiskMB || reseller.MaxBandwidthMB > 0 && bandwidth+pkg.BandwidthMB > reseller.MaxBandwidthMB {
+		writeError(w, 409, "limit_reached", "A reseller limit would be exceeded")
+		return
+	}
 	if body.FeatureListID == 0 {
 		_ = tx.QueryRow("SELECT COALESCE(feature_list_id,0) FROM packages WHERE id=?", body.PackageID).Scan(&body.FeatureListID)
 	}
@@ -263,17 +291,22 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 		ns2 = "ns2." + body.Domain
 	}
 	zoneRes, err := tx.Exec(`INSERT INTO dns_zones(account_id,node_id,domain,primary_ns,admin_email,serial,status) VALUES (?,?,?,?,?,1,'pending')`, accountID, body.NodeID, body.Domain, ns1, "hostmaster@"+body.Domain)
+	if isUnique(err) { // an administrator's, or kept from a terminated account
+		writeError(w, 409, "conflict", "A DNS zone for this domain exists: ask the administrator")
+		return
+	}
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	zoneID, _ := zoneRes.LastInsertId()
-	records := [][4]any{{"@", "NS", ns1, 0}, {"@", "NS", ns2, 0}, {"@", "A", addr.String(), 0}, {"www", "A", addr.String(), 0}, {"mail", "A", addr.String(), 0}, {"autoconfig", "A", addr.String(), 0}, {"autodiscover", "A", addr.String(), 0}, {"@", "MX", "mail." + body.Domain, 10}, {"@", "TXT", "v=spf1 a mx ~all", 0}}
+	address := addressType(addr.String())
+	records := [][4]any{{"@", "NS", ns1, 0}, {"@", "NS", ns2, 0}, {"@", address, addr.String(), 0}, {"www", address, addr.String(), 0}, {"mail", address, addr.String(), 0}, {"autoconfig", address, addr.String(), 0}, {"autodiscover", address, addr.String(), 0}, {"@", "MX", "mail." + body.Domain, 10}, {"@", "TXT", "v=spf1 a mx ~all", 0}}
 	if strings.HasSuffix(ns1, "."+body.Domain) {
-		records = append(records, [4]any{"ns1", "A", addr.String(), 0})
+		records = append(records, [4]any{"ns1", address, addr.String(), 0})
 	}
 	if strings.HasSuffix(ns2, "."+body.Domain) {
-		records = append(records, [4]any{"ns2", "A", addr.String(), 0})
+		records = append(records, [4]any{"ns2", address, addr.String(), 0})
 	}
 	for _, record := range s.newZoneRecords(records) {
 		if _, err := tx.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`, zoneID, record[0], record[1], record[2], store.DefaultDNSTTL, record[3]); err != nil {
@@ -485,12 +518,17 @@ func (s *Server) updateReseller(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Status, Company, Nameserver1, Nameserver2 string
-		MaxAccounts                               int
-		MaxDiskMB, MaxBandwidthMB                 int64
+		MaxAccounts, MaxDiskMB, MaxBandwidthMB    *int64 // nil: not sent; 0: no limit
 		Privileges                                []string
 	}
 	if !decode(w, r, &body) {
 		return
+	}
+	for _, limit := range []*int64{body.MaxAccounts, body.MaxDiskMB, body.MaxBandwidthMB} {
+		if limit != nil && *limit < 0 {
+			writeError(w, 400, "validation_failed", "A limit cannot be negative (0 is no limit)")
+			return
+		}
 	}
 	if body.Status != "" && body.Status != "active" && body.Status != "disabled" {
 		writeError(w, 400, "validation_failed", "Status must be active or disabled")
@@ -522,13 +560,13 @@ func (s *Server) updateReseller(w http.ResponseWriter, r *http.Request) {
 	if body.Nameserver2 != "" {
 		_, _ = s.Store.DB.Exec("UPDATE resellers SET nameserver2=? WHERE id=?", strings.TrimSuffix(body.Nameserver2, "."), id)
 	}
-	if body.MaxAccounts > 0 {
+	if body.MaxAccounts != nil {
 		_, _ = s.Store.DB.Exec("UPDATE resellers SET max_accounts=? WHERE id=?", body.MaxAccounts, id)
 	}
-	if body.MaxDiskMB > 0 {
+	if body.MaxDiskMB != nil {
 		_, _ = s.Store.DB.Exec("UPDATE resellers SET max_disk_mb=? WHERE id=?", body.MaxDiskMB, id)
 	}
-	if body.MaxBandwidthMB > 0 {
+	if body.MaxBandwidthMB != nil {
 		_, _ = s.Store.DB.Exec("UPDATE resellers SET max_bandwidth_mb=? WHERE id=?", body.MaxBandwidthMB, id)
 	}
 	if len(body.Privileges) > 0 {

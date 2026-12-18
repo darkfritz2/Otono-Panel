@@ -5,7 +5,6 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"path"
 	"regexp"
@@ -118,7 +117,11 @@ func (s *Server) createForwarder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('mail.forwarder','queued',?)`, fmt.Sprintf(`{"forwarderId":%d,"source":%q,"destination":%q}`, id, body.Source, body.Destination))
+	if s.queueJob("mail.forwarder", map[string]any{"forwarderId": id, "source": body.Source, "destination": body.Destination}) == 0 {
+		_, _ = s.Store.DB.Exec("DELETE FROM mail_forwarders WHERE id=?", id)
+		writeError(w, 500, "internal_error", "Could not queue the job")
+		return
+	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.forwarder.create", "forwarder", security.Itoa(id), map[string]any{"source": body.Source, "destination": body.Destination})
 	writeJSON(w, 202, map[string]any{"id": id})
 }
@@ -142,8 +145,15 @@ func (s *Server) deleteForwarder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "Forwarder not found")
 		return
 	}
-	_, _ = s.Store.DB.Exec("DELETE FROM mail_forwarders WHERE id=?", id)
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('mail.forwarder','queued',?)`, fmt.Sprintf(`{"source":%q,"remove":true}`, source))
+	// The job first: without it the mail would still be forwarded with no row in the panel.
+	if s.queueJob("mail.forwarder", map[string]any{"source": source, "remove": true}) == 0 {
+		writeError(w, 500, "internal_error", "Could not queue the job")
+		return
+	}
+	if _, err := s.Store.DB.Exec("DELETE FROM mail_forwarders WHERE id=?", id); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

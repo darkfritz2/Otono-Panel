@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"net"
@@ -138,14 +139,14 @@ func main() {
 
 	// Remote agents use the mTLS material stored with their node row. Without a full
 	// set (CA, certificate, key) the client falls back to the files in
-	// /etc/otono/agent-tls, and a stored fingerprint is then not checked.
-	agent.SetCredentialResolver(func(endpoint string) (agent.Credentials, bool) {
+	// /etc/otono/agent-tls; a stored fingerprint is checked either way.
+	agent.SetCredentialResolver(func(endpoint string) (agent.Credentials, error) {
 		var ca, cert, key, fingerprint string
 		err := db.DB.QueryRow("SELECT COALESCE(agent_ca,''),COALESCE(agent_client_cert,''),COALESCE(agent_client_key,''),COALESCE(cert_fingerprint,'') FROM nodes WHERE endpoint=?", endpoint).Scan(&ca, &cert, &key, &fingerprint)
-		if err != nil || ca == "" || cert == "" || key == "" {
-			return agent.Credentials{}, false
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return agent.Credentials{}, err
 		}
-		return agent.Credentials{CACert: ca, ClientCert: cert, ClientKey: key, Fingerprint: fingerprint}, true
+		return agent.Credentials{CACert: ca, ClientCert: cert, ClientKey: key, Fingerprint: fingerprint}, nil
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())

@@ -462,7 +462,7 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = s.Store.DB.Exec("UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?", newHash, currentUser(r).ID)
-	_, _ = s.Store.DB.Exec("DELETE FROM sessions WHERE user_id=?", currentUser(r).ID)
+	s.endSessions(currentUser(r).ID)
 	s.spendResets(currentUser(r).ID)
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account.password", "user", security.Itoa(currentUser(r).ID), nil)
 	notify.User(s.Store.DB, "password_changed", currentUser(r).ID, "Your Otono Panel password was changed", "The password for panel user "+currentUser(r).Username+" was changed from "+clientIP(r)+". If this was not you, contact your provider now.")

@@ -165,9 +165,11 @@ func mailSSOPrune() {
 }
 
 // writeOwnedBy writes a file atomically: root:<owner group>, or apache:apache for apache.
+// The owner and mode are set on the open file: in a folder apache owns, a path could be
+// swapped for a link to any file before root's chown.
 func writeOwnedBy(path string, data []byte, mode os.FileMode, owner string) error {
-	temp := path + ".otono-tmp"
-	if err := os.WriteFile(temp, data, mode); err != nil {
+	temp, err := os.CreateTemp(filepath.Dir(path), ".otono-*.tmp")
+	if err != nil {
 		return err
 	}
 	uid, gid := 0, 0
@@ -179,15 +181,15 @@ func writeOwnedBy(path string, data []byte, mode os.FileMode, owner string) erro
 			uid, _ = strconv.Atoi(u.Uid)
 		}
 	}
-	if err := os.Chown(temp, uid, gid); err != nil {
-		os.Remove(temp)
-		return err
+	_, err = temp.Write(data)
+	err = errors.Join(err, temp.Chown(uid, gid), temp.Chmod(mode), temp.Close())
+	if err == nil {
+		err = os.Rename(temp.Name(), path)
 	}
-	if err := os.Chmod(temp, mode); err != nil {
-		os.Remove(temp)
-		return err
+	if err != nil {
+		_ = os.Remove(temp.Name())
 	}
-	return os.Rename(temp, path)
+	return err
 }
 
 const mailSSOPluginPHP = `<?php

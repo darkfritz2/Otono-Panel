@@ -551,6 +551,9 @@ func firewallOpen(spec string, open bool) error {
 	if !ok || (proto != "tcp" && proto != "udp") || !firewallPortRE.MatchString(spec) {
 		return fmt.Errorf("invalid port %q", spec)
 	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("invalid port %q", spec)
+	}
 	if csfActive() {
 		csfMu.Lock()
 		defer csfMu.Unlock()

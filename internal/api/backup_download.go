@@ -15,7 +15,7 @@ import (
 
 // backupDownload streams one backup. accountID 0 is an administrator; any other value
 // must own the backup, and never gets mysql-data. For a partial archive the agent first
-// builds a tar; it is removed when the stream ends, but not on the early error returns.
+// builds a tar; it is removed when the request ends, however it ends.
 func (s *Server) backupDownload(w http.ResponseWriter, r *http.Request, accountID int64) {
 	id, ok := parseID(r)
 	if !ok {
@@ -56,7 +56,6 @@ func (s *Server) backupDownload(w http.ResponseWriter, r *http.Request, accountI
 		components = "homedir,mysql,mail,ssl,dns,cron,logs"
 	}
 	path := ""
-	cleanup := false
 	if components != "" {
 		requested := []any{}
 		for _, item := range strings.Split(components, ",") {
@@ -75,7 +74,9 @@ func (s *Server) backupDownload(w http.ResponseWriter, r *http.Request, accountI
 			return
 		}
 		path, _ = result["path"].(string)
-		cleanup = true
+		if path != "" {
+			defer func() { _, _ = s.Agent.Call(endpoint, "backup.remove", map[string]any{"path": path}) }()
+		}
 	} else if archive != "" {
 		path = archive
 	} else if encrypted != "" {
@@ -115,9 +116,6 @@ func (s *Server) backupDownload(w http.ResponseWriter, r *http.Request, accountI
 			break
 		}
 	}
-	if cleanup {
-		_, _ = s.Agent.Call(endpoint, "backup.remove", map[string]any{"path": path})
-	}
 }
 
 // adminBackupDownload may download any backup.
@@ -130,9 +128,8 @@ func (s *Server) adminBackupDownload(w http.ResponseWriter, r *http.Request) {
 
 // accountBackupDownload downloads a backup of the caller's own account.
 func (s *Server) accountBackupDownload(w http.ResponseWriter, r *http.Request) {
-	accountID, _, _, err := s.currentAccount(r)
-	if err != nil {
-		writeError(w, 404, "no_account", "No account")
+	accountID, ok := s.requireAccountFeature(w, r, "backup_manager")
+	if !ok {
 		return
 	}
 	s.backupDownload(w, r, accountID)

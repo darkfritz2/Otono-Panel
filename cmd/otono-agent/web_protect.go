@@ -64,7 +64,7 @@ func directoryPrivacy(payload map[string]any) (map[string]any, error) {
 		if err := writeNoFollow(htpasswd, hashFile, uid, gid); err != nil {
 			return nil, err
 		}
-		block := privacyBegin + "\nAuthType Basic\nAuthName \"Otono protected directory\"\nAuthUserFile " + htpasswd + "\nRequire valid-user\n" + privacyEnd + "\n"
+		block := privacyBegin + "\nAuthType Basic\nAuthName \"Otono protected directory\"\nAuthUserFile " + htaccessQuote(htpasswd) + "\nRequire valid-user\n" + privacyEnd + "\n"
 		if err := upsertManagedBlock(htaccess, privacyBegin, privacyEnd, block, uid, gid); err != nil {
 			return nil, err
 		}
@@ -120,21 +120,9 @@ func ipBlocker(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	lines := strings.Split(string(raw), "\n")
-	kept := []string{}
-	skip := false
-	for _, line := range lines {
-		if strings.TrimSpace(line) == ipBlockBegin {
-			skip = true
-			continue
-		}
-		if strings.TrimSpace(line) == ipBlockEnd {
-			skip = false
-			continue
-		}
-		if !skip {
-			kept = append(kept, line)
-		}
+	kept, err := withoutManagedBlock(string(raw), ipBlockBegin, ipBlockEnd)
+	if err != nil {
+		return nil, err
 	}
 	cidrs, _ := payload["cidrs"].([]any)
 	validCIDRs := []string{}
@@ -152,7 +140,7 @@ func ipBlocker(payload map[string]any) (map[string]any, error) {
 	}
 	uid, gid := fileOwner(username)
 	if len(validCIDRs) == 0 {
-		updated := strings.TrimSpace(strings.Join(kept, "\n"))
+		updated := strings.TrimSpace(kept)
 		if updated == "" {
 			_ = removeNoFollow(path)
 		} else {
@@ -167,11 +155,39 @@ func ipBlocker(payload map[string]any) (map[string]any, error) {
 		block = append(block, "    Require not ip "+cidr)
 	}
 	block = append(block, "  </RequireAll>", "</IfModule>", ipBlockEnd, "")
-	updated := strings.TrimRight(strings.Join(kept, "\n"), "\n") + "\n" + strings.Join(block, "\n")
+	updated := strings.TrimRight(kept, "\n") + "\n" + strings.Join(block, "\n")
 	if err := writeNoFollow(path, []byte(updated), uid, gid); err != nil {
 		return nil, err
 	}
 	return map[string]any{"path": path, "count": len(validCIDRs)}, nil
+}
+
+// withoutManagedBlock drops the lines from begin to end. A begin without its end is an error:
+// everything below it would be lost, the customer's own rules included.
+func withoutManagedBlock(text, begin, end string) (string, error) {
+	kept := []string{}
+	skip := false
+	for _, line := range strings.Split(text, "\n") {
+		switch strings.TrimSpace(line) {
+		case begin:
+			skip = true
+		case end:
+			skip = false
+		default:
+			if !skip {
+				kept = append(kept, line)
+			}
+		}
+	}
+	if skip {
+		return "", fmt.Errorf("the line %q is missing from .htaccess: put it back below the panel's lines, or remove the line %q", end, begin)
+	}
+	return strings.Join(kept, "\n"), nil
+}
+
+// htaccessQuote quotes a path for Apache: a folder name may hold a space.
+func htaccessQuote(path string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(path) + `"`
 }
 
 // upsertManagedBlock replaces the lines between begin and end with block, or appends block.
@@ -180,23 +196,11 @@ func upsertManagedBlock(path, begin, end, block string, uid, gid int) error {
 	if err != nil {
 		return err
 	}
-	lines := strings.Split(string(raw), "\n")
-	kept := []string{}
-	skip := false
-	for _, line := range lines {
-		if strings.TrimSpace(line) == begin {
-			skip = true
-			continue
-		}
-		if strings.TrimSpace(line) == end {
-			skip = false
-			continue
-		}
-		if !skip {
-			kept = append(kept, line)
-		}
+	kept, err := withoutManagedBlock(string(raw), begin, end)
+	if err != nil {
+		return err
 	}
-	updated := strings.TrimRight(strings.Join(kept, "\n"), "\n") + "\n" + block
+	updated := strings.TrimRight(kept, "\n") + "\n" + block
 	return writeNoFollow(path, []byte(updated), uid, gid)
 }
 
@@ -206,23 +210,11 @@ func removeManagedBlock(path, begin, end string, uid, gid int) error {
 	if err != nil {
 		return err
 	}
-	lines := strings.Split(string(raw), "\n")
-	kept := []string{}
-	skip := false
-	for _, line := range lines {
-		if strings.TrimSpace(line) == begin {
-			skip = true
-			continue
-		}
-		if strings.TrimSpace(line) == end {
-			skip = false
-			continue
-		}
-		if !skip {
-			kept = append(kept, line)
-		}
+	kept, err := withoutManagedBlock(string(raw), begin, end)
+	if err != nil {
+		return err
 	}
-	updated := strings.TrimSpace(strings.Join(kept, "\n"))
+	updated := strings.TrimSpace(kept)
 	if updated == "" {
 		return removeNoFollow(path)
 	}

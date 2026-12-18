@@ -14,7 +14,8 @@ import (
 	"github.com/oschwald/maxminddb-golang"
 )
 
-// Manager holds the open database. mu guards db and mtime when they are swapped.
+// Manager holds the open database. mu guards db and mtime; a reader keeps it while it uses
+// db, because reload closes the old one.
 type Manager struct {
 	path  string
 	mu    sync.RWMutex
@@ -41,8 +42,10 @@ func New(path string) (*Manager, error) {
 }
 
 // reload opens the file again when it is newer than the loaded copy, then closes the
-// old reader. The first check reads db and mtime without the lock.
+// old reader. Callers must not hold mu.
 func (m *Manager) reload() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	info, err := os.Stat(m.path)
 	if err != nil {
 		return err
@@ -54,11 +57,9 @@ func (m *Manager) reload() error {
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
 	old := m.db
 	m.db = db
 	m.mtime = info.ModTime()
-	m.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
 	}
@@ -73,13 +74,12 @@ func (m *Manager) Lookup(ip netip.Addr) (string, bool) {
 	}
 	_ = m.reload()
 	m.mu.RLock()
-	db := m.db
-	m.mu.RUnlock()
-	if db == nil {
+	defer m.mu.RUnlock()
+	if m.db == nil {
 		return "", false
 	}
 	var value record
-	err := db.Lookup(net.IP(ip.AsSlice()), &value)
+	err := m.db.Lookup(net.IP(ip.AsSlice()), &value)
 	if err != nil || value.Country.ISOCode == "" {
 		return "", false
 	}

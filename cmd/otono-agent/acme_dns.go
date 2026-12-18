@@ -237,18 +237,8 @@ update delete _acme-challenge.${domain}. TXT
 send
 EOF
 `
-	for path, script := range map[string]string{acmeAuthHook: auth, acmeCleanupHook: cleanup} {
-		// Rewrite only on change: a running certbot may be reading the hook.
-		if old, err := os.ReadFile(path); err == nil && string(old) == script {
-			continue
-		}
-		if err := os.WriteFile(path+".tmp", []byte(script), 0755); err != nil {
-			return nil, err
-		}
-		if err := os.Rename(path+".tmp", path); err != nil {
-			_ = os.Remove(path + ".tmp")
-			return nil, err
-		}
+	if err := writeACMEHooks(map[string]string{acmeAuthHook: auth, acmeCleanupHook: cleanup}); err != nil {
+		return nil, err
 	}
 	return map[string]any{"domain": domain, "zone": domain, "authHook": acmeAuthHook, "cleanupHook": acmeCleanupHook}, nil
 }

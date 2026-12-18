@@ -106,12 +106,12 @@ func TestValidACMEDirectory(t *testing.T) {
 }
 
 func TestValidMigrationUsername(t *testing.T) {
-	for _, ok := range []string{"ab", "user_1"} {
+	for _, ok := range []string{"abc", "user_1"} {
 		if !validMigrationUsername(ok) {
 			t.Errorf("rejected %q", ok)
 		}
 	}
-	for _, bad := range []string{"a", "1user", "User", "us-er", "../x", "abcdefghijklmnopqrstuvwxyz0123456"} {
+	for _, bad := range []string{"ab", "1user", "User", "us-er", "../x", "abcdefghijklmnopqrstuvwxyz0123456"} {
 		if validMigrationUsername(bad) {
 			t.Errorf("accepted %q", bad)
 		}

@@ -9,17 +9,19 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/store"
 )
 
-// dnsNameRE is a record name: "@", "*" or lower-case labels, without a trailing dot.
+// dnsNameRE is a record name: "@", "*", "*.sub" or lower-case labels, without a trailing dot.
 // The zone import strips a trailing dot before this check and stores the name with it.
-var dnsNameRE = regexp.MustCompile(`^(\*|@|[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?)$`)
+var dnsNameRE = regexp.MustCompile(`^(\*|@|(\*\.)?[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?)$`)
 
 // dnsDomainRE is a lower-case host or domain name with at least two labels.
 var dnsDomainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
@@ -30,9 +32,9 @@ func (s *Server) listDNSZones(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.Store.DB.Query(`SELECT z.id,z.account_id,z.node_id,z.domain,z.primary_ns,z.admin_email,z.serial,z.status,a.domain,
+	rows, err := s.Store.DB.Query(`SELECT z.id,COALESCE(z.account_id,0),z.node_id,z.domain,z.primary_ns,z.admin_email,z.serial,z.status,COALESCE(a.domain,''),
 		(SELECT COUNT(*) FROM dns_records rr WHERE rr.zone_id=z.id),z.dnssec_enabled,z.ddns_enabled,z.ddns_key_name
-		FROM dns_zones z JOIN accounts a ON a.id=z.account_id WHERE (?=0 OR z.account_id=?) ORDER BY z.domain`, scope, scope)
+		FROM dns_zones z LEFT JOIN accounts a ON a.id=z.account_id WHERE (?=0 OR z.account_id=?) ORDER BY z.domain`, scope, scope)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -88,10 +90,16 @@ func (s *Server) createDNSZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var existing, existingOwner int64
-	if err := s.Store.DB.QueryRow("SELECT id,account_id FROM dns_zones WHERE domain=?", domain).Scan(&existing, &existingOwner); err == nil {
+	if err := s.Store.DB.QueryRow("SELECT id,COALESCE(account_id,0) FROM dns_zones WHERE domain=?", domain).Scan(&existing, &existingOwner); err == nil {
 		if scope != 0 && existingOwner != scope {
 			writeError(w, 409, "conflict", "Zone exists")
 			return
+		}
+		if existingOwner == 0 { // kept when its account was terminated: the new owner takes it as it is
+			if _, err := s.Store.DB.Exec("UPDATE dns_zones SET account_id=? WHERE id=? AND account_id IS NULL", body.AccountID, existing); err != nil {
+				writeError(w, 500, "internal_error", err.Error())
+				return
+			}
 		}
 		writeJSON(w, 200, map[string]any{"id": existing, "existing": true})
 		return
@@ -106,14 +114,19 @@ func (s *Server) createDNSZone(w http.ResponseWriter, r *http.Request) {
 	zoneID, _ := res.LastInsertId()
 	// The same defaults as a new account's zone: in-zone name servers need their A records,
 	// or named-checkzone refuses the zone.
+	var ip string
+	_ = s.Store.DB.QueryRow("SELECT ip_address FROM accounts WHERE id=?", body.AccountID).Scan(&ip)
+	if addr, err := netip.ParseAddr(ip); err != nil || addr.IsLoopback() {
+		ip = s.serverIP()
+	}
 	records := [][4]any{
 		{"@", "NS", primary, 0},
 		{"@", "NS", "ns2." + domain, 0},
-		{"ns1", "A", "127.0.0.1", 0},
-		{"ns2", "A", "127.0.0.1", 0},
-		{"@", "A", "127.0.0.1", 0},
+		{"ns1", addressType(ip), ip, 0},
+		{"ns2", addressType(ip), ip, 0},
+		{"@", addressType(ip), ip, 0},
 		{"www", "CNAME", domain, 0},
-		{"mail", "A", "127.0.0.1", 0},
+		{"mail", addressType(ip), ip, 0},
 		{"@", "MX", "mail." + domain, 10},
 		{"autoconfig", "CNAME", "mail." + domain, 0},
 		{"autodiscover", "CNAME", "mail." + domain, 0},
@@ -144,8 +157,8 @@ func (s *Server) getDNSZone(w http.ResponseWriter, r *http.Request) {
 	}
 	var z store.DNSZone
 	var dnssec, ddns int
-	if err := s.Store.DB.QueryRow(`SELECT z.id,z.account_id,z.node_id,z.domain,z.primary_ns,z.admin_email,z.serial,z.status,a.domain,z.dnssec_enabled,z.ddns_enabled,z.ddns_key_name
-		FROM dns_zones z JOIN accounts a ON a.id=z.account_id WHERE z.id=?`, id).Scan(&z.ID, &z.AccountID, &z.NodeID, &z.Domain, &z.PrimaryNS, &z.AdminEmail, &z.Serial, &z.Status, &z.Account, &dnssec, &ddns, &z.DDNSKey); err != nil {
+	if err := s.Store.DB.QueryRow(`SELECT z.id,COALESCE(z.account_id,0),z.node_id,z.domain,z.primary_ns,z.admin_email,z.serial,z.status,COALESCE(a.domain,''),z.dnssec_enabled,z.ddns_enabled,z.ddns_key_name
+		FROM dns_zones z LEFT JOIN accounts a ON a.id=z.account_id WHERE z.id=?`, id).Scan(&z.ID, &z.AccountID, &z.NodeID, &z.Domain, &z.PrimaryNS, &z.AdminEmail, &z.Serial, &z.Status, &z.Account, &dnssec, &ddns, &z.DDNSKey); err != nil {
 		writeError(w, 404, "not_found", "Zone not found")
 		return
 	}
@@ -386,6 +399,50 @@ func (s *Server) updateDNSRecord(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+// quotedTXT is a TXT value as a zone file writes it: quoted, as elsewhere a ; starts a comment,
+// in strings of at most 255 bytes (RFC 1035), never cut inside a character.
+func quotedTXT(value string) string {
+	parts := []string{}
+	for {
+		cut := min(len(value), 255)
+		for cut < len(value) && cut > 252 && !utf8.RuneStart(value[cut]) {
+			cut--
+		}
+		parts = append(parts, `"`+strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value[:cut])+`"`)
+		if value = value[cut:]; value == "" {
+			return strings.Join(parts, " ")
+		}
+	}
+}
+
+// deleteDNSZone removes a zone that was kept when its account was terminated. The zone of an
+// account goes with the account.
+func (s *Server) deleteDNSZone(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	id, ok := parseID(r)
+	if !ok {
+		writeError(w, 400, "invalid_id", "Invalid zone")
+		return
+	}
+	var domain, endpoint string
+	if err := s.Store.DB.QueryRow("SELECT z.domain,n.endpoint FROM dns_zones z JOIN nodes n ON n.id=z.node_id WHERE z.id=? AND z.account_id IS NULL", id).Scan(&domain, &endpoint); err != nil {
+		writeError(w, 404, "not_found", "No zone without an account has this id")
+		return
+	}
+	if _, err := s.Agent.Call(endpoint, "dns.remove", map[string]any{"domain": domain}); err != nil {
+		writeError(w, 502, "agent_error", err.Error())
+		return
+	}
+	if _, err := s.Store.DB.Exec("DELETE FROM dns_zones WHERE id=? AND account_id IS NULL", id); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "dns.zone.delete", "dns_zone", security.Itoa(id), map[string]any{"domain": domain})
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
 // exportDNSZone renders the active records as a zone file text.
 func (s *Server) exportDNSZone(w http.ResponseWriter, r *http.Request) {
 	// Raw zone files are the Advanced Zone Editor; per-record editing stays zone_editor.
@@ -418,6 +475,9 @@ func (s *Server) exportDNSZone(w http.ResponseWriter, r *http.Request) {
 				if strings.EqualFold(typ, "MX") {
 					fmt.Fprintf(&text, "%s %d IN MX %d %s\n", name, ttl, priority, content)
 				} else {
+					if typ == "TXT" {
+						content = quotedTXT(content)
+					}
 					fmt.Fprintf(&text, "%s %d IN %s %s\n", name, ttl, typ, content)
 				}
 			}

@@ -56,7 +56,7 @@ func (s *Server) saveAccountCache(w http.ResponseWriter, r *http.Request, accoun
 	}
 	rows.Close()
 	for _, id := range ids {
-		_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('site.apply','queued',?)`, fmt.Sprintf(`{"siteId":%d}`, id))
+		s.queueSiteApplyOnce(id)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": body.Enabled, "ttl": body.TTL, "sites": len(ids)})
 }

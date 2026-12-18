@@ -9,10 +9,37 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"otonopanel/v3/internal/security"
 )
+
+// totpOnce remembers the authenticator codes used at sign-in, so a code seen on the way
+// cannot be used a second time while it is still valid. It is kept in memory only.
+type totpOnce struct {
+	mu   sync.Mutex
+	used map[string]time.Time // "<user id>:<code>" -> when
+}
+
+var usedTOTP = totpOnce{used: map[string]time.Time{}}
+
+// accept validates a code and marks it used, in one step: two requests cannot both use it.
+func (o *totpOnce) accept(userID int64, secret, code string, now time.Time) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for key, at := range o.used {
+		if now.Sub(at) > 3*time.Minute {
+			delete(o.used, key)
+		}
+	}
+	key := security.Itoa(userID) + ":" + strings.TrimSpace(code)
+	if _, again := o.used[key]; again || !security.ValidateTOTP(secret, code, now) {
+		return false
+	}
+	o.used[key] = now
+	return true
+}
 
 // twoFactorStatus: GET /api/2fa.
 func (s *Server) twoFactorStatus(w http.ResponseWriter, r *http.Request) {

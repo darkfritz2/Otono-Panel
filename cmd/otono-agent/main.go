@@ -13,7 +13,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -85,6 +84,16 @@ func main() {
 		rootTerminalSetup()
 		return
 	}
+	// Root over SSH, before decrypting an archive that was off this server.
+	if len(os.Args) == 3 && os.Args[1] == "backup-verify" {
+		note, err := verifyBackupMAC(os.Args[2], backupKeyPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(note)
+		return
+	}
 	// A panel update runs this binary as a separate unit (see selfupdate.go).
 	if len(os.Args) == 6 && os.Args[1] == "update-apply" {
 		updateApply(os.Args[2], os.Args[3], os.Args[4], os.Args[5])
@@ -118,7 +127,6 @@ func main() {
 	go greylistListen(newGreylistStore())
 	go sendLimitListen()
 	go ensurePolicySocket()
-	startCgroupGuard()
 	recoverMoves()
 	go startAgentTLS()
 	if fileExists("/usr/sbin/httpd") {
@@ -160,6 +168,7 @@ func main() {
 		}
 	}()
 	go func() { // mail filtering: retention and daily digests (mailscan.go); first run soon after start
+		archiveRecount() // the size cap must hold from the first message
 		time.Sleep(5 * time.Minute)
 		for {
 			mailScanHousekeeping()
@@ -328,7 +337,9 @@ func tcpPeerUID(conn net.Conn) (uint32, bool) {
 		f := strings.Fields(line)
 		if len(f) > 7 && f[1] == client && f[2] == server {
 			n, err := strconv.ParseUint(f[7], 10, 32)
-			return uint32(n), err == nil
+			// uid 0 on a connection that is not established (01) says nothing: the kernel
+			// reports it for a socket its owner, whoever that was, has closed.
+			return uint32(n), err == nil && (n != 0 || f[3] == "01")
 		}
 	}
 	return 0, false
@@ -360,6 +371,11 @@ func serve(conn net.Conn, allow map[string]bool, maxLine int) {
 	}
 	if allow != nil && !allow[req.Op] {
 		write(conn, response{Error: "operation not allowed on this socket"})
+		return
+	}
+	if err := opDenied(denyOpsFile, req.Op); err != nil {
+		log.Printf("refused: %v", err)
+		write(conn, response{Error: err.Error()})
 		return
 	}
 	if agent.LongOp(req.Op) {
@@ -485,6 +501,8 @@ func dispatch(req request) (map[string]any, error) {
 		host, _ := os.Hostname()
 		return map[string]any{"hostname": host, "os": "AlmaLinux", "agent": "otono-agent-v3"}, nil
 	case "account.provision":
+		serverToolMu.Lock()
+		defer serverToolMu.Unlock() // it applies the first site, as site.apply does
 		return accountProvision(req.Payload)
 	case "account.create":
 		return accountCreate(req.Payload)
@@ -552,7 +570,9 @@ func dispatch(req request) (map[string]any, error) {
 		return accountState(req.Payload, false)
 	case "account.unsuspend":
 		return accountState(req.Payload, true)
-	case "account.terminate":
+	// The second name for a terminate that keeps the home: an agent too old to know keepHome
+	// refuses it instead of deleting the home.
+	case "account.terminate", "account.terminate.keephome":
 		return accountTerminate(req.Payload)
 	case "account.limits":
 		return accountLimits(req.Payload)
@@ -655,14 +675,17 @@ func dispatch(req request) (map[string]any, error) {
 		return databaseStats(req.Payload)
 	case "database.remote-service":
 		return databaseRemoteService(req.Payload)
+	case "mail.import":
+		return mailImport(req.Payload)
+	case "mail.dmarc":
+		return dmarcOp(req.Payload)
+	case "logs.prune":
+		return logsPrune(req.Payload)
 	case "mail.home.move":
 		return mailHomeMove(req.Payload)
 	case "backup.create":
 		return withIOPriority(str(req.Payload, "ioPriority"), func() (map[string]any, error) {
-			if snapshot, _ := req.Payload["snapshot"].(bool); snapshot {
-				return backupSnapshot(req.Payload)
-			}
-			return backupCreate(req.Payload)
+			return backupSnapshot(req.Payload)
 		})
 	case "backup.home":
 		return withIOPriority(str(req.Payload, "ioPriority"), func() (map[string]any, error) { return backupHome(req.Payload) })
@@ -753,10 +776,10 @@ func dispatch(req request) (map[string]any, error) {
 		return backupDestination(req.Payload)
 	case "dns.apply":
 		return dnsApply(req.Payload)
-	case "dns.remove": // reverse zones; account zones go with their account
+	case "dns.remove": // reverse zones and zones kept after a terminate; others go with their account
 		domain := strings.ToLower(str(req.Payload, "domain"))
-		if !domainRE.MatchString(domain) || !(strings.HasSuffix(domain, ".in-addr.arpa") || strings.HasSuffix(domain, ".ip6.arpa")) {
-			return nil, errors.New("invalid reverse zone")
+		if !domainRE.MatchString(domain) {
+			return nil, errors.New("invalid zone")
 		}
 		cleanupDNS(domain)
 		return map[string]any{"removed": domain}, nil
@@ -1023,6 +1046,7 @@ func cleanupSite(domain, username string) {
 	if domainRE.MatchString(domain) { // the site's certificate goes with it
 		_ = os.Remove(filepath.Join("/etc/otono/ssl", domain+".crt"))
 		_ = os.Remove(filepath.Join("/etc/otono/ssl", domain+".key"))
+		_ = os.Remove(filepath.Join(acmeHTTPDir, domain))
 	}
 	_ = reloadNginx()
 	_ = exec.Command("systemctl", "reload", httpdUnit()).Run()
@@ -1150,8 +1174,12 @@ func cleanupDNS(domain string) {
 // cleanupAccount undoes accountCreate: the Linux user, its home and its layout folder.
 func cleanupAccount(username, home string) {
 	_ = exec.Command("userdel", "-r", username).Run()
-	if dir, err := layout.Default().AccountDir(username); err == nil {
-		_ = os.RemoveAll(dir)
+	// userdel may have failed (a process still runs): the folder then stays, or a retry would
+	// take the user for a person's login (accountCreate).
+	if _, err := user.Lookup(username); err != nil {
+		if dir, err := layout.Default().AccountDir(username); err == nil {
+			_ = os.RemoveAll(dir)
+		}
 	}
 	_ = os.RemoveAll(home)
 }
@@ -1176,10 +1204,12 @@ func accountCreate(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("home directory must end with the username")
 	}
 	// An existing Linux user must be a panel account with this home. Otherwise the panel
-	// would take over a system user (vmail, sshd) or another person's home.
+	// would take over a system user (vmail, sshd) or another person's home. The account's
+	// folder in /etc/otono/accounts, which only root makes, tells it from a person's login
+	// with a home of the same form.
 	_, lookupErr := user.Lookup(username)
 	if lookupErr == nil {
-		if err := panelUserHome(username, home); err != nil {
+		if err := panelUserHome(username, home); err != nil || !panelAccount(username) {
 			return nil, fmt.Errorf("the Linux user %s exists and is not a panel account with this home", username)
 		}
 	}
@@ -1193,21 +1223,24 @@ func accountCreate(payload map[string]any) (map[string]any, error) {
 		if err := exec.Command("useradd", args...).Run(); err != nil {
 			return nil, fmt.Errorf("useradd: %w", err)
 		}
-	}
-	for _, dir := range []string{"public_html", "logs", "tmp", ".ssh"} {
-		path := filepath.Join(home, dir)
-		// An existing home (a retried provision, a conversion's copy) is the user's: a link
-		// there must not make root chmod its target.
-		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("%s is a link; move it away first", path)
+		// Now, not with WriteAccount at the end: a retry after a step below failed must find
+		// that this user is the panel's.
+		dir, err := layout.Default().AccountDir(username)
+		if err == nil {
+			err = os.MkdirAll(dir, 0750)
 		}
-		if err := os.MkdirAll(path, 0750); err != nil {
+		if err != nil {
+			return nil, fmt.Errorf("account folder: %w", err)
+		}
+	}
+	if err := os.MkdirAll(home, 0750); err != nil {
+		return nil, err
+	}
+	for dir, mode := range map[string]os.FileMode{"public_html": 0755, "logs": 0750, "tmp": 0750, ".ssh": 0700} {
+		if err := accountFolder(home, dir, mode); err != nil {
 			return nil, err
 		}
-		_ = os.Chmod(path, 0750)
 	}
-	_ = os.Chmod(filepath.Join(home, "public_html"), 0755)
-	_ = os.Chmod(filepath.Join(home, ".ssh"), 0700)
 	if info, err := os.Stat("/etc/otono/skeleton"); err == nil && info.IsDir() {
 		if out, err := exec.Command("rsync", "-a", "--ignore-existing", "/etc/otono/skeleton/", home+"/").CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("skeleton copy: %s", strings.TrimSpace(string(out)))
@@ -1238,6 +1271,22 @@ func accountCreate(payload map[string]any) (map[string]any, error) {
 		return nil, fmt.Errorf("write account layout: %w", err)
 	}
 	return map[string]any{"username": username, "home": home, "domain": domain, "created": true}, nil
+}
+
+// accountFolder makes home/name with mode. An existing home (a retried provision, a
+// conversion's copy) is the user's, whose processes may run: a link there, or one swapped in
+// meanwhile, must not make root chmod its target. Mkdir follows no link in the last part.
+func accountFolder(home, name string, mode os.FileMode) error {
+	path := filepath.Join(home, name)
+	if err := os.Mkdir(path, mode); err != nil && !os.IsExist(err) {
+		return err
+	}
+	dir, err := openDirNoFollow(home, path)
+	if err != nil {
+		return fmt.Errorf("%s is a link or not a folder; move it away first (%w)", path, err)
+	}
+	defer dir.Close()
+	return dir.Chmod(mode)
 }
 
 // accountState suspends (active false) or unsuspends an account: the home is closed
@@ -1576,14 +1625,12 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 			return nil, err
 		}
 		if out, err := exec.Command("nginx", "-t").CombinedOutput(); err != nil {
-			if readErr == nil {
-				_ = os.WriteFile(configPath, previous, 0644)
-			} else {
-				_ = os.Remove(configPath)
-			}
+			restoreFile(configPath, previous, readErr, 0644)
 			return nil, fmt.Errorf("nginx test: %s", strings.TrimSpace(string(out)))
 		}
 		if err := reloadNginx(); err != nil {
+			restoreFile(configPath, previous, readErr, 0644)
+			_ = reloadNginx()
 			return nil, fmt.Errorf("nginx reload: %w", err)
 		}
 		return map[string]any{"domain": domain, "redirectTo": redirectTo, "config": configPath, "active": true}, nil
@@ -1984,17 +2031,19 @@ env[TMPDIR] = %s
 			return nil, err
 		}
 		if out, err := exec.Command("nginx", "-t").CombinedOutput(); err != nil {
-			if nginxErr == nil {
-				_ = os.WriteFile(configPath, previousNginx, 0644)
-			} else {
-				_ = os.Remove(configPath)
-			}
+			restoreFile(configPath, previousNginx, nginxErr, 0600)
 			if engine == "apache" {
 				restoreApache()
 			}
 			return nil, fmt.Errorf("nginx test: %s", strings.TrimSpace(string(out)))
 		}
 		if err := reloadNginx(); err != nil {
+			// The undos remove the new PHP pool, so the file that names it must go too.
+			restoreFile(configPath, previousNginx, nginxErr, 0600)
+			if engine == "apache" {
+				restoreApache()
+			}
+			_ = reloadNginx()
 			return nil, fmt.Errorf("nginx reload: %w", err)
 		}
 	}
@@ -2074,13 +2123,13 @@ func safeRedirect(raw string) bool {
 
 // quoteTXT quotes a TXT value for a zone file, split into strings of at most 255 bytes.
 func quoteTXT(value string) string {
-	escaped := strings.ReplaceAll(strings.ReplaceAll(value, "\\", "\\\\"), "\"", "\\\"")
+	escape := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 	parts := []string{}
-	for len(escaped) > 255 {
-		parts = append(parts, "\""+escaped[:255]+"\"")
-		escaped = escaped[255:]
+	for len(value) > 255 { // cut first: a cut inside an escape would open the string
+		parts = append(parts, `"`+escape.Replace(value[:255])+`"`)
+		value = value[255:]
 	}
-	parts = append(parts, "\""+escaped+"\"")
+	parts = append(parts, `"`+escape.Replace(value)+`"`)
 	return strings.Join(parts, " ")
 }
 
@@ -2166,7 +2215,7 @@ func databaseCreate(payload map[string]any) (map[string]any, error) {
 	for _, host := range hosts {
 		statements = append(statements,
 			fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s';", username, host, password),
-			fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%s';", name, username, host))
+			fmt.Sprintf("GRANT ALL PRIVILEGES ON %s TO '%s'@'%s';", grantDB(name), username, host))
 	}
 	statements = append(statements, "FLUSH PRIVILEGES;")
 	if out, err := exec.Command("mysql", "-uroot", "-e", strings.Join(statements, " ")).CombinedOutput(); err != nil {
@@ -2251,7 +2300,7 @@ func databaseRemote(payload map[string]any) (map[string]any, error) {
 	if engine == "postgres" || engine == "postgresql" {
 		return nil, errors.New("PostgreSQL remote access requires pg_hba configuration")
 	}
-	if !databaseIdent(name) || !databaseIdent(username) || len(password) < 12 {
+	if !databaseIdent(name) || !databaseIdent(username) || len(password) < 12 || strings.ContainsAny(password, "\r\n'\\") {
 		return nil, errors.New("invalid database request")
 	}
 	hosts := databaseRemoteHosts(payload)
@@ -2267,7 +2316,7 @@ func databaseRemote(payload map[string]any) (map[string]any, error) {
 	for _, host := range append([]string{"localhost"}, hosts...) {
 		statements = append(statements,
 			fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s';", username, host, password),
-			fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%s';", name, username, host))
+			fmt.Sprintf("GRANT ALL PRIVILEGES ON %s TO '%s'@'%s';", grantDB(name), username, host))
 	}
 	statements = append(statements, "FLUSH PRIVILEGES;")
 	if out, err := exec.Command("mysql", "-uroot", "-e", strings.Join(statements, " ")).CombinedOutput(); err != nil {
@@ -2823,7 +2872,10 @@ func sslIssue(payload map[string]any) (map[string]any, error) {
 		}
 		args = []string{"certonly", "--manual", "--preferred-challenges", "dns", "--manual-auth-hook", acmeAuthHook, "--manual-cleanup-hook", acmeCleanupHook, "-d", domain}
 	} else {
-		args = []string{"certonly", "--webroot", "-w", root, "-d", domain}
+		var err error
+		if args, err = acmeHTTPArgs(domain, root); err != nil {
+			return nil, err
+		}
 	}
 	// mail.<domain> on the same certificate, so mail apps asking for it get it (mail_tls.go).
 	mailName := ""
@@ -2832,7 +2884,7 @@ func sslIssue(payload map[string]any) (map[string]any, error) {
 	}
 	withMail := args
 	if mailName != "" {
-		withMail = append(append([]string{}, args...), "-w", acmeRoot, "-d", mailName)
+		withMail = append(append([]string{}, args...), "-d", mailName)
 	}
 	// --cert-name keeps /etc/letsencrypt/live/<domain> when the names change; --expand adds mail.<domain> to an older one.
 	tail := []string{"--cert-name", domain, "--expand", "--non-interactive", "--agree-tos", "-m", email, "--keep-until-expiring"}
@@ -2960,96 +3012,6 @@ func acmeServerArgsFor(payload map[string]any, staging bool, certName string) ([
 	return args, nil
 }
 
-// backupCreate makes a tar archive of an account: a copy of the home, one SQL dump per
-// database and the database grants. Snapshot backups (backup_snapshot.go) are the usual
-// path; this is the older single-archive format.
-func backupCreate(payload map[string]any) (map[string]any, error) {
-	username := str(payload, "username")
-	home := str(payload, "homeDir")
-	compressed := true
-	if value, ok := payload["compressed"].(bool); ok {
-		compressed = value
-	}
-	if !usernameRE.MatchString(username) || (!strings.HasPrefix(home, "/home/") && !strings.HasPrefix(home, "/home2/")) {
-		return nil, errors.New("invalid account")
-	}
-	stamp := time.Now().UTC().Format("20060102T150405Z")
-	_ = os.MkdirAll("/var/lib/otono-agent", 0700)
-	staging, err := os.MkdirTemp("/var/lib/otono-agent", "backup-"+username+"-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(staging)
-	if out, err := exec.Command("cp", "-a", home, filepath.Join(staging, "homedir")).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("copy home: %s", strings.TrimSpace(string(out)))
-	}
-	_ = os.WriteFile(filepath.Join(staging, "homedir_paths"), []byte(home+"\n"), 0644)
-	_ = os.MkdirAll(filepath.Join(staging, "mysql"), 0750)
-	databases, _ := payload["databases"].([]any)
-	for _, raw := range databases {
-		name, _ := raw.(string)
-		if !databaseIdent(name) {
-			continue
-		}
-		file, err := os.Create(filepath.Join(staging, "mysql", name+".sql"))
-		if err != nil {
-			return nil, err
-		}
-		cmd := exec.Command("mysqldump", "--single-transaction", "--routines", "--events", name)
-		cmd.Stdout = file
-		err = cmd.Run()
-		file.Close()
-		if err != nil {
-			return nil, fmt.Errorf("mysqldump %s failed", name)
-		}
-	}
-	grants := strings.Builder{}
-	grants.WriteString("-- Otono Panel v3 database grants\n")
-	dbUsers, _ := payload["dbUsers"].([]any)
-	for _, raw := range dbUsers {
-		user, _ := raw.(string)
-		if !databaseIdent(user) {
-			continue
-		}
-		out, err := exec.Command("mysql", "-uroot", "-N", "-B", "-e", fmt.Sprintf("SHOW GRANTS FOR '%s'@'localhost'", user)).Output()
-		if err != nil {
-			continue
-		}
-		// SHOW GRANTS prints statements without a terminator.
-		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			if line = strings.TrimSpace(line); line != "" {
-				grants.WriteString(strings.TrimSuffix(line, ";") + ";\n")
-			}
-		}
-	}
-	grants.WriteString("FLUSH PRIVILEGES;\n")
-	_ = os.WriteFile(filepath.Join(staging, "mysql.sql"), []byte(grants.String()), 0600) // password hashes
-	notes, _ := json.MarshalIndent(map[string]any{"account": username, "databases": databases, "users": dbUsers, "host": "localhost", "generatedAt": time.Now().UTC()}, "", "  ")
-	_ = os.WriteFile(filepath.Join(staging, "mysql_host_notes.json"), notes, 0644)
-	nobody, _ := exec.Command("find", home, "(", "-nouser", "-o", "-nogroup", ")", "-print").Output()
-	_ = os.WriteFile(filepath.Join(staging, "nobodyfiles"), nobody, 0644)
-	_ = os.MkdirAll("/var/backups/otono", 0700)
-	extension := ".tar.gz"
-	args := []string{"-czf"}
-	if !compressed {
-		extension = ".tar"
-		args = []string{"-cf"}
-	}
-	target := filepath.Join("/var/backups/otono", username+"-"+stamp+extension)
-	args = append(args, target, "-C", staging, ".")
-	if out, err := exec.Command("tar", args...).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("tar: %s", strings.TrimSpace(string(out)))
-	}
-	_ = os.Chmod(target, 0600)
-	raw, err := os.ReadFile(target)
-	if err != nil {
-		return nil, err
-	}
-	sum := sha256.Sum256(raw)
-	info, _ := os.Stat(target)
-	return map[string]any{"path": target, "sizeMb": float64(info.Size()) / 1024 / 1024, "checksum": "sha256:" + hex.EncodeToString(sum[:]), "compressed": compressed}, nil
-}
-
 // ensureVmail creates the vmail user (uid and gid 5000) and /var/vmail, the store of every mailbox.
 func ensureVmail() error {
 	if _, err := os.Stat("/var/vmail"); os.IsNotExist(err) {
@@ -3119,12 +3081,32 @@ func writeMailFile(path, content string) error {
 	return os.Rename(name, path)
 }
 
+// mailMapMu serialises every read-modify-write of the Postfix maps (otono-mailboxes,
+// otono-domains, the relay domains, the catch-all file): two edits at once would lose one.
+// Taken after forwarderMu and mailUsersMu, before aliasMapMu.
+var mailMapMu sync.Mutex
+
+// readMailMap reads a mail map that is about to be written back. Only a missing file is
+// empty: any other failed read is an error, or the write would drop every line in it.
+func readMailMap(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	return string(raw), nil
+}
+
 // appendMailLine adds line to a mail map unless it is there already; the file is kept sorted.
 func appendMailLine(path, line string) error {
-	raw, _ := os.ReadFile(path)
+	mailMapMu.Lock()
+	defer mailMapMu.Unlock()
+	text, err := readMailMap(path)
+	if err != nil {
+		return err
+	}
 	var lines []string
 	found := false
-	for _, existing := range strings.Split(string(raw), "\n") {
+	for _, existing := range strings.Split(text, "\n") {
 		if strings.TrimSpace(existing) == "" {
 			continue
 		}
@@ -3207,7 +3189,7 @@ func mailConfigure() error {
 		return err
 	}
 	// suspendPassdb before the Dovecot config names it: a missing passwd-file fails every login.
-	for _, path := range []string{"/etc/postfix/otono-domains", "/etc/postfix/otono-mailboxes", "/etc/postfix/otono-aliases", catchallPath, "/etc/dovecot/otono-users", relayDomainsPath, diagMapPath, suspendPassdb, suspendAliasMap} {
+	for _, path := range []string{"/etc/postfix/otono-domains", "/etc/postfix/otono-mailboxes", "/etc/postfix/otono-aliases", catchallPath, "/etc/dovecot/otono-users", relayDomainsPath, diagMapPath, dmarcMapPath, suspendPassdb, suspendAliasMap} {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			_ = writeMailFile(path, "")
 		}
@@ -3222,7 +3204,7 @@ func mailConfigure() error {
 		{"relay_domains", "texthash:" + relayDomainsPath},
 		// Postfix's default minus relay_domains: a backup MX for d.com must not relay *.d.com.
 		{"parent_domain_matches_subdomains", "debug_peer_list,fast_flush_domains,mynetworks,permit_mx_backup_networks,qmqpd_authorized_clients,smtpd_access_maps"},
-		{"virtual_mailbox_maps", "texthash:/etc/postfix/otono-mailboxes, texthash:" + diagMapPath}, // diagnostic inbox addresses
+		{"virtual_mailbox_maps", "texthash:/etc/postfix/otono-mailboxes, texthash:" + diagMapPath + ", texthash:" + dmarcMapPath}, // diagnostic inbox and DMARC report addresses
 		// First: suspended domains (mail_suspend.go).
 		{"virtual_alias_maps", "texthash:" + suspendAliasMap + ", texthash:/etc/postfix/otono-aliases, texthash:" + catchallPath},
 		{"virtual_uid_maps", "static:5000"},
@@ -3559,9 +3541,12 @@ func mailForwarder(payload map[string]any) (map[string]any, error) {
 		destination = alias
 	}
 	path := "/etc/postfix/otono-aliases"
-	raw, _ := os.ReadFile(path)
+	text, err := readMailMap(path)
+	if err != nil {
+		return nil, err
+	}
 	var lines []string
-	for _, line := range strings.Split(string(raw), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
@@ -3791,6 +3776,35 @@ func accountIP(payload map[string]any) (map[string]any, error) {
 	return map[string]any{"username": username, "domain": domain, "ipAddress": host}, nil
 }
 
+// setHomeAside moves a home to .otono-kept on the same disk, a folder only root can enter,
+// and returns the new path. "" when there is no home to keep.
+func setHomeAside(username, home string) (string, error) {
+	info, err := os.Lstat(home)
+	parent := filepath.Join(filepath.Dir(home), ".otono-kept")
+	if os.IsNotExist(err) {
+		// An earlier run that was cut off moved it already: that folder is the kept home.
+		moved, _ := filepath.Glob(filepath.Join(parent, username+"-[0-9]*Z"))
+		if len(moved) == 0 {
+			return "", nil
+		}
+		return moved[len(moved)-1], nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errors.New("the home is not a folder")
+	}
+	if err := os.Mkdir(parent, 0700); err != nil && !os.IsExist(err) {
+		return "", err
+	}
+	if err := os.Chmod(parent, 0700); err != nil {
+		return "", err
+	}
+	kept := filepath.Join(parent, username+"-"+time.Now().UTC().Format("20060102T150405Z"))
+	return kept, os.Rename(home, kept)
+}
+
 // accountTerminate stops everything that runs as the user, deletes the
 // user and home, and removes the account's sites and DNS zones.
 func accountTerminate(payload map[string]any) (map[string]any, error) {
@@ -3835,6 +3849,22 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 		log.Printf("terminate %s: SSH jail: %v", username, err) // the home still goes; the error names what is left
 	}
 	olsRemoveSites(func(site olsSite) bool { return site.User == username })
+	kept := ""
+	if keep, _ := payload["keepHome"].(bool); keep {
+		if account != nil { // nothing may write while the home moves
+			_ = exec.Command("pkill", "-KILL", "-u", account.Uid).Run()
+		}
+		if kept, err = setHomeAside(username, home); err != nil {
+			return nil, fmt.Errorf("keep the home: %w (the user and the home are still there)", err)
+		}
+		if kept != "" {
+			// Before the user goes: the next account with this uid must not own these files or
+			// have them in its quota, also when this run is cut off.
+			if out, err := runFor(2*time.Hour, "chown", "-R", "-h", "root:root", "--", kept); err != nil {
+				return nil, fmt.Errorf("the home is now %s, but its owner could not be changed: %s; run terminate again", kept, lastLines(out, 2))
+			}
+		}
+	}
 	// userdel refuses while the user still runs anything (idle lsphp workers, cron, shells).
 	// A shell, cron job or late lsphp worker can still appear: retry a few times.
 	for attempt := 1; ; attempt++ {
@@ -3842,7 +3872,13 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 			_ = exec.Command("pkill", "-KILL", "-u", account.Uid).Run()
 			time.Sleep(time.Second)
 		}
-		out, err := exec.Command("userdel", "-r", username).CombinedOutput()
+		args := []string{"-r", username}
+		if attempt == 5 {
+			// Its pools and apps are gone by now, so stopping here would leave dead sites:
+			// the last attempt goes ahead although a process survived.
+			args = []string{"-f", "-r", username}
+		}
+		out, err := exec.Command("userdel", args...).CombinedOutput()
 		if err == nil || account == nil {
 			break
 		}
@@ -3854,8 +3890,14 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 			break
 		}
 		if attempt == 5 {
+			if kept != "" {
+				return nil, fmt.Errorf("userdel %s: %s (the home is kept in %s; run terminate again)", username, strings.TrimSpace(string(out)), kept)
+			}
 			return nil, fmt.Errorf("userdel %s: %s", username, strings.TrimSpace(string(out)))
 		}
+	}
+	if account != nil { // a forced userdel: the uid will be used again
+		_ = exec.Command("pkill", "-KILL", "-u", account.Uid).Run()
 	}
 	// Addon, subdomain, alias and redirect sites have their own web server files.
 	extra, _ := payload["domains"].([]any)
@@ -3872,13 +3914,18 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 	}
 	if domain != "" {
 		cleanupSite(domain, username)
-		cleanupDNS(domain)
+		if keep, _ := payload["keepZone"].(bool); !keep {
+			cleanupDNS(domain)
+		}
 	}
 	dropped := mailSuspendForget(username) // its domains may be reused; mail kept while suspended goes
 	forgetSuspendAliases()
 	heldOut := outholdForget(username)
 	_ = layout.Default().UpdateStatus(username, "terminated")
 	result := map[string]any{"username": username, "terminated": true}
+	if kept != "" {
+		result["keptHome"] = kept
+	}
 	if dropped > 0 {
 		result["droppedSuspendedMail"] = dropped
 	}

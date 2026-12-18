@@ -385,7 +385,11 @@ func jailShellEnsure(username, home string) error {
 		}
 		switch m.kind {
 		default:
-			err = hostRun("mount", "--bind", m.src, m.dst)
+			if m.dst == root+"/tmp" {
+				err = jailBindTmp(username, m.src, m.dst)
+			} else {
+				err = hostRun("mount", "--bind", m.src, m.dst)
+			}
 			if err == nil {
 				err = hostRun("mount", "--make-private", m.dst)
 			}
@@ -634,6 +638,27 @@ func jailShellRecover() {
 			log.Printf("jailed shell %s: %v", username, err)
 		}
 	}
+}
+
+// jailBindTmp mounts ~/tmp on the jail's /tmp by way of a folder only root can enter. The
+// account can swap ~/tmp for a link to "/" just before the bind; mounted straight into a live
+// jail, a session could take a working directory on the host's "/" before the check noticed.
+func jailBindTmp(username, src, dst string) error {
+	staging := filepath.Join("/var/lib/otono-agent/jail-staging", username)
+	if err := os.MkdirAll(staging, 0700); err != nil {
+		return err
+	}
+	if err := hostRun("mount", "--bind", src, staging); err != nil {
+		return err
+	}
+	defer func() {
+		_ = hostRun("umount", "-l", staging)
+		_ = os.Remove(staging)
+	}()
+	if !sameDir(staging, src) {
+		return errors.New("~/tmp changed while the jail was built; jail not used")
+	}
+	return hostRun("mount", "--bind", staging, dst)
 }
 
 // sameDir: hostPath (seen in the host mount namespace) is the directory localPath is now,

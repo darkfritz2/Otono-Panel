@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -393,19 +394,23 @@ func mailCatchall(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("invalid mail domain")
 	}
 	if get, _ := payload["get"].(bool); get {
-		return map[string]any{"domain": domain, "destination": catchallTargets()[domain]}, nil
+		targets, err := catchallTargets()
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"domain": domain, "destination": targets[domain]}, nil
 	}
 	dest := strings.ToLower(strings.TrimSpace(str(payload, "destination")))
 	if dest != "" && !validMailAddress(dest) {
 		return nil, errors.New("invalid destination address")
 	}
-	targets := catchallTargets()
-	if dest == "" {
-		delete(targets, domain)
-	} else {
-		targets[domain] = dest
-	}
-	if err := writeCatchall(targets); err != nil {
+	if err := updateCatchall(func(targets map[string]string) {
+		if dest == "" {
+			delete(targets, domain)
+		} else {
+			targets[domain] = dest
+		}
+	}); err != nil {
 		return nil, err
 	}
 	if err := mailReload(); err != nil {
@@ -415,10 +420,13 @@ func mailCatchall(payload map[string]any) (map[string]any, error) {
 }
 
 // catchallTargets reads the catch-all file: domain to destination, parked ones included.
-func catchallTargets() map[string]string {
+func catchallTargets() (map[string]string, error) {
 	targets := map[string]string{}
-	raw, _ := os.ReadFile(catchallPath)
-	for _, line := range strings.Split(string(raw), "\n") {
+	text, err := readMailMap(catchallPath)
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(text, "\n") {
 		f := strings.Fields(line)
 		// "#@domain dest" is a catch-all parked while the domain's mail is routed elsewhere.
 		if len(f) == 2 && strings.HasPrefix(f[0], "#@") {
@@ -429,14 +437,30 @@ func catchallTargets() map[string]string {
 			targets[f[0][1:]] = f[1]
 		}
 	}
-	return targets
+	return targets, nil
 }
 
-// writeCatchall writes the catch-all file with the identity lines described at mailCatchall.
-func writeCatchall(targets map[string]string) error {
+// updateCatchall applies change to the catch-all targets and writes the file again with the
+// identity lines described at mailCatchall.
+func updateCatchall(change func(targets map[string]string)) error {
+	mailMapMu.Lock()
+	defer mailMapMu.Unlock()
+	targets, err := catchallTargets()
+	if err != nil {
+		return err
+	}
+	before := len(targets)
+	change(targets)
+	if before == 0 && len(targets) == 0 {
+		return nil
+	}
+	// Without the mailboxes the catch-all would take the mail of every real mailbox.
+	boxes, err := readMailMap("/etc/postfix/otono-mailboxes")
+	if err != nil {
+		return err
+	}
 	lines := []string{}
-	boxes, _ := os.ReadFile("/etc/postfix/otono-mailboxes")
-	for _, line := range strings.Split(string(boxes), "\n") {
+	for _, line := range strings.Split(boxes, "\n") {
 		f := strings.Fields(line)
 		if len(f) == 0 {
 			continue
@@ -457,14 +481,14 @@ func writeCatchall(targets map[string]string) error {
 	if err := writeMailFile(catchallPath, strings.Join(lines, "\n")+"\n"); err != nil {
 		return err
 	}
-	_, err := refreshSuspendAliases() // a suspended domain's new catch-all stays blocked
+	_, err = refreshSuspendAliases() // a suspended domain's new catch-all stays blocked
 	return err
 }
 
 // refreshCatchall re-derives the identity lines after mailboxes change.
 func refreshCatchall() {
-	if targets := catchallTargets(); len(targets) > 0 {
-		_ = writeCatchall(targets)
+	if err := updateCatchall(func(map[string]string) {}); err != nil {
+		log.Printf("catch-all: %v", err)
 	}
 }
 
@@ -591,14 +615,25 @@ server {
 		return err
 	}
 	if out, err := exec.Command("nginx", "-t").CombinedOutput(); err != nil {
-		if oldErr == nil {
-			_ = os.WriteFile(autoconfigConf, old, 0644)
-		} else {
-			_ = os.Remove(autoconfigConf)
-		}
+		restoreFile(autoconfigConf, old, oldErr, 0644)
 		return fmt.Errorf("nginx test: %s", strings.TrimSpace(string(out)))
 	}
-	return reloadNginx()
+	if err := reloadNginx(); err != nil {
+		restoreFile(autoconfigConf, old, oldErr, 0644)
+		_ = reloadNginx()
+		return err
+	}
+	return nil
+}
+
+// restoreFile puts back what path held before a refused change: old, or no file when reading
+// it had failed (readErr).
+func restoreFile(path string, old []byte, readErr error, mode os.FileMode) {
+	if readErr != nil {
+		_ = os.Remove(path)
+		return
+	}
+	_ = os.WriteFile(path, old, mode)
 }
 
 // ---- mail disk usage per mailbox ----------------------------------------------
@@ -617,7 +652,7 @@ func mailboxUsage(domain string) map[string]int64 {
 		if !ok || !filepath.IsAbs(maildir) {
 			continue
 		}
-		out, err := exec.Command("du", "-s", "-k", "-x", "-P", "--", maildir).Output()
+		out, err := outFor(30*time.Second, "du", "-s", "-k", "-x", "-P", "--", maildir)
 		if err != nil {
 			continue
 		}

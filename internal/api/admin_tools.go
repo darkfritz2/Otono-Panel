@@ -90,7 +90,7 @@ func (s *Server) passwordChangeRequired(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/api/me", "/api/auth/logout", "/api/auth/return", "/api/account/password", "/api/security/password-policy/me":
+	case "/api/me", "/api/auth/logout", "/api/account/password", "/api/security/password-policy/me":
 		return false
 	}
 	var must bool

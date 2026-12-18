@@ -153,8 +153,12 @@ func TOTPCode(secret string, at time.Time) string {
 }
 
 // ValidateTOTP accepts the code of the current step and of one step either side, to
-// allow for clock drift. It keeps no record of used codes.
+// allow for clock drift. It keeps no record of used codes. An empty secret never matches:
+// its codes are computable by anyone.
 func ValidateTOTP(secret, code string, at time.Time) bool {
+	if secret == "" {
+		return false
+	}
 	code = strings.TrimSpace(code)
 	for offset := -1; offset <= 1; offset++ {
 		expected := TOTPCode(secret, at.Add(time.Duration(offset)*30*time.Second))

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -33,12 +34,25 @@ func destinationConfig(payload map[string]any) (string, map[string]any, map[stri
 	// Values go into an rclone config file or a command line: a newline would add settings.
 	for _, values := range []map[string]any{config, secret} {
 		for key, value := range values {
+			switch value.(type) {
+			case nil, string, bool, float64:
+			default: // a list or object would carry its line breaks past the check below
+				return "", nil, nil, fmt.Errorf("%s must be text or a number", key)
+			}
 			if text, ok := value.(string); ok && strings.ContainsAny(text, "\r\n\x00") && key != "serviceAccount" && key != "privateKey" {
 				return "", nil, nil, fmt.Errorf("%s may not contain a line break", key)
 			}
 		}
 	}
 	return typ, config, secret, nil
+}
+
+// destText is a config value as text; a key that is missing is empty, not "<nil>".
+func destText(value any) string {
+	if value == nil {
+		return ""
+	}
+	return fmt.Sprint(value)
 }
 
 // rcloneConfig writes a one-remote rclone config ([dest]) into tempDir and returns its
@@ -50,8 +64,8 @@ func rcloneConfig(typ string, config, secret map[string]any, tempDir string) (st
 	case "s3":
 		builder.WriteString("type = s3\nprovider = Other\n")
 		for k, v := range map[string]string{
-			"access_key_id": fmt.Sprint(secret["accessKey"]), "secret_access_key": fmt.Sprint(secret["secretKey"]),
-			"endpoint": fmt.Sprint(config["endpoint"]), "region": fmt.Sprint(config["region"]),
+			"access_key_id": destText(secret["accessKey"]), "secret_access_key": destText(secret["secretKey"]),
+			"endpoint": destText(config["endpoint"]), "region": destText(config["region"]),
 		} {
 			if v != "" {
 				builder.WriteString(k + " = " + v + "\n")
@@ -59,10 +73,10 @@ func rcloneConfig(typ string, config, secret map[string]any, tempDir string) (st
 		}
 	case "ftp":
 		builder.WriteString("type = ftp\n")
-		builder.WriteString("host = " + fmt.Sprint(config["host"]) + "\n")
-		builder.WriteString("user = " + fmt.Sprint(config["username"]) + "\n")
-		builder.WriteString("pass = " + obscurePassword(fmt.Sprint(secret["password"])) + "\n")
-		if port := fmt.Sprint(config["port"]); port != "" {
+		builder.WriteString("host = " + destText(config["host"]) + "\n")
+		builder.WriteString("user = " + destText(config["username"]) + "\n")
+		builder.WriteString("pass = " + obscurePassword(destText(secret["password"])) + "\n")
+		if port := destText(config["port"]); port != "" {
 			builder.WriteString("port = " + port + "\n")
 		}
 		if tls, _ := config["tls"].(bool); tls {
@@ -70,13 +84,13 @@ func rcloneConfig(typ string, config, secret map[string]any, tempDir string) (st
 		}
 	case "webdav":
 		builder.WriteString("type = webdav\nvendor = other\n")
-		builder.WriteString("url = " + fmt.Sprint(config["url"]) + "\n")
-		builder.WriteString("user = " + fmt.Sprint(config["username"]) + "\n")
-		builder.WriteString("pass = " + obscurePassword(fmt.Sprint(secret["password"])) + "\n")
+		builder.WriteString("url = " + destText(config["url"]) + "\n")
+		builder.WriteString("user = " + destText(config["username"]) + "\n")
+		builder.WriteString("pass = " + obscurePassword(destText(secret["password"])) + "\n")
 	case "local", "nfs":
 		builder.WriteString("type = local\n")
 	case "google-drive":
-		account := fmt.Sprint(secret["serviceAccount"])
+		account := destText(secret["serviceAccount"])
 		if account == "" {
 			return "", "", errors.New("Google Drive service account JSON is required")
 		}
@@ -90,9 +104,9 @@ func rcloneConfig(typ string, config, secret map[string]any, tempDir string) (st
 	if err := os.WriteFile(path, []byte(builder.String()), 0600); err != nil {
 		return "", "", err
 	}
-	remotePath := strings.TrimPrefix(fmt.Sprint(config["path"]), "/")
+	remotePath := strings.TrimPrefix(destText(config["path"]), "/")
 	if typ == "s3" {
-		bucket := strings.Trim(fmt.Sprint(config["bucket"]), "/")
+		bucket := strings.Trim(destText(config["bucket"]), "/")
 		if bucket != "" {
 			remotePath = strings.Trim(bucket+"/"+remotePath, "/")
 		}
@@ -110,6 +124,39 @@ func obscurePassword(value string) string {
 		return value
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// The host and user name are one ssh argument: a leading "-" would make it an option
+// (-oProxyCommand=... runs a command as root).
+var (
+	sshHostRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$`)
+	sshUserRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
+)
+
+// sshDestValid checks the parts of an rsync destination that reach ssh's command line.
+func sshDestValid(host, user, port string) error {
+	if !sshHostRE.MatchString(host) {
+		return errors.New("the rsync host must be a host name or an IPv4 address")
+	}
+	if user != "" && !sshUserRE.MatchString(user) {
+		return errors.New("the rsync user name is not valid")
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		return errors.New("the rsync port must be 1 to 65535")
+	}
+	return nil
+}
+
+// insideRemote reports whether a stored rclone path names something inside the destination's
+// folder: never the folder itself, which a purge would empty.
+func insideRemote(stored, remote string) bool {
+	prefix := strings.TrimSuffix(remote, "/") + "/"
+	return strings.HasPrefix(stored, prefix) && strings.Trim(strings.TrimPrefix(stored, prefix), "/") != "" && !strings.Contains(stored, "..")
+}
+
+// backupStoragePath reports whether path is a clean path inside backup storage.
+func backupStoragePath(path string) bool {
+	return strings.HasPrefix(path, "/var/backups/otono/") && filepath.Clean(path) == path
 }
 
 var rsyncSafePathRE = regexp.MustCompile(`^[A-Za-z0-9/._-]+$`)
@@ -144,30 +191,35 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("this backup has no archive to upload: with the restic engine an archive is made only when a destination is enabled at backup time")
 	}
 	if typ == "rsync" {
-		host := fmt.Sprint(config["host"])
-		user := fmt.Sprint(config["username"])
-		remotePath := fmt.Sprint(config["path"])
-		key := fmt.Sprint(secret["privateKey"])
+		host := destText(config["host"])
+		user := destText(config["username"])
+		remotePath := destText(config["path"])
+		key := destText(secret["privateKey"])
 		if host == "" || remotePath == "" {
 			return nil, errors.New("rsync host and path are required")
+		}
+		port := destText(config["port"])
+		if port == "" {
+			port = "22"
+		}
+		if err := sshDestValid(host, user, port); err != nil {
+			return nil, err
 		}
 		dir, err := os.MkdirTemp("/var/lib/otono-agent", "rsync-")
 		if err != nil {
 			return nil, err
 		}
 		defer os.RemoveAll(dir)
-		args := []string{"-az", "--delete"}
+		// The same options for the copy, the test and the delete: all three must reach one port.
+		sshOpts := []string{"-p", port, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"}
 		if key != "" {
 			keyPath := filepath.Join(dir, "id_key")
 			if err := os.WriteFile(keyPath, []byte(key), 0600); err != nil {
 				return nil, err
 			}
-			port := fmt.Sprint(config["port"])
-			if port == "" {
-				port = "22"
-			}
-			args = append(args, "-e", fmt.Sprintf("ssh -i %s -p %s -o BatchMode=yes -o StrictHostKeyChecking=accept-new", keyPath, port))
+			sshOpts = append(sshOpts, "-i", keyPath)
 		}
+		args := []string{"-az", "--delete", "-e", "ssh " + strings.Join(sshOpts, " ")}
 		target := host + ":" + remotePath
 		if user != "" {
 			target = user + "@" + target
@@ -177,38 +229,39 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 			if err != nil {
 				return nil, err
 			}
-			sshArgs := []string{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"}
-			if key != "" {
-				sshArgs = append([]string{"-i", filepath.Join(dir, "id_key")}, sshArgs...)
-			}
-			sshArgs = append(sshArgs, target[:strings.Index(target, ":")], "rm", "-rf", "--", remote)
+			sshArgs := append(sshOpts, target[:strings.Index(target, ":")], "rm", "-rf", "--", remote, backupMACPath(remote))
 			if out, err := exec.Command("ssh", sshArgs...).CombinedOutput(); err != nil {
 				return nil, fmt.Errorf("rsync remote delete: %s", strings.TrimSpace(string(out)))
 			}
 			return map[string]any{"deleted": true, "remotePath": remote}, nil
 		}
 		if action == "test" {
-			sshArgs := []string{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"}
-			if key != "" {
-				sshArgs = append([]string{"-i", filepath.Join(dir, "id_key")}, sshArgs...)
-			}
-			sshArgs = append(sshArgs, target[:strings.Index(target, ":")], "true")
+			sshArgs := append(sshOpts, target[:strings.Index(target, ":")], "true")
 			if out, err := exec.Command("ssh", sshArgs...).CombinedOutput(); err != nil {
 				return nil, fmt.Errorf("rsync ssh test: %s", strings.TrimSpace(string(out)))
 			}
 			return map[string]any{"ok": true}, nil
 		}
 		local := str(payload, "path")
-		if !strings.HasPrefix(local, "/var/backups/otono/") {
+		if !backupStoragePath(local) {
 			return nil, errors.New("local path is outside backup storage")
 		}
 		source := local + "/"
 		if info, err := os.Stat(local); err == nil && !info.IsDir() {
 			source = local
 		}
-		args = append(args, source, target+"/"+filepath.Base(local))
-		if out, err := exec.Command("rsync", args...).CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("rsync upload: %s", strings.TrimSpace(string(out)))
+		sources := []string{source}
+		if fileExists(backupMACPath(local)) {
+			sources = append(sources, backupMACPath(local))
+		}
+		for i, source := range sources {
+			to := target + "/" + filepath.Base(local)
+			if i > 0 {
+				to = backupMACPath(to)
+			}
+			if out, err := exec.Command("rsync", append(slices.Clone(args), source, to)...).CombinedOutput(); err != nil {
+				return nil, fmt.Errorf("rsync upload: %s", strings.TrimSpace(string(out)))
+			}
 		}
 		return map[string]any{"remotePath": target + "/" + filepath.Base(local)}, nil
 	}
@@ -234,9 +287,11 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 		if remotePath == "" {
 			return nil, errors.New("remotePath is required")
 		}
-		// A stored path of a local or NFS destination must stay inside its folder.
-		if (typ == "local" || typ == "nfs") && (!strings.HasPrefix(remotePath, remote+"/") || strings.Contains(remotePath, "..")) {
+		if !insideRemote(remotePath, remote) {
 			return nil, errors.New("remotePath is outside the destination folder")
+		}
+		if strings.HasSuffix(remotePath, ".enc") { // older copies have no MAC beside them
+			_ = exec.Command("rclone", "--config", configPath, "deletefile", backupMACPath(remotePath)).Run()
 		}
 		if out, err := exec.Command("rclone", "--config", configPath, "deletefile", remotePath).CombinedOutput(); err != nil {
 			if out2, err2 := exec.Command("rclone", "--config", configPath, "purge", remotePath).CombinedOutput(); err2 != nil {
@@ -256,7 +311,7 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 		return map[string]any{"ok": true}, nil
 	}
 	local := str(payload, "path")
-	if !strings.HasPrefix(local, "/var/backups/otono/") {
+	if !backupStoragePath(local) {
 		return nil, errors.New("local path is outside backup storage")
 	}
 	// copyto names the target file itself; copy takes a target folder.
@@ -268,7 +323,10 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 	if out, err := exec.Command("rclone", "--config", configPath, command, local, remote).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("rclone upload: %s", strings.TrimSpace(string(out)))
 	}
+	if fileExists(backupMACPath(local)) {
+		if out, err := exec.Command("rclone", "--config", configPath, "copyto", backupMACPath(local), backupMACPath(remote)).CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("rclone upload: %s", strings.TrimSpace(string(out)))
+		}
+	}
 	return map[string]any{"remotePath": remote}, nil
 }
-
-var _ = strconv.Itoa

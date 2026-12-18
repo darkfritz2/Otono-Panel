@@ -133,12 +133,12 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 	if body.Username == "" {
 		body.Username = strings.Split(body.Domain, ".")[0]
 	}
+	if message := newAccountNameError(body.Username, body.Domain); message != "" {
+		writeError(w, 400, "validation_failed", message)
+		return 0, false
+	}
 	if body.IPAddress == "" {
-		if value, ok := s.Store.Setting("server.ip", "127.0.0.1").(string); ok && value != "" {
-			body.IPAddress = value
-		} else {
-			body.IPAddress = "127.0.0.1"
-		}
+		body.IPAddress = s.serverIP()
 	}
 	parsedIP, err := netip.ParseAddr(body.IPAddress)
 	if err != nil {
@@ -211,9 +211,16 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		writeError(w, 500, "internal_error", err.Error())
 		return 0, false
 	}
+	// A zone kept from a terminated account is taken over as it is, with its records.
 	var zoneID int64
-	zoneRes, err := tx.Exec(`INSERT INTO dns_zones(account_id,node_id,domain,primary_ns,admin_email,serial,status) VALUES (?,?,?,?,?,1,'pending')`,
-		accountID, body.NodeID, body.Domain, "ns1."+body.Domain, "hostmaster@"+body.Domain)
+	kept := tx.QueryRow("SELECT id FROM dns_zones WHERE domain=? AND account_id IS NULL FOR UPDATE", body.Domain).Scan(&zoneID) == nil
+	var zoneRes sql.Result
+	if kept {
+		_, err = tx.Exec("UPDATE dns_zones SET account_id=?,node_id=?,serial=serial+1,status='pending' WHERE id=?", accountID, body.NodeID, zoneID)
+	} else {
+		zoneRes, err = tx.Exec(`INSERT INTO dns_zones(account_id,node_id,domain,primary_ns,admin_email,serial,status) VALUES (?,?,?,?,?,1,'pending')`,
+			accountID, body.NodeID, body.Domain, "ns1."+body.Domain, "hostmaster@"+body.Domain)
+	}
 	if err != nil {
 		if isUnique(err) {
 			writeError(w, 409, "conflict", "DNS zone already exists")
@@ -222,19 +229,23 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		}
 		return 0, false
 	}
-	zoneID, _ = zoneRes.LastInsertId()
 	defaultRecords := [][4]any{
 		{"@", "NS", "ns1." + body.Domain, 0},
 		{"@", "NS", "ns2." + body.Domain, 0},
-		{"ns1", "A", "127.0.0.1", 0},
-		{"ns2", "A", "127.0.0.1", 0},
-		{"@", "A", "127.0.0.1", 0},
+		{"ns1", addressType(body.IPAddress), body.IPAddress, 0},
+		{"ns2", addressType(body.IPAddress), body.IPAddress, 0},
+		{"@", addressType(body.IPAddress), body.IPAddress, 0},
 		{"www", "CNAME", body.Domain, 0},
-		{"mail", "A", "127.0.0.1", 0},
+		{"mail", addressType(body.IPAddress), body.IPAddress, 0},
 		{"@", "MX", "mail." + body.Domain, 10},
 		{"autoconfig", "CNAME", "mail." + body.Domain, 0},
 		{"autodiscover", "CNAME", "mail." + body.Domain, 0},
 		{"@", "TXT", "v=spf1 a mx ~all", 0},
+	}
+	if kept {
+		defaultRecords = nil
+	} else {
+		zoneID, _ = zoneRes.LastInsertId()
 	}
 	for _, record := range s.newZoneRecords(defaultRecords) {
 		if _, err := tx.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`,
@@ -266,6 +277,25 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 	return accountID, true
 }
 
+// queueAccountJob queues jobType. With backupFirst a full backup runs first and queues it only
+// when the backup completed (worker, backup.create): a failed one leaves the account alone.
+func (s *Server) queueAccountJob(jobType string, accountID int64, job map[string]any, backupFirst bool) error {
+	if backupFirst {
+		res, err := s.Store.DB.Exec("INSERT INTO backups(account_id,type,kind,status) VALUES (?,'account','full','queued')", accountID)
+		if err != nil {
+			return err
+		}
+		backupID, _ := res.LastInsertId()
+		jobType, job = "backup.create", map[string]any{"backupId": backupID, "snapshot": true, "incremental": false, "thenTerminate": job}
+	}
+	raw, err := json.Marshal(job)
+	if err != nil {
+		return err
+	}
+	_, err = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES (?,'queued',?)`, jobType, raw)
+	return err
+}
+
 // updateAccount: PATCH /api/accounts/{id}. Saves the notes and the unsuspend protection.
 func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
@@ -277,13 +307,14 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Notes            string `json:"notes"`
-		PreventUnsuspend *bool  `json:"preventUnsuspend"`
+		Notes            *string `json:"notes"`
+		PreventUnsuspend *bool   `json:"preventUnsuspend"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	if _, err := s.Store.DB.Exec("UPDATE accounts SET notes=?, updated_at=UTC_TIMESTAMP(3) WHERE id=?", body.Notes, id); err != nil {
+	// COALESCE: a request that does not send the notes keeps them.
+	if _, err := s.Store.DB.Exec("UPDATE accounts SET notes=COALESCE(?,notes), updated_at=UTC_TIMESTAMP(3) WHERE id=?", body.Notes, id); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
@@ -318,9 +349,16 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "hook_denied", reason)
 		return
 	}
-	_, _ = s.Store.DB.Exec("UPDATE accounts SET status='terminating', updated_at=UTC_TIMESTAMP(3) WHERE id=?", id)
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('account.terminate','queued',?)`,
-		fmt.Sprintf(`{"accountId":%d,"username":%q,"homeDir":%q,"domain":%q,"previousStatus":%q}`, id, username, home, domain, status))
+	_, err := s.Store.DB.Exec("UPDATE accounts SET status='terminating', updated_at=UTC_TIMESTAMP(3) WHERE id=?", id)
+	if err == nil {
+		if err = s.queueAccountJob("account.terminate", id, map[string]any{"accountId": id, "username": username, "homeDir": home, "domain": domain, "previousStatus": status}, false); err != nil {
+			_, _ = s.Store.DB.Exec("UPDATE accounts SET status=? WHERE id=?", status, id)
+		}
+	}
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account.terminate", "account", security.Itoa(id), map[string]any{"domain": domain})
 	writeJSON(w, 202, map[string]any{"status": "terminating"})
 }
@@ -341,8 +379,17 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 		PackageID                 int64
 		QuotaMB                   *int64 `json:"quotaMb"`
 		FeatureListID             int64  `json:"featureListId"`
+		// terminate only
+		KeepDNS     bool `json:"keepDns"`
+		KeepHome    bool `json:"keepHome"`
+		BackupFirst bool `json:"backupFirst"`
 	}
 	if !decode(w, r, &body) {
+		return
+	}
+	if u := currentUser(r); (body.KeepDNS || body.KeepHome) && (u == nil || u.Role != "admin") {
+		// What stays has no account, so only an administrator could manage or remove it.
+		writeError(w, 403, "forbidden", "Only an administrator can keep the DNS zones or the home")
 		return
 	}
 	if !s.authorizeAccountAction(w, r, id, body.Action) {
@@ -388,9 +435,18 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
-		_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES (?,'queued',?)`,
-			"account."+body.Action, fmt.Sprintf(`{"accountId":%d,"username":%q,"homeDir":%q,"domain":%q,"previousStatus":%q}`, id, username, home, domain, status))
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account."+body.Action, "account", security.Itoa(id), map[string]any{"reason": body.Reason})
+		job := map[string]any{"accountId": id, "username": username, "homeDir": home, "domain": domain, "previousStatus": status}
+		detail := map[string]any{"reason": body.Reason}
+		if body.Action == "terminate" {
+			job["keepDns"], job["keepHome"] = body.KeepDNS, body.KeepHome
+			detail["keepDns"], detail["keepHome"], detail["backupFirst"] = body.KeepDNS, body.KeepHome, body.BackupFirst
+		}
+		if err := s.queueAccountJob("account."+body.Action, id, job, body.Action == "terminate" && body.BackupFirst); err != nil {
+			_, _ = s.Store.DB.Exec("UPDATE accounts SET status=? WHERE id=?", status, id)
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account."+body.Action, "account", security.Itoa(id), detail)
 		writeJSON(w, 202, map[string]any{"status": pending})
 		return
 	case "change_package":
@@ -1007,6 +1063,12 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 	// The database name is the account user name, "_", then the suffix the user chose.
 	name := username + "_" + body.Name
+	// "_" is allowed in user names: bob's "x_app" would take a name of the account bob_x.
+	var other int
+	if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM accounts WHERE LENGTH(username)>LENGTH(?) AND LEFT(?,LENGTH(username)+1)=CONCAT(username,'_')`, username, name).Scan(&other); err != nil || other > 0 {
+		writeError(w, 409, "conflict", "This name belongs to another account: choose another suffix")
+		return
+	}
 	// The name is also the database user. MariaDB allows 64 characters for a database (80
 	// for a user); PostgreSQL silently cuts identifiers at 63. Refuse instead of cutting, so
 	// two suffixes never collapse into one name.
@@ -1583,24 +1645,26 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 // verifyAudit: GET /api/audit/verify. Recomputes the hash chain of the audit log and
-// reports the first entry that does not match.
+// reports the first entry that does not match, or that the newest entries are missing.
 func (s *Server) verifyAudit(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
+	// Read before the entries: one written meanwhile comes after it. Empty: not kept yet.
+	head, _ := s.Store.Setting("audit.head", "").(string)
 	rows, err := s.Store.DB.Query(`SELECT actor_name,action,target_type,target_id,COALESCE(metadata,'{}'),prev_hash,hash,created_at FROM audit_logs ORDER BY id`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	defer rows.Close()
-	previous := ""
-	checked := 0
+	previous, checked, headSeen := "", 0, head == ""
 	for rows.Next() {
 		var actor, action, targetType, targetID, metadata, prev, hash string
 		var created time.Time
 		if err := rows.Scan(&actor, &action, &targetType, &targetID, &metadata, &prev, &hash, &created); err != nil {
-			break
+			writeError(w, 500, "internal_error", err.Error())
+			return
 		}
 		// Each hash covers the previous entry's hash, so a changed entry breaks the chain from there on.
 		expected := security.AuditHash(previous, actor, action, targetType, targetID, metadata, created.UTC().Format("2006-01-02 15:04:05.000"))
@@ -1608,8 +1672,17 @@ func (s *Server) verifyAudit(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, map[string]any{"ok": false, "checked": checked, "failedAt": checked + 1})
 			return
 		}
+		headSeen = headSeen || hash == head
 		previous = hash
 		checked++
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if !headSeen {
+		writeJSON(w, 200, map[string]any{"ok": false, "checked": checked, "failedAt": checked + 1})
+		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "checked": checked, "head": previous})
 }
@@ -1774,6 +1847,36 @@ func isFeatureKey(key string) bool {
 		}
 	}
 	return false
+}
+
+// serverIP is the address new accounts and zones get (Tweak settings).
+func (s *Server) serverIP() string {
+	if value, ok := s.Store.Setting("server.ip", "127.0.0.1").(string); ok {
+		if addr, err := netip.ParseAddr(value); err == nil {
+			return addr.String()
+		}
+	}
+	return "127.0.0.1"
+}
+
+// addressType is the DNS record type of an IP address.
+func addressType(ip string) string {
+	if strings.Contains(ip, ":") {
+		return "AAAA"
+	}
+	return "A"
+}
+
+// newAccountNameError checks a new account's names with the agent's rules. Refused only
+// there, the account would stay "failed" and keep both names taken.
+func newAccountNameError(username, domain string) string {
+	if !domainNameRE.MatchString(domain) {
+		return "Invalid domain"
+	}
+	if !validMigrationUsername(username) {
+		return "The user name needs 3 to 32 characters: a letter, then letters, digits or _"
+	}
+	return ""
 }
 
 // newZoneRecords drops the default SPF and autoconfig/autodiscover records the tweak settings

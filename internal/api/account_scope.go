@@ -55,8 +55,8 @@ const (
 	ownerMailbox    = "SELECT m.account_id FROM mailboxes b JOIN mail_domains m ON m.id=b.domain_id WHERE b.id=?"
 	ownerForwarder  = "SELECT m.account_id FROM mail_forwarders f JOIN mail_domains m ON m.id=f.domain_id WHERE f.id=?"
 	ownerMailFilter = "SELECT m.account_id FROM mail_filters f JOIN mailboxes b ON b.id=f.mailbox_id JOIN mail_domains m ON m.id=b.domain_id WHERE f.id=?"
-	ownerDNSZone    = "SELECT account_id FROM dns_zones WHERE id=?"
-	ownerDNSRecord  = "SELECT z.account_id FROM dns_records r JOIN dns_zones z ON z.id=r.zone_id WHERE r.id=?"
+	ownerDNSZone    = "SELECT COALESCE(account_id,0) FROM dns_zones WHERE id=?" // 0: kept after its account was terminated
+	ownerDNSRecord  = "SELECT COALESCE(z.account_id,0) FROM dns_records r JOIN dns_zones z ON z.id=r.zone_id WHERE r.id=?"
 	ownerFTP        = "SELECT account_id FROM ftp_accounts WHERE id=?"
 	ownerDatabase   = "SELECT account_id FROM account_databases WHERE id=?"
 	ownerBackup     = "SELECT COALESCE(account_id,0) FROM backups WHERE id=?" // 0: a terminated account's

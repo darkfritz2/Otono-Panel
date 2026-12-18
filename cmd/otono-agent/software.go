@@ -75,6 +75,22 @@ func userRunIO(username, home string, timeout time.Duration, env []string, stdin
 	if err != nil {
 		return err
 	}
+	env = append([]string{"HOME=" + home, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}, env...)
+	// A scope cannot take PrivateTmp: point temp files at the account's own ~/tmp.
+	if info, err := os.Stat(filepath.Join(home, "tmp")); err == nil && info.IsDir() {
+		env = append(env, "TMPDIR="+filepath.Join(home, "tmp"))
+	}
+	full := append([]string{"/usr/sbin/runuser", "-u", username, "--",
+		// The agent's UMask=0077 would make the user's new files unreadable by the web server.
+		"/bin/sh", "-c", `umask 022 && exec "$@"`, "otono-run"}, args...)
+	return scopeRun([]string{"--slice=user-" + account.Uid + ".slice"}, home, timeout, env, stdin, stdout, stderr, full...)
+}
+
+var errRunTimeout = errors.New("timed out")
+
+// scopeRun runs a command in a systemd scope of its own, in the slice and with the limits
+// that options name; at the timeout the whole scope is killed (errRunTimeout).
+func scopeRun(options []string, dir string, timeout time.Duration, env []string, stdin io.Reader, stdout, stderr io.Writer, args ...string) error {
 	suffix, err := randomSecret()
 	if err != nil {
 		return err
@@ -82,26 +98,20 @@ func userRunIO(username, home string, timeout time.Duration, env []string, stdin
 	scope := "otono-sw-" + suffix[:12] + ".scope"
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	full := append([]string{"--scope", "--quiet", "--collect", "--unit=" + scope, "--slice=user-" + account.Uid + ".slice", "--", "/usr/sbin/runuser", "-u", username, "--",
-		// The agent's UMask=0077 would make the user's new files unreadable by the web server.
-		"/bin/sh", "-c", `umask 022 && exec "$@"`, "otono-run"}, args...)
-	cmd := exec.CommandContext(ctx, "systemd-run", full...)
+	full := append([]string{"--scope", "--quiet", "--collect", "--unit=" + scope}, options...)
+	cmd := exec.CommandContext(ctx, "systemd-run", append(append(full, "--"), args...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		_ = exec.Command("systemctl", "kill", "--signal=SIGKILL", scope).Run()
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = 5 * time.Second
-	cmd.Dir = home
-	cmd.Env = append([]string{"HOME=" + home, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}, env...)
-	// A scope cannot take PrivateTmp: point temp files at the account's own ~/tmp.
-	if info, err := os.Stat(filepath.Join(home, "tmp")); err == nil && info.IsDir() {
-		cmd.Env = append(cmd.Env, "TMPDIR="+filepath.Join(home, "tmp"))
-	}
+	cmd.Dir = dir
+	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	err = cmd.Run()
 	if ctx.Err() != nil {
-		return fmt.Errorf("timed out after %s", timeout)
+		return fmt.Errorf("%w after %s", errRunTimeout, timeout)
 	}
 	return err
 }
@@ -187,7 +197,7 @@ func createAppDatabase(username, prefix string) (string, string, string, error) 
 		return "", "", "", fmt.Errorf("database: %s", strings.TrimSpace(string(out)))
 	}
 	grant := exec.Command("mysql", "-uroot")
-	grant.Stdin = strings.NewReader(fmt.Sprintf("CREATE USER '%s'@'localhost' IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost';", name, password, name, name))
+	grant.Stdin = strings.NewReader(fmt.Sprintf("CREATE USER '%s'@'localhost' IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON %s TO '%s'@'localhost';", name, password, grantDB(name), name))
 	if out, err := grant.CombinedOutput(); err != nil {
 		dropAppDatabase(name)
 		return "", "", "", fmt.Errorf("database user: %s", strings.TrimSpace(string(out)))

@@ -1,7 +1,7 @@
 package main
 
-// The older per-account isolation options (account.isolation): a cgroup with memory, CPU
-// and process limits, and an SFTP-only SSH jail. Server-wide isolation is in
+// The older per-account isolation options (account.isolation): memory, CPU and process
+// limits, and an SFTP-only SSH jail. Server-wide isolation is in
 // host_isolation.go, the jailed shell in jailshell.go.
 
 import (
@@ -53,66 +53,19 @@ func boolValue(payload map[string]any, key string) bool {
 	return value
 }
 
-// writeCgroup creates the account's cgroup under otono.slice, sets its limits and moves
-// the account's processes into it.
-func writeCgroup(cfg isolationConfig) error {
-	if cfg.UID <= 0 {
-		return fmt.Errorf("invalid uid")
-	}
-	parent := "/sys/fs/cgroup/otono.slice"
-	if err := os.MkdirAll(parent, 0755); err != nil {
-		return err
-	}
-	_ = os.WriteFile(filepath.Join(parent, "cgroup.subtree_control"), []byte("+memory +cpu +pids"), 0644)
-	path := filepath.Join(parent, fmt.Sprintf("otono-%d.slice", cfg.UID))
-	if err := os.MkdirAll(path, 0755); err != nil {
-		return err
-	}
+// isolationLimits sets the account's limits on its user slice, where its PHP, apps, cron
+// jobs and logins run. Limits not given stay as the package set them. A later change of the
+// package or of the account's limits (account.resources) replaces them.
+func isolationLimits(cfg isolationConfig) error {
+	args := []string{"set-property", fmt.Sprintf("user-%d.slice", cfg.UID), "TasksMax=512"}
 	if cfg.MemoryMB > 0 {
-		_ = os.WriteFile(filepath.Join(path, "memory.max"), []byte(fmt.Sprintf("%dM", cfg.MemoryMB)), 0644)
+		args = append(args, fmt.Sprintf("MemoryMax=%dM", cfg.MemoryMB))
 	}
 	if cfg.CPUPct > 0 {
-		// cpu.max is quota and period in microseconds: 100% of one CPU is 100000 of 100000.
-		quota := cfg.CPUPct * 1000
-		_ = os.WriteFile(filepath.Join(path, "cpu.max"), []byte(fmt.Sprintf("%d 100000", quota)), 0644)
+		args = append(args, fmt.Sprintf("CPUQuota=%d%%", cfg.CPUPct))
 	}
-	_ = os.WriteFile(filepath.Join(path, "pids.max"), []byte("512"), 0644)
-	return moveUIDProcesses(cfg.UID, path)
-}
-
-// moveUIDProcesses puts every process whose real uid is uid into the cgroup.
-func moveUIDProcesses(uid int, cgroupPath string) error {
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return err
-	}
-	target := filepath.Join(cgroupPath, "cgroup.procs")
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "status"))
-		if err != nil {
-			continue
-		}
-		owner := ""
-		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.HasPrefix(line, "Uid:") {
-				fields := strings.Fields(line)
-				if len(fields) > 1 {
-					owner = fields[1]
-				}
-				break
-			}
-		}
-		if owner != strconv.Itoa(uid) {
-			continue
-		}
-		_ = os.WriteFile(target, []byte(strconv.Itoa(pid)), 0644)
+	if out, err := runFor(30*time.Second, "systemctl", args...); err != nil {
+		return fmt.Errorf("set-property: %s", lastLines(out, 3))
 	}
 	return nil
 }
@@ -175,7 +128,7 @@ func setupSSHJail(cfg isolationConfig) error {
 	return nil
 }
 
-// isolationApply saves the account's isolation settings and applies the cgroup and SSH jail they ask for.
+// isolationApply saves the account's isolation settings and applies the limits and SSH jail they ask for.
 func isolationApply(payload map[string]any) (map[string]any, error) {
 	username := str(payload, "username")
 	home := str(payload, "homeDir")
@@ -203,10 +156,10 @@ func isolationApply(payload map[string]any) (map[string]any, error) {
 	}
 	applied := map[string]any{"username": username, "uid": uid}
 	if cfg.Cgroups {
-		if err := writeCgroup(cfg); err != nil {
+		if err := isolationLimits(cfg); err != nil {
 			return nil, err
 		}
-		applied["cgroup"] = fmt.Sprintf("/sys/fs/cgroup/otono.slice/otono-%d.slice", uid)
+		applied["cgroup"] = fmt.Sprintf("/sys/fs/cgroup/user.slice/user-%d.slice", uid)
 	}
 	if cfg.SSHJail {
 		if err := setupSSHJail(cfg); err != nil {
@@ -218,7 +171,7 @@ func isolationApply(payload map[string]any) (map[string]any, error) {
 }
 
 // isolationDisable removes the saved settings, the SSH jail config, the jail's bind mount
-// and its fstab line. The cgroup stays (accountCgroupDirs ignores it once it is empty).
+// and its fstab line. The limits stay until account.resources sets the package's again.
 // accountTerminate calls it too, while the passwd entry still exists.
 func isolationDisable(payload map[string]any) (map[string]any, error) {
 	username := str(payload, "username")
@@ -348,29 +301,4 @@ func dropLine(text, value string) (string, bool) {
 		}
 	}
 	return strings.Join(kept, "\n"), len(kept) != len(lines)
-}
-
-// startCgroupGuard applies the cgroups again every 5 seconds, so new processes of an
-// account are moved in too.
-func startCgroupGuard() {
-	go func() {
-		for {
-			entries, _ := os.ReadDir(isolationDir())
-			for _, entry := range entries {
-				if !strings.HasSuffix(entry.Name(), ".json") {
-					continue
-				}
-				raw, err := os.ReadFile(filepath.Join(isolationDir(), entry.Name()))
-				if err != nil {
-					continue
-				}
-				var cfg isolationConfig
-				if json.Unmarshal(raw, &cfg) != nil || !cfg.Cgroups {
-					continue
-				}
-				_ = writeCgroup(cfg)
-			}
-			time.Sleep(5 * time.Second)
-		}
-	}()
 }

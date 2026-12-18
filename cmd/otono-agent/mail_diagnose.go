@@ -620,15 +620,25 @@ func diagSyncMap() error {
 			lines = append(lines, s.Address+" "+s.Domain+"/.otono-diag/")
 		}
 	}
+	return acceptMailAddresses(diagMapPath, lines)
+}
+
+// acceptMailAddresses makes lines ("address folder/") the content of one of Postfix's mailbox
+// maps, adds the map when it is new, and reloads Postfix if anything changed. Only the mail
+// filter takes this mail: the folders do not exist.
+func acceptMailAddresses(path string, lines []string) error {
 	slices.Sort(lines)
 	text := strings.Join(lines, "\n")
 	if text != "" {
 		text += "\n"
 	}
-	old, _ := os.ReadFile(diagMapPath)
-	changed := string(old) != text
+	old, err := os.ReadFile(path)
+	if os.IsNotExist(err) && text == "" {
+		return nil // never used: nothing to accept, and Postfix must not be told of a missing map
+	}
+	changed := err != nil || string(old) != text
 	if changed {
-		if err := writeMailFile(diagMapPath, text); err != nil {
+		if err := writeMailFile(path, text); err != nil {
 			return err
 		}
 	}
@@ -636,12 +646,12 @@ func diagSyncMap() error {
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(maps, diagMapPath) {
+	if !strings.Contains(maps, path) {
 		value := strings.TrimSpace(maps)
 		if value != "" {
 			value += ", "
 		}
-		if out, err := runFor(30*time.Second, "postconf", "-e", "virtual_mailbox_maps="+value+"texthash:"+diagMapPath); err != nil {
+		if out, err := runFor(30*time.Second, "postconf", "-e", "virtual_mailbox_maps="+value+"texthash:"+path); err != nil {
 			return fmt.Errorf("postconf: %s", lastLines(out, 2))
 		}
 		changed = true
@@ -658,7 +668,7 @@ func diagCreate(payload map[string]any) (map[string]any, error) {
 	if !domainRE.MatchString(domain) || !hostedLocally(domain) || mailRoutingMode(domain) != "local" {
 		return nil, errors.New("choose a mail domain that this server receives")
 	}
-	if catchallTargets()[domain] != "" {
+	if targets, _ := catchallTargets(); targets[domain] != "" {
 		return nil, errors.New("this domain has a catch-all address, which would take the test message: choose another domain")
 	}
 	diagMu.Lock()

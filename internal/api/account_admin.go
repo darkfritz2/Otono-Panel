@@ -3,7 +3,6 @@ package api
 // Administrator actions on one account: change the owning reseller, move the home directory.
 
 import (
-	"fmt"
 	"net/http"
 
 	"otonopanel/v3/internal/security"
@@ -124,12 +123,11 @@ func (s *Server) moveAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", "A move of this account is already queued")
 		return
 	}
-	res, err := s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('account.move','queued',?)`, fmt.Sprintf(`{"accountId":%d,"base":%q}`, id, body.Base))
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	jobID := s.queueJob("account.move", map[string]any{"accountId": id, "base": body.Base})
+	if jobID == 0 {
+		writeError(w, 500, "internal_error", "Could not queue the job")
 		return
 	}
-	jobID, _ := res.LastInsertId()
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account.move", "account", security.Itoa(id), map[string]any{"from": home, "base": body.Base})
 	writeJSON(w, 202, map[string]any{"jobId": jobID, "status": "queued"})
 }

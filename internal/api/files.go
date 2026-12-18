@@ -5,7 +5,6 @@ package api
 
 import (
 	"database/sql"
-	"encoding/base64"
 	"net/http"
 	"strconv"
 	"strings"
@@ -246,32 +245,6 @@ func (s *Server) fileExtract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, result)
-}
-
-// fileDownload sends one whole file. It is not routed: adminFileDownload streams instead.
-func (s *Server) fileDownload(w http.ResponseWriter, r *http.Request) {
-	if !requireAdmin(w, r) {
-		return
-	}
-	accountID, err := parseInt64(r.URL.Query().Get("accountId"))
-	if err != nil {
-		writeError(w, 400, "invalid_account", "Invalid account")
-		return
-	}
-	result, err := s.fileAgent(accountID, "file.read", r.URL.Query().Get("path"), nil)
-	if err != nil {
-		writeError(w, 502, "agent_error", err.Error())
-		return
-	}
-	raw, _ := result["content"].(string)
-	data, err := base64.StdEncoding.DecodeString(raw)
-	if err != nil {
-		writeError(w, 500, "decode_error", "Invalid agent content")
-		return
-	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", "attachment")
-	_, _ = w.Write(data)
 }
 
 var _ = sql.ErrNoRows

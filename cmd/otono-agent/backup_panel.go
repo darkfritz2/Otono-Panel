@@ -287,6 +287,12 @@ func filterRestoreGrants(script string, dbs map[string]bool, userExists func(str
 	return b.String() + "FLUSH PRIVILEGES;\n", users, skipped
 }
 
+// grantsScript repairs the grants of backups made without --raw: "\\_" for "\_" names a database
+// that does not exist, so the restored site could not reach its own.
+func grantsScript(script string) string {
+	return strings.ReplaceAll(script, `\\_`, `\_`)
+}
+
 // grantTarget returns the database of "GRANT ... ON `db`.* TO ...": "*" for *.*, "" when
 // the statement is not that shape (a table or routine grant, a role).
 func grantTarget(stmt string) string {
@@ -341,7 +347,7 @@ func databaseUsersOf(dbs []string) map[string]any {
 		if !databaseIdent(db) {
 			continue
 		}
-		out, err := exec.Command("mysql", "-uroot", "-N", "-B", "-e", fmt.Sprintf("SELECT User FROM mysql.db WHERE Db='%s' ORDER BY User LIMIT 1", db)).Output()
+		out, err := exec.Command("mysql", "-uroot", "-N", "-B", "-e", fmt.Sprintf("SELECT User FROM mysql.db WHERE Db IN ('%s','%s') ORDER BY User LIMIT 1", db, strings.ReplaceAll(db, "_", `\\_`))).Output()
 		if user := strings.TrimSpace(string(out)); err == nil && databaseIdent(user) {
 			users[db] = user
 		}

@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -861,7 +862,7 @@ func installOLS() ([]string, error) {
 	if out, err := runFor(90*time.Second, "systemctl", "enable", "--now", olsUnit); err != nil {
 		return fail(fmt.Errorf("start OpenLiteSpeed: %s", lastLines(out, 3)))
 	}
-	if err := olsProbe("", ""); err != nil {
+	if err := olsProbe("", "", -1); err != nil {
 		return fail(err)
 	}
 	return sections, nil
@@ -888,9 +889,45 @@ func writeKeepingOwner(path string, data []byte) error {
 	return os.Rename(temp, path)
 }
 
+// olsStatus is the HTTP status OpenLiteSpeed gives for host, or -1 without an answer.
+func olsStatus(host string) int {
+	proxyHeader := ""
+	addr := olsAddr
+	if currentStack() == "openlitespeed" {
+		addr = "127.0.0.1:80"
+	} else if host != "localhost" {
+		secret, err := olsProxySecret(host)
+		if err != nil {
+			return -1
+		}
+		proxyHeader = "X-Otono-Proxy: " + secret + "\r\n"
+	}
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		return -1
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	fmt.Fprintf(conn, "GET / HTTP/1.0\r\nHost: %s\r\n%s\r\n", host, proxyHeader)
+	line, _ := bufio.NewReader(conn).ReadString('\n')
+	if fields := strings.Fields(line); len(fields) >= 2 && strings.HasPrefix(fields[0], "HTTP/") {
+		if status, err := strconv.Atoi(fields[1]); err == nil {
+			return status
+		}
+	}
+	return -1
+}
+
+// olsAnswerOK tells whether a site's answer after a change is good: never a 5xx, unless the
+// site answered 5xx before (its own error: the change may be the fix), and no 404 when its
+// folder holds an index page.
+func olsAnswerOK(before, after int, hasIndex bool) bool {
+	return after > 0 && (after < 500 || before >= 500) && !(hasIndex && after == 404)
+}
+
 // olsProbe waits for OpenLiteSpeed to answer on its listener. With a host it must also
-// serve that site: never a 5xx, and no 404 when root holds an index page.
-func olsProbe(host, root string) error {
+// serve that site (olsAnswerOK); before is the site's status before the change.
+func olsProbe(host, root string, before int) error {
 	wantSite := host != ""
 	if host == "" {
 		host = "localhost"
@@ -901,33 +938,14 @@ func olsProbe(host, root string) error {
 			hasIndex = true
 		}
 	}
-	proxyHeader := ""
-	addr := olsAddr
-	if currentStack() == "openlitespeed" {
-		addr = "127.0.0.1:80"
-	} else if wantSite {
-		secret, err := olsProxySecret(host)
-		if err != nil {
-			return err
-		}
-		proxyHeader = "X-Otono-Proxy: " + secret + "\r\n"
-	}
 	deadline := time.Now().Add(20 * time.Second)
 	last := "no answer"
 	for {
-		conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
-		if err == nil {
-			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-			fmt.Fprintf(conn, "GET / HTTP/1.0\r\nHost: %s\r\n%s\r\n", host, proxyHeader)
-			line, _ := bufio.NewReader(conn).ReadString('\n')
-			conn.Close()
-			if fields := strings.Fields(line); len(fields) >= 2 && strings.HasPrefix(fields[0], "HTTP/") {
-				last = "HTTP " + fields[1]
-				ok := !wantSite || (!strings.HasPrefix(fields[1], "5") && !(hasIndex && fields[1] == "404"))
-				if ok {
-					return nil
-				}
+		if status := olsStatus(host); status > 0 {
+			if !wantSite || olsAnswerOK(before, status, hasIndex) {
+				return nil
 			}
+			last = fmt.Sprintf("HTTP %d", status)
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("OpenLiteSpeed did not serve %s after the change (%s)", host, last)
@@ -966,7 +984,11 @@ func olsCommit(probeHost, probeRoot string, undo func()) error {
 	if webStackSwitching.Load() {
 		return nil
 	} // the switch starts and checks the servers
+	before := -1
 	if olsRunning() {
+		if probeHost != "" {
+			before = olsStatus(probeHost)
+		}
 		// A failed reload leaves the old server answering, so the probe cannot catch it.
 		if out, err := olsReload(); err != nil {
 			return rollback(fmt.Errorf("openlitespeed reload: %s", lastLines(out, 3)))
@@ -975,7 +997,7 @@ func olsCommit(probeHost, probeRoot string, undo func()) error {
 		return rollback(fmt.Errorf("start OpenLiteSpeed: %s", lastLines(out, 3)))
 	}
 	time.Sleep(2 * time.Second) // a graceful restart hands over to new workers asynchronously
-	if err := olsProbe(probeHost, probeRoot); err != nil {
+	if err := olsProbe(probeHost, probeRoot, before); err != nil {
 		return rollback(err)
 	}
 	return nil

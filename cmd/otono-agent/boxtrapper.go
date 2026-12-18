@@ -33,7 +33,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 )
 
 // heldMessage is the meta.json of a message BoxTrapper holds until its sender answers
@@ -151,7 +153,9 @@ func mailFilter(payload map[string]any) (map[string]any, error) {
 		sender = ""
 	}
 	// An empty sender is a bounce or delivery report (MAIL FROM:<>); those must be delivered too.
-	if sender != "" && !validEnvelopeRecipient(sender) { // also user@[address literal]
+	// Any other sender is taken as it is (quoted local part, UTF-8, "_" in the domain): refusing
+	// one bounced its mail. Only what would break out of MAIL FROM:<...> is refused.
+	if strings.ContainsAny(sender, "<>") || strings.ContainsFunc(sender, unicode.IsControl) {
 		return nil, errors.New("invalid envelope sender")
 	}
 	// An account whose outgoing mail is held: kept until an admin releases or discards it.
@@ -244,8 +248,13 @@ func mailFilter(payload map[string]any) (map[string]any, error) {
 		return handleListMessage(list, sender, filtered)
 	}
 	if list := listForBounce(recipient); list != nil {
-		// Bounces and auto-replies to list copies: the owner deals with them.
-		if err := reinject("", list.Owner, message); err != nil {
+		// Bounces and auto-replies to list copies: the owner deals with them. Filtered first:
+		// anyone can write to this address, and the owner may be on another server.
+		filtered, scanResult, scanDone := mailScanFilter(sender, recipient, recipient[strings.LastIndex(recipient, "@")+1:], message, trusted, true)
+		if scanDone {
+			return scanResult, nil
+		}
+		if err := reinject("", list.Owner, filtered); err != nil {
 			return nil, err
 		}
 		return map[string]any{"action": "bounce-to-owner"}, nil
@@ -259,6 +268,9 @@ func mailFilter(payload map[string]any) (map[string]any, error) {
 		if result, ok := diagCapture(strings.TrimPrefix(local, "dt-"), recipient, sender, message); ok {
 			return result, nil
 		}
+	}
+	if local == dmarcLocal && dmarcCapture(domain, message) { // mail_dmarc_reports.go
+		return map[string]any{"action": "dmarc-report"}, nil
 	}
 	// A reply to a challenge (its Reply-To is boxtrapper+<token>@domain).
 	if strings.HasPrefix(local, "boxtrapper+") {
@@ -276,7 +288,15 @@ func mailFilter(payload map[string]any) (map[string]any, error) {
 	message = filtered
 	// Mail filed as spam gets no challenge: its sender is most likely forged (backscatter).
 	junk := strings.HasPrefix(message, mailScanFolderH+": Junk\n")
-	if sender != "" && !junk && mailRoutingMode(domain) == "local" && boxtrapperEnabled(domain) && !boxtrapperWhitelisted(domain, sender) && !strings.HasPrefix(sender, "boxtrapper@") {
+	if validEnvelopeSender(sender) && !junk && mailRoutingMode(domain) == "local" && boxtrapperEnabled(domain) && !boxtrapperWhitelisted(domain, sender) && !strings.HasPrefix(sender, "boxtrapper@") {
+		if !boxtrapperRoom(domain) {
+			// Too many unanswered challenges (a flood from forged senders): no more of them, and
+			// no more disk. Nothing is lost: the message goes to the mailbox's Junk folder.
+			if err := deliverLocal(sender, recipient, mailScanFolderH+": Junk\n"+message); err != nil {
+				return nil, fmt.Errorf("delivery to Junk: %w", err)
+			}
+			return map[string]any{"action": "delivered-junk"}, nil
+		}
 		token := newToken()
 		if err := boxtrapperHold(token, sender, recipient, domain, message); err != nil {
 			return nil, err
@@ -315,6 +335,55 @@ func mailFilter(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{"action": "delivered"}, nil
+}
+
+const (
+	boxtrapperDays = 14  // held mail without an answer is removed after this
+	boxtrapperMax  = 500 // messages held per domain
+)
+
+// boxtrapperHeld counts each domain's held messages: as of the last boxtrapperPrune, plus
+// those held since. Verified ones leave the count at the next prune.
+var (
+	boxtrapperMu   sync.Mutex
+	boxtrapperHeld map[string]int
+)
+
+// boxtrapperRoom takes a place for one more held message of domain, or reports that it has
+// none left.
+func boxtrapperRoom(domain string) bool {
+	boxtrapperMu.Lock()
+	defer boxtrapperMu.Unlock()
+	if boxtrapperHeld == nil {
+		boxtrapperHeld = boxtrapperPrune(boxtrapperDir(), time.Now())
+	}
+	if boxtrapperHeld[domain] >= boxtrapperMax {
+		return false
+	}
+	boxtrapperHeld[domain]++
+	return true
+}
+
+// boxtrapperPrune removes the messages held in dir for more than boxtrapperDays and counts
+// the rest per domain.
+func boxtrapperPrune(dir string, now time.Time) map[string]int {
+	held := map[string]int{}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !e.IsDir() || !boxtrapperTokenRE.MatchString(e.Name()) {
+			continue
+		}
+		if now.Sub(info.ModTime()) > boxtrapperDays*24*time.Hour {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+			continue
+		}
+		var meta heldMessage
+		if raw, err := readNoFollow(filepath.Join(dir, e.Name(), "meta.json")); err == nil && json.Unmarshal(raw, &meta) == nil {
+			held[meta.Domain]++
+		}
+	}
+	return held
 }
 
 // boxtrapperHold stores a message until its sender is verified.

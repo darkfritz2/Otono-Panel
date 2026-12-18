@@ -219,13 +219,13 @@ func mariadbTuning(payload map[string]any) (map[string]any, error) {
 		sort.Strings(lines)
 		old, readErr := os.ReadFile(mariadbTuningPath)
 		content := "# Managed by Otono Panel (Server > MariaDB). Edits here are overwritten.\n[mysqld]\n" + strings.Join(lines, "\n") + "\n"
-		if err := os.WriteFile(mariadbTuningPath, []byte(content), 0644); err != nil {
+		if err := writeFileAtomic(mariadbTuningPath, []byte(content), 0644); err != nil {
 			return nil, err
 		}
 		if out, err := runFor(180*time.Second, "systemctl", "restart", "mariadb"); err != nil {
 			// Put the previous file back so the database comes up again.
 			if readErr == nil {
-				_ = os.WriteFile(mariadbTuningPath, old, 0644)
+				_ = writeFileAtomic(mariadbTuningPath, old, 0644)
 			} else {
 				_ = os.Remove(mariadbTuningPath)
 			}

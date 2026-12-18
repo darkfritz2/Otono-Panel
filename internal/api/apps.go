@@ -158,9 +158,10 @@ func (s *Server) appAction(w http.ResponseWriter, r *http.Request, accountID int
 	action := strings.TrimSpace(r.URL.Query().Get("action"))
 	if action == "" {
 		var body struct{ Action string }
-		if decode(w, r, &body) {
-			action = body.Action
+		if !decode(w, r, &body) {
+			return // decode already answered
 		}
+		action = body.Action
 	}
 	if action != "start" && action != "stop" && action != "restart" && action != "delete" {
 		writeError(w, 400, "validation_failed", "Invalid action")

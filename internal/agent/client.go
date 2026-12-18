@@ -33,11 +33,12 @@ type Credentials struct {
 	CACert, ClientCert, ClientKey, Fingerprint string
 }
 
-// credentialResolver is set once at start-up, before the first call.
-var credentialResolver func(endpoint string) (Credentials, bool)
+// credentialResolver is set once at start-up, before the first call. Empty Credentials mean
+// nothing is stored; an error fails the call, so a stored fingerprint is never skipped.
+var credentialResolver func(endpoint string) (Credentials, error)
 
 // SetCredentialResolver installs the control plane's per-node credential lookup.
-func SetCredentialResolver(fn func(endpoint string) (Credentials, bool)) { credentialResolver = fn }
+func SetCredentialResolver(fn func(endpoint string) (Credentials, error)) { credentialResolver = fn }
 
 // response is the agent's one-line answer.
 type response struct {
@@ -51,15 +52,15 @@ type response struct {
 // OTONO_AGENT_* paths) are used. A stored fingerprint pins the agent's certificate
 // on top of the CA check.
 func tlsAgentConfig(serverName, endpoint string) (*tls.Config, error) {
-	creds := Credentials{}
+	var creds Credentials
+	var err error
 	if credentialResolver != nil {
-		if found, ok := credentialResolver(endpoint); ok {
-			creds = found
+		if creds, err = credentialResolver(endpoint); err != nil {
+			return nil, fmt.Errorf("agent credentials: %w", err)
 		}
 	}
 	var cert tls.Certificate
 	var caRaw []byte
-	var err error
 	if creds.ClientCert != "" && creds.ClientKey != "" && creds.CACert != "" {
 		cert, err = tls.X509KeyPair([]byte(creds.ClientCert), []byte(creds.ClientKey))
 		if err != nil {
@@ -169,7 +170,7 @@ var longOps = map[string]bool{
 	"backup.create": true, "backup.home": true, "backup.home.restore": true, "backup.account.restore": true,
 	"backup.restore": true, "backup.partial": true, "backup.archive": true, "backup.destination": true,
 	"migration.inspect": true, "migration.restore": true, "migration.transfer": true, "account.move": true, "account.convert.copy": true,
-	"mail.home.move": true, "security.scan": true, "mail.scan": true, "web.stack": true, "php.stack": true,
+	"mail.home.move": true, "mail.import": true, "account.terminate.keephome": true, "security.scan": true, "mail.scan": true, "web.stack": true, "php.stack": true,
 	"catalog.install": true, "wordpress.install": true, "mail.mailscanner": true, "mail.scanners": true, "panel.backup": true, "panel.backup.pack": true,
 	"backup.prune": true, "backup.engine": true, // restic forget --prune, the restic install
 	// Detections that walk whole homes, many databases or many sites (docs/DETECTIONS.md).

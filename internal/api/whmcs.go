@@ -64,27 +64,15 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 		var status string
 		_ = s.Store.DB.QueryRow("SELECT disk_used_mb,bandwidth_used_mb,status FROM accounts WHERE id=?", accountID).Scan(&disk, &bandwidth, &status)
 		writeJSON(w, 200, map[string]any{"result": "success", "accountid": accountID, "diskused": disk, "disklimit": 0, "bwused": bandwidth, "bwlimit": 0, "status": status})
-	case "suspendaccount":
+	case "suspendaccount", "unsuspendaccount":
 		if accountID == 0 {
 			fail("account not found")
 			return
 		}
-		if reason := s.preHook(r, "pre.account.suspend", map[string]any{"accountId": accountID, "domain": domain, "username": username, "source": "whmcs"}); reason != "" {
-			fail(reason)
+		if message := s.whmcsAccountJob(r, accountID, strings.TrimSuffix(action, "account")); message != "" {
+			fail(message)
 			return
 		}
-		_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('account.suspend','queued',?)`, fmt.Sprintf(`{"accountId":%d,"previousStatus":"active"}`, accountID))
-		writeJSON(w, 200, map[string]any{"result": "success", "accountid": accountID})
-	case "unsuspendaccount":
-		if accountID == 0 {
-			fail("account not found")
-			return
-		}
-		if reason := s.preHook(r, "pre.account.unsuspend", map[string]any{"accountId": accountID, "domain": domain, "username": username, "source": "whmcs"}); reason != "" {
-			fail(reason)
-			return
-		}
-		_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('account.unsuspend','queued',?)`, fmt.Sprintf(`{"accountId":%d}`, accountID))
 		writeJSON(w, 200, map[string]any{"result": "success", "accountid": accountID})
 	case "terminateaccount":
 		// Terminated accounts are deleted, so a repeated terminate finds nothing: report success.
@@ -92,11 +80,10 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, map[string]any{"result": "success", "message": "account not found (already terminated)"})
 			return
 		}
-		if reason := s.preHook(r, "pre.account.terminate", map[string]any{"accountId": accountID, "domain": domain, "username": username, "source": "whmcs"}); reason != "" {
-			fail(reason)
+		if message := s.whmcsAccountJob(r, accountID, "terminate"); message != "" {
+			fail(message)
 			return
 		}
-		_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('account.terminate','queued',?)`, fmt.Sprintf(`{"accountId":%d}`, accountID))
 		writeJSON(w, 200, map[string]any{"result": "success", "accountid": accountID})
 	case "changepassword":
 		if accountID == 0 {
@@ -174,6 +161,10 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 			fail("package or node missing")
 			return
 		}
+		if message := newAccountNameError(username, domain); message != "" {
+			fail(message)
+			return
+		}
 		if reservedUsername(username) {
 			fail("username is reserved")
 			return
@@ -205,7 +196,7 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 		if featureListID == 0 {
 			_ = tx.QueryRow("SELECT id FROM feature_lists WHERE name='default'").Scan(&featureListID)
 		}
-		res, err = tx.Exec("INSERT INTO accounts(user_id,package_id,node_id,feature_list_id,domain,username,home_dir,status,ip_address) VALUES (?,?,?,?,?,?,?,'pending','127.0.0.1')", userID, packageID, nodeID, featureListID, domain, username, home)
+		res, err = tx.Exec("INSERT INTO accounts(user_id,package_id,node_id,feature_list_id,domain,username,home_dir,status,ip_address) VALUES (?,?,?,?,?,?,?,'pending',?)", userID, packageID, nodeID, featureListID, domain, username, home, s.serverIP())
 		if err != nil {
 			fail("domain or username exists")
 			return
@@ -224,4 +215,37 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 	default:
 		fail("unknown action")
 	}
+}
+
+// whmcsAccountJob queues suspend, unsuspend or terminate with the status rules of
+// accountAction. It returns an error text, or "" (also when the account is already there:
+// WHMCS repeats its calls).
+func (s *Server) whmcsAccountJob(r *http.Request, accountID int64, action string) string {
+	var username, home, domain, status string
+	var prevent bool
+	if err := s.Store.DB.QueryRow("SELECT username,home_dir,domain,status,prevent_unsuspend FROM accounts WHERE id=?", accountID).Scan(&username, &home, &domain, &status, &prevent); err != nil {
+		return "account not found"
+	}
+	pending := map[string]string{"suspend": "suspending", "unsuspend": "unsuspending", "terminate": "terminating"}[action]
+	switch {
+	case status == pending, action == "suspend" && status == "suspended", action == "unsuspend" && status == "active":
+		return ""
+	case status == "suspending", status == "unsuspending", status == "terminating":
+		return "another operation is running on the account"
+	case action == "suspend" && status != "active", action == "unsuspend" && status != "suspended":
+		return "the account is " + status
+	case action == "unsuspend" && prevent:
+		return "unsuspend protection is enabled"
+	}
+	if reason := s.preHook(r, "pre.account."+action, map[string]any{"accountId": accountID, "domain": domain, "username": username, "source": "whmcs"}); reason != "" {
+		return reason
+	}
+	if _, err := s.Store.DB.Exec("UPDATE accounts SET status=?, updated_at=UTC_TIMESTAMP(3) WHERE id=?", pending, accountID); err != nil {
+		return err.Error()
+	}
+	if err := s.queueAccountJob("account."+action, accountID, map[string]any{"accountId": accountID, "username": username, "homeDir": home, "domain": domain, "previousStatus": status}, false); err != nil {
+		_, _ = s.Store.DB.Exec("UPDATE accounts SET status=? WHERE id=?", status, accountID)
+		return err.Error()
+	}
+	return ""
 }

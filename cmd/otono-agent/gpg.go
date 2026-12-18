@@ -1,17 +1,14 @@
 package main
 
 // GPG keys of an account, kept in <home>/.gnupg. gpg always runs as the account user
-// (runuser), never as root, and key material and passphrases go through stdin only.
+// (userRun: in its slice, since ~/.gnupg/gpg-agent.conf can name any program), and key material and passphrases go through stdin only.
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -25,21 +22,9 @@ var (
 
 // gpgRun runs gpg as the account user with stdin and returns its output.
 func gpgRun(username, home, stdin string, timeout time.Duration, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 	gnupg := home + "/.gnupg"
-	full := append([]string{"-u", username, "--", "/usr/bin/gpg", "--homedir", gnupg, "--batch", "--no-tty", "--yes"}, args...)
-	cmd := exec.CommandContext(ctx, "runuser", full...)
-	// gpg and its agent are runuser's children: on timeout kill the whole group, and stop
-	// waiting for pipes they may still hold.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 5 * time.Second
-	cmd.Env = []string{"HOME=" + home, "GNUPGHOME=" + gnupg, "PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
-	cmd.Dir = home
-	cmd.Stdin = strings.NewReader(stdin)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	full := append([]string{"/usr/bin/gpg", "--homedir", gnupg, "--batch", "--no-tty", "--yes"}, args...)
+	return userRun(username, home, timeout, stdin, []string{"GNUPGHOME=" + gnupg}, full...)
 }
 
 // gpgAccount checks the account and prepares ~/.gnupg (0700, owned by the user).
@@ -53,8 +38,8 @@ func gpgAccount(payload map[string]any) (string, string, error) {
 		return "", "", errors.New("the account is suspended")
 	}
 	// mkdir as the user, so a planted symlink in the home cannot redirect a root write.
-	if out, err := exec.Command("runuser", "-u", username, "--", "/usr/bin/mkdir", "-p", "-m", "0700", home+"/.gnupg").CombinedOutput(); err != nil {
-		return "", "", fmt.Errorf("~/.gnupg: %s", strings.TrimSpace(string(out)))
+	if out, err := userRun(username, home, time.Minute, "", nil, "/usr/bin/mkdir", "-p", "-m", "0700", home+"/.gnupg"); err != nil {
+		return "", "", fmt.Errorf("~/.gnupg: %s", lastLines(out, 2))
 	}
 	if _, busy := gpgBusy.LoadOrStore(username, true); busy {
 		return "", "", errors.New("another key operation is running; try again shortly")
@@ -64,7 +49,7 @@ func gpgAccount(payload map[string]any) (string, string, error) {
 
 // gpgKill stops the gpg-agent a call started, so no process of the account stays behind.
 func gpgKill(username, home string) {
-	_, _ = exec.Command("runuser", "-u", username, "--", "/usr/bin/gpgconf", "--homedir", home+"/.gnupg", "--kill", "gpg-agent").CombinedOutput()
+	_, _ = userRun(username, home, time.Minute, "", nil, "/usr/bin/gpgconf", "--homedir", home+"/.gnupg", "--kill", "gpg-agent")
 }
 
 // gpgKeys lists the account's public keys and marks those that have a secret key.
@@ -183,7 +168,7 @@ func gpgExport(payload map[string]any) (map[string]any, error) {
 	// Public keys only: secret keys never leave the server through the panel.
 	out, err := gpgRun(username, home, "", time.Minute, "--armor", "--export", fingerprint)
 	gpgKill(username, home)
-	if err != nil || !strings.Contains(out, "BEGIN PGP PUBLIC KEY BLOCK") {
+	if err != nil || !strings.Contains(out, "END PGP PUBLIC KEY BLOCK") {
 		return nil, errors.New("key not found")
 	}
 	return map[string]any{"fingerprint": fingerprint, "armored": out[strings.Index(out, "-----BEGIN"):]}, nil

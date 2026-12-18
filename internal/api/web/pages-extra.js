@@ -332,7 +332,7 @@ async function serverConfigPage(content, ui, section) {
     content.innerHTML += card(
       'Log retention',
       `<p class="small muted">How long the web logs (every site's access and error log), the system and mail logs and PHP-FPM's logs are kept. Now: rotated ${esc(logret.period)}, ${esc(String(logret.rotate))} old ones kept (${esc(String(logret.rotate))} ${unit})${logret.compress ? ', compressed' : ''}. Space used: web logs ${mb(sz.web)}, all of /var/log ${mb(sz.all)}. Services with their own rule (MariaDB) keep it.</p>
-      <div class="grid two"><div class="field"><label>Rotate</label><select id="logret-period">${['daily', 'weekly', 'monthly'].map((p) => `<option value="${p}" ${p === logret.period ? 'selected' : ''}>${p}</option>`).join('')}</select></div>${ui.field('logret-rotate', 'Old logs kept (1 to 400)', String(logret.rotate), 'number')}</div>
+      <div class="grid cols-2"><div class="field"><label>Rotate</label><select id="logret-period">${['daily', 'weekly', 'monthly'].map((p) => `<option value="${p}" ${p === logret.period ? 'selected' : ''}>${p}</option>`).join('')}</select></div>${ui.field('logret-rotate', 'Old logs kept (1 to 400)', String(logret.rotate), 'number')}</div>
       <label class="small" style="display:block"><input type="checkbox" id="logret-compress" ${logret.compress ? 'checked' : ''}> Compress old logs</label>`,
       '<button class="btn sm primary" id="logret-save">Save</button>',
     );
@@ -403,7 +403,7 @@ async function serverConfigPage(content, ui, section) {
       <label class="small" style="display:block"><input type="checkbox" data-smtp-rbl="bl.spamcop.net" ${smtp.rbls.includes('bl.spamcop.net') ? 'checked' : ''}> SpamCop (bl.spamcop.net)</label>
       <div class="field" style="margin-top:8px"><label>Other blocklists, one per line: zone, or zone=127.0.0.N to match one answer</label><textarea id="smtp-custom" rows="3">${esc(custom.join('\n'))}</textarea></div>
       ${ui.field('smtp-archive', 'Copy every message to (empty = off)', smtp.archive || '')}
-      <div class="grid two">${ui.field('smtp-sendlimit', 'Messages per hour per domain, signed-in senders (0 = no limit)', String(smtp.sendLimitPerHour || 0), 'number')}${ui.field('smtp-spamrcpt', 'Spammer alert: different recipients per hour per login (0 = off)', String(smtp.spamRcptPerHour || 0), 'number')}</div>
+      <div class="grid cols-2">${ui.field('smtp-sendlimit', 'Messages per hour per domain, signed-in senders (0 = no limit)', String(smtp.sendLimitPerHour || 0), 'number')}${ui.field('smtp-spamrcpt', 'Spammer alert: different recipients per hour per login (0 = off)', String(smtp.spamRcptPerHour || 0), 'number')}</div>
       <p class="small muted">Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour.</p>
       <label class="small" style="display:block"><input type="checkbox" id="smtp-autohold" ${smtp.autoHold ? 'checked' : ''}> Hold automatically: a mailbox over the spammer threshold, an account whose scripts reach the hourly limit or the spammer threshold, or an account with 5 outgoing spam messages caught in an hour is held, its mail already in the queue is moved to its Outgoing mail list, and the admin is notified.</label>
       <p class="small" style="margin:10px 0 4px"><strong>Hardening</strong></p>
@@ -424,8 +424,8 @@ async function serverConfigPage(content, ui, section) {
       'Smarthost (outgoing relay)',
       `<p class="small muted">Off: mail leaves directly to each recipient's server. On: all mail for other servers leaves through this relay, signed in with the username and password (TLS is required for every connection to the relay). Mail from the account's IP address must be off.</p>
       <label class="small" style="display:block"><input type="checkbox" id="relay-on" ${relay.enabled ? 'checked' : ''}> Send outgoing mail through a smarthost</label>
-      <div class="grid two">${ui.field('relay-host', 'Relay host name or IP', relay.host || '')}${ui.field('relay-port', 'Port (587 with STARTTLS, or 25)', String(relay.port || 587), 'number')}</div>
-      <div class="grid two">${ui.field('relay-user', 'Username', relay.username || '')}${ui.field('relay-pass', relay.hasPassword ? 'Password (empty = keep the saved one)' : 'Password', '', 'password')}</div>
+      <div class="grid cols-2">${ui.field('relay-host', 'Relay host name or IP', relay.host || '')}${ui.field('relay-port', 'Port (587 with STARTTLS, or 25)', String(relay.port || 587), 'number')}</div>
+      <div class="grid cols-2">${ui.field('relay-user', 'Username', relay.username || '')}${ui.field('relay-pass', relay.hasPassword ? 'Password (empty = keep the saved one)' : 'Password', '', 'password')}</div>
       <button class="btn sm primary" id="relay-save">Save</button>`,
     );
   }
@@ -1334,7 +1334,7 @@ async function leech(content, ui) {
       data.events,
       ['Folder', 'Login', 'Addresses', 'When', ''],
       (e) =>
-        `<tr><td class="mono">${esc(e.path)}</td><td>${esc(e.login)}</td><td>${e.addresses}</td><td class="small">${when(e.createdAt)}</td><td><button class="btn sm" data-lp-re="${esc(e.path)}|${esc(e.login)}">Re-enable</button></td></tr>`,
+        `<tr><td class="mono">${esc(e.path)}</td><td>${esc(e.login)}</td><td>${e.addresses}</td><td class="small">${when(e.createdAt)}</td><td><button class="btn sm" data-lp-re="${esc(JSON.stringify([e.path, e.login]))}">Re-enable</button></td></tr>`,
       'No logins suspended.',
     ),
   );
@@ -1362,7 +1362,7 @@ async function leech(content, ui) {
     ui.renderPage();
   });
   each(content, 'lp-re', async (v) => {
-    const [path, user] = v.split('|');
+    const [path, user] = JSON.parse(v);
     await ui.api(`${base}/reenable${scope.q}`, { method: 'POST', ...j({ path, user }) });
     ui.toast('Login re-enabled');
     ui.renderPage();
@@ -1561,7 +1561,82 @@ async function emailTools(content, ui) {
         ),
     '<button class="btn sm" id="gpg-imp">Import</button> <button class="btn sm primary" id="gpg-gen">Generate</button>',
   );
+  content.innerHTML += card(
+    'Copy mail from another server',
+    mbs.length
+      ? `<p class="small muted">Copies every folder of a mailbox elsewhere into one here, over IMAP with TLS (port 993). Nothing is deleted on either side; run it again to fetch newer mail. The password is used for the copy only and is not kept afterwards.</p><div class="grid cols-2"><div class="field"><label>Into mailbox</label><select id="im-box">${mbs.map((b) => `<option value="${b.id}">${esc(b.email)}</option>`).join('')}</select></div><div class="field"><label>Other server</label><input id="im-host" placeholder="imap.example.com"></div><div class="field"><label>User name there</label><input id="im-user" autocomplete="off"></div><div class="field"><label>Password there</label><input id="im-pass" type="password" autocomplete="new-password"></div></div><div id="im-jobs"></div>`
+      : '<p class="muted small">No mailboxes.</p>',
+    mbs.length ? '<button class="btn sm primary" id="im-go">Copy mail</button>' : '',
+  );
+  content.innerHTML += card(
+    'DMARC reports',
+    doms.length
+      ? `<p class="small muted">Other mail providers report each day who sent mail with your domain in From, and whether SPF and DKIM passed. Anyone can send such a report, so treat the figures as a hint.</p><div class="field"><label>Domain</label><select id="dm-dom">${doms.map((d) => `<option value="${d.id}">${esc(d.domain)}</option>`).join('')}</select></div><div id="dm-out"></div>`
+      : '<p class="muted small">No mail domains.</p>',
+  );
   scope.bind?.();
+  const imports = async () => {
+    const box = document.getElementById('im-box');
+    const out = document.getElementById('im-jobs');
+    const r = await ui.api(`/api/mail/mailboxes/${box.value}/import`).catch((e) => ({ error: e.message }));
+    if (!out.isConnected) return;
+    out.innerHTML = r.error
+      ? `<p class="small muted">${esc(r.error)}</p>`
+      : rows(
+          ui,
+          r.items || [],
+          ['Started', 'Server', 'Status', 'Result'],
+          (x) =>
+            `<tr><td class="small">${new Date(x.createdAt).toLocaleString()}</td><td>${esc(x.host)}</td><td>${ui.badge(x.status)}</td><td class="small">${esc(x.message)}</td></tr>`,
+          'No copies yet.',
+        );
+  };
+  if (mbs.length) {
+    imports();
+    document.getElementById('im-box').onchange = imports;
+    on('im-go', async () => {
+      const value = (id) => document.getElementById(id).value;
+      await ui.api(`/api/mail/mailboxes/${value('im-box')}/import`, {
+        method: 'POST',
+        ...j({ host: value('im-host').trim(), username: value('im-user').trim(), password: value('im-pass') }),
+      });
+      document.getElementById('im-pass').value = '';
+      ui.toast('Copy queued');
+      imports();
+    });
+  }
+  const dmarc = async (post) => {
+    const out = document.getElementById('dm-out');
+    const id = document.getElementById('dm-dom').value;
+    const path = `/api/mail/domains/${id}/dmarc`;
+    if (post) await ui.api(path, { method: 'POST', ...j(post) });
+    const r = await ui.api(path).catch((e) => ({ error: e.message }));
+    if (!out.isConnected || document.getElementById('dm-dom').value !== id) return;
+    if (r.error) {
+      out.innerHTML = `<p class="small muted">${esc(r.error)}</p>`;
+      return;
+    }
+    // One line per sending address over all reports kept.
+    const by = new Map();
+    for (const rep of r.reports || [])
+      for (const x of rep.rows || []) {
+        const s = by.get(x.ip) || { ip: x.ip, count: 0, pass: 0, stopped: 0, from: new Set() };
+        s.count += x.count;
+        if (x.dkim === 'pass' || x.spf === 'pass') s.pass += x.count;
+        if (x.disposition === 'quarantine' || x.disposition === 'reject') s.stopped += x.count;
+        s.from.add(rep.org);
+        by.set(x.ip, s);
+      }
+    const list = [...by.values()].sort((a, b) => b.count - a.count).slice(0, 200);
+    out.innerHTML = `<p class="small">${r.enabled ? `Reports to <span class="mono">${esc(r.address)}</span> are received. ${(r.reports || []).length} kept.` : 'Reports are not received for this domain.'} <button class="btn sm" id="dm-set">${r.enabled ? 'Turn off' : 'Turn on'}</button></p>
+      ${r.enabled && !r.zoneHere ? `<p class="small">The DNS of this domain is elsewhere. Publish this TXT record as <span class="mono">_dmarc.${esc(r.domain)}</span>: <code>${esc(r.record)}</code></p>` : ''}
+      ${r.enabled || list.length ? rows(ui, list, ['Sending IP', 'Messages', 'Passed', 'Stopped', 'Reported by'], (x) => `<tr><td class="mono small">${esc(x.ip)}</td><td>${x.count.toLocaleString()}</td><td>${x.pass.toLocaleString()}</td><td>${x.stopped.toLocaleString()}</td><td class="small">${esc([...x.from].join(', '))}</td></tr>`, 'No reports yet. Providers send them about once a day.') : ''}`;
+    on('dm-set', () => dmarc({ enabled: !r.enabled }));
+  };
+  if (doms.length) {
+    dmarc();
+    document.getElementById('dm-dom').onchange = () => dmarc();
+  }
   doms.forEach(async (d) => {
     const el = () => document.getElementById(`rt-${d.id}`);
     try {
@@ -1782,7 +1857,7 @@ async function profile(content, ui) {
   });
   on('lg-save', async () => {
     await ui.api('/api/me/language', { method: 'PUT', ...j({ language: document.getElementById('lg').value }) });
-    ui.toast('Language saved');
+    location.reload(); // pages already drawn change their language too
   });
 }
 

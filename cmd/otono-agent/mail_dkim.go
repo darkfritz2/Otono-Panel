@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -25,6 +26,14 @@ func mailDKIM(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("opendkim is not installed")
 	}
 	keyDir := filepath.Join("/etc/opendkim/keys", domain)
+	state := func() (all string) {
+		for _, path := range []string{"/etc/opendkim.conf", "/etc/opendkim/KeyTable", "/etc/opendkim/SigningTable", "/etc/opendkim/TrustedHosts"} {
+			raw, _ := os.ReadFile(path)
+			all += string(raw) + "\x00"
+		}
+		return all
+	}
+	before, newKey := state(), false
 	if err := os.MkdirAll(keyDir, 0750); err != nil {
 		return nil, err
 	}
@@ -38,15 +47,19 @@ func mailDKIM(payload map[string]any) (map[string]any, error) {
 		if out, err := exec.Command("opendkim-genkey", "-b", "2048", "-d", domain, "-s", selector, "-D", keyDir).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("opendkim-genkey: %s", strings.TrimSpace(string(out)))
 		}
+		newKey = true
 	}
 	_ = exec.Command("chown", "-R", "opendkim:opendkim", "/etc/opendkim").Run()
 	_ = os.Chmod(filepath.Join(keyDir, selector+".private"), 0600)
 	keyTable := "/etc/opendkim/KeyTable"
 	signingTable := "/etc/opendkim/SigningTable"
 	trusted := "/etc/opendkim/TrustedHosts"
-	upsertMailLine(keyTable, selector+"._domainkey."+domain+" "+domain+":"+selector+":"+filepath.Join(keyDir, selector+".private"))
-	upsertMailLine(signingTable, "*@"+domain+" "+selector+"._domainkey."+domain)
-	upsertMailLine(trusted, "127.0.0.1")
+	if err := upsertMailLine(keyTable, selector+"._domainkey."+domain+" "+domain+":"+selector+":"+filepath.Join(keyDir, selector+".private")); err != nil {
+		return nil, err
+	}
+	if err := upsertMailLine(signingTable, "*@"+domain+" "+selector+"._domainkey."+domain); err != nil {
+		return nil, err
+	}
 	trustedHosts := "127.0.0.1\nlocalhost\n"
 	_ = os.WriteFile(trusted, []byte(trustedHosts), 0644)
 	_ = os.MkdirAll("/run/opendkim", 0775)
@@ -70,7 +83,10 @@ InternalHosts refile:/etc/opendkim/TrustedHosts
 		return nil, err
 	}
 	_ = exec.Command("systemctl", "enable", "--now", "opendkim").Run()
-	_ = exec.Command("systemctl", "restart", "opendkim").Run()
+	// Mail sent during a restart leaves unsigned: only when there is something new to read.
+	if newKey || state() != before {
+		_ = exec.Command("systemctl", "restart", "opendkim").Run()
+	}
 	// The DNS TXT record is created by the control plane after this operation,
 	// so a testkey DNS lookup is expected to fail on first enable.  Key
 	// generation and the local signing table are the authoritative checks here.
@@ -96,12 +112,15 @@ InternalHosts refile:/etc/opendkim/TrustedHosts
 }
 
 // upsertMailLine replaces the line of path that starts with line's first field, or adds
-// line. Errors are ignored; a file that cannot be read is written with this line alone.
-func upsertMailLine(path, line string) {
-	raw, _ := os.ReadFile(path)
+// line. A file that cannot be read stays as it is: it holds every domain's entries.
+func upsertMailLine(path, line string) error {
+	raw, err := readMailMap(path)
+	if err != nil {
+		return err
+	}
 	key := strings.Fields(line)[0]
 	lines := []string{}
-	for _, existing := range strings.Split(string(raw), "\n") {
+	for _, existing := range strings.Split(raw, "\n") {
 		if strings.TrimSpace(existing) == "" {
 			continue
 		}
@@ -111,6 +130,9 @@ func upsertMailLine(path, line string) {
 		lines = append(lines, existing)
 	}
 	lines = append(lines, line)
-	_ = os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0644)
-	_ = os.Chmod(path, 0644)
+	slices.Sort(lines) // the same entries give the same file, so nothing restarts for it
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0644)
 }

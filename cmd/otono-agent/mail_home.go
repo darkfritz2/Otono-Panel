@@ -233,9 +233,12 @@ func mailReplaceLine(email, line string) error {
 }
 
 func mailReplaceLineLocked(email, line string) error {
-	raw, _ := os.ReadFile(dovecotUsersFile)
+	text, err := readMailMap(dovecotUsersFile)
+	if err != nil {
+		return err
+	}
 	var lines []string
-	for _, existing := range strings.Split(string(raw), "\n") {
+	for _, existing := range strings.Split(text, "\n") {
 		if strings.TrimSpace(existing) == "" || strings.HasPrefix(existing, email+":") {
 			continue
 		}

@@ -4,9 +4,12 @@ package api
 
 import (
 	"fmt"
+	"mime"
 	"net/http"
 	"os/exec"
 	"strings"
+
+	"otonopanel/v3/internal/security"
 )
 
 // sendMailMessage hands a plain-text message to the local sendmail. It does not wait for
@@ -15,7 +18,10 @@ func sendMailMessage(to, subject, body string) error {
 	if to == "" {
 		return nil
 	}
-	message := "To: " + to + "\nSubject: " + subject + "\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n\n" + body + "\n"
+	// A line break would start a new header. Encode folds a long subject with CRLF; this message uses LF.
+	oneLine := strings.NewReplacer("\r", " ", "\n", " ")
+	subject = strings.ReplaceAll(mime.QEncoding.Encode("utf-8", oneLine.Replace(subject)), "\r\n", "\n")
+	message := "To: " + oneLine.Replace(to) + "\nSubject: " + subject + "\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n\n" + body + "\n"
 	cmd := exec.Command("sendmail", "-t", "-oi")
 	cmd.Stdin = strings.NewReader(message)
 	if err := cmd.Start(); err != nil {
@@ -26,6 +32,7 @@ func sendMailMessage(to, subject, body string) error {
 }
 
 // accountTerminal: POST /api/account/terminal. Runs one command as the account's Unix user.
+// Every command is audited.
 func (s *Server) accountTerminal(w http.ResponseWriter, r *http.Request) {
 	// A shell gives the whole account: the owner only, not sub-users.
 	if u := currentUser(r); u == nil || u.Role != "account" {
@@ -40,11 +47,17 @@ func (s *Server) accountTerminal(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
+	if body.Command == "" || len(body.Command) > 2000 {
+		writeError(w, 400, "validation_failed", "Command must be 1..2000 characters")
+		return
+	}
 	var username, home, endpoint string
 	if err := s.Store.DB.QueryRow(`SELECT a.username,a.home_dir,n.endpoint FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?`, accountID).Scan(&username, &home, &endpoint); err != nil {
 		writeError(w, 404, "not_found", "Account not found")
 		return
 	}
+	u := currentUser(r)
+	_ = s.Store.Audit(u.ID, u.Username, "account.terminal", "account", security.Itoa(accountID), map[string]any{"command": body.Command, "ip": clientIP(r)})
 	result, err := s.Agent.Call(endpoint, "terminal.exec", map[string]any{"username": username, "homeDir": home, "command": body.Command, "timeoutSeconds": 30})
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())

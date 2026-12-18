@@ -4,7 +4,6 @@ package api
 // own Apache and Dovecot includes, Postfix overrides and PHP-FPM global settings.
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -125,7 +124,8 @@ func (s *Server) serverDriftRepair(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.ToLower(strings.TrimSpace(body.Name))
 	var id int64
-	var job, payload string
+	var job string
+	var payload map[string]any
 	switch body.Kind {
 	case "site":
 		err := s.Store.DB.QueryRow("SELECT s.id FROM sites s JOIN accounts a ON a.id=s.account_id WHERE s.domain=? AND s.status='active' AND a.status='active'", name).Scan(&id)
@@ -133,26 +133,26 @@ func (s *Server) serverDriftRepair(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 404, "not_found", "No active site of that name in the panel")
 			return
 		}
-		job, payload = "site.apply", fmt.Sprintf(`{"siteId":%d}`, id)
+		job, payload = "site.apply", map[string]any{"siteId": id}
 	case "dns zone":
 		if err := s.Store.DB.QueryRow("SELECT id FROM dns_zones WHERE domain=? AND status='active'", name).Scan(&id); err != nil {
 			writeError(w, 404, "not_found", "No active DNS zone of that name in the panel")
 			return
 		}
-		job, payload = "dns.apply", fmt.Sprintf(`{"zoneId":%d}`, id)
+		job, payload = "dns.apply", map[string]any{"zoneId": id}
 	case "mail domain":
 		err := s.Store.DB.QueryRow("SELECT m.id FROM mail_domains m JOIN accounts a ON a.id=m.account_id WHERE m.domain=? AND m.status='active' AND a.status='active'", name).Scan(&id)
 		if err != nil {
 			writeError(w, 404, "not_found", "No active mail domain of that name in the panel")
 			return
 		}
-		job, payload = "mail.domain", fmt.Sprintf(`{"mailDomainId":%d,"domain":%q}`, id, name)
+		job, payload = "mail.domain", map[string]any{"mailDomainId": id, "domain": name}
 	default:
 		writeError(w, 400, "validation_failed", "Only a site, DNS zone or mail domain can be written again")
 		return
 	}
-	if _, err := s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES (?,'queued',?)`, job, payload); err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	if s.queueJob(job, payload) == 0 {
+		writeError(w, 500, "internal_error", "Could not queue the job")
 		return
 	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "drift.repair", body.Kind, name, map[string]any{"job": job})
@@ -240,7 +240,7 @@ func (s *Server) serverConfigFile(w http.ResponseWriter, r *http.Request) {
 	s.adminAgent(w, r, "config.file", map[string]any{"target": target, "action": "write", "content": body.Content}, true)
 }
 
-// serverPostfix: GET lists main.cf overrides; PATCH {"settings":{"message_size_limit":"52428800"}}.
+// serverPostfix: GET lists main.cf overrides; PATCH {"settings":{"message_size_limit":"20971520"}}.
 func (s *Server) serverPostfix(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return

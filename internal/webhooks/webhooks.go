@@ -93,7 +93,13 @@ func Dispatch(db *sql.DB) error {
 		go func(list []due) {
 			defer wg.Done()
 			for _, item := range list {
-				deliver(db, item.id, item.event, item.payload, item.url, item.secret, item.attempts)
+				if !deliver(db, item.id, item.event, item.payload, item.url, item.secret, item.attempts) {
+					// The rest would wait for the same timeout one after another. They are put off a
+					// minute without counting an attempt, so they do not fill the next batch either.
+					_, _ = db.Exec(`UPDATE webhook_deliveries d JOIN webhooks w ON w.id=d.webhook_id SET d.next_attempt_at=UTC_TIMESTAMP(3)+INTERVAL 1 MINUTE
+						WHERE w.url=? AND d.status='pending' AND d.next_attempt_at<=UTC_TIMESTAMP(3)`, item.url)
+					return
+				}
 			}
 		}(list)
 	}
@@ -112,8 +118,8 @@ func Dispatch(db *sql.DB) error {
 var lastCleanup time.Time
 
 // deliver sends one delivery and records the outcome: delivered, failed for good
-// after maxAttempts, or due again after a doubled delay.
-func deliver(db *sql.DB, id int64, event, payload, url, secret string, previous int) {
+// after maxAttempts, or due again after a doubled delay. It reports whether it arrived.
+func deliver(db *sql.DB, id int64, event, payload, url, secret string, previous int) bool {
 	code, err := Send(url, secret, event, id, []byte(payload))
 	attempts := previous + 1
 	switch {
@@ -124,6 +130,7 @@ func deliver(db *sql.DB, id int64, event, payload, url, secret string, previous 
 	default:
 		_, _ = db.Exec(`UPDATE webhook_deliveries SET attempts=?,response_code=?,last_error=?,next_attempt_at=UTC_TIMESTAMP(3)+INTERVAL ? MINUTE WHERE id=?`, attempts, code, truncate(err.Error()), 1<<(attempts-1), id)
 	}
+	return err == nil
 }
 
 // truncate cuts an error text to 500 bytes.

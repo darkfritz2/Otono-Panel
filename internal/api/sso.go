@@ -22,6 +22,7 @@ const (
 
 type ssoGrant struct {
 	userID         int64
+	adminSession   string    // token hash of the administrator's session
 	expires        time.Time // the link
 	sessionExpires time.Time // never outlives the administrator's own session
 }
@@ -68,15 +69,16 @@ func (s *Server) ssoLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "This sign-in link has expired or was already used; open the account again from the administrator panel")
 		return
 	}
-	// The account may have changed in the meantime.
+	// The account may have changed, or the administrator signed out, in the meantime.
 	var active int
-	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM users u JOIN accounts a ON a.user_id=u.id WHERE u.id=? AND u.status='active' AND u.role='account' AND a.status='active' AND u.must_change_password=0`, grant.userID).Scan(&active)
+	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM users u JOIN accounts a ON a.user_id=u.id WHERE u.id=? AND u.status='active' AND u.role='account' AND a.status='active' AND u.must_change_password=0
+		AND EXISTS (SELECT 1 FROM sessions WHERE token_hash=?)`, grant.userID, grant.adminSession).Scan(&active)
 	if active == 0 {
-		writeError(w, http.StatusConflict, "account_inactive", "The account is no longer active")
+		writeError(w, http.StatusConflict, "account_inactive", "The account is no longer active, or the administrator signed out")
 		return
 	}
 	token := security.RandomToken(32)
-	if _, err := s.Store.DB.Exec(`INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,client_ip) VALUES (?,?,?,?,?)`, security.HashToken(token), grant.userID, security.RandomToken(24), grant.sessionExpires, clientIP(r)); err != nil {
+	if _, err := s.Store.DB.Exec(`INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,client_ip,parent_hash) VALUES (?,?,?,?,?,?)`, security.HashToken(token), grant.userID, security.RandomToken(24), grant.sessionExpires, clientIP(r), grant.adminSession); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Could not create session")
 		return
 	}

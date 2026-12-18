@@ -139,7 +139,7 @@ func backupHome(payload map[string]any) (map[string]any, error) {
 	// Room left in the package's disk space, from the home's real use now (older backups count).
 	max := int64(-1)
 	if limitMB > 0 {
-		out, err := exec.Command("du", "-s", "-k", "-x", "-P", "--", home).Output()
+		out, err := outFor(10*time.Minute, "du", "-s", "-k", "-x", "-P", "--", home)
 		if err != nil {
 			return nil, errors.New("cannot measure the home")
 		}

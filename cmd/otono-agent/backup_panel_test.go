@@ -42,14 +42,16 @@ func TestFilterRestoreGrants(t *testing.T) {
 		"GRANT ALL PRIVILEGES ON *.* TO `zz_a`@`localhost`;\n" +
 		"GRANT ALL PRIVILEGES ON `zz_a`.* TO `zz_a`@`localhost`; DROP USER `x`@`localhost`;\n" +
 		"FLUSH PRIVILEGES;\n"
+	script += "GRANT ALL PRIVILEGES ON `zz\\\\_c`.* TO `zz_c`@`localhost`;\n"
 	exists := func(u string) (bool, error) { return u == "taken", nil }
-	kept, users, skipped := filterRestoreGrants(script, map[string]bool{"zz_a": true}, exists)
+	kept, users, skipped := filterRestoreGrants(grantsScript(script), map[string]bool{"zz_a": true, "zz_c": true}, exists)
 	want := "GRANT USAGE ON *.* TO `zz_a`@`localhost` IDENTIFIED BY PASSWORD '*AA';\n" +
-		"GRANT ALL PRIVILEGES ON `zz_a`.* TO `zz_a`@`localhost`;\nFLUSH PRIVILEGES;\n"
+		"GRANT ALL PRIVILEGES ON `zz_a`.* TO `zz_a`@`localhost`;\n" +
+		"GRANT ALL PRIVILEGES ON `zz\\_c`.* TO `zz_c`@`localhost`;\nFLUSH PRIVILEGES;\n"
 	if kept != want {
 		t.Fatalf("kept:\n%s\nwant:\n%s", kept, want)
 	}
-	if len(users) != 1 || users[0] != "zz_a" {
+	if len(users) != 2 || users[0] != "zz_a" || users[1] != "zz_c" {
 		t.Fatalf("users = %v", users)
 	}
 	if len(skipped) != 3 { // other_db not restored, taken exists, zz_a server-wide

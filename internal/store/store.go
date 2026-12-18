@@ -531,23 +531,49 @@ var auditMu sync.Mutex
 
 // Audit appends one entry to the audit log. The hash of each entry covers the hash of
 // the entry before it, so the log is a chain that the audit verify endpoint can check.
-// Reading the last hash and inserting the new entry run under auditMu.
+// Reading the last hash and inserting the new entry run under auditMu. The setting audit.head
+// keeps the newest hash outside the table, so entries cut off the end are noticed too.
 func (s *Store) Audit(actorID int64, actorName, action, targetType, targetID string, metadata map[string]any) error {
 	raw, _ := json.Marshal(metadata)
 	auditMu.Lock()
 	defer auditMu.Unlock()
-	var previous string
-	err := s.DB.QueryRow("SELECT hash FROM audit_logs ORDER BY id DESC LIMIT 1").Scan(&previous)
-	if errors.Is(err, sql.ErrNoRows) {
-		previous = ""
-	} else if err != nil {
+	tx, err := s.DB.Begin()
+	if err != nil {
 		return err
+	}
+	defer tx.Rollback()
+	var previous, head string
+	err = tx.QueryRow("SELECT hash FROM audit_logs ORDER BY id DESC LIMIT 1").Scan(&previous)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	err = tx.QueryRow("SELECT JSON_UNQUOTE(setting_value) FROM settings WHERE setting_key='audit.head'").Scan(&head)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if head != "" && head != previous {
+		// An older otonod (a rolled-back update) wrote entries without moving the head: the head
+		// is then still in the log. When it is gone, entries were cut off: chain from the head, so
+		// that the gap stays visible.
+		var kept int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM audit_logs WHERE hash=?", head).Scan(&kept); err != nil {
+			return err
+		}
+		if kept == 0 {
+			previous = head
+		}
 	}
 	// The hash uses millisecond precision because created_at is DATETIME(3).
 	created := time.Now().UTC()
 	hash := security.AuditHash(previous, actorName, action, targetType, targetID, string(raw), created.Format("2006-01-02 15:04:05.000"))
-	_, err = s.DB.Exec(`INSERT INTO audit_logs(actor_id,actor_name,action,target_type,target_id,metadata,prev_hash,hash,created_at)
+	_, err = tx.Exec(`INSERT INTO audit_logs(actor_id,actor_name,action,target_type,target_id,metadata,prev_hash,hash,created_at)
 		VALUES (?,?,?,?,?,?,?,?,?)`, nullInt(actorID), actorName, action, targetType, targetID, raw, previous, hash, created)
+	if err == nil {
+		_, err = tx.Exec(`INSERT INTO settings(setting_key,setting_value) VALUES ('audit.head',JSON_QUOTE(?)) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)`, hash)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
 	if err == nil {
 		s.queueWebhooks(action, actorName, targetType, targetID, created)
 	}
@@ -622,35 +648,48 @@ func (s *Store) EffectiveFeatures(accountID int64) (map[string]bool, error) {
 		result[feature.Key] = FeatureAvailable(feature.Key)
 	}
 	if listID > 0 {
-		// A failed query leaves the defaults above in place: every available feature is on.
-		rows, _ := s.DB.Query("SELECT feature_key,enabled FROM feature_items WHERE list_id=?", listID)
-		if rows != nil {
-			for rows.Next() {
-				var key string
-				var enabled int
-				if rows.Scan(&key, &enabled) == nil {
-					result[key] = enabled != 0
-				}
+		// A failed query is an error, not the defaults above: those have every available feature on.
+		rows, err := s.DB.Query("SELECT feature_key,enabled FROM feature_items WHERE list_id=?", listID)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key string
+			var enabled int
+			if err := rows.Scan(&key, &enabled); err != nil {
+				return nil, err
 			}
-			rows.Close()
+			result[key] = enabled != 0
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
 		}
 	}
-	disabled, _ := s.DB.Query("SELECT feature_key FROM feature_items WHERE list_id IN (SELECT id FROM feature_lists WHERE global_disabled=1) AND enabled=1")
-	if disabled != nil {
-		for disabled.Next() {
-			var key string
-			if disabled.Scan(&key) == nil {
-				result[key] = false
-			}
+	disabled, err := s.DB.Query("SELECT feature_key FROM feature_items WHERE list_id IN (SELECT id FROM feature_lists WHERE global_disabled=1) AND enabled=1")
+	if err != nil {
+		return nil, err
+	}
+	defer disabled.Close()
+	for disabled.Next() {
+		var key string
+		if err := disabled.Scan(&key); err != nil {
+			return nil, err
 		}
-		disabled.Close()
+		result[key] = false
+	}
+	if err := disabled.Err(); err != nil {
+		return nil, err
 	}
 	for key := range UnavailableFeatures {
 		result[key] = false
 	}
 	// Shell access "disabled" removes the browser terminal, whatever the feature list says.
 	var shellMode string
-	if s.DB.QueryRow("SELECT shell_mode FROM accounts WHERE id=?", accountID).Scan(&shellMode) == nil && shellMode == "disabled" {
+	if err := s.DB.QueryRow("SELECT shell_mode FROM accounts WHERE id=?", accountID).Scan(&shellMode); err != nil {
+		return nil, err
+	}
+	if shellMode == "disabled" {
 		result["browser_terminal"] = false
 	}
 	return result, nil

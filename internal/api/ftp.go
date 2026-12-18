@@ -3,7 +3,6 @@ package api
 // FTP: server-wide settings (admin) and the FTP logins of accounts.
 
 import (
-	"fmt"
 	"net/http"
 	"path"
 	"regexp"
@@ -46,7 +45,10 @@ func (s *Server) saveFTPSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('ftp.settings','queued',?)`, fmt.Sprintf(`{"maxClients":%d,"maxPerIP":%d,"passiveMin":%d,"passiveMax":%d,"banner":%q}`, body.MaxClients, body.MaxPerIP, body.PassiveMin, body.PassiveMax, body.Banner))
+	if s.queueJob("ftp.settings", map[string]any{"maxClients": body.MaxClients, "maxPerIP": body.MaxPerIP, "passiveMin": body.PassiveMin, "passiveMax": body.PassiveMax, "banner": body.Banner}) == 0 {
+		writeError(w, 500, "internal_error", "Could not queue the job")
+		return
+	}
 	writeJSON(w, 202, map[string]any{"ok": true})
 }
 
@@ -69,8 +71,15 @@ func (s *Server) deleteFTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "FTP account not found")
 		return
 	}
-	_, _ = s.Store.DB.Exec("DELETE FROM ftp_accounts WHERE id=?", id)
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('ftp.delete','queued',?)`, fmt.Sprintf(`{"username":%q}`, username))
+	// The job first: without it the login would keep working with no row in the panel.
+	if s.queueJob("ftp.delete", map[string]any{"username": username}) == 0 {
+		writeError(w, 500, "internal_error", "Could not queue the job")
+		return
+	}
+	if _, err := s.Store.DB.Exec("DELETE FROM ftp_accounts WHERE id=?", id); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -157,7 +166,11 @@ func (s *Server) createFTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('ftp.create','queued',?)`, fmt.Sprintf(`{"ftpId":%d,"password":%q}`, id, password))
+	if s.queueJob("ftp.create", map[string]any{"ftpId": id, "password": password}) == 0 {
+		_, _ = s.Store.DB.Exec("DELETE FROM ftp_accounts WHERE id=?", id)
+		writeError(w, 500, "internal_error", "Could not queue the job")
+		return
+	}
 	writeJSON(w, 202, map[string]any{"id": id, "username": ftpUser, "homeDir": ftpHome, "password": password})
 }
 

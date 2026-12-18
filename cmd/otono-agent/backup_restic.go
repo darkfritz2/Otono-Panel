@@ -587,6 +587,10 @@ func encryptFile(path, username, stamp string) (string, float64, error) {
 		return "", 0, fmt.Errorf("encrypt backup: %s", strings.TrimSpace(string(out)))
 	}
 	_ = os.Chmod(target, 0600)
+	if err := writeBackupMAC(target, key); err != nil {
+		_ = os.Remove(target)
+		return "", 0, err
+	}
 	info, err := os.Stat(target)
 	if err != nil {
 		return "", 0, err

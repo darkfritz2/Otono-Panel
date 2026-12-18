@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +26,8 @@ const (
 	skeletonRoot     = "/etc/otono/skeleton"
 	skeletonMaxFile  = 256 << 10
 	configMaxBytes   = 64 << 10
-	chronySourceDir  = "/etc/otono/chrony"
+	chronySourceDir  = "/etc/otono-chrony" // not in /etc/otono (0750): chronyd drops root
+	chronyOldDir     = "/etc/otono/chrony" // where builds before 2026-12-18 wrote
 	chronySourceFile = chronySourceDir + "/otono.sources"
 	chronyConf       = "/etc/chrony.conf"
 )
@@ -200,7 +202,11 @@ func timeStatus(map[string]any) (map[string]any, error) {
 		result["tracking"] = out
 	}
 	servers := []string{}
-	if raw, err := os.ReadFile(chronySourceFile); err == nil {
+	raw, err := os.ReadFile(chronySourceFile)
+	if err != nil { // not saved since the folder moved
+		raw, err = os.ReadFile(filepath.Join(chronyOldDir, "otono.sources"))
+	}
+	if err == nil {
 		for _, line := range strings.Split(string(raw), "\n") {
 			if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "server" {
 				servers = append(servers, fields[1])
@@ -257,7 +263,8 @@ func timeSet(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		if !containsLine(string(conf), "sourcedir "+chronySourceDir) {
-			text := strings.TrimRight(string(conf), "\n") + "\n# Otono Panel NTP servers (Server > Time)\nsourcedir " + chronySourceDir + "\n"
+			text := strings.ReplaceAll(string(conf), "# Otono Panel NTP servers (Server > Time)\nsourcedir "+chronyOldDir+"\n", "")
+			text = strings.TrimRight(text, "\n") + "\n# Otono Panel NTP servers (Server > Time)\nsourcedir " + chronySourceDir + "\n"
 			if err := writeFileAtomic(chronyConf, []byte(text), 0644); err != nil {
 				return nil, err
 			}
@@ -273,11 +280,14 @@ func timeSet(payload map[string]any) (map[string]any, error) {
 		if err := os.MkdirAll(chronySourceDir, 0755); err != nil {
 			return nil, err
 		}
+		if err := os.Chmod(chronySourceDir, 0755); err != nil { // the agent's umask is 0077
+			return nil, err
+		}
 		if len(servers) == 0 {
 			if err := os.Remove(chronySourceFile); err != nil && !os.IsNotExist(err) {
 				return nil, err
 			}
-		} else if err := os.WriteFile(chronySourceFile, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+		} else if err := writeFileAtomic(chronySourceFile, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
 			return nil, err
 		}
 		if restart {
@@ -285,6 +295,7 @@ func timeSet(payload map[string]any) (map[string]any, error) {
 				return nil, fmt.Errorf("chronyd restart: %s", lastLines(out, 2))
 			}
 			committed = true
+			_ = os.RemoveAll(chronyOldDir)
 		} else if out, err := runFor(30*time.Second, "chronyc", "reload", "sources"); err != nil {
 			return nil, fmt.Errorf("chronyc reload: %s", lastLines(out, 2))
 		}
@@ -471,6 +482,12 @@ func postfixSettings(payload map[string]any) (map[string]any, error) {
 		}
 		if postfixManaged[key] {
 			return nil, fmt.Errorf("%s is set by the panel: change it through the panel's mail settings", key)
+		}
+		if key == "message_size_limit" {
+			// The mail filter takes 25 MiB; the rest is room for the headers Postfix adds.
+			if n, err := strconv.Atoi(text); err != nil || n < 1 || n > 24<<20 {
+				return nil, fmt.Errorf("message_size_limit: 1 to %d bytes (24 MB), the most the mail filter takes", 24<<20)
+			}
 		}
 		if postfixRootRisk(key) {
 			return nil, fmt.Errorf("%s is not allowed in this editor (it could run programs or write files as root)", key)

@@ -157,9 +157,16 @@ func suspendAliasText(domains map[string]string, aliases, catchall string) strin
 func refreshSuspendAliases() (changed bool, err error) {
 	aliasMapMu.Lock()
 	defer aliasMapMu.Unlock()
-	aliases, _ := os.ReadFile("/etc/postfix/otono-aliases")
-	catchall, _ := os.ReadFile(catchallPath)
-	text := suspendAliasText(suspendedMailDomains(), string(aliases), string(catchall))
+	// A failed read must not unblock every forwarder of the suspended domains.
+	aliases, err := readMailMap("/etc/postfix/otono-aliases")
+	if err != nil {
+		return false, err
+	}
+	catchall, err := readMailMap(catchallPath)
+	if err != nil {
+		return false, err
+	}
+	text := suspendAliasText(suspendedMailDomains(), aliases, catchall)
 	if old, err := os.ReadFile(suspendAliasMap); err == nil && string(old) == text {
 		return false, nil
 	}
@@ -430,7 +437,8 @@ func aliasExpands(recipient string) bool {
 			return false
 		}
 	}
-	_, ok := catchallTargets()[rcpt[at+1:]]
+	targets, _ := catchallTargets()
+	_, ok := targets[rcpt[at+1:]]
 	if ok {
 		// A parked catch-all ("#@d", domain routed elsewhere) rewrites nothing.
 		raw, _ := os.ReadFile(catchallPath)

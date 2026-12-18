@@ -5,7 +5,6 @@ package api
 
 import (
 	"database/sql"
-	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -231,7 +230,12 @@ func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, _ := res.LastInsertId()
-		_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('ssl.issue','queued',?)`, fmt.Sprintf(`{"certificateId":%d,"email":%q,"challenge":%q}`, id, email, challenge))
+		if s.queueJob("ssl.issue", map[string]any{"certificateId": id, "email": email, "challenge": challenge}) == 0 {
+			// A row left "pending" would block every later request for this name.
+			_, _ = s.Store.DB.Exec("DELETE FROM certificates WHERE id=?", id)
+			writeError(w, 500, "internal_error", "Could not queue the job")
+			return
+		}
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "ssl.issue", "certificate", security.Itoa(id), map[string]any{"domain": d})
 		queued = append(queued, d)
 	}
@@ -270,6 +274,10 @@ func (s *Server) importCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('ssl.install','queued',?)`, fmt.Sprintf(`{"certificateId":%d,"certificate":%q,"privateKey":%q}`, id, body.Certificate, body.PrivateKey))
+	if s.queueJob("ssl.install", map[string]any{"certificateId": id, "certificate": body.Certificate, "privateKey": body.PrivateKey}) == 0 {
+		_, _ = s.Store.DB.Exec("DELETE FROM certificates WHERE id=?", id)
+		writeError(w, 500, "internal_error", "Could not queue the job")
+		return
+	}
 	writeJSON(w, 202, map[string]any{"id": id, "domain": domain})
 }

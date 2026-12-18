@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -189,10 +190,15 @@ func accountDiskUsage(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// du runs as the account user so it reads only what the account can read.
-	out, err := exec.Command("runuser", "-u", str(payload, "username"), "--", "du", "-x", "-k", "--max-depth=2", home).Output()
-	if err != nil && len(out) == 0 {
-		return nil, fmt.Errorf("du failed: %w", err)
+	// du runs as the account user so it reads only what the account can read, in its slice.
+	// Sorted and cut there: the home's total is among the largest, and a home with a million
+	// folders does not fill this process.
+	buf := &cappedBuffer{limit: 1 << 20}
+	err = userRunIO(str(payload, "username"), home, 50*time.Second, nil, nil, buf, io.Discard,
+		"/bin/sh", "-c", `du -x -k --max-depth=2 "$1" | sort -rn | head -n 103`, "du", home)
+	out := buf.String()
+	if out == "" {
+		return nil, fmt.Errorf("du failed: %v", err)
 	}
 	type entry struct {
 		Path string `json:"path"`
@@ -200,7 +206,7 @@ func accountDiskUsage(payload map[string]any) (map[string]any, error) {
 	}
 	entries := []entry{}
 	var total int64
-	scanner := bufio.NewScanner(strings.NewReader(string(out)))
+	scanner := bufio.NewScanner(strings.NewReader(out))
 	for scanner.Scan() {
 		size, path, found := strings.Cut(scanner.Text(), "\t")
 		if !found {
@@ -282,22 +288,36 @@ func mailDomainDelete(payload map[string]any) (map[string]any, error) {
 	_ = os.Remove(filepath.Join(mailRoutingDir, domain))
 	removeDomainLists(domain)
 	unholdMailboxGone(suffix)
+	dmarcForget(domain)
 	radicaleDelete(suffix) // the domain's calendar logins and their calendars
-	for _, path := range []string{"/etc/postfix/otono-domains", "/etc/postfix/otono-mailboxes", "/etc/postfix/otono-aliases", catchallPath, "/etc/dovecot/otono-users", relayDomainsPath} {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		lines := []string{}
-		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.TrimSpace(line) == "" || onDomain(line) {
+	dropDomain := func() error {
+		mailUsersMu.Lock()
+		defer mailUsersMu.Unlock()
+		mailMapMu.Lock()
+		defer mailMapMu.Unlock()
+		for _, path := range []string{"/etc/postfix/otono-domains", "/etc/postfix/otono-mailboxes", "/etc/postfix/otono-aliases", catchallPath, "/etc/dovecot/otono-users", relayDomainsPath} {
+			raw, err := os.ReadFile(path)
+			if os.IsNotExist(err) {
 				continue
 			}
-			lines = append(lines, line)
+			if err != nil {
+				return err
+			}
+			lines := []string{}
+			for _, line := range strings.Split(string(raw), "\n") {
+				if strings.TrimSpace(line) == "" || onDomain(line) {
+					continue
+				}
+				lines = append(lines, line)
+			}
+			if err := writeMailFile(path, strings.Join(lines, "\n")+"\n"); err != nil {
+				return err
+			}
 		}
-		if err := writeMailFile(path, strings.Join(lines, "\n")+"\n"); err != nil {
-			return nil, err
-		}
+		return nil
+	}
+	if err := dropDomain(); err != nil {
+		return nil, err
 	}
 	if _, err := refreshSuspendAliases(); err != nil { // the domain's identity lines go too
 		return nil, err
@@ -323,9 +343,12 @@ func mailDomainDelete(payload map[string]any) (map[string]any, error) {
 	if fileExists("/etc/opendkim/KeyTable") {
 		_ = os.RemoveAll(filepath.Join("/etc/opendkim/keys", domain))
 		for _, path := range []string{"/etc/opendkim/KeyTable", "/etc/opendkim/SigningTable"} {
-			raw, _ := os.ReadFile(path)
+			text, err := readMailMap(path)
+			if err != nil {
+				return nil, err
+			}
 			lines := []string{}
-			for _, line := range strings.Split(string(raw), "\n") {
+			for _, line := range strings.Split(text, "\n") {
 				f := strings.Fields(line)
 				if len(f) == 0 || f[0] == "otono._domainkey."+domain || f[0] == "*@"+domain {
 					continue

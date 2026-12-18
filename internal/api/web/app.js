@@ -14,6 +14,8 @@
 // accounts are not trusted, and they choose many of these strings: domains, file names, mail
 // addresses, log lines.
 
+import { setLanguage } from './i18n.js';
+
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
 const modalEl = document.getElementById('modal');
@@ -48,6 +50,12 @@ function toast(message) {
   }, 3000);
 }
 
+// A button handler that does not catch its own error would otherwise fail without a word.
+addEventListener('unhandledrejection', (event) => {
+  const reason = event.reason;
+  if (reason?.message && !reason.shown) toast(reason.message);
+});
+
 // api: call the panel API and return the parsed JSON body. On any failed answer it throws an Error
 // that carries the server's message, so a caller can show error.message.
 async function api(path, options = {}) {
@@ -61,6 +69,10 @@ async function api(path, options = {}) {
     data = await res.json();
   } catch {}
   if (!res.ok) {
+    const error = new Error(data?.error?.message || `Request failed (${res.status})`);
+    error.code = data?.error?.code; // for callers that answer one refusal (older_backups)
+    // These answers open a screen of their own, so the message is not shown again.
+    error.shown = res.status === 401 || error.code === 'password_change_required' || error.code === 'maintenance';
     // The session ended: show the sign-in form. The caller still gets the error below.
     if (res.status === 401) {
       state.user = null;
@@ -69,8 +81,6 @@ async function api(path, options = {}) {
     if (res.status === 403 && data?.error?.code === 'password_change_required') renderForcedPassword();
     // The database is down: the server shows its recovery or maintenance page instead.
     if (res.status === 503 && data?.error?.code === 'maintenance') location.reload();
-    const error = new Error(data?.error?.message || `Request failed (${res.status})`);
-    error.code = data?.error?.code; // for callers that answer one refusal (older_backups)
     throw error;
   }
   // A change may have queued a job: the activity panel looks for it.
@@ -409,14 +419,25 @@ async function terminateModal(a, reason) {
   ];
   openModal(
     `Terminate ${p.domain}`,
-    'Everything below is deleted and cannot be undone.',
+    'Everything below is deleted, except what you choose to keep. This cannot be undone.',
     `<div class="table-wrap"><table><tbody>${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table></div>
+    <label class="small" style="display:block"><input type="checkbox" name="backupFirst"> Back up first; nothing is deleted if the backup fails</label>
+    ${
+      state.user.role === 'admin'
+        ? `<label class="small" style="display:block"><input type="checkbox" name="keepDns"> Keep the DNS zones (they stay without an account; a new account for the domain takes its zone over)</label>
+    <label class="small" style="display:block"><input type="checkbox" name="keepHome"> Keep the home folder, as root, in ${esc(p.homeDir.replace(/\/[^/]*$/, ''))}/.otono-kept</label>`
+        : ''
+    }
     <p class="small">${c.backups ? `${esc(c.backups)} backup(s) stay until retention removes them. Backups in the home are deleted.` : 'No backup outside the home exists: nothing can be restored afterwards.'}</p>
     ${field('confirm', `Type ${p.domain} to confirm`)}`,
     async () => {
       await api(`/api/accounts/${a.id}/action`, {
         method: 'POST',
-        body: JSON.stringify({ action: 'terminate', reason }),
+        body: JSON.stringify({
+          action: 'terminate',
+          reason,
+          ...Object.fromEntries(['backupFirst', 'keepDns', 'keepHome'].map((k) => [k, !!form[k]?.checked])),
+        }),
       });
       toast('Terminate queued');
       renderPage();
@@ -637,6 +658,7 @@ function afterLogout() {
 
 // ---- Sign-in screens ------------------------------------------------------------------------
 function renderLogin(message = '') {
+  modalClose(); // a dialog of the page before would stay on top
   activity.reset();
   const fill = tweak('security.login_autocomplete', true);
   app.innerHTML = `<div class="login"><form class="login-card" id="login" ${fill ? '' : 'autocomplete="off"'}><div class="brand" style="color:var(--ink)">${brandMark()}</div>
@@ -664,7 +686,6 @@ function renderLogin(message = '') {
       state.csrf = data.csrf;
       state.accountFeatures = null;
       state.accountUnavailable = null;
-      state.impersonator = null;
       history.replaceState(null, '', '/dashboard');
       renderShell();
     } catch (error) {
@@ -676,6 +697,7 @@ function renderLogin(message = '') {
 // Password reset by e-mail (Tweak setting): without a token, ask for the link; with one (the
 // e-mailed #/reset/<token>), choose the new password. Account users and sub-users only.
 function renderReset(token = '', message = '') {
+  modalClose();
   app.innerHTML = `<div class="login"><form class="login-card" id="reset"><div class="brand" style="color:var(--ink)">${brandMark()}</div>
     <h1 class="login-brand">${token ? 'Choose a new password' : 'Reset your password'}</h1>
     <p class="login-sub">${token ? 'The link works once, for one hour.' : 'We e-mail a one-time link to the address on your account.'}</p>
@@ -1101,12 +1123,20 @@ function currentActions() {
 }
 
 // Sidebar groups the user folded; remembered in this browser.
-const collapsedGroups = new Set(JSON.parse(localStorage.getItem('otono-v3-nav-collapsed') || '[]'));
+// A damaged value must not stop the whole panel from loading.
+const collapsedGroups = new Set();
+try {
+  JSON.parse(localStorage.getItem('otono-v3-nav-collapsed') || '[]').forEach((id) => collapsedGroups.add(id));
+} catch {}
 
 // renderShell: draw the frame around every page (sidebar, top bar, quick-jump, theme switch), then
 // the current page.
 async function renderShell() {
   if (!state.user) return renderLogin();
+  if (state.languageFor !== state.user.id) {
+    state.languageFor = state.user.id;
+    await setLanguage((await api('/api/me/language').catch(() => ({}))).language);
+  }
   activity.kick(); // jobs already running when the page opens
   // An account loads its feature list once. If that fails, every item stays visible.
   if (state.user.role === 'account' && !state.accountFeatures) {
@@ -1134,16 +1164,14 @@ async function renderShell() {
     <main class="main"><header class="top"><button class="btn ghost icon-btn menu-btn" id="menu" aria-label="Open menu">${svg('menu')}</button>
       <div class="crumbs" id="crumbs"></div>
       <div class="jump" id="jump-wrap"><label class="jump-box">${svg('search')}<input id="jump" type="search" placeholder="Find a tool or task…" autocomplete="off" aria-label="Find a tool or task" role="combobox" aria-expanded="false" aria-controls="jump-list"><kbd>Ctrl K</kbd></label><div class="jump-list" id="jump-list" role="listbox" hidden></div></div>
-      <div class="top-actions">${state.impersonator ? `<button class="btn sm" id="return-admin" title="Close this account panel and return to the administrator panel">Return to admin (${esc(state.impersonator)})</button>` : ''}${state.user.role === 'admin' ? `<button class="btn ghost icon-btn" id="design" aria-label="Switch design in this browser" title="Switch design (this browser only; the server default is under Tweak settings)">${svg('design')}</button>` : ''}<button class="btn ghost icon-btn" id="theme" aria-label="Toggle theme" title="Toggle theme">${svg('theme')}</button></div></header><section class="content" id="content"></section></main></div>`;
+      <div class="top-actions">${state.user.role === 'admin' ? `<button class="btn ghost icon-btn" id="design" aria-label="Switch design in this browser" title="Switch design (this browser only; the server default is under Tweak settings)">${svg('design')}</button>` : ''}<button class="btn ghost icon-btn" id="theme" aria-label="Toggle theme" title="Toggle theme">${svg('theme')}</button></div></header><section class="content" id="content"></section></main></div>`;
   document.getElementById('logout').onclick = async () => {
     try {
       await api('/api/auth/logout', { method: 'POST' });
     } catch {}
     state.user = null;
-    state.impersonator = null;
     afterLogout();
   };
-  document.getElementById('return-admin')?.addEventListener('click', returnToAdmin);
   document.getElementById('theme').onclick = () => {
     const dark = document.documentElement.dataset.theme === 'dark';
     document.documentElement.dataset.theme = dark ? 'light' : 'dark';
@@ -1341,7 +1369,15 @@ async function renderPage() {
       entry && route !== 'dashboard'
         ? `<a href="/dashboard">Home</a><span>/</span>${esc(entry.groupLabel)}<span>/</span><strong>${esc(entry.label)}</strong>`
         : `<strong>${entry ? 'Home' : esc(route)}</strong>`;
-  const content = document.getElementById('content');
+  // Each render gets its own element: an earlier render that is still loading keeps the old one and
+  // can no longer write over this page. The old page stays visible until the new one is drawn.
+  const before = document.getElementById('content');
+  if (!before) return; // a sign-in or new-password screen is up
+  const focused = document.activeElement;
+  const content = before.cloneNode(false);
+  content.append(...before.childNodes);
+  before.replaceWith(content);
+  if (content.contains(focused)) focused.focus({ preventScroll: true });
   try {
     const off = moduleOffReason(route);
     if (off) content.innerHTML = `<div class="card"><h2>Not available</h2><p>${esc(off)}</p></div>`;
@@ -1618,6 +1654,19 @@ async function renderAccounts(content) {
               renderPage();
             },
           ),
+        logdays: async () => {
+          const path = `/api/account/log-retention?accountId=${a.id}`;
+          const r = await api(path);
+          openModal(
+            `Web log retention: ${a.domain}`,
+            "Rotated access and error logs of the account's sites older than this are deleted each day. It can only shorten what the server keeps.",
+            field('days', 'Days (0 = as the server)', String(r.days), 'number'),
+            async (v) => {
+              await api(path, { method: 'PUT', body: JSON.stringify({ days: Number(v.days) }) });
+              toast('Saved');
+            },
+          );
+        },
         terminate: () => terminateModal(a, 'Administrator action'),
         forcepw: () => forcePassword(a),
         outmail: () => outgoingMailModal(a),
@@ -1771,6 +1820,7 @@ const ACCOUNT_ACTIONS = [
   ['unsuspend', 'Unsuspend'],
   ['package', 'Change package'],
   ['quota', 'Change quota'],
+  ['logdays', 'Web log retention'],
   ['ip', 'Change IP'],
   ['features', 'Feature list'],
   ['cache', 'Page cache'],
@@ -1799,23 +1849,6 @@ async function loginAsAccount(a) {
   }
 }
 
-// returnToAdmin: end a login-as session in this tab and continue as the administrator. The answer
-// carries the administrator's user and CSRF token.
-async function returnToAdmin() {
-  try {
-    const r = await api('/api/auth/return', { method: 'POST' });
-    state.user = r.user;
-    state.csrf = r.csrf;
-    state.impersonator = null;
-    state.accountFeatures = null;
-    state.accountUnavailable = null;
-    history.replaceState(null, '', '/accounts');
-    renderShell();
-  } catch (e) {
-    toast(e.message);
-  }
-}
-
 // Interactive root shell: xterm.js in the page, a WebSocket to otonod, a PTY in the agent.
 let adminTerm = null; // { ws, term, onResize } of the open terminal, closed when the page changes
 function closeAdminTerminal() {
@@ -1829,12 +1862,11 @@ function closeAdminTerminal() {
   t.term.dispose();
 }
 
-// Meant to close the shell when the user leaves the Terminal page. Note that this listener runs
-// before renderPage (registered at the end of the file), so state.route still names the page being
-// left.
+// Closes the shell when the user leaves the Terminal page. The address names the page being opened;
+// state.route still names the one being left, until renderPage.
 // routeChanged runs on every page change (link, quick-jump, back and forward).
 function routeChanged() {
-  if (state.route !== 'terminal') closeAdminTerminal();
+  if (location.pathname !== '/terminal') closeAdminTerminal();
   renderPage();
 }
 
@@ -2422,11 +2454,6 @@ function fileBreadcrumb(accountId, path) {
       })
       .join('')
   );
-}
-
-// fileAction: POST one file operation for an account. Nothing calls it at present.
-function fileAction(accountId, path, action) {
-  return api(`/api/files/${action}`, { method: 'POST', body: JSON.stringify({ accountId: Number(accountId), path }) });
 }
 
 // fmFormatHtml: lays out HTML one block tag per line, indented by two spaces per level. Inline
@@ -3069,7 +3096,7 @@ async function renderFiles(content) {
           ? `?path=${encodeURIComponent(target)}`
           : `?accountId=${accountId}&path=${encodeURIComponent(target)}`;
         const status = await api(`${privacyBase}${q}`);
-        const users = (status.users || []).map((u) => `<span class="mono small">${esc(u)}</span>`).join(', ') || 'none';
+        const users = (status.users || []).join(', ') || 'none'; // openModal escapes it
         openModal(
           `Directory privacy: ${target}`,
           status.enabled ? `Enabled. Users: ${users}` : 'Protect this directory with HTTP Basic authentication.',
@@ -3170,30 +3197,6 @@ function phpHandlerFor(engine) {
 // phpHandlerLabel: the name shown for a PHP handler.
 function phpHandlerLabel(handler) {
   return handler === 'lsphp' ? 'lsphp · OpenLiteSpeed' : 'PHP-FPM · Apache/NGINX';
-}
-
-// phpOptionsFor: the installed PHP versions that an engine can use, as select options.
-function phpOptionsFor(items, engine) {
-  return items
-    .filter((p) => p.handler === phpHandlerFor(engine))
-    .map((p) => ({ value: p.version, label: 'PHP ' + p.version }));
-}
-
-// Keep a modal's PHP version list in step with its engine select.
-function linkPhpPicker(items) {
-  const engineSel = modalEl.querySelector('select[name="engine"]');
-  const phpSel = modalEl.querySelector('select[name="phpVersion"]');
-  if (!engineSel || !phpSel) return;
-  const sync = () => {
-    const current = phpSel.value;
-    const options = phpOptionsFor(items, engineSel.value);
-    phpSel.innerHTML =
-      options
-        .map((o) => `<option value="${esc(o.value)}" ${o.value === current ? 'selected' : ''}>${esc(o.label)}</option>`)
-        .join('') || '<option value="">No PHP installed for this engine</option>';
-  };
-  engineSel.onchange = sync;
-  sync();
 }
 
 // ---- Admin: PHP stacks (/phpstack) ---------------------------------------------------------
@@ -3623,109 +3626,6 @@ async function renderAccountMetrics(content) {
   content.innerHTML += `<div class="card"><h2>Latest sample</h2>${latest ? `<p>${latest.memoryMb} MB memory · limit ${latest.memoryLimitMb ? `${latest.memoryLimitMb} MB` : 'none'} · ${Number(latest.cpuPct).toFixed(1)}% CPU · ${latest.ep} entry processes · ${latest.nproc} processes (limit ${latest.nprocMax || 'none'}) · I/O ${Number(latest.ioReadKBs).toFixed(1)} KB/s read, ${Number(latest.ioWriteKBs).toFixed(1)} KB/s write · ${Number(latest.iops).toFixed(1)} IOPS</p>` : '<p class="muted">No samples yet.</p>'}<p class="small muted">Entry processes are the PHP workers running for your sites; a worker stays up to 10 seconds after its request. Processes count every process and thread of the account.</p></div>`;
 }
 
-// ---- Sites (no route opens this page now; sites are managed in the account panel) -----------
-async function renderSites(content) {
-  const [data, accounts, nodes, engineData, phpData] = await Promise.all([
-    api('/api/sites'),
-    api('/api/accounts'),
-    api('/api/nodes'),
-    api('/api/sites/engines'),
-    api('/api/php/versions'),
-  ]);
-  const availableEngines = engineData.engines
-    .filter((e) => e.available)
-    .map((e) => ({ value: e.name, label: e.label }));
-  const phpOptions = phpOptionsFor(phpData.items, 'apache');
-  content.innerHTML = head(
-    'Sites',
-    'Domains mapped to account document roots. Apache is the default backend; NGINX fronts it.',
-    `<button class="btn primary" id="add-site">Add site</button>`,
-  );
-  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Account</th><th>Root</th><th>PHP</th><th>Engine</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((s) => `<tr><td><strong>${esc(s.domain)}</strong></td><td>${esc(s.account)}</td><td class="mono small">${esc(s.documentRoot)}</td><td>${esc(s.phpVersion)}</td><td>${esc(s.engine)}</td><td>${badge(s.status)}</td><td><button class="btn sm" data-site-engine="${s.id}">Engine</button> <button class="btn sm" data-site-php="${s.id}">PHP</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">No sites.</td></tr>'}</tbody></table></div>`;
-  document.getElementById('add-site').onclick = () =>
-    openModal(
-      'Add site',
-      'Create a domain record.',
-      field('domain', 'Domain') +
-        field(
-          'accountId',
-          'Account',
-          accounts.items[0]?.id,
-          'text',
-          true,
-          accounts.items.map((a) => ({ value: a.id, label: a.domain })),
-        ) +
-        field(
-          'nodeId',
-          'Server',
-          nodes.items[0]?.id,
-          'text',
-          true,
-          nodes.items.map((n) => ({ value: n.id, label: n.name })),
-        ) +
-        field('type', 'Type', 'subdomain', 'text', true, [
-          { value: 'subdomain', label: 'Subdomain' },
-          { value: 'addon', label: 'Addon' },
-          { value: 'alias', label: 'Alias' },
-        ]) +
-        field('phpVersion', 'PHP version', phpOptions[0]?.value || '8.3', 'text', true, phpOptions) +
-        field('engine', 'Web engine', 'apache', 'text', true, availableEngines),
-      async (v) => {
-        await api('/api/sites', {
-          method: 'POST',
-          body: JSON.stringify({ ...v, accountId: Number(v.accountId), nodeId: Number(v.nodeId) }),
-        });
-        toast('Site queued');
-        renderPage();
-      },
-    );
-  document.getElementById('add-site').addEventListener('click', () => linkPhpPicker(phpData.items));
-  content.querySelectorAll('[data-site-engine]').forEach(
-    (b) =>
-      (b.onclick = async () => {
-        const site = data.items.find((x) => String(x.id) === b.dataset.siteEngine);
-        openModal(
-          `Engine: ${site.domain}`,
-          'Each engine runs its own PHP stack (PHP-FPM or lsphp); pick a version installed for it. Changing it queues a site apply.',
-          field('engine', 'Engine', site.engine, 'text', true, availableEngines) +
-            field(
-              'phpVersion',
-              'PHP version',
-              site.phpVersion,
-              'text',
-              true,
-              phpOptionsFor(phpData.items, site.engine),
-            ),
-          async (v) => {
-            await api(`/api/sites/${site.id}`, {
-              method: 'PATCH',
-              body: JSON.stringify({ engine: v.engine, phpVersion: v.phpVersion }),
-            });
-            toast('Engine change queued');
-            renderPage();
-          },
-        );
-        linkPhpPicker(phpData.items);
-      }),
-  );
-  content.querySelectorAll('[data-site-php]').forEach(
-    (b) =>
-      (b.onclick = async () => {
-        const site = data.items.find((x) => String(x.id) === b.dataset.sitePhp);
-        openModal(
-          `PHP: ${site.domain}`,
-          `Versions installed for ${phpHandlerLabel(phpHandlerFor(site.engine))}. Changing it queues a site apply.`,
-          field('phpVersion', 'PHP version', site.phpVersion, 'text', true, phpOptionsFor(phpData.items, site.engine)),
-          async (v) => {
-            await api(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ phpVersion: v.phpVersion }) });
-            toast('PHP version change queued');
-            renderPage();
-          },
-        );
-      }),
-  );
-}
-
 // ---- Databases (/databases, administrators and accounts) -----------------------------------
 async function renderDatabases(content) {
   const [data, accounts, stats, pma] = await Promise.all([
@@ -3822,6 +3722,12 @@ async function renderDatabases(content) {
   content.querySelectorAll('[data-db-pass]').forEach(
     (b) =>
       (b.onclick = async () => {
+        if (
+          !confirm(
+            'Set a new random password? Sites and apps that use the old one stop working until you change it there.',
+          )
+        )
+          return;
         const r = await api(`/api/databases/${b.dataset.dbPass}/password`, { method: 'POST' });
         openModal(
           'New database password',
@@ -4005,7 +3911,7 @@ async function renderMailQueue(content) {
         const op = b.dataset.queueOne;
         if (op === 'delete' && !confirm('Delete this message from the queue? It cannot be recovered.')) return;
         await api('/api/mail/queue', { method: 'POST', body: JSON.stringify({ action: op, id: b.dataset.id }) });
-        toast(`Message ${op === 'release' ? 'released' : op + 'd'}`);
+        toast(`Message ${op === 'hold' ? 'held' : op + 'd'}`);
         renderPage();
       }),
   );
@@ -4216,14 +4122,24 @@ async function renderMail(content) {
   content.querySelectorAll('[data-quota-mailbox]').forEach(
     (b) =>
       (b.onclick = () =>
-        openModal('Mailbox quota', '0 = unlimited.', field('quotaMb', 'Quota MB', '0', 'number'), async (v) => {
-          await api(`/api/mail/mailboxes/${b.dataset.quotaMailbox}`, {
-            method: 'PATCH',
-            body: JSON.stringify({ quotaMb: Number(v.quotaMb) }),
-          });
-          toast('Quota queued');
-          renderPage();
-        })),
+        openModal(
+          'Mailbox quota',
+          '0 = unlimited.',
+          field(
+            'quotaMb',
+            'Quota MB',
+            boxes.items.find((x) => String(x.id) === b.dataset.quotaMailbox)?.quotaMb ?? 0,
+            'number',
+          ),
+          async (v) => {
+            await api(`/api/mail/mailboxes/${b.dataset.quotaMailbox}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ quotaMb: Number(v.quotaMb) }),
+            });
+            toast('Quota queued');
+            renderPage();
+          },
+        )),
   );
   document.getElementById('add-mailbox').onclick = () =>
     openModal(
@@ -4388,7 +4304,7 @@ async function renderDNS(content) {
     'Authoritative BIND zones with records.',
     `<button class="btn primary" id="add-zone">Create zone</button>`,
   );
-  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Account</th><th>Primary NS</th><th>Serial</th><th>Status</th><th>Records</th><th></th></tr></thead><tbody>${data.items.map((z) => `<tr><td><strong>${esc(z.domain)}</strong></td><td>${esc(z.account)}</td><td>${esc(z.primaryNs)}</td><td>${z.serial}</td><td>${badge(z.status)}</td><td>${z.records}</td><td><a class="btn sm" href="/dns?zone=${z.id}">Open</a> <button class="btn sm" data-dnssec="${z.id}" data-enabled="${z.dnssec}">DNSSEC ${z.dnssec ? 'on' : 'off'}</button> <button class="btn sm" data-ddns="${z.id}" data-enabled="${z.ddns}">DDNS ${z.ddns ? 'on' : 'off'}</button> <button class="btn sm" data-export-zone="${z.id}">Raw</button></td></tr>`).join('') || '<tr><td colspan="7" class="muted">No zones.</td></tr>'}</tbody></table></div><div id="dns-detail" style="margin-top:14px"></div>`;
+  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Account</th><th>Primary NS</th><th>Serial</th><th>Status</th><th>Records</th><th></th></tr></thead><tbody>${data.items.map((z) => `<tr><td><strong>${esc(z.domain)}</strong></td><td>${esc(z.account)}</td><td>${esc(z.primaryNs)}</td><td>${z.serial}</td><td>${badge(z.status)}</td><td>${z.records}</td><td><a class="btn sm" href="/dns?zone=${z.id}">Open</a> <button class="btn sm" data-dnssec="${z.id}" data-enabled="${z.dnssec}">DNSSEC ${z.dnssec ? 'on' : 'off'}</button> <button class="btn sm" data-ddns="${z.id}" data-enabled="${z.ddns}">DDNS ${z.ddns ? 'on' : 'off'}</button> <button class="btn sm" data-export-zone="${z.id}">Raw</button>${z.accountId ? '' : ` <button class="btn sm danger" data-del-zone="${z.id}" data-name="${esc(z.domain)}">Delete</button>`}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No zones.</td></tr>'}</tbody></table></div><div id="dns-detail" style="margin-top:14px"></div>`;
   document.getElementById('add-zone').onclick = () =>
     openModal(
       'Create DNS zone',
@@ -4508,6 +4424,16 @@ async function renderDNS(content) {
           `<p class="small">Store this TSIG secret now; it is shown once.</p><p class="mono" style="word-break:break-all">${esc(r.keyName)}</p><p class="mono" style="word-break:break-all">${esc(r.secret)}</p><p class="small">algorithm: ${esc(r.algorithm)}</p>`,
           async () => {},
         );
+        renderPage();
+      }),
+  );
+  // Only a zone kept after its account was terminated has the button.
+  content.querySelectorAll('[data-del-zone]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        if (!confirm(`Delete the DNS zone ${b.dataset.name} and its records? This cannot be undone.`)) return;
+        await api(`/api/dns/zones/${b.dataset.delZone}`, { method: 'DELETE' });
+        toast('Zone deleted');
         renderPage();
       }),
   );
@@ -5072,6 +4998,20 @@ async function renderBackups(content, view = 'config') {
         if (!confirm('Restore this backup over the account home and databases?')) return;
         await api(`/api/backups/${b.dataset.restore}/restore`, { method: 'POST' });
         toast('Restore queued');
+      }),
+  );
+  content.querySelectorAll('[data-archive]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        b.disabled = true;
+        toast('Creating the archive…');
+        try {
+          await api(`/api/backups/${b.dataset.archive}/archive`, { method: 'POST' });
+          toast('Archive created');
+          renderPage();
+        } finally {
+          b.disabled = false;
+        }
       }),
   );
   // A terminated account's backup: the account is built again (same username and domain)
@@ -6474,7 +6414,6 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
     const me = await api('/api/me');
     state.user = me.user;
     state.csrf = me.csrf;
-    state.impersonator = me.impersonator || null;
     if (location.pathname === '/') history.replaceState(null, '', '/dashboard');
     renderShell();
   } catch {
@@ -6823,6 +6762,7 @@ async function forcePassword(a) {
 async function renderForcedPassword() {
   // Several requests can fail with this error at the same time; one form is enough.
   if (document.getElementById('forced-password')) return;
+  modalClose();
   let message = '';
   try {
     message = (await api('/api/security/password-policy/me')).message;

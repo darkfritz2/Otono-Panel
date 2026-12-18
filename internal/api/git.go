@@ -80,8 +80,18 @@ func (s *Server) deployGit(w http.ResponseWriter, r *http.Request, accountID int
 		writeError(w, 404, "not_found", "Deployment not found")
 		return
 	}
-	_, _ = s.Store.DB.Exec("UPDATE git_deployments SET status='queued',last_error='' WHERE id=?", id)
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('git.deploy','queued',?)`, fmt.Sprintf(`{"deploymentId":%d}`, id))
+	// The job is the guard, not the deployment's status: a status left by a restart would block it for good.
+	res, err := s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'git.deploy','queued',? FROM DUAL
+		WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE type='git.deploy' AND status IN ('queued','running') AND JSON_VALUE(payload,'$.deploymentId')=?)`, fmt.Sprintf(`{"deploymentId":%d}`, id), id)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeError(w, 409, "busy", "This deployment is already queued or running")
+		return
+	}
+	_, _ = s.Store.DB.Exec("UPDATE git_deployments SET status='queued',last_error='' WHERE id=? AND status<>'deploying'", id)
 	writeJSON(w, 202, map[string]any{"status": "queued"})
 }
 

@@ -156,7 +156,7 @@ func metricsSnapshot(payload map[string]any) (map[string]any, error) {
 }
 
 // readAccountMetrics reads memory and CPU use per account uid from its cgroup: the one
-// writeCgroup makes (otono.slice/otono-<uid>.slice, isolation with cgroups on) or else
+// builds before 2026-12-18 made (otono.slice/otono-<uid>.slice, gone after a reboot) or else
 // systemd's user-<uid>.slice, where the account's PHP-FPM unit, apps, Web Disk and logins
 // run. Without the second, an account without isolation cgroups had no samples at all.
 // Uids that are not panel accounts are dropped by the collector.

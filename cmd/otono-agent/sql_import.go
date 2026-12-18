@@ -49,7 +49,7 @@ func importSQLFile(database, path string) error {
 	user := "otono_imp_" + randomAgentPassword()[:12]
 	password := randomAgentPassword()
 	create := exec.Command("mysql", "-uroot")
-	create.Stdin = strings.NewReader(fmt.Sprintf("CREATE USER '%s'@'localhost' IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost';", user, password, database, user))
+	create.Stdin = strings.NewReader(fmt.Sprintf("CREATE USER '%s'@'localhost' IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON %s TO '%s'@'localhost';", user, password, grantDB(database), user))
 	if out, err := create.CombinedOutput(); err != nil {
 		return fmt.Errorf("create import user: %s", strings.TrimSpace(string(out)))
 	}

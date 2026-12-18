@@ -60,27 +60,17 @@ func mailUpdateQuotaLine(email string, quotaMB int) error {
 
 // mailMailboxDelete is the mail.mailbox.delete op. It takes the mailbox out of both maps,
 // then removes its maildir, its calendar data and its webmail sign-on secret. Errors on the
-// way are not reported.
+// way are not reported, except a map that cannot be read or written: the mailbox would stay.
 func mailMailboxDelete(payload map[string]any) (map[string]any, error) {
 	email := strings.ToLower(str(payload, "email"))
 	if !validMailAddress(email) {
 		return nil, errors.New("invalid mailbox")
 	}
 	parts := strings.SplitN(email, "@", 2)
-	mailUsersMu.Lock()
-	_, uid, maildir, _, _ := mailUserFields(mailUserLine(email)) // read before the line goes
-	for _, path := range []string{"/etc/dovecot/otono-users", "/etc/postfix/otono-mailboxes"} {
-		raw, _ := os.ReadFile(path)
-		lines := []string{}
-		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.TrimSpace(line) == "" || strings.HasPrefix(line, email+":") || strings.HasPrefix(line, email+" ") {
-				continue
-			}
-			lines = append(lines, line)
-		}
-		_ = writeMailFile(path, strings.Join(lines, "\n")+"\n")
+	uid, maildir, err := mailMailboxForget(email)
+	if err != nil {
+		return nil, err
 	}
-	mailUsersMu.Unlock()
 	unholdMailboxGone(email)
 	// validMailAddress allows no "/" and no ".." in either part, so the path stays under /var/vmail.
 	_ = os.RemoveAll("/var/vmail/" + parts[1] + "/" + parts[0])
@@ -97,6 +87,29 @@ func mailMailboxDelete(payload map[string]any) (map[string]any, error) {
 	_ = exec.Command("doveadm", "reload").Run()
 	_ = mailReload()
 	return map[string]any{"email": email, "deleted": true}, nil
+}
+
+// mailMailboxForget takes a mailbox out of both maps and returns its uid and maildir.
+func mailMailboxForget(email string) (uid int, maildir string, err error) {
+	mailUsersMu.Lock()
+	defer mailUsersMu.Unlock()
+	users, err := readMailMap(dovecotUsersFile)
+	if err != nil {
+		return 0, "", err
+	}
+	// otono-mailboxes first: when it fails, the login line still names the maildir for a retry.
+	if err := removeMailKey("/etc/postfix/otono-mailboxes", email); err != nil {
+		return 0, "", err
+	}
+	lines := []string{}
+	for _, line := range strings.Split(users, "\n") {
+		if strings.HasPrefix(line, email+":") {
+			_, uid, maildir, _, _ = mailUserFields(line)
+		} else if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
+	return uid, maildir, writeMailFile(dovecotUsersFile, strings.Join(lines, "\n")+"\n")
 }
 
 // mailMailboxQuota is the mail.mailbox.quota op; quotaMb 0 means no limit.

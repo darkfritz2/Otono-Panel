@@ -4,9 +4,9 @@ package main
 // administrator. The interactive terminals are in pty.go.
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -40,33 +40,38 @@ func terminalExec(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	command := str(payload, "command")
 	if !usernameRE.MatchString(username) {
 		return nil, errors.New("invalid account")
 	}
 	if err := panelUserHome(username, home); err != nil {
 		return nil, err
 	}
+	account, err := user.Lookup(username)
+	if err != nil {
+		return nil, err
+	}
+	env := []string{"HOME=" + home, "USER=" + username, "LOGNAME=" + username, "TERM=dumb", "LANG=C.UTF-8", "PATH=/usr/local/bin:/usr/bin:/bin"}
+	var run []string
 	switch shellMode(username) {
 	case "disabled":
 		return nil, errors.New("shell access is disabled for this account")
 	case "jailed":
-		if command == "" || len(command) > 2000 {
-			return nil, errors.New("invalid command")
-		}
 		if err := jailShellEnsure(username, home); err != nil {
-			return nil, err
-		}
-		account, err := user.Lookup(username)
-		if err != nil {
 			return nil, err
 		}
 		// jailEnter: host mount namespace, own PID namespace and proc, chroot (see jailshell.go).
 		// chroot changes to / ; never --skip-chdir (a working directory outside the jail escapes it).
-		return runTerminal(payload, home, []string{"HOME=" + home, "TERM=dumb", "TMPDIR=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin"}, "/usr/bin/nsenter", append(jailEnter(username, account)[1:], "/bin/sh", "-c", `cd "$HOME" || exit 1; `+command)...)
+		env = append(env, "TMPDIR=/tmp")
+		run = append(jailEnter(username, account), "/bin/sh", "-c", `umask 022; cd "$HOME" || exit 1; `+str(payload, "command"))
+	default:
+		// A login shell (-l), so the account's profile sets PATH as over SSH.
+		env = append(env, "TMPDIR="+filepath.Join(home, "tmp"))
+		run = []string{"/usr/sbin/runuser", "-u", username, "--", "/bin/sh", "-lc", "umask 022; " + str(payload, "command")}
 	}
-	// A login shell (-l), so the account's profile sets PATH as over SSH.
-	return runTerminal(payload, home, []string{"HOME=" + home, "TERM=dumb", "TMPDIR=" + filepath.Join(home, "tmp")}, "runuser", "-u", username, "--", "/bin/sh", "-lc", command)
+	// In the account's slice, so the package's limits hold for the command and what it leaves behind.
+	return runTerminal(payload, home, func(timeout time.Duration, out io.Writer) error {
+		return scopeRun([]string{"--slice=user-" + account.Uid + ".slice"}, home, timeout, env, nil, out, out, run...)
+	})
 }
 
 // terminalRoot: the administrator's Terminal. Runs as root in /root; the panel restricts
@@ -75,13 +80,30 @@ func terminalRoot(payload map[string]any) (map[string]any, error) {
 	if err := rootTerminalAllowed(); err != nil {
 		return nil, err
 	}
-	return runTerminal(payload, "/root", []string{"HOME=/root", "TERM=dumb"}, "/bin/sh", "-lc", str(payload, "command"))
+	return runTerminal(payload, "/root", func(timeout time.Duration, out io.Writer) error {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "/bin/sh", "-lc", str(payload, "command"))
+		cmd.Dir = "/root"
+		cmd.Env = append(os.Environ(), "HOME=/root", "TERM=dumb")
+		cmd.Stdout, cmd.Stderr = out, out
+		cmd.WaitDelay = 5 * time.Second // a background child may hold the pipe
+		err := cmd.Run()
+		if ctx.Err() != nil {
+			return errRunTimeout
+		}
+		return err
+	})
 }
 
-// runTerminal runs name with args; the last argument is the user's command line. The
-// timeout comes from the payload (1 to 120 seconds, default 30). Output is cut at 200 kB.
-func runTerminal(payload map[string]any, dir string, env []string, name string, args ...string) (map[string]any, error) {
-	command := args[len(args)-1]
+// terminalOutputMax is how much of a command's output is kept.
+const terminalOutputMax = 200000
+
+// runTerminal checks the payload's command line and runs it with run. The timeout comes
+// from the payload (1 to 120 seconds, default 30). Output past terminalOutputMax is dropped
+// as it arrives: the command decides how much it prints, and this process runs the mail filter.
+func runTerminal(payload map[string]any, dir string, run func(timeout time.Duration, out io.Writer) error) (map[string]any, error) {
+	command := str(payload, "command")
 	if command == "" || len(command) > 2000 || strings.ContainsAny(command, "\x00") {
 		return nil, errors.New("invalid command")
 	}
@@ -89,32 +111,23 @@ func runTerminal(payload map[string]any, dir string, env []string, name string, 
 	if timeout < 1*time.Second || timeout > 120*time.Second {
 		timeout = 30 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
+	out := &cappedBuffer{limit: terminalOutputMax + 1}
+	err := run(timeout, out)
+	output := out.String()
+	if len(output) > terminalOutputMax {
+		output = output[:terminalOutputMax] + "\n[output truncated]\n"
+	}
 	exit := 0
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			exit = exitErr.ExitCode()
-		} else if ctx.Err() == context.DeadlineExceeded {
-			exit = 124
-			stderr.WriteString("command timed out\n")
-		} else {
-			return nil, err
-		}
-	}
-	output := stdout.String()
-	if stderr.Len() > 0 {
-		output += stderr.String()
-	}
-	if len(output) > 200000 {
-		output = output[:200000] + "\n[output truncated]\n"
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil, errors.Is(err, exec.ErrWaitDelay): // ErrWaitDelay: it ended well and left a child running
+	case errors.Is(err, errRunTimeout):
+		exit = 124
+		output += "command timed out\n"
+	case errors.As(err, &exitErr):
+		exit = exitErr.ExitCode()
+	default:
+		return nil, err
 	}
 	return map[string]any{"output": output, "exit": exit, "cwd": filepath.Base(dir)}, nil
 }

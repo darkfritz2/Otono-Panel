@@ -38,6 +38,25 @@ func (s *Server) listDomains(w http.ResponseWriter, r *http.Request, accountID i
 	writeJSON(w, 200, map[string]any{"items": items})
 }
 
+// domainBelongsToOther: domain sits under (or above) no account's domain but this one's.
+// Otherwise x.victim.com would be served, and its mail kept here, for whoever adds it.
+func (s *Server) domainBelongsToOther(accountID int64, domain string) (bool, error) {
+	for parent := domain; strings.Contains(parent, "."); {
+		var other, own int
+		err := s.Store.DB.QueryRow(`SELECT COALESCE(SUM(account_id<>?),0),COALESCE(SUM(account_id=?),0) FROM
+			(SELECT id AS account_id,domain FROM accounts UNION SELECT account_id,domain FROM sites UNION SELECT COALESCE(account_id,0),domain FROM dns_zones) d WHERE d.domain=?`,
+			accountID, accountID, parent).Scan(&other, &own)
+		if err != nil || own > 0 { // the closest owner decides
+			return false, err
+		}
+		if other > 0 {
+			return true, nil
+		}
+		_, parent, _ = strings.Cut(parent, ".")
+	}
+	return false, nil
+}
+
 // createDomain adds a site of type addon, subdomain, alias or redirect. The document
 // root must stay inside the account home.
 func (s *Server) createDomain(w http.ResponseWriter, r *http.Request, accountID int64) {
@@ -89,6 +108,20 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request, accountID 
 	if err := s.Store.DB.QueryRow("SELECT home_dir,username FROM accounts WHERE id=?", accountID).Scan(&home, &username); err != nil {
 		writeError(w, 404, "not_found", "Account not found")
 		return
+	}
+	if body.Type != "redirect" {
+		body.RedirectTo = "" // the agent redirects any site that has one
+	}
+	if u := currentUser(r); u == nil || u.Role != "admin" {
+		taken, err := s.domainBelongsToOther(accountID, body.Domain)
+		if err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		if taken {
+			writeError(w, 409, "conflict", "This name is inside a domain of another account: ask the administrator")
+			return
+		}
 	}
 	var count, maxDomains int
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM sites WHERE account_id=?", accountID).Scan(&count)

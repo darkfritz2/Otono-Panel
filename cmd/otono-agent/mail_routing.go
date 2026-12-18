@@ -57,6 +57,8 @@ func setMailRoutingFile(domain, mode string) error {
 
 // removeMailKey drops the line whose first field is key.
 func removeMailKey(path, key string) error {
+	mailMapMu.Lock()
+	defer mailMapMu.Unlock()
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil

@@ -67,10 +67,9 @@ func (s *Server) streamUpload(w http.ResponseWriter, r *http.Request, accountID 
 		target := basePath
 		if target == "." {
 			target = name
-		} else if strings.HasSuffix(target, "/") {
-			target += name
-		} else if !strings.Contains(path.Base(target), ".") {
-			target += "/" + name
+		} else {
+			// Always a folder, also with a dot in its name (public_html/example.com).
+			target = strings.TrimSuffix(target, "/") + "/" + name
 		}
 		if !safeFilePath(target) {
 			part.Close()

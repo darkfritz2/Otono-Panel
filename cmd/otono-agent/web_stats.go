@@ -3,7 +3,9 @@ package main
 // Visitor statistics of a site, counted from its Apache access log on request.
 
 import (
+	"bufio"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,6 +29,14 @@ type dailyStat struct {
 	Status5  int    `json:"status5xx"`
 	ips      map[string]bool
 }
+
+// shortcut: only the last 256 MB of a log are counted and 100000 different paths and
+// referrers, so a log a tenant inflated cannot fill the agent's memory; raise them if a real
+// site's month is larger.
+const (
+	statsLogMax  = 256 << 20
+	statsKeysMax = 100000
+)
 
 // webStats summarises the last days of a site's access log: hits, visitors, bytes and
 // status codes per day, top paths and referrers.
@@ -55,9 +65,24 @@ func webStats(payload map[string]any) (map[string]any, error) {
 	if logPath == "" {
 		return nil, errors.New("access log not found")
 	}
-	raw, err := os.ReadFile(logPath)
+	file, err := os.Open(logPath)
 	if err != nil {
 		return nil, err
+	}
+	defer file.Close()
+	if info, err := file.Stat(); err == nil && info.Size() > statsLogMax {
+		// The cut first line does not match accessLogRe.
+		if _, err := file.Seek(-statsLogMax, io.SeekEnd); err != nil {
+			return nil, err
+		}
+	}
+	count := func(values map[string]int, key string) {
+		if len(key) > 120 {
+			key = key[:120]
+		}
+		if _, ok := values[key]; ok || len(values) < statsKeysMax {
+			values[strings.Clone(key)]++
+		}
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -days)
 	byDay := map[string]*dailyStat{}
@@ -66,8 +91,10 @@ func webStats(payload map[string]any) (map[string]any, error) {
 	statuses := map[string]int{}
 	totalHits, totalBytes := 0, int64(0)
 	visitors := map[string]bool{}
-	for _, line := range strings.Split(string(raw), "\n") {
-		m := accessLogRe.FindStringSubmatch(line)
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(nil, 1<<20)
+	for scanner.Scan() {
+		m := accessLogRe.FindStringSubmatch(scanner.Text())
 		if len(m) != 8 {
 			continue
 		}
@@ -90,8 +117,9 @@ func webStats(payload map[string]any) (map[string]any, error) {
 		stat.Bytes += bytes
 		totalHits++
 		totalBytes += bytes
-		stat.ips[m[1]] = true
-		visitors[m[1]] = true
+		ip := strings.Clone(m[1]) // m points into the whole line
+		stat.ips[ip] = true
+		visitors[ip] = true
 		switch status / 100 {
 		case 2:
 			stat.Status2++
@@ -108,13 +136,13 @@ func webStats(payload map[string]any) (map[string]any, error) {
 		if len(request) >= 2 {
 			path = request[1]
 		}
-		if len(path) > 120 {
-			path = path[:120]
-		}
-		paths[path]++
+		count(paths, path)
 		if m[6] != "-" && m[6] != "" {
-			referrers[m[6]]++
+			count(referrers, m[6])
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
 	dayItems := []map[string]any{}
 	keys := make([]string, 0, len(byDay))

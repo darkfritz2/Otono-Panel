@@ -58,10 +58,13 @@ func main() {
 			}
 		}
 	}
-	// At most 25 MiB is read; Postfix's message size limit must stay below that.
-	message, err := io.ReadAll(io.LimitReader(os.Stdin, 25<<20))
+	// Over 25 MiB is refused, never cut: a shortened message would pass as delivered.
+	message, err := io.ReadAll(io.LimitReader(os.Stdin, 25<<20+1))
 	if err != nil {
 		fail(exTempFail, err)
+	}
+	if len(message) > 25<<20 {
+		fail(1, "message larger than 25 MB")
 	}
 	target := os.Getenv("OTONO_FILTER_ADDR")
 	if target == "" {

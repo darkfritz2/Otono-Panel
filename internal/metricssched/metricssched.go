@@ -8,15 +8,22 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"otonopanel/v3/internal/agent"
 	"otonopanel/v3/internal/notify"
 )
 
+// collectMu keeps the manual refresh and the minute timer apart: two samples at once would
+// open the same alert and mail it twice.
+var collectMu sync.Mutex
+
 // Collect takes one sample from every node. A node that does not answer is marked
 // offline and skipped. Samples older than the retention time are deleted at the end.
 func Collect(db *sql.DB) error {
+	collectMu.Lock()
+	defer collectMu.Unlock()
 	var enabled, retentionDays int
 	var diskWarn, memWarn float64
 	if err := db.QueryRow("SELECT enabled,disk_warn_pct,memory_warn_pct,retention_days FROM monitor_settings WHERE id=1").Scan(&enabled, &diskWarn, &memWarn, &retentionDays); err != nil {
@@ -198,7 +205,7 @@ func number(value any) float64 {
 }
 
 // Start collects now and then every minute, on one goroutine. The API can also call
-// Collect (the manual refresh); nothing stops that call from running beside this one.
+// Collect (the manual refresh); collectMu makes one wait for the other.
 func Start(ctx context.Context, db *sql.DB) {
 	go func() {
 		ticker := time.NewTicker(time.Minute)

@@ -176,6 +176,7 @@ func (w *Worker) Start(ctx context.Context) {
 					w.reapStuck()
 					w.queueDriftCheck()
 					w.pruneJobLogs()
+					w.pruneSiteLogs()
 				}
 			}
 		}
@@ -278,6 +279,19 @@ func (w *Worker) reapStuck() {
 func (w *Worker) releaseHomeBackups() {
 	active := `EXISTS (SELECT 1 FROM jobs j WHERE j.type IN ('backup.create','backup.restore') AND j.status IN ('queued','running') AND JSON_VALUE(j.payload,'$.backupId')=b.id)`
 	_, _ = w.Store.DB.Exec(`UPDATE backups b SET b.status='failed', b.error='interrupted; create it again', b.finished_at=UTC_TIMESTAMP(3) WHERE b.type='home' AND b.status IN ('queued','running') AND NOT ` + active)
+	// The backup before a terminate failed (or was cut off): nothing was removed, so the account
+	// goes back to what it was.
+	_, _ = w.Store.DB.Exec(`UPDATE accounts a JOIN jobs j ON j.id=(SELECT MAX(id) FROM jobs WHERE type='backup.create' AND JSON_VALUE(payload,'$.thenTerminate.accountId')=a.id)
+		SET a.status=JSON_VALUE(j.payload,'$.thenTerminate.previousStatus') WHERE a.status='terminating' AND j.status='failed' AND a.updated_at < UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE
+		AND NOT EXISTS (SELECT 1 FROM jobs t WHERE t.type='account.terminate' AND t.id>j.id AND JSON_VALUE(t.payload,'$.accountId')=a.id)`)
+	// A suspend, unsuspend or terminate that was cut off itself (a panel restart): nothing would
+	// end the state, and the API refuses a new one while it lasts. The minute: the API sets the
+	// state just before it queues the job.
+	_, _ = w.Store.DB.Exec(`UPDATE accounts a SET a.provision_error=IF(a.status='terminating','terminate was interrupted; run it again',a.provision_error),
+		a.status=CASE a.status WHEN 'terminating' THEN 'failed' WHEN 'suspending' THEN 'active' ELSE 'suspended' END
+		WHERE a.status IN ('terminating','suspending','unsuspending') AND a.updated_at < UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE
+		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status IN ('queued','running') AND ((j.type IN ('account.terminate','account.suspend','account.unsuspend') AND JSON_VALUE(j.payload,'$.accountId')=a.id)
+			OR (j.type='backup.create' AND JSON_VALUE(j.payload,'$.thenTerminate.accountId')=a.id)))`)
 	_, _ = w.Store.DB.Exec(`UPDATE backups b SET b.status='completed', b.error='restore interrupted; start it again' WHERE b.status='restoring' AND NOT ` + active)
 }
 
@@ -477,7 +491,12 @@ func (w *Worker) queueBackupUploads(backupID int64, path string) {
 }
 
 // longJobTypesSQL are the job types that take a long-job slot (processOne).
-const longJobTypesSQL = `'wordpress.install','wordpress.update','wordpress.staging','catalog.install','software.module','mail.scanners','web.stack','migration.transfer','account.convert'`
+const longJobTypesSQL = `'wordpress.install','wordpress.update','wordpress.staging','catalog.install','software.module','mail.scanners','web.stack','migration.transfer','account.convert','mail.import'`
+
+// importBlocksSQL are the jobs of an account that wait for its running mailbox import. The import
+// can take an hour, and the customer picks the server it reads from, so the account's other jobs
+// (its suspension too) do not.
+const importBlocksSQL = `'mail.import','mail.mailbox.delete','mail.home.move','account.terminate','account.move','account.convert','backup.restore','migration.restore'`
 
 // JobAccountSQL is the account a job's payload concerns, from whichever id it carries, or
 // NULL (server-wide jobs, which are never held back). col is a trusted column name.
@@ -508,14 +527,27 @@ func (w *Worker) processOne() error {
 	// One account, one job at a time: a job waits while a background job of the same account
 	// runs (a terminate must not delete a home a WordPress install is writing to). Jobs of
 	// other accounts move on meanwhile. account.move runs for hours and is not counted.
-	sameAccountRunning := `NOT EXISTS (SELECT 1 FROM jobs r WHERE r.status='running' AND r.type<>'account.move' AND ` +
-		JobAccountSQL("r.payload") + ` = ` + JobAccountSQL("q.payload") + `)`
+	sameAccountRunning := `NOT EXISTS (SELECT 1 FROM jobs r WHERE r.status='running' AND r.type<>'account.move' AND (r.type<>'mail.import' OR q.type IN (` + importBlocksSQL + `)) AND ` +
+		JobAccountSQL("r.payload") + ` = ` + JobAccountSQL("q.payload") + `)` +
+		// Two imports at a time on the server: each can hold a long-job slot for an hour.
+		` AND (q.type<>'mail.import' OR (SELECT COUNT(*) FROM jobs m WHERE m.type='mail.import' AND m.status='running')<2)`
+	// A panel update restarts the panel, so it waits for the running long jobs; the short jobs
+	// behind it keep moving, but no new long one starts, or the update would never get its turn.
+	slotsBusy := len(longJobSlots) == cap(longJobSlots)
+	if len(longJobSlots) > 0 {
+		sameAccountRunning += ` AND q.type<>'panel.update'`
+		var update int
+		if err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='panel.update' AND status='queued'").Scan(&update); err != nil {
+			return err
+		}
+		slotsBusy = slotsBusy || update > 0
+	}
 	query := `SELECT id,type,payload FROM jobs q WHERE status='queued' AND ` + sameAccountRunning + ` ORDER BY id LIMIT 1`
-	if len(longJobSlots) == cap(longJobSlots) {
-		// Every slot is busy: long customer jobs wait, the rest of the queue keeps moving.
+	if slotsBusy {
+		// Every slot is busy (or kept for the update): long customer jobs wait, the rest of the queue keeps moving.
 		// An account's jobs still run in order: one queued behind its own waiting long job waits too.
 		query = `SELECT id,type,payload FROM jobs q WHERE status='queued' AND type NOT IN (` + longJobTypesSQL + `) AND ` + sameAccountRunning +
-			` AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.status='queued' AND o.id<q.id AND o.type IN (` + longJobTypesSQL + `) AND ` +
+			` AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.status='queued' AND o.id<q.id AND o.type<>'mail.import' AND o.type IN (` + longJobTypesSQL + `) AND ` +
 			JobAccountSQL("o.payload") + ` = ` + JobAccountSQL("q.payload") + `) ORDER BY id LIMIT 1`
 	}
 	err := w.Store.DB.QueryRow(query).Scan(&id, &jobType, &payloadRaw)
@@ -536,7 +568,8 @@ func (w *Worker) processOne() error {
 	// The job's progress log (job_log): its own steps, and the agent's while a call runs.
 	jl := w.jobLogger(id)
 	jl.step("started")
-	// finish records the result. The message of a completed job is not stored.
+	// finish records the result. The message of a completed job (a step that did not work) goes
+	// into the error column too: only administrators see it there.
 	finish := func(status, message string) {
 		if status == "completed" {
 			jl.step("done")
@@ -548,7 +581,7 @@ func (w *Worker) processOne() error {
 		// paths that are not there.
 		_, _ = w.Store.DB.Exec(`UPDATE jobs SET payload=JSON_REMOVE(payload,'$.password','$.passwordHash','$.privateKey','$.key','$.token','$.adminPassword') WHERE id=? AND JSON_VALID(payload)`, id)
 		if status == "completed" {
-			_, _ = w.Store.DB.Exec(`UPDATE jobs SET status='completed', finished_at=UTC_TIMESTAMP(3), error=NULL WHERE id=?`, id)
+			_, _ = w.Store.DB.Exec(`UPDATE jobs SET status='completed', finished_at=UTC_TIMESTAMP(3), error=NULLIF(?,'') WHERE id=?`, message, id)
 		} else {
 			_, _ = w.Store.DB.Exec(`UPDATE jobs SET status='failed', finished_at=UTC_TIMESTAMP(3), error=? WHERE id=?`, message, id)
 			// The error text can hold secrets (e.g. a failed wp-cli command line), so it stays on the Jobs page.
@@ -716,7 +749,7 @@ func (w *Worker) processOne() error {
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET progress=25,message='extracting archive' WHERE id=?", payload.MigrationID)
 		// A restore over an account replaces the databases it owns (agent migration.go).
 		owned, _ := w.accountDatabases(accountID)
-		result, err := w.Agent.Call(endpoint, "migration.restore", map[string]any{"archivePath": archive, "username": username, "homeDir": home, "domain": domain, "ownedDatabases": owned})
+		result, err := w.Agent.Call(endpoint, "migration.restore", map[string]any{"archivePath": archive, "username": username, "homeDir": home, "domain": domain, "domains": w.accountDomains(accountID), "ownedDatabases": owned})
 		if err != nil {
 			_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), payload.MigrationID)
 			finish("failed", err.Error())
@@ -984,8 +1017,12 @@ func (w *Worker) processOne() error {
 			finish("failed", err.Error())
 			return nil
 		}
-		// The agent's answer is not checked: the row is deleted even when the removal failed.
-		_, _ = w.Agent.Call(endpoint, "site.remove", map[string]any{"domain": domain, "account": username})
+		// On an error the row stays, so the site can be deleted again: without it the web server
+		// would keep serving a site the panel does not know.
+		if _, err := w.Agent.Call(endpoint, "site.remove", map[string]any{"domain": domain, "account": username}); err != nil {
+			finish("failed", err.Error())
+			return nil
+		}
 		var accountID int64
 		_ = w.Store.DB.QueryRow("SELECT account_id FROM sites WHERE id=?", payload.SiteID).Scan(&accountID)
 		_, _ = w.Store.DB.Exec("DELETE FROM sites WHERE id=?", payload.SiteID)
@@ -1579,6 +1616,9 @@ func (w *Worker) processOne() error {
 		_, _ = w.Store.DB.Exec("UPDATE mailboxes SET status='active' WHERE id=?", payload.MailboxID)
 		finish("completed", "")
 		return nil
+	case "mail.import":
+		w.background(finish, func() { w.mailImport(payload.MailboxID, payloadRaw, finish) })
+		return nil
 	case "mail.home.move":
 		var email, endpoint, username, home string
 		if err := w.Store.DB.QueryRow(`SELECT b.email,n.endpoint,a.username,a.home_dir FROM mailboxes b JOIN mail_domains m ON m.id=b.domain_id JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id WHERE b.id=? AND a.status='active'`, payload.MailboxID).Scan(&email, &endpoint, &username, &home); err != nil {
@@ -1698,17 +1738,28 @@ func (w *Worker) processOne() error {
 		finish("completed", "")
 		return nil
 	case "ssl.issue", "ssl.install":
+		var accountID int64
 		var domain, home, endpoint string
-		if err := w.Store.DB.QueryRow(`SELECT c.domain,a.home_dir,n.endpoint FROM certificates c JOIN accounts a ON a.id=c.account_id JOIN nodes n ON n.id=a.node_id WHERE c.id=?`, payload.CertificateID).Scan(&domain, &home, &endpoint); err != nil {
+		if err := w.Store.DB.QueryRow(`SELECT a.id,c.domain,a.home_dir,n.endpoint FROM certificates c JOIN accounts a ON a.id=c.account_id JOIN nodes n ON n.id=a.node_id WHERE c.id=?`, payload.CertificateID).Scan(&accountID, &domain, &home, &endpoint); err != nil {
 			finish("failed", err.Error())
 			return nil
 		}
 		op := jobType
 		args := map[string]any{"domain": domain}
 		if jobType == "ssl.issue" {
-			// The http-01 web root is always the account's public_html, also for a site with
-			// another document root.
-			args["documentRoot"] = home + "/public_html"
+			// The http-01 web root is the site's own document root: an addon domain is not served
+			// from public_html. A name without a site of its own keeps public_html.
+			root := home + "/public_html"
+			var siteRoot string
+			err := w.Store.DB.QueryRow("SELECT COALESCE(document_root,'') FROM sites WHERE domain=? AND account_id=?", domain, accountID).Scan(&siteRoot)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				finish("failed", err.Error())
+				return nil
+			}
+			if strings.HasPrefix(siteRoot, home+"/") && path.Clean(siteRoot) == siteRoot {
+				root = siteRoot
+			}
+			args["documentRoot"] = root
 			args["email"] = payload.Email
 			args["staging"] = payload.Staging
 			args["challenge"] = payload.Challenge
@@ -1815,17 +1866,10 @@ func (w *Worker) processOne() error {
 			finish("failed", err.Error())
 			return nil
 		}
-		rows, _ := w.Store.DB.Query("SELECT name,type,content,ttl,priority FROM dns_records WHERE zone_id=? AND status='active' ORDER BY id", payload.ZoneID)
-		records := []any{}
-		if rows != nil {
-			for rows.Next() {
-				var name, typ, content string
-				var ttl, priority int
-				if rows.Scan(&name, &typ, &content, &ttl, &priority) == nil {
-					records = append(records, map[string]any{"name": name, "type": typ, "content": content, "ttl": ttl, "priority": priority})
-				}
-			}
-			rows.Close()
+		records, err := w.zoneRecords(payload.ZoneID)
+		if err != nil {
+			finish("failed", err.Error())
+			return nil
 		}
 		if _, err := w.Agent.Call(endpoint, "dns.apply", map[string]any{"domain": domain, "primaryNs": primaryNS, "adminEmail": adminEmail, "serial": serial, "records": records, "dnssec": dnssec != 0, "ddnsKeyName": keyName, "ddnsSecret": keySecret}); err != nil {
 			finish("failed", err.Error())
@@ -1842,18 +1886,12 @@ func (w *Worker) processOne() error {
 			return nil
 		}
 		// App databases (WordPress, staging, catalog) live on the app rows.
-		rows, _ := w.Store.DB.Query("SELECT name,username FROM account_databases WHERE account_id=? AND status='active' UNION SELECT db_name,db_user FROM app_services WHERE account_id=? AND db_name<>''", accountID, accountID)
-		dbs := []any{}
-		dbUsers := []any{}
-		if rows != nil {
-			for rows.Next() {
-				var name, user string
-				if rows.Scan(&name, &user) == nil {
-					dbs = append(dbs, name)
-					dbUsers = append(dbUsers, user)
-				}
-			}
-			rows.Close()
+		dbs, dbUsers, err := w.databasesWithUsers(accountID)
+		if err != nil {
+			// A backup without some of the databases must not count as complete.
+			_, _ = w.Store.DB.Exec("UPDATE backups SET status='failed', error=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), payload.BackupID)
+			finish("failed", err.Error())
+			return nil
 		}
 		var backupType string
 		_ = w.Store.DB.QueryRow("SELECT type FROM backups WHERE id=?", payload.BackupID).Scan(&backupType)
@@ -1881,35 +1919,18 @@ func (w *Worker) processOne() error {
 		incremental, _ := raw["incremental"].(bool)
 		previous := ""
 		_ = w.Store.DB.QueryRow(`SELECT path FROM backups WHERE account_id=? AND status='completed' AND path LIKE '/var/backups/otono/snapshots/%' ORDER BY id DESC LIMIT 1`, accountID).Scan(&previous)
-		mailDomains := []any{}
-		sslDomains := []any{}
-		dnsDomains := []any{}
-		if rows, err := w.Store.DB.Query("SELECT domain FROM mail_domains WHERE account_id=?", accountID); err == nil {
-			for rows.Next() {
-				var d string
-				if rows.Scan(&d) == nil {
-					mailDomains = append(mailDomains, d)
-				}
+		var mailDomains, sslDomains, dnsDomains []any
+		for list, query := range map[*[]any]string{
+			&mailDomains: "SELECT domain FROM mail_domains WHERE account_id=?",
+			&sslDomains:  "SELECT domain FROM sites WHERE account_id=?",
+			&dnsDomains:  "SELECT domain FROM dns_zones WHERE account_id=?",
+		} {
+			if *list, err = w.backupDomains(query, accountID); err != nil {
+				// Like the databases: a backup without some of the parts must not count as complete.
+				_, _ = w.Store.DB.Exec("UPDATE backups SET status='failed', error=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), payload.BackupID)
+				finish("failed", err.Error())
+				return nil
 			}
-			rows.Close()
-		}
-		if rows, err := w.Store.DB.Query("SELECT domain FROM sites WHERE account_id=?", accountID); err == nil {
-			for rows.Next() {
-				var d string
-				if rows.Scan(&d) == nil {
-					sslDomains = append(sslDomains, d)
-				}
-			}
-			rows.Close()
-		}
-		if rows, err := w.Store.DB.Query("SELECT domain FROM dns_zones WHERE account_id=?", accountID); err == nil {
-			for rows.Next() {
-				var d string
-				if rows.Scan(&d) == nil {
-					dnsDomains = append(dnsDomains, d)
-				}
-			}
-			rows.Close()
 		}
 		var encrypt, compressed, destinations, includeLogs int
 		var databaseMode, engine string
@@ -1934,12 +1955,29 @@ func (w *Worker) processOne() error {
 		encryptedPath, _ := result["encryptedPath"].(string)
 		archivePath, _ := result["archivePath"].(string)
 		archiveFormat, _ := result["archiveFormat"].(string)
-		_, _ = w.Store.DB.Exec("UPDATE backups SET status='completed', path=?, encrypted_path=?, archive_path=?, archive_format=?, size_mb=?, checksum=?, kind=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?",
+		_, saveErr := w.Store.DB.Exec("UPDATE backups SET status='completed', path=?, encrypted_path=?, archive_path=?, archive_format=?, size_mb=?, checksum=?, kind=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?",
 			result["path"], encryptedPath, archivePath, archiveFormat, result["sizeMb"], result["checksum"], kind, payload.BackupID)
 		if path, ok := result["path"].(string); ok && path != "" {
 			w.queueBackupUploads(payload.BackupID, path)
 		}
 		_ = w.Store.Audit(0, "system", "backup.created", "backup", strconv.FormatInt(payload.BackupID, 10), map[string]any{"account": username})
+		// "Back up first" on a terminate: only a completed backup lets it go on. When this cannot be
+		// queued the job fails, and releaseHomeBackups frees the account.
+		if next, ok := raw["thenTerminate"].(map[string]any); ok {
+			if saveErr != nil {
+				finish("failed", "the account was not terminated, its backup could not be recorded: "+saveErr.Error())
+				return nil
+			}
+			if warning, _ := result["warning"].(string); warning != "" {
+				finish("failed", "the account was not terminated, its backup is incomplete (try again, or terminate without a backup): "+warning)
+				return nil
+			}
+			job, _ := json.Marshal(next)
+			if _, err := w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('account.terminate','queued',?)`, job); err != nil {
+				finish("failed", err.Error())
+				return nil
+			}
+		}
 		finish("completed", "")
 		return nil
 	case "backup.upload":
@@ -2089,6 +2127,8 @@ func (w *Worker) processOne() error {
 		}
 		op := jobType
 		agentPayload := map[string]any{"username": username, "homeDir": home, "domain": domain}
+		var keep struct{ KeepDNS, KeepHome bool }
+		_ = json.Unmarshal(payloadRaw, &keep)
 		if jobType == "account.suspend" {
 			// Their logins are blocked and their mail is kept until the unsuspend.
 			mailDomains := []string{}
@@ -2096,7 +2136,7 @@ func (w *Worker) processOne() error {
 			if err != nil {
 				restore := payload.PreviousStatus
 				if restore == "" {
-					restore = "active"
+					restore = status
 				}
 				_, _ = w.Store.DB.Exec("UPDATE accounts SET status=? WHERE id=?", restore, payload.AccountID)
 				finish("failed", "mail domains: "+err.Error())
@@ -2149,6 +2189,18 @@ func (w *Worker) processOne() error {
 			if foreign > 0 {
 				agentPayload["domain"] = ""
 			}
+			// A zone an earlier run kept has no account any more: running terminate again spares it.
+			var kept int
+			if err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM dns_zones WHERE domain=? AND account_id IS NULL", domain).Scan(&kept); err != nil {
+				listErr = err
+			}
+			if keep.KeepDNS {
+				agentPayload["zones"] = []string{}
+			}
+			agentPayload["keepZone"], agentPayload["keepHome"] = keep.KeepDNS || kept > 0, keep.KeepHome
+			if keep.KeepHome {
+				op = "account.terminate.keephome" // refused by an agent that would delete the home
+			}
 			if listErr != nil {
 				restore := payload.PreviousStatus
 				if restore == "" {
@@ -2163,7 +2215,7 @@ func (w *Worker) processOne() error {
 		if err != nil {
 			restore := payload.PreviousStatus
 			if restore == "" {
-				restore = "active"
+				restore = status // a job queued without it changed no status, so "active" could be wrong
 			}
 			if jobType == "account.terminate" {
 				// A failed or timed-out terminate may have removed part of the account (or still be
@@ -2189,6 +2241,11 @@ func (w *Worker) processOne() error {
 			}
 			result["domain"] = domain
 			clean := true
+			if keep.KeepDNS { // before the account row goes: its zones would go with it
+				if _, err := w.Store.DB.Exec("UPDATE dns_zones SET account_id=NULL WHERE account_id=?", payload.AccountID); err != nil {
+					result["cleanupErrors"], clean = []string{"keep DNS zones: " + err.Error()}, false
+				}
+			}
 			if errs := w.terminateServices(endpoint, payload.AccountID); len(errs) > 0 {
 				result["cleanupErrors"] = errs
 				clean = false
@@ -2318,8 +2375,8 @@ func (w *Worker) processOne() error {
 		finish("completed", "")
 		return nil
 	case "account.ip":
-		var endpoint, username, domain string
-		if err := w.Store.DB.QueryRow(`SELECT n.endpoint,a.username,a.domain FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?`, payload.AccountID).Scan(&endpoint, &username, &domain); err != nil {
+		var endpoint, username, domain, oldIP string
+		if err := w.Store.DB.QueryRow(`SELECT n.endpoint,a.username,a.domain,a.ip_address FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?`, payload.AccountID).Scan(&endpoint, &username, &domain, &oldIP); err != nil {
 			finish("failed", err.Error())
 			return nil
 		}
@@ -2331,7 +2388,7 @@ func (w *Worker) processOne() error {
 		w.queueSenderIPs(false)
 		var zoneID int64
 		if err := w.Store.DB.QueryRow("SELECT id FROM dns_zones WHERE account_id=? ORDER BY id LIMIT 1", payload.AccountID).Scan(&zoneID); err == nil {
-			_, _ = w.Store.DB.Exec("UPDATE dns_records SET content=? WHERE zone_id=? AND type='A' AND name IN ('@','www','mail')", payload.IPAddress, zoneID)
+			_, _ = w.Store.DB.Exec("UPDATE dns_records SET content=? WHERE zone_id=? AND type='A' AND (name IN ('@','www','mail') OR (name IN ('ns1','ns2') AND content=?))", payload.IPAddress, zoneID, oldIP)
 			_, _ = w.Store.DB.Exec("UPDATE dns_zones SET serial=serial+1, status='pending' WHERE id=?", zoneID)
 			_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('dns.apply','queued',?)`, fmt.Sprintf(`{"zoneId":%d}`, zoneID))
 		}
@@ -2349,6 +2406,8 @@ func (w *Worker) processOne() error {
 		var zoneID int64
 		var zoneDomain, primaryNS, adminEmail string
 		var serial int64
+		var dnssec bool // set when the account takes over a zone kept from an earlier one
+		var ddnsKey, ddnsSecret string
 		err := w.Store.DB.QueryRow(`SELECT a.username,a.domain,a.home_dir,a.feature_list_id,a.ip_address,n.endpoint,p.name,p.disk_mb,p.bandwidth_mb,p.max_inodes
 			FROM accounts a JOIN nodes n ON n.id=a.node_id JOIN packages p ON p.id=a.package_id WHERE a.id=?`, payload.AccountID).Scan(
 			&username, &domain, &home, &featureListID, &ipAddress, &endpoint, &packageName, &diskMB, &bandwidthMB, &inodes)
@@ -2359,21 +2418,8 @@ func (w *Worker) processOne() error {
 			return nil
 		}
 		_ = w.Store.DB.QueryRow("SELECT id,domain,document_root,php_version,engine FROM sites WHERE account_id=? ORDER BY id LIMIT 1", payload.AccountID).Scan(&siteID, &siteDomain, &documentRoot, &phpVersion, &siteEngine)
-		_ = w.Store.DB.QueryRow("SELECT id,domain,primary_ns,admin_email,serial FROM dns_zones WHERE account_id=? ORDER BY id LIMIT 1", payload.AccountID).Scan(&zoneID, &zoneDomain, &primaryNS, &adminEmail, &serial)
-		dnsRecords := []any{}
-		if zoneID > 0 {
-			rows, _ := w.Store.DB.Query("SELECT name,type,content,ttl,priority FROM dns_records WHERE zone_id=? AND status='active' ORDER BY id", zoneID)
-			if rows != nil {
-				for rows.Next() {
-					var name, typ, content string
-					var ttl, priority int
-					if rows.Scan(&name, &typ, &content, &ttl, &priority) == nil {
-						dnsRecords = append(dnsRecords, map[string]any{"name": name, "type": typ, "content": content, "ttl": ttl, "priority": priority})
-					}
-				}
-				rows.Close()
-			}
-		}
+		_ = w.Store.DB.QueryRow("SELECT id,domain,primary_ns,admin_email,serial,dnssec_enabled,ddns_key_name,ddns_secret FROM dns_zones WHERE account_id=? ORDER BY id LIMIT 1", payload.AccountID).Scan(&zoneID, &zoneDomain, &primaryNS, &adminEmail, &serial, &dnssec, &ddnsKey, &ddnsSecret)
+		dnsRecords, recordsErr := w.zoneRecords(zoneID)
 		agentPayload := map[string]any{
 			"username": username, "domain": domain, "homeDir": home, "package": packageName,
 			"featureListId": featureListID, "diskMb": diskMB, "bandwidthMb": bandwidthMB, "inodes": inodes,
@@ -2383,9 +2429,13 @@ func (w *Worker) processOne() error {
 			agentPayload["site"] = map[string]any{"domain": siteDomain, "documentRoot": documentRoot, "phpVersion": phpVersion, "engine": siteEngine, "ipAddress": ipAddress, "entryProcesses": entryProcesses}
 		}
 		if zoneID > 0 {
-			agentPayload["dns"] = map[string]any{"domain": zoneDomain, "primaryNs": primaryNS, "adminEmail": adminEmail, "serial": serial, "records": dnsRecords}
+			agentPayload["dns"] = map[string]any{"domain": zoneDomain, "primaryNs": primaryNS, "adminEmail": adminEmail, "serial": serial, "records": dnsRecords, "dnssec": dnssec, "ddnsKeyName": ddnsKey, "ddnsSecret": ddnsSecret}
 		}
-		if _, err := w.Agent.Call(endpoint, "account.provision", agentPayload); err != nil {
+		err = recordsErr
+		if err == nil {
+			_, err = w.Agent.Call(endpoint, "account.provision", agentPayload)
+		}
+		if err != nil {
 			_, _ = w.Store.DB.Exec("UPDATE accounts SET status='failed', provision_error=? WHERE id=?", err.Error(), payload.AccountID)
 			_, _ = w.Store.DB.Exec("UPDATE sites SET status='failed' WHERE account_id=?", payload.AccountID)
 			_, _ = w.Store.DB.Exec("UPDATE dns_zones SET status='failed' WHERE account_id=?", payload.AccountID)
@@ -2991,6 +3041,63 @@ func (w *Worker) phpSelectorPayload(siteID int64) (settings map[string]any, on, 
 		}
 	}
 	return settings, on, off, domains
+}
+
+// zoneRecords reads the active records of a zone. An unreadable row is an error: publishing the
+// rest would drop the missing records from the live zone.
+func (w *Worker) zoneRecords(zoneID int64) ([]any, error) {
+	rows, err := w.Store.DB.Query("SELECT name,type,content,ttl,priority FROM dns_records WHERE zone_id=? AND status='active' ORDER BY id", zoneID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	records := []any{}
+	for rows.Next() {
+		var name, typ, content string
+		var ttl, priority int
+		if err := rows.Scan(&name, &typ, &content, &ttl, &priority); err != nil {
+			return nil, err
+		}
+		records = append(records, map[string]any{"name": name, "type": typ, "content": content, "ttl": ttl, "priority": priority})
+	}
+	return records, rows.Err()
+}
+
+// backupDomains runs one of backup.create's domain queries.
+func (w *Worker) backupDomains(query string, accountID int64) ([]any, error) {
+	rows, err := w.Store.DB.Query(query, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	domains := []any{}
+	for rows.Next() {
+		var domain string
+		if err := rows.Scan(&domain); err != nil {
+			return nil, err
+		}
+		domains = append(domains, domain)
+	}
+	return domains, rows.Err()
+}
+
+// databasesWithUsers lists the databases backup.create saves, each with its user.
+func (w *Worker) databasesWithUsers(accountID int64) (names, users []any, err error) {
+	rows, err := w.Store.DB.Query("SELECT name,username FROM account_databases WHERE account_id=? AND status='active' UNION SELECT db_name,db_user FROM app_services WHERE account_id=? AND db_name<>''", accountID, accountID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	names, users = []any{}, []any{}
+	for rows.Next() {
+		var name, user string
+		if err := rows.Scan(&name, &user); err != nil {
+			return nil, nil, err
+		}
+		names = append(names, name)
+		users = append(users, user)
+	}
+	return names, users, rows.Err()
 }
 
 // ensureMailDomains makes every domain of an active account (accountID 0: of every active

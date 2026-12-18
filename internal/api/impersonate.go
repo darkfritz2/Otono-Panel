@@ -12,10 +12,6 @@ import (
 	"otonopanel/v3/internal/store"
 )
 
-// adminParkCookie holds the administrator's own session token while the administrator is
-// signed in to an account panel, so "Return to admin" can restore it without a new login.
-const adminParkCookie = "otono_v3_admin"
-
 // loginAsAccount: POST /api/accounts/{id}/login — an administrator opens the account panel
 // of a hosting account in a new tab on the account panel port (sso.go). Cookie sessions
 // only: an API token must not mint panel sessions. Returns a one-time link valid 60 s.
@@ -62,42 +58,9 @@ func (s *Server) loginAsAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	pruneSSOGrants()
 	token := security.RandomToken(32)
-	ssoGrants.Store(security.HashToken(token), ssoGrant{userID: user.ID, expires: time.Now().Add(ssoGrantTTL), sessionExpires: admin.ExpiresAt})
+	ssoGrants.Store(security.HashToken(token), ssoGrant{userID: user.ID, adminSession: admin.TokenHash, expires: time.Now().Add(ssoGrantTTL), sessionExpires: admin.ExpiresAt})
 	_ = s.Store.Audit(admin.User.ID, admin.User.Username, "account.login_as", "account", security.Itoa(id), map[string]any{"user": user.Username, "ip": clientIP(r)})
 	writeJSON(w, http.StatusOK, map[string]any{"url": s.ssoURL(r, token)})
-}
-
-// parkedAdmin returns the parked administrator session, if the request carries a valid one.
-func (s *Server) parkedAdmin(r *http.Request) (*session, string) {
-	c, err := r.Cookie(adminParkCookie)
-	if err != nil || c.Value == "" {
-		return nil, ""
-	}
-	var sess session
-	err = s.Store.DB.QueryRow(`SELECT s.token_hash,s.csrf_token,s.expires_at,u.id,u.username,u.email,u.role,u.status,u.created_at
-		FROM sessions s JOIN users u ON u.id=s.user_id
-		WHERE s.token_hash=? AND s.expires_at > UTC_TIMESTAMP(3) AND u.status='active' AND u.role='admin'`, security.HashToken(c.Value)).Scan(
-		&sess.TokenHash, &sess.CSRF, &sess.ExpiresAt, &sess.User.ID, &sess.User.Username, &sess.User.Email, &sess.User.Role, &sess.User.Status, &sess.User.CreatedAt)
-	if err != nil {
-		return nil, ""
-	}
-	return &sess, c.Value
-}
-
-// returnToAdmin: POST /api/auth/return — ends the account panel session and restores the
-// parked administrator session.
-func (s *Server) returnToAdmin(w http.ResponseWriter, r *http.Request) {
-	current := sessionFrom(r)
-	admin, token := s.parkedAdmin(r)
-	if current == nil || admin == nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "No administrator session to return to")
-		return
-	}
-	_, _ = s.Store.DB.Exec("DELETE FROM sessions WHERE token_hash=?", current.TokenHash)
-	http.SetCookie(w, &http.Cookie{Name: adminParkCookie, Value: "", Path: "/api/", MaxAge: -1, HttpOnly: true})
-	http.SetCookie(w, &http.Cookie{Name: adminSessionCookie, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.Cfg.CookieSecure, Expires: admin.ExpiresAt})
-	_ = s.Store.Audit(admin.User.ID, admin.User.Username, "account.login_as_end", "user", security.Itoa(current.User.ID), nil)
-	writeJSON(w, http.StatusOK, map[string]any{"user": admin.User, "csrf": admin.CSRF})
 }
 
 // serverTerminal: POST /api/server/terminal — the administrator's Terminal. Runs one

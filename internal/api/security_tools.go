@@ -3,10 +3,12 @@ package api
 // Per-account security tools: the ModSecurity WAF switch and the malware scanner.
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // getWAF returns the WAF switch and mode of one account.
@@ -54,9 +56,18 @@ func (s *Server) saveWAF(w http.ResponseWriter, r *http.Request, accountID int64
 	}
 	rows.Close()
 	for _, id := range ids {
-		_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('site.apply','queued',?)`, fmt.Sprintf(`{"siteId":%d}`, id))
+		s.queueSiteApplyOnce(id)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": body.Enabled, "mode": body.Mode, "sites": len(ids)})
+}
+
+// queueSiteApplyOnce queues a site.apply unless the same one already waits: the job reads the
+// settings when it runs, so a customer who saves again and again must not fill the queue. A
+// running one does not count, it may have read the old values.
+func (s *Server) queueSiteApplyOnce(siteID int64) {
+	payload := fmt.Sprintf(`{"siteId":%d}`, siteID)
+	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',? FROM DUAL
+		WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE type='site.apply' AND status='queued' AND payload=?)`, payload, payload)
 }
 
 // accountWAF is the account entry (feature modsecurity_waf).
@@ -113,8 +124,11 @@ func (s *Server) accountMalwareScans(w http.ResponseWriter, r *http.Request, acc
 	writeJSON(w, 200, map[string]any{"items": items})
 }
 
+// malwareScanMu makes the check for a running scan and the new row one step.
+var malwareScanMu sync.Mutex
+
 // runMalwareScan scans the account home now and waits for the result (up to 10
-// minutes on the agent). The home path comes from the database.
+// minutes on the agent). One scan per account at a time: each reads the whole home. The home path comes from the database.
 func (s *Server) runMalwareScan(w http.ResponseWriter, r *http.Request, accountID int64) {
 	var home, endpoint, status string
 	if err := s.Store.DB.QueryRow(`SELECT a.home_dir,n.endpoint,a.status FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?`, accountID).Scan(&home, &endpoint, &status); err != nil {
@@ -125,7 +139,19 @@ func (s *Server) runMalwareScan(w http.ResponseWriter, r *http.Request, accountI
 		writeError(w, 400, "invalid_account", "Account is terminated")
 		return
 	}
-	res, err := s.Store.DB.Exec("INSERT INTO malware_scans(account_id,status) VALUES (?, 'scanning')", accountID)
+	malwareScanMu.Lock()
+	// A row older than the agent's time limit is from a scan cut off by a restart.
+	var running int
+	err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM malware_scans WHERE account_id=? AND status='scanning' AND started_at > CURRENT_TIMESTAMP(3) - INTERVAL 15 MINUTE", accountID).Scan(&running)
+	var res sql.Result
+	if err == nil && running == 0 {
+		res, err = s.Store.DB.Exec("INSERT INTO malware_scans(account_id,status) VALUES (?, 'scanning')", accountID)
+	}
+	malwareScanMu.Unlock()
+	if err == nil && running > 0 {
+		writeError(w, 409, "busy", "A scan of this account is already running")
+		return
+	}
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

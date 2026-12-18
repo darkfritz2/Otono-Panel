@@ -323,6 +323,7 @@ func finishSwitch(state *moveState) {
 		}
 	}
 	mailUsersMu.Unlock()
+	moveACMENotes(acmeHTTPDir, state.Username, state.From, state.To)
 	count, err := rewriteHtaccess(state.To, state.From, state.UID, state.GID)
 	if err != nil {
 		warn("protected directories: %v", err)
@@ -480,10 +481,14 @@ func rewriteHtaccess(root, from string, uid, gid int) (int, error) {
 			return nil
 		}
 		raw, err := readNoFollow(path)
-		if err != nil || !strings.Contains(string(raw), "AuthUserFile "+from+"/") {
+		if err != nil {
 			return nil
 		}
-		text := strings.ReplaceAll(string(raw), "AuthUserFile "+from+"/", "AuthUserFile "+root+"/")
+		// Older panel versions wrote the path without quotes.
+		text := strings.NewReplacer("AuthUserFile "+from+"/", "AuthUserFile "+root+"/", `AuthUserFile "`+from+"/", `AuthUserFile "`+root+"/").Replace(string(raw))
+		if text == string(raw) {
+			return nil
+		}
 		if err := writeNoFollow(path, []byte(text), uid, gid); err != nil {
 			return err
 		}

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -150,8 +151,9 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	}
 	// The archive comes from another server and is untrusted. Root later copies, chowns and
 	// chmods its files by path, so a link (cron/<user> -> /etc/shadow) would be followed.
-	// Links are allowed only inside homedir/, which rsync copies as links.
-	if err := cpmoveEntriesSafe(staging); err != nil {
+	// Links are allowed only inside homedir/, which rsync copies as links; others are dropped.
+	droppedLinks, err := cpmoveEntriesSafe(staging)
+	if err != nil {
 		return nil, err
 	}
 	entries, err := os.ReadDir(staging)
@@ -279,6 +281,7 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	// The archive's own database users, with their password hashes (migration_cpanel.go);
 	// a database none of them may use gets a new user with a random password.
 	primaryUsers, extraDatabaseUsers, skipped := cpDatabaseUsers(source, username, databases)
+	skipped = append(skipped, droppedLinks...)
 	for _, db := range databases {
 		if user, ok := primaryUsers[db]; ok {
 			databaseUsers[db] = user
@@ -289,7 +292,7 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 			dbUser = dbUser[:32]
 		}
 		password := randomAgentPassword()
-		sql := fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED BY '%s'; ALTER USER '%s'@'localhost' IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost'; FLUSH PRIVILEGES;", dbUser, password, dbUser, password, db, dbUser)
+		sql := fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED BY '%s'; ALTER USER '%s'@'localhost' IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON %s TO '%s'@'localhost'; FLUSH PRIVILEGES;", dbUser, password, dbUser, password, grantDB(db), dbUser)
 		if out, err := exec.Command("mysql", "-uroot", "-e", sql).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("database user %s: %s", db, strings.TrimSpace(string(out)))
 		}
@@ -299,6 +302,8 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	// Mail of a domain the account has (a restore over it) is merged into that domain's.
+	ownDomains := append(stringList(payload["domains"]), domain)
 	if entries := mailEntries; len(entries) > 0 {
 		if err := os.MkdirAll("/var/vmail", 0770); err != nil {
 			return nil, err
@@ -309,7 +314,8 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 			}
 			target := filepath.Join("/var/vmail", entry.Name())
 			// Existing mail of another domain may belong to another account: leave it alone.
-			if entry.Name() != domain && fileExists(target) {
+			if !slices.Contains(ownDomains, entry.Name()) && fileExists(target) {
+				skipped = append(skipped, "mail of "+entry.Name()+": this server has mail of that domain already, and it is not a domain of this account")
 				continue
 			}
 			if err := os.MkdirAll(target, 0770); err != nil {
@@ -464,10 +470,13 @@ func randomAgentPassword() string {
 
 var _ = json.Marshal
 
-// cpmoveEntriesSafe refuses an extracted cpmove tree with a link or special file outside
-// cpmove-*/homedir/, or with a homedir that is itself a link.
-func cpmoveEntriesSafe(staging string) error {
-	return filepath.WalkDir(staging, func(path string, entry os.DirEntry, err error) error {
+// cpmoveEntriesSafe makes an extracted cpmove tree safe for root to copy by path. Links
+// outside cpmove-*/homedir/ are removed and named in dropped; a special file, or an account
+// folder or homedir that is itself a link, refuses the archive.
+func cpmoveEntriesSafe(staging string) (dropped []string, err error) {
+	const maxNamed = 20
+	count := 0
+	err = filepath.WalkDir(staging, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -477,12 +486,21 @@ func cpmoveEntriesSafe(staging string) error {
 		}
 		rel, _ := filepath.Rel(staging, path)
 		parts := strings.Split(filepath.ToSlash(rel), "/")
-		inHome := len(parts) > 2 && parts[1] == "homedir"
-		if mode&os.ModeSymlink != 0 && inHome {
+		if mode&os.ModeSymlink == 0 || len(parts) < 2 || len(parts) == 2 && parts[1] == "homedir" {
+			return fmt.Errorf("unsafe archive entry: %s", rel)
+		}
+		if parts[1] == "homedir" {
 			return nil
 		}
-		return fmt.Errorf("unsafe archive entry: %s", rel)
+		if count++; count <= maxNamed {
+			dropped = append(dropped, fmt.Sprintf("%q is a link outside the home folder: not imported", strings.Join(parts[1:], "/")))
+		}
+		return os.Remove(path)
 	})
+	if count > maxNamed {
+		dropped = append(dropped, fmt.Sprintf("%d more links outside the home folder: not imported", count-maxNamed))
+	}
+	return dropped, err
 }
 
 // cpmoveSystemSchemas are MariaDB's own schemas; an archive must never restore into them.

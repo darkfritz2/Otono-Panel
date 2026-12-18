@@ -70,7 +70,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/password-reset/confirm", s.passwordResetConfirm)
 	mux.HandleFunc("GET /api/auth/sso", s.ssoLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.logout)
-	mux.HandleFunc("POST /api/auth/return", s.returnToAdmin)
 	mux.HandleFunc("POST /api/accounts/{id}/login", s.loginAsAccount)
 	mux.HandleFunc("POST /api/server/terminal", s.serverTerminal)
 	mux.HandleFunc("GET /api/server/root-terminal", s.rootTerminalSwitch)
@@ -248,6 +247,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/dns/zones", s.listDNSZones)
 	mux.HandleFunc("POST /api/dns/zones", s.createDNSZone)
 	mux.HandleFunc("GET /api/dns/zones/{id}", s.getDNSZone)
+	mux.HandleFunc("DELETE /api/dns/zones/{id}", s.deleteDNSZone)
 	mux.HandleFunc("POST /api/dns/zones/{id}/records", s.addDNSRecord)
 	mux.HandleFunc("DELETE /api/dns/records/{id}", s.deleteDNSRecord)
 	mux.HandleFunc("PATCH /api/dns/records/{id}", s.updateDNSRecord)
@@ -447,6 +447,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/mail/mailboxes/{id}", s.updateMailboxQuota)
 	mux.HandleFunc("POST /api/mail/mailboxes/{id}/password", s.changeMailboxPassword)
 	mux.HandleFunc("POST /api/mail/mailboxes/{id}/webmail", s.mailboxWebmail)
+	mux.HandleFunc("GET /api/mail/mailboxes/{id}/import", s.mailImport)
+	mux.HandleFunc("POST /api/mail/mailboxes/{id}/import", s.mailImport)
+	mux.HandleFunc("GET /api/mail/domains/{id}/dmarc", s.mailDMARC)
+	mux.HandleFunc("POST /api/mail/domains/{id}/dmarc", s.mailDMARC)
+	mux.HandleFunc("GET /api/account/log-retention", s.accountLogDays)
+	mux.HandleFunc("PUT /api/account/log-retention", s.accountLogDays)
 	mux.HandleFunc("GET /api/mail/tls", s.getMailTLS)
 	mux.HandleFunc("POST /api/mail/tls/hostname", s.issueMailHostnameCert)
 	mux.HandleFunc("GET /api/ftp", s.listFTP)
@@ -869,7 +875,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	body.Username = strings.ToLower(strings.TrimSpace(body.Username))
 	ip := clientIP(r)
 	if blocked := s.loginBlocked(ip, body.Username); blocked != "" {
-		s.recordFailure(ip, body.Username, "panel")
+		// Not counted as a failure: retries during the block would extend it without end.
 		_ = s.Store.Audit(0, body.Username, "auth.blocked", "user", blocked, map[string]any{"ip": ip})
 		time.Sleep(250 * time.Millisecond)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
@@ -936,7 +942,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		}
 		// A secret that does not open (key file lost) fails like a wrong code: recovery codes still work.
 		plain, openErr := security.OpenTOTP(user.ID, totpSecret)
-		valid := openErr == nil && security.ValidateTOTP(plain, code, time.Now())
+		valid := openErr == nil && usedTOTP.accept(user.ID, plain, code, time.Now())
 		if !valid {
 			var raw []byte
 			_ = s.Store.DB.QueryRow("SELECT recovery_codes FROM user_totp WHERE user_id=?", user.ID).Scan(&raw)
@@ -976,8 +982,6 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		Name: s.sessionCookie(r), Value: token, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteStrictMode, Secure: s.Cfg.CookieSecure, Expires: expires,
 	})
-	// A fresh sign-in must never inherit a parked administrator session from an earlier account panel visit.
-	http.SetCookie(w, &http.Cookie{Name: adminParkCookie, Value: "", Path: "/api/", MaxAge: -1, HttpOnly: true})
 	_, _ = s.Store.DB.Exec("UPDATE users SET last_login_at=UTC_TIMESTAMP(3) WHERE id=?", user.ID)
 	_ = s.Store.Audit(user.ID, user.Username, "auth.login", "user", security.Itoa(user.ID), map[string]any{"ip": clientIP(r)})
 	writeJSON(w, http.StatusOK, map[string]any{"user": user, "csrf": csrf})
@@ -998,17 +1002,13 @@ func currentUser(r *http.Request) *store.User {
 	return &user
 }
 
-// logout: POST /api/auth/logout. Deletes the session and clears the cookies.
+// logout: POST /api/auth/logout. Deletes the session and clears the cookie.
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if sess := sessionFrom(r); sess != nil {
-		_, _ = s.Store.DB.Exec("DELETE FROM sessions WHERE token_hash=?", sess.TokenHash)
+		// parent_hash: the account panels this administrator session opened end with it.
+		_, _ = s.Store.DB.Exec("DELETE FROM sessions WHERE token_hash=? OR parent_hash=?", sess.TokenHash, sess.TokenHash)
 		_ = s.Store.Audit(sess.User.ID, sess.User.Username, "auth.logout", "user", security.Itoa(sess.User.ID), nil)
 	}
-	// Signing out of an opened account panel also ends the parked administrator session.
-	if admin, _ := s.parkedAdmin(r); admin != nil {
-		_, _ = s.Store.DB.Exec("DELETE FROM sessions WHERE token_hash=?", admin.TokenHash)
-	}
-	http.SetCookie(w, &http.Cookie{Name: adminParkCookie, Value: "", Path: "/api/", MaxAge: -1, HttpOnly: true})
 	http.SetCookie(w, &http.Cookie{Name: s.sessionCookie(r), Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1021,13 +1021,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Sign in required")
 		return
 	}
-	out := map[string]any{"user": sess.User, "csrf": sess.CSRF}
-	if sess.User.Role != "admin" {
-		if admin, _ := s.parkedAdmin(r); admin != nil {
-			out["impersonator"] = admin.User.Username
-		}
-	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, map[string]any{"user": sess.User, "csrf": sess.CSRF})
 }
 
 // dashboard: GET /api/dashboard. Server-wide counts and the latest jobs.

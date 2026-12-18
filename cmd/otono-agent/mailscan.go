@@ -1289,8 +1289,13 @@ func dropLogDomain(path, domain string) error {
 				_, _ = w.Write(line)
 			}
 		}
-		if err != nil {
+		if err == io.EOF {
 			break
+		}
+		if err != nil { // a part-read log must not replace the whole one
+			out.Close()
+			_ = os.Remove(tmp)
+			return err
 		}
 	}
 	if err := w.Flush(); err != nil || !changed {
@@ -1758,13 +1763,16 @@ func scanDigest(force bool) (int, error) {
 }
 
 // mailScanHousekeeping removes quarantined mail and log days past their retention, and sends
-// the daily digests. Runs hourly.
+// the daily digests; BoxTrapper's unanswered mail goes too. Runs hourly.
 func mailScanHousekeeping() {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("mail filtering housekeeping: %v", r)
 		}
 	}()
+	boxtrapperMu.Lock()
+	boxtrapperHeld = boxtrapperPrune(boxtrapperDir(), time.Now())
+	boxtrapperMu.Unlock()
 	cfg := loadScanConfig()
 	if cfg.Broken {
 		return

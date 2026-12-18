@@ -6,7 +6,6 @@ package api
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -76,7 +75,11 @@ func (s *Server) createMailDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('mail.domain','queued',?)`, fmt.Sprintf(`{"mailDomainId":%d,"domain":%q}`, id, domain))
+	if s.queueJob("mail.domain", map[string]any{"mailDomainId": id, "domain": domain}) == 0 {
+		_, _ = s.Store.DB.Exec("DELETE FROM mail_domains WHERE id=?", id)
+		writeError(w, 500, "internal_error", "Could not queue the job")
+		return
+	}
 	writeJSON(w, 202, map[string]any{"id": id, "domain": domain, "status": "queued"})
 }
 
@@ -163,8 +166,11 @@ func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('mail.mailbox','queued',?)`,
-		fmt.Sprintf(`{"mailboxId":%d,"email":%q,"password":%q,"quotaMb":%d}`, id, email, body.Password, body.QuotaMB))
+	if s.queueJob("mail.mailbox", map[string]any{"mailboxId": id, "email": email, "password": body.Password, "quotaMb": body.QuotaMB}) == 0 {
+		_, _ = s.Store.DB.Exec("DELETE FROM mailboxes WHERE id=?", id)
+		writeError(w, 500, "internal_error", "Could not queue the job")
+		return
+	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.mailbox.create", "mailbox", security.Itoa(id), map[string]any{"email": email})
 	resp := map[string]any{"id": id, "email": email, "status": "queued"}
 	if generated != "" {

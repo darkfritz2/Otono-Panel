@@ -682,11 +682,12 @@ func (s *Server) mailFilterMonitors(w http.ResponseWriter, r *http.Request) {
 			s.mailFilterAudit(r, "mailfilter.monitor.delete", id, nil)
 			writeJSON(w, 200, result)
 		}
-	case op == "history":
+	case r.Method == http.MethodGet && op == "history":
 		if result, ok := s.mailFilterAdmin(w, "mon.history", map[string]any{"id": id}); ok {
 			writeJSON(w, 200, result)
 		}
-	case op == "run" || op == "accept":
+	// Not by GET: a link could start a check, and GET has no CSRF token.
+	case r.Method == http.MethodPost && (op == "run" || op == "accept"):
 		if result, ok := s.mailFilterAdmin(w, "mon."+op, map[string]any{"id": id}); ok {
 			s.mailFilterAudit(r, "mailfilter.monitor."+op, id, nil)
 			writeJSON(w, 200, result)

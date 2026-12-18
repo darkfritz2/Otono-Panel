@@ -6,6 +6,7 @@ package main
 // and optionally an encrypted copy. The restore is here too.
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -162,7 +163,8 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 		if !databaseIdent(user) {
 			continue
 		}
-		out, err := exec.Command("mysql", "-uroot", "-N", "-B", "-e", fmt.Sprintf("SHOW GRANTS FOR '%s'@'localhost'", user)).Output()
+		// --raw: otherwise the client doubles the backslash of an escaped "_" (see grantsScript).
+		out, err := exec.Command("mysql", "-uroot", "-N", "-B", "--raw", "-e", fmt.Sprintf("SHOW GRANTS FOR '%s'@'localhost'", user)).Output()
 		if err != nil {
 			continue
 		}
@@ -487,7 +489,7 @@ func createPortableArchive(snapshot, username, home, databaseMode string, compre
 // backupPartial tars the chosen components of a snapshot for a download.
 func backupPartial(payload map[string]any) (map[string]any, error) {
 	snapshot := str(payload, "path")
-	if !strings.HasPrefix(snapshot, "/var/backups/otono/snapshots/") {
+	if !strings.HasPrefix(snapshot, "/var/backups/otono/snapshots/") || filepath.Clean(snapshot) != snapshot {
 		return nil, errors.New("invalid snapshot path")
 	}
 	requested, _ := payload["components"].([]any)
@@ -586,6 +588,65 @@ func backupKey() (string, error) {
 	return path, nil
 }
 
+// backupMACPath is where the MAC of an encrypted archive is kept, here and at a destination.
+func backupMACPath(archive string) string { return archive + ".hmac" }
+
+// backupMAC is the HMAC-SHA256 of a file under a key derived from the backup key file.
+func backupMAC(archive, keyPath string) ([]byte, error) {
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	derived := sha256.Sum256(append([]byte("otono-backup-mac\n"), key...))
+	f, err := os.Open(archive)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	mac := hmac.New(sha256.New, derived[:])
+	if _, err := io.Copy(mac, f); err != nil {
+		return nil, err
+	}
+	return mac.Sum(nil), nil
+}
+
+// writeBackupMAC stores the MAC beside an encrypted archive: AES-CBC alone does not show
+// that someone who holds the off-site copy changed it.
+func writeBackupMAC(archive, keyPath string) error {
+	mac, err := backupMAC(archive, keyPath)
+	if err != nil {
+		return fmt.Errorf("backup MAC: %w", err)
+	}
+	return writeFileAtomic(backupMACPath(archive), []byte(hex.EncodeToString(mac)+"\n"), 0600)
+}
+
+// verifyBackupMAC checks an encrypted archive against the MAC beside it. An archive made
+// before 2026-12-18 has none: that is a note, not an error.
+func verifyBackupMAC(archive, keyPath string) (note string, err error) {
+	raw, err := os.ReadFile(backupMACPath(archive))
+	if os.IsNotExist(err) {
+		if _, err := os.Stat(archive); err != nil {
+			return "", err
+		}
+		return "no " + filepath.Base(backupMACPath(archive)) + " beside it (an archive from before 2026-12-18): it can be restored, but a change to it would not show", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	want, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil {
+		return "", errors.New("the .hmac file is damaged")
+	}
+	got, err := backupMAC(archive, keyPath)
+	if err != nil {
+		return "", err
+	}
+	if !hmac.Equal(got, want) {
+		return "", errors.New("the archive is not the one this server made (or the backup key is another one): do not restore it")
+	}
+	return "the archive is unchanged", nil
+}
+
 // encryptBackupSnapshot writes the snapshot as an AES-256-CBC encrypted tar.gz (openssl enc).
 func encryptBackupSnapshot(snapshot, username, stamp string) (string, float64, error) {
 	key, err := backupKey()
@@ -605,6 +666,10 @@ func encryptBackupSnapshot(snapshot, username, stamp string) (string, float64, e
 		return "", 0, fmt.Errorf("encrypt backup: %s", strings.TrimSpace(string(out)))
 	}
 	_ = os.Chmod(target, 0600)
+	if err := writeBackupMAC(target, key); err != nil {
+		_ = os.Remove(target)
+		return "", 0, err
+	}
 	info, err := os.Stat(target)
 	if err != nil {
 		return "", 0, err
@@ -735,7 +800,7 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		script := string(raw)
+		script := grantsScript(string(raw))
 		if recreate {
 			script, createdUsers, skippedUsers = filterRestoreGrants(script, createdDBs, mysqlUserExists)
 		}
@@ -928,7 +993,7 @@ func fileExists(path string) bool {
 // backupArchive packs a whole snapshot as <snapshot>.tar.gz and returns its checksum.
 func backupArchive(payload map[string]any) (map[string]any, error) {
 	path := str(payload, "path")
-	if !strings.HasPrefix(path, "/var/backups/otono/snapshots/") || !fileExists(filepath.Join(path, "manifest.json")) {
+	if !strings.HasPrefix(path, "/var/backups/otono/snapshots/") || filepath.Clean(path) != path || !fileExists(filepath.Join(path, "manifest.json")) {
 		return nil, fmt.Errorf("snapshot manifest not found")
 	}
 	archive := path + ".tar.gz"
@@ -980,6 +1045,9 @@ func backupPrune(payload map[string]any) (map[string]any, error) {
 		}
 		if err := os.RemoveAll(path); err == nil {
 			removed = append(removed, path)
+			if strings.HasSuffix(path, ".enc") {
+				_ = os.Remove(backupMACPath(path))
+			}
 		}
 	}
 	// The restic data of removed snapshots goes with them (backup_restic.go).
