@@ -82,7 +82,8 @@ html[data-design="slate"] {
      whatever accent the admin picks. */
   --slate-ring: color-mix(in srgb, var(--teal) 60%, var(--ink));
   --slate-link: color-mix(in srgb, var(--teal) 75%, var(--ink));
-  --slate-field: #848fa1;
+  /* 3:1 against the white field and the page (#f3f5f8: 3.11). */
+  --slate-field: #818c9f;
   --slate-input-bg: #ffffff;
   --slate-track: #8994a6;
   --slate-float: 0 12px 32px -14px rgb(15 23 42/0.3);

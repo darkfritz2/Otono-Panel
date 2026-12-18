@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path"
+	"regexp"
 	"strings"
 
 	"otonopanel/v3/internal/security"
@@ -19,6 +21,18 @@ func validMailAddr(value string) bool {
 		return false
 	}
 	return dnsDomainRE.MatchString(parts[1]) && !strings.ContainsAny(value, " \r\n")
+}
+
+// pipeScriptRE: what may go into the Postfix include file: no spaces, quotes, newlines, ";" or "|".
+var pipeScriptRE = regexp.MustCompile(`^/[A-Za-z0-9._/-]{1,250}$`)
+
+// pipeScriptPathOK accepts a clean path to a file in /home/<username>/bin/.
+func pipeScriptPathOK(username, script string) bool {
+	if username == "" || !pipeScriptRE.MatchString(script) || path.Clean(script) != script || strings.Contains(script, "/.") {
+		return false
+	}
+	rest, ok := strings.CutPrefix(script, "/home/"+username+"/bin/")
+	return ok && rest != ""
 }
 
 // listForwarders returns forwarders: all for an admin, own for an account.
@@ -71,7 +85,20 @@ func (s *Server) createForwarder(w http.ResponseWriter, r *http.Request) {
 	if !strings.Contains(body.Source, "@") {
 		body.Source += "@" + domain
 	}
-	if !validMailAddr(body.Source) || !validMailAddr(body.Destination) {
+	if !validMailAddr(body.Source) {
+		writeError(w, 400, "validation_failed", "Invalid forwarder address")
+		return
+	}
+	if script, isPipe := strings.CutPrefix(body.Destination, "|"); isPipe {
+		// A pipe forwarder runs a program in the domain's account ~/bin as that account's
+		// user; the agent checks again against the user's real home (mail_pipe.go).
+		var username string
+		_ = s.Store.DB.QueryRow("SELECT a.username FROM mail_domains m JOIN accounts a ON a.id=m.account_id WHERE m.id=?", body.DomainID).Scan(&username)
+		if !pipeScriptPathOK(username, script) {
+			writeError(w, 400, "validation_failed", "A pipe runs a program in /home/"+username+"/bin/, e.g. |/home/"+username+"/bin/script")
+			return
+		}
+	} else if !validMailAddr(body.Destination) {
 		writeError(w, 400, "validation_failed", "Invalid forwarder address")
 		return
 	}

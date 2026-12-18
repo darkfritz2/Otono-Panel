@@ -10,8 +10,8 @@
    and the sign-in card lean toward the mouse in 3D, see "Depth"). No webfonts, glass or scroll effects.
 
    Tokens
-   Colour   palette blocks below; --field-line (field borders, switch track) and --ring (focus) are
-            aliases of --line and --teal, so a design can change them on their own.
+   Colour   palette blocks below; --field-line (field borders, switch track) is a darker step of --line
+            and --ring (focus) an alias of --teal, so a design can change them on their own.
    Type     system stacks (Segoe UI Variable on Windows), --font-sans / --font-display / --font-mono;
             scale 10.5 / 11.5 / 12 / 12.5 / 13 / 13.5 / 15 / 19 / 26 / 30 px; headings and numbers
             -0.025em, uppercase labels +0.08em; numbers tabular-nums.
@@ -43,9 +43,12 @@
    nav ink / active (accent 18%)      9.81     nav ink / active                  12.36
    focus ring (accent) / panel        6.58     focus ring / panel                 8.21
    terminal #f3e6da / #1a110d        15.17     (same)
-   Known gap: field borders and the switch's off track use --line (1.38:1 light, 1.34:1 dark), under the
-   3:1 for UI parts; kept because the palette stays as it was. Fields still show their label, a filled
-   panel-2 background and a 3px accent focus ring. A custom brand colour (Branding) replaces --teal
+   field border #a88047 / panel       3.54     field border #7f5c4b / panel       3.09
+   field border / panel-2             3.07     field border / panel-2             3.18
+   field border / bg                  3.31     field border / bg                  3.27
+   --field-line is the one colour that is not the first otono's: --line (1.38:1) was under the 3:1 for
+   UI parts, so field borders and the switch's off track take a darker step of the same hue (WCAG 1.4.11).
+   A custom brand colour (Branding) replaces --teal
    inline; app.js picks white or near-black text for it, and a very pale or very dark one can drop link
    text under 4.5:1. */
 :root {
@@ -65,8 +68,8 @@
   --panel: #fffdf8;
   --panel-2: #f5ecdf;
   --line: #e6d8c4;
-  /* Field borders and the switch's off track; the same colour as --line (unchanged palette). */
-  --field-line: var(--line);
+  /* Field borders and the switch's off track: --line's hue, darkened to reach 3:1 (WCAG 1.4.11). */
+  --field-line: #a88047;
   --ink: #2b1a12;
   --muted: #6f5646;
   /* --teal is the accent; the name stays because app.js sets it from the stored branding colour. */
@@ -105,6 +108,7 @@ html[data-theme="dark"] {
   --panel: #1a1310;
   --panel-2: #15100d;
   --line: #3a2a22;
+  --field-line: #7f5c4b;
   --ink: #f6ebe1;
   --muted: #b9a293;
   --teal: #ff9147;
@@ -325,6 +329,23 @@ textarea {
 .nav-solo.active .ico {
   color: var(--nav-accent);
 }
+/* A one-page group is <a class="nav nav-solo">: .nav comes later and would give it a child link's
+   indent, size and the accent bar, so it is restated at .nav's weight. Otono only; slate has its own. */
+:where(html:not([data-design="slate"])) .nav.nav-solo {
+  min-height: 34px;
+  padding: 7px 10px;
+  color: #e2e8f0;
+  font-size: 13px;
+  font-weight: 650;
+  border-radius: 8px;
+}
+:where(html:not([data-design="slate"])) .nav.nav-solo:hover,
+:where(html:not([data-design="slate"])) .nav.nav-solo.active {
+  color: #fff;
+}
+:where(html:not([data-design="slate"])) .nav.nav-solo.active::before {
+  content: none;
+}
 /* The group holding the current page keeps its icon in the accent, also when folded. Otono only. */
 :where(html:not([data-design="slate"])) .nav-group:has(.nav.active) > summary .ico {
   color: var(--nav-accent);
@@ -457,7 +478,7 @@ textarea {
   align-items: center;
   gap: 8px;
   min-height: 36px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--field-line);
   background: var(--panel-2);
   border-radius: 10px;
   padding: 0 10px;
@@ -1120,6 +1141,10 @@ pre {
   padding: 32px;
   box-shadow: 0 30px 80px -40px rgb(2 6 23/0.5);
 }
+/* No top border under the autumn rule, so the rule sits flush on the card's edge. */
+:where(html:not([data-design="slate"])) .login-card {
+  border-top-width: 0;
+}
 :where(html:not([data-design="slate"])) .login-card::before {
   content: "";
   position: absolute;
@@ -1175,6 +1200,9 @@ pre {
   inset: 0;
   background: rgb(2 6 23/0.55);
   display: grid;
+  /* A fixed track: an auto one grows to the dialog's longest label, and width: 100% on .modal then
+     follows it past a phone's screen. */
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 20px;
   z-index: 50;
@@ -1320,6 +1348,17 @@ pre {
   }
   :where(html:not([data-design="slate"])) .kpi::before {
     left: 16px;
+  }
+  .login-card {
+    padding: 24px;
+  }
+}
+/* iOS zooms the page into any focused text box under 16px; forms and the jump box stay readable
+   without the zoom. */
+@media (pointer: coarse) {
+  .field :is(input, select, textarea),
+  .jump-box input {
+    font-size: 16px;
   }
 }
 

@@ -418,6 +418,69 @@ func detectWPVerify(payload map[string]any) (map[string]any, error) {
 	return map[string]any{"findings": findings, "checked": checked, "incomplete": incomplete}, nil
 }
 
+// detectWPHash is the detect.wphash operation. Payload: username, homeDir, root (the
+// WordPress root), slug. It returns {files: {relative path: sha256}} of the plugin's PHP
+// files, for the local baseline of a plugin wordpress.org has no checksums for (a premium
+// plugin). otonod stores and compares; nothing is sent back here. At most 8000 PHP files,
+// 100000 entries and 512 MB in all are read, else "incomplete" is set and the list is partial.
+func detectWPHash(payload map[string]any) (map[string]any, error) {
+	username := str(payload, "username")
+	home, err := cleanManagedHome(str(payload, "homeDir"))
+	if err != nil {
+		return nil, err
+	}
+	if err := panelUserHome(username, home); err != nil {
+		return nil, err
+	}
+	root := filepath.Clean(str(payload, "root"))
+	if !strings.HasPrefix(root, home+"/") || strings.ContainsAny(root, "\n\x00") {
+		return nil, errors.New("invalid root")
+	}
+	slug := str(payload, "slug")
+	if !slugRE.MatchString(slug) || slug == "." || slug == ".." {
+		return nil, errors.New("invalid slug")
+	}
+	files, incomplete, err := hashPluginTree(root+"/wp-content/plugins/"+slug, 8000)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"files": files, "incomplete": incomplete}, nil
+}
+
+// hashPluginTree hashes the PHP files below dir (walked without following symlinks), at
+// most maxFiles of them; incomplete is true when a cap was hit.
+func hashPluginTree(dir string, maxFiles int) (map[string]string, bool, error) {
+	files := map[string]string{}
+	incomplete := false
+	var total int64
+	err := walkNoFollow(dir, 100000, func(e walkEntry) {
+		if !phpExtRE.MatchString(e.name) || incomplete {
+			return
+		}
+		if len(files) >= maxFiles || total+e.size > 512<<20 || e.size > 64<<20 {
+			incomplete = true // a huge plugin must not stall the daily scan
+			return
+		}
+		total += e.size
+		file, err := e.open()
+		if err != nil {
+			incomplete = true
+			return
+		}
+		defer file.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, io.LimitReader(file, 64<<20)); err != nil {
+			incomplete = true
+			return
+		}
+		files[e.rel] = hex.EncodeToString(h.Sum(nil))
+	})
+	if err == errWalkLimit {
+		return files, true, nil
+	}
+	return files, incomplete, err
+}
+
 var quarantineNameRE = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}-[^/\x00\n]{1,200}$`)
 
 // detectQuarantine is the detect.quarantine operation. Payload: username, homeDir,

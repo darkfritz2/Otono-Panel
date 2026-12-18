@@ -121,6 +121,10 @@ func poolUser(poolKey string) string {
 // logrotate rule, which signals only the shared master to reopen it. The admin's global
 // settings (00-otono-global.conf, fpmGlobal) are included when present; a glob without a
 // match is not an error for PHP-FPM.
+//
+// process_control_timeout: without it a reload kills running requests (a 503 for the
+// visitor). New requests wait meanwhile, so it stays short. It comes before the admin's
+// include, which can override it.
 func (m accountFPM) config() string {
 	who := "account " + m.user
 	if m.site != "" {
@@ -131,6 +135,7 @@ func (m accountFPM) config() string {
 		"error_log = syslog\n" +
 		"syslog.ident = " + strings.TrimSuffix(m.unit(), ".service") + "\n" +
 		"daemonize = no\n" +
+		"process_control_timeout = 10s\n" +
 		"include = " + filepath.Join(m.rt.PoolDir, "00-otono-global*.conf") + "\n" +
 		"include = " + filepath.Join(m.dir(), "otono-*.conf") + "\n"
 }
@@ -463,12 +468,13 @@ func dropSharedPools(poolKeys []string, rt phprt.Runtime) (undo func(), handed b
 	return undo, true, nil
 }
 
-// waitSocketsGone waits up to 10 s per socket for it to disappear. A socket file still
+// waitSocketsGone waits up to 15 s per socket for it to disappear: longer than
+// process_control_timeout, since a reloading master lets go only after that. A socket file still
 // there with nothing listening is a leftover and is removed; one that still answers is
 // left alone (the new master unlinks the name before it binds).
 func waitSocketsGone(sockets []string) {
 	for _, s := range sockets {
-		deadline := time.Now().Add(10 * time.Second)
+		deadline := time.Now().Add(15 * time.Second)
 		for fileExists(s) && time.Now().Before(deadline) {
 			time.Sleep(200 * time.Millisecond)
 		}

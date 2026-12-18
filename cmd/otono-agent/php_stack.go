@@ -727,7 +727,8 @@ func olsRenderFor(config string, sites []olsSite, stack string) (string, error) 
 		block += "listener otonoSecure {\n    address                  *:443\n    secure                   1\n" +
 			"    keyFile                  " + key + "\n    certFile                 " + crt + "\n" + secure + tools + "}\n" +
 			// Webmail takes mailbox passwords: TLS with the same certificate as otonoSecure.
-			// shortcut: a plain http:// request gets no redirect here (Apache and NGINX send one).
+			// A plain http:// request needs nothing here: OpenLiteSpeed answers it with a 301
+			// to https://<host>:<port><path> itself (tested 2026-12-16).
 			"listener otonoWebmail {\n    address                  *:" + webmailPort + "\n    secure                   1\n" +
 			"    keyFile                  " + key + "\n    certFile                 " + crt + "\n" + tools + "}\n" +
 			"virtualhost otonotools {\n  vhRoot                  /var/www/html/\n  configFile              " + olsToolsConf + "\n" +

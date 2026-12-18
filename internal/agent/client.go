@@ -173,7 +173,7 @@ var longOps = map[string]bool{
 	"catalog.install": true, "wordpress.install": true, "mail.mailscanner": true, "mail.scanners": true, "panel.backup": true, "panel.backup.pack": true,
 	"backup.prune": true, "backup.engine": true, // restic forget --prune, the restic install
 	// Detections that walk whole homes, many databases or many sites (docs/DETECTIONS.md).
-	"detect.files": true, "detect.wpverify": true, "detect.db": true, "detect.weblog": true, "detect.cloak": true,
+	"detect.files": true, "detect.wpverify": true, "detect.wphash": true, "detect.db": true, "detect.weblog": true, "detect.cloak": true,
 	"phptrace.install": true, // dnf plus an Excimer build from source (docs/MONITOR.md)
 }
 

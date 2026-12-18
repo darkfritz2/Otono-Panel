@@ -462,7 +462,10 @@ func rowsOf(value any) [][]string {
 
 // ---- files ----
 
-type fileFinding struct{ Rule, Severity, Title, Path, Detail string }
+type fileFinding struct {
+	Rule, Severity, Title, Path, Detail string
+	Extra                               map[string]any `json:"-"` // more details (a local plugin baseline's)
+}
 
 func checkFiles(db *sql.DB, n node, start time.Time) error {
 	list := sites(db, n.id)
@@ -480,8 +483,12 @@ func checkFiles(db *sql.DB, n node, start time.Time) error {
 		}
 		ok := true
 		record := func(f fileFinding) {
+			details := map[string]any{"path": f.Path, "detail": f.Detail}
+			for k, v := range f.Extra {
+				details[k] = v
+			}
 			Record(db, Finding{NodeID: n.id, AccountID: a.id, SiteID: siteOfPath(list, a.id, f.Path), Kind: "file", Rule: f.Rule, Severity: f.Severity,
-				Title: f.Title + ": " + f.Path, Key: f.Path, Details: map[string]any{"path": f.Path, "detail": f.Detail}})
+				Title: f.Title + ": " + f.Path, Key: f.Path, Details: details})
 		}
 		if len(roots) > 0 {
 			var out struct {
@@ -501,7 +508,7 @@ func checkFiles(db *sql.DB, n node, start time.Time) error {
 				record(f)
 			}
 			for _, wp := range out.WordPress {
-				ok = verifyWordPress(n, a, wp.Root, wp.Version, wp.Locale, wp.Plugins, record) && ok
+				ok = verifyWordPress(db, n, a, wp.Root, wp.Version, wp.Locale, wp.Plugins, record) && ok
 			}
 		}
 		importClamAV(db, n, a, list, start)
@@ -518,10 +525,11 @@ func checkFiles(db *sql.DB, n node, start time.Time) error {
 	return nil
 }
 
-// verifyWordPress compares core and each wordpress.org plugin with the official checksums.
-// Plugins that are not on wordpress.org (no checksums) are skipped. It returns false when
-// any part could not be checked fully, so the account's file findings are not resolved.
-func verifyWordPress(n node, a account, root, version, locale string, plugins map[string]string, record func(fileFinding)) bool {
+// verifyWordPress compares core and each wordpress.org plugin with the official checksums,
+// and each plugin that is not on wordpress.org with its local baseline (pluginbase.go). It
+// returns false when any part could not be checked fully, so the account's file findings
+// are not resolved.
+func verifyWordPress(db *sql.DB, n node, a account, root, version, locale string, plugins map[string]string, record func(fileFinding)) bool {
 	ok := true
 	verify := func(base string, sums map[string]any) {
 		var out struct {
@@ -547,7 +555,7 @@ func verifyWordPress(n node, a account, root, version, locale string, plugins ma
 	} else {
 		ok = false
 		if errors.Is(err, errNoSums) {
-			record(fileFinding{"wp-unverified", "warning", "WordPress version " + version + " is not listed by wordpress.org: core not verified", root, "version " + version})
+			record(fileFinding{"wp-unverified", "warning", "WordPress version " + version + " is not listed by wordpress.org: core not verified", root, "version " + version, nil})
 		}
 	}
 	slugs := make([]string, 0, len(plugins))
@@ -565,15 +573,17 @@ func verifyWordPress(n node, a account, root, version, locale string, plugins ma
 		case err == nil && len(sums) > 0:
 			verify("wp-content/plugins/"+slug, sums)
 		case err == nil || errors.Is(err, errNoSums):
-			// Not on wordpress.org (a premium plugin): only the heuristics apply. Listed there
-			// under another version: the version header may be forged.
+			// Not on wordpress.org (a premium plugin): its local baseline. Listed there under
+			// another version: the version header may be forged.
 			known, kerr := pluginListed(slug)
 			if kerr != nil {
 				ok = false
-			} else if known {
+			} else if !known {
+				ok = verifyLocalPlugin(db, n, a, root, slug, plugins[slug], record) && ok
+			} else {
 				ok = false
 				record(fileFinding{"wp-unverified", "warning", "Plugin " + slug + " " + plugins[slug] + " is not a release wordpress.org lists: not verified",
-					root + "/wp-content/plugins/" + slug, "version " + plugins[slug]})
+					root + "/wp-content/plugins/" + slug, "version " + plugins[slug], nil})
 			}
 		default:
 			ok = false

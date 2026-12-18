@@ -8,6 +8,7 @@ package main
 //     file in either home, so a link the user planted reaches only what that user could
 //     read or write anyway. Files belong to the target user (no --same-owner) and get the
 //     SELinux label of the folder they land in (no --selinux or --xattrs).
+//   - account.convert.verify, .mailsync, .venv and .dbcheck: account_convert_check.go.
 //   - account.convert.mail switches the Dovecot lines of the moved domains' mailboxes in
 //     the source home to the target home (uid, gid, maildir).
 //   - account.convert.release drops the source account's PHP pools and layout files of the
@@ -95,43 +96,23 @@ func convertRel(p, kind string, source bool) error {
 var convertCopying sync.Map
 
 func accountConvertCopy(payload map[string]any) (map[string]any, error) {
-	from, to, err := convertSides(payload)
+	from, to, kind, fromAbs, toAbs, err := convertPaths(payload)
 	if err != nil {
 		return nil, err
 	}
-	kind := str(payload, "kind")
-	if kind != "web" && kind != "mail" {
-		return nil, errors.New("invalid copy kind")
-	}
-	fromRel, toRel := str(payload, "fromPath"), str(payload, "toPath")
-	if err := convertRel(fromRel, kind, true); err != nil {
-		return nil, err
-	}
-	if err := convertRel(toRel, kind, false); err != nil {
-		return nil, err
-	}
-	if kind == "mail" && fromRel != toRel {
-		return nil, errors.New("mail keeps its path")
-	}
-	newOnly := boolValue(payload, "newOnly")
 	// A retried job (otonod restarted mid-copy) waits for the copy still in flight.
-	for deadline := time.Now().Add(6 * time.Hour); ; time.Sleep(5 * time.Second) {
-		if _, busy := convertCopying.LoadOrStore(to.user, true); !busy {
-			break
-		}
-		if time.Now().After(deadline) {
-			return nil, errors.New("a copy into this account is still running")
-		}
+	unlock, err := convertLock(to.user)
+	if err != nil {
+		return nil, err
 	}
-	defer convertCopying.Delete(to.user)
-	fromAbs, toAbs := filepath.Join(from.home, fromRel), filepath.Join(to.home, toRel)
+	defer unlock()
 	if absent, err := convertMissing(from, fromAbs); err != nil {
 		return nil, err
 	} else if absent {
 		if kind == "mail" {
 			return map[string]any{"copied": false}, nil // no mailbox of this domain in the home
 		}
-		return nil, fmt.Errorf("%s is not a folder", fromRel)
+		return nil, fmt.Errorf("%s is not a folder", filepath.Base(fromAbs))
 	}
 	if kind == "mail" {
 		o, err := mailOwnerFrom(map[string]any{"username": to.user, "homeDir": to.home})
@@ -144,13 +125,22 @@ func accountConvertCopy(payload map[string]any) (map[string]any, error) {
 	} else if out, err := userRun(to.user, to.home, 30*time.Second, "", nil, "mkdir", "-p", toAbs); err != nil {
 		return nil, fmt.Errorf("mkdir: %s", lastLines(out, 2))
 	}
-	if kind == "web" && toRel == "public_html" && !newOnly {
+	if kind == "web" && toAbs == filepath.Join(to.home, "public_html") {
 		// The new account's placeholder page would shadow the site's index.php.
 		index := filepath.Join(toAbs, "index.html")
 		if raw, err := userRead(to.user, index); err == nil && len(raw) < 1024 && bytes.Contains(raw, []byte("<p>Hosted by Otono Panel v3.</p>")) {
 			_, _ = userRun(to.user, to.home, 30*time.Second, "", nil, "rm", "-f", "--", index)
 		}
 	}
+	if err := convertTar(from, to, fromAbs, toAbs, kind, nil); err != nil {
+		return nil, err
+	}
+	return map[string]any{"copied": true}, nil
+}
+
+// convertTar streams fromAbs (all of it, or only list: paths relative to it, folders not
+// recursed, existing files in toAbs kept) from one user's tar to the other's.
+func convertTar(from, to convertSide, fromAbs, toAbs, kind string, list []string) error {
 	// --mode on the reading side: the archive carries no setuid, setgid or sticky bit and no
 	// group or world write, so the source user keeps no way into the new account's files.
 	// Mail is also closed to others (0750/0640, as mailHomeMode).
@@ -160,17 +150,19 @@ func accountConvertCopy(payload map[string]any) (map[string]any, error) {
 	}
 	create := []string{"tar", "-C", fromAbs, mode, "--warning=no-file-changed", "--warning=no-file-removed"}
 	extract := []string{"tar", "-C", toAbs, "-xpf", "-", "--no-same-owner"}
-	if newOnly {
-		// Mail delivered since the first pass lands in new/; cur/ and tmp/ were copied then.
-		create = append(create, "--exclude=cur", "--exclude=tmp")
+	var stdin io.Reader
+	if list != nil {
+		create = append(create, "--null", "--no-recursion", "-T", "-", "-cf", "-")
 		extract = append(extract, "--skip-old-files")
+		stdin = strings.NewReader(strings.Join(list, "\x00") + "\x00")
+	} else {
+		create = append(create, "-cf", "-", ".")
 	}
-	create = append(create, "-cf", "-", ".")
 	pr, pw := io.Pipe()
 	createOut := &cappedBuffer{limit: 4096}
 	created := make(chan error, 1)
 	go func() {
-		err := userRunIO(from.user, from.home, 6*time.Hour, nil, nil, pw, createOut, create...)
+		err := userRunIO(from.user, from.home, 6*time.Hour, nil, stdin, pw, createOut, create...)
 		_ = pw.Close() // EOF, not the error: the reader would report it as its own
 		created <- err
 	}()
@@ -183,12 +175,12 @@ func accountConvertCopy(payload map[string]any) (map[string]any, error) {
 	// when the unpacking side failed too.
 	var exitErr *exec.ExitError
 	if createErr != nil && !(errors.As(createErr, &exitErr) && exitErr.ExitCode() == 1) {
-		return nil, fmt.Errorf("read %s: %s", fromRel, lastLines(createOut.String(), 3))
+		return fmt.Errorf("read %s: %s", filepath.Base(fromAbs), lastLines(createOut.String(), 3))
 	}
 	if extractErr != nil {
-		return nil, fmt.Errorf("unpack into %s: %s", toRel, lastLines(extractOut.String(), 3))
+		return fmt.Errorf("unpack into %s: %s", filepath.Base(toAbs), lastLines(extractOut.String(), 3))
 	}
-	return map[string]any{"copied": true}, nil
+	return nil
 }
 
 // convertMissing reports whether dir is not a folder for the account user: test's exit 1.
@@ -232,6 +224,7 @@ func accountConvertMail(payload map[string]any) (map[string]any, error) {
 		mailUsersMu.Unlock()
 		return nil, err
 	}
+	at := float64(time.Now().UnixNano()) / 1e9 // before any line switches: the final mail pass's mark
 	lines := strings.Split(string(raw), "\n")
 	for i, line := range lines {
 		email, _, _ := strings.Cut(line, ":")
@@ -275,7 +268,10 @@ func accountConvertMail(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	return map[string]any{"switched": len(switched)}, nil
+	if len(switched) == 0 {
+		at = 0 // nothing switched now: the switch time is not this moment
+	}
+	return map[string]any{"switched": len(switched), "at": at}, nil
 }
 
 var convertStampRE = regexp.MustCompile(`^[0-9]{1,20}$`)

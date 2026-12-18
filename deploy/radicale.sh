@@ -25,16 +25,21 @@ chmod 0750 /var/lib/radicale # calendars and contacts: not for local accounts
 if [ ! -s /etc/radicale/users ]; then
   install -m 0640 -o root -g radicale /dev/null /etc/radicale/users
 fi
+# IPv4 and IPv6: Radicale opens one socket per address (IPV6_V6ONLY) and only warns when
+# one fails, so a host with IPv6 off still starts. firewall-cmd's port covers both families
+# (the panel's switch to CSF copies it into TCP_IN and TCP6_IN).
+# htpasswd_encryption autodetect: the agent mirrors each mailbox's own SHA-crypt hash
+# (radicale.go); older bcrypt lines keep working.
 cat > /etc/radicale/config <<'EOF'
 [server]
-hosts = 0.0.0.0:5232
+hosts = 0.0.0.0:5232, [::]:5232
 ssl = True
 certificate = /run/credentials/radicale.service/crt
 key = /run/credentials/radicale.service/key
 [auth]
 type = htpasswd
 htpasswd_filename = /etc/radicale/users
-htpasswd_encryption = bcrypt
+htpasswd_encryption = autodetect
 [storage]
 filesystem_folder = /var/lib/radicale/collections
 [rights]
@@ -101,5 +106,23 @@ sleep 2
 if ! systemctl is-active --quiet radicale; then
   echo "Radicale did not stay up: journalctl -u radicale" >&2
   exit 1
+fi
+# Mailboxes made before Radicale (or imported earlier) log in with their own password: the
+# agent copies their hashes into /etc/radicale/users (agent op radicale.sync).
+if [ -S /run/otono/agent.sock ]; then
+  python3 - <<'EOF' || echo "Existing mailboxes not added to Radicale: run this script again once the panel runs" >&2
+import json, socket
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(120)
+s.connect("/run/otono/agent.sock")
+s.sendall(b'{"op":"radicale.sync","payload":{}}\n')
+reply = json.loads(s.makefile().readline())
+if not reply.get("ok"):
+    raise SystemExit(reply.get("error"))
+r = reply["result"]
+print("Radicale logins from mailboxes: %d" % r["synced"])
+print("Need a new password for calendars: %s" % (", ".join(r["needNewPassword"]) or "none"))
+print("Suspended, left as they were: %s" % (", ".join(r["suspended"]) or "none"))
+EOF
 fi
 echo "Radicale ready: https://$(hostname):5232/"

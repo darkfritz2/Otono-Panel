@@ -101,3 +101,78 @@ func TestSQLIn(t *testing.T) {
 		t.Fatal(in, args)
 	}
 }
+
+func TestPlanConvertApps(t *testing.T) {
+	src, dst := "/home/src", "/home/neu"
+	sites := []ConvertSite{
+		{ID: 1, Domain: "src.test", Type: "main", Root: src + "/public_html"},
+		{ID: 2, Domain: "addon.test", Type: "addon", Root: src + "/public_html/addon.test"},
+	}
+	apps := []ConvertApp{
+		{ID: 10, Name: "inside", Runtime: "node", Command: "node app.js", Status: "active", Root: "public_html/addon.test/api"},
+		{ID: 11, Name: "picked", Runtime: "python", Command: "venv/bin/gunicorn app:app", Status: "active", Root: "apps/picked"},
+		{ID: 12, Name: "stays", Runtime: "node", Command: "node x.js", Status: "active", Root: "apps/stays"},
+		{ID: 13, Name: "wp", Runtime: "wordpress", Domain: "addon.test", Status: "active", Root: "public_html/addon.test/wp"},
+		{ID: 14, Name: "main-app", Runtime: "node", Command: "node m.js", Status: "active", Root: "public_html"},
+		{ID: 15, Name: "nested", Runtime: "node", Command: "node n.js", Status: "stopped", Root: "apps/picked/worker"},
+	}
+	plan := func() ConvertPlan {
+		p, err := PlanConvert(src, dst, 2, sites)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := plan()
+	if err := PlanConvertApps(&p, src, dst, sites, apps, []int64{11}); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, a := range p.Apps {
+		got[a.Name] = a.NewRoot
+	}
+	want := map[string]string{"inside": "public_html/api", "picked": "apps/picked", "wp": "public_html/wp", "nested": "apps/picked/worker"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("apps %v", got)
+	}
+	if !reflect.DeepEqual(p.Copies[len(p.Copies)-1], ConvertCopy{From: "apps/picked", To: "apps/picked"}) {
+		t.Fatalf("copies %+v", p.Copies)
+	}
+
+	refuse := func(name string, apps []ConvertApp, picked []int64, contains string) {
+		t.Helper()
+		p := plan()
+		err := PlanConvertApps(&p, src, dst, sites, apps, picked)
+		if err == nil || !strings.Contains(err.Error(), contains) {
+			t.Errorf("%s: err %v, want %q", name, err, contains)
+		}
+	}
+	refuse("picked holds the addon", apps, []int64{14}, "main-app (node): its folder public_html is inside public_html")
+	refuse("picked in public_html", []ConvertApp{{ID: 30, Name: "pa", Runtime: "node", Command: "x", Root: "public_html/app"}}, []int64{30}, "inside public_html")
+	refuse("picked dot folder", []ConvertApp{{ID: 31, Name: "dl", Runtime: "node", Command: "x", Root: ".local/app"}}, []int64{31}, "its folder is .local/app")
+	refuse("picked bin", []ConvertApp{{ID: 32, Name: "bn", Runtime: "node", Command: "x", Root: "bin/app"}}, []int64{32}, "its folder is bin/app")
+	refuse("picked outside home", []ConvertApp{{ID: 33, Name: "oh", Runtime: "node", Command: "x", Root: "/srv/app"}}, []int64{33}, "not a plain folder")
+	refuse("picked wordpress", []ConvertApp{{ID: 20, Name: "w", Runtime: "wordpress", Root: "blog"}}, []int64{20}, "only Node.js")
+	refuse("unknown pick", apps, []int64{99}, "not an app of this account")
+	refuse("domain app elsewhere", []ConvertApp{{ID: 21, Name: "wp2", Runtime: "wordpress", Domain: "addon.test", Root: "public_html/wp2"}}, nil, "outside the folders that move")
+	refuse("queued", []ConvertApp{{ID: 22, Name: "q", Runtime: "node", Status: "queued", Root: "public_html/addon.test/q"}}, nil, "being deployed")
+	refuse("old home in command", []ConvertApp{{ID: 23, Name: "abs", Runtime: "node", Command: "node /home/src/public_html/addon.test/a.js", Root: "public_html/addon.test/a"}}, nil, "names /home/src")
+	webSites := []ConvertSite{{ID: 1, Domain: "src.test", Type: "main", Root: src + "/public_html"}, {ID: 2, Domain: "addon.test", Type: "addon", Root: src + "/web/addon.test"}}
+	wp, err := PlanConvert(src, dst, 2, webSites)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := PlanConvertApps(&wp, src, dst, webSites, []ConvertApp{{ID: 24, Name: "big", Runtime: "node", Command: "x", Root: "web"}}, []int64{24}); err == nil || !strings.Contains(err.Error(), "big (node): its folder web holds web/addon.test") {
+		t.Errorf("picked holds a copy: %v", err)
+	}
+	refuse("two problems named", []ConvertApp{
+		{ID: 25, Name: "one", Runtime: "node", Status: "queued", Root: "public_html/addon.test/one"},
+		{ID: 26, Name: "two", Runtime: "node", Command: "node /home/src/x", Root: "public_html/addon.test/two"},
+	}, nil, "one (node): it is being deployed or installed: wait for that job; two (node)")
+	staying := append([]ConvertSite{}, sites...)
+	staying = append(staying, ConvertSite{ID: 3, Domain: "docs.test", Type: "addon", Root: src + "/apps/picked/docs"})
+	p = plan()
+	if err := PlanConvertApps(&p, src, dst, staying, apps, []int64{11}); err == nil || !strings.Contains(err.Error(), "docs.test stays") {
+		t.Errorf("staying site in picked folder: %v", err)
+	}
+}

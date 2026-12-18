@@ -174,7 +174,7 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 			fail("package or node missing")
 			return
 		}
-		if username == "backups" {
+		if reservedUsername(username) {
 			fail("username is reserved")
 			return
 		}

@@ -166,6 +166,26 @@ func TestApacheStackConfigNginx(t *testing.T) {
 	if !strings.Contains(apacheStackConfig("openlitespeed"), apacheACMEBlock) {
 		t.Fatal("OpenLiteSpeed's otonotools host proxies the hostname's certificate check here")
 	}
+	// HTTPS=on from the front server's X-Forwarded-Proto: server level (every vhost inherits
+	// it), loopback peers only, and only behind a front server that controls the header.
+	if i := strings.Index(got, proxyHTTPSEnv); i < 0 || i > strings.Index(got, "<VirtualHost") || !strings.Contains(proxyHTTPSEnv, "%{CONN_REMOTE_ADDR} -ipmatch '127.0.0.0/8'") {
+		t.Fatalf("HTTPS env missing or inside a vhost:\n%s", got)
+	}
+	if !strings.Contains(apacheStackConfig("openlitespeed"), proxyHTTPSEnv) {
+		t.Fatal("OpenLiteSpeed: HTTPS env missing")
+	}
+	for _, stack := range []string{"apache", "lsws"} {
+		if strings.Contains(apacheStackConfig(stack), "HTTPS=on") {
+			t.Fatalf("%s: Apache/LiteSpeed answers clients itself, HTTPS=on from a header is spoofable", stack)
+		}
+	}
+	if !strings.Contains(apacheStackConfig("lsws"), "<Directory /var/www/html>\n        Options -Indexes\n") {
+		t.Fatal("lsws: LiteSpeed lists the catch-all's folder")
+	}
+	ng := nginxStackConfig("/c.crt", "/c.key", true)
+	if strings.Count(ng, "proxy_pass http://127.0.0.1:8008;") != strings.Count(ng, "proxy_set_header X-Forwarded-Proto $scheme;") {
+		t.Fatalf("a proxy to 8008 without X-Forwarded-Proto $scheme:\n%s", ng)
+	}
 }
 
 // phpMyAdmin's Alias is inside the tools block, beside the LiteSpeed PHP handler: from the
@@ -174,6 +194,20 @@ func TestApacheToolsBlockAliases(t *testing.T) {
 	for _, alias := range []string{"Alias /phpmyadmin /usr/share/phpMyAdmin\n", "Alias /webmail /usr/share/roundcubemail\n"} {
 		if !strings.Contains(apacheToolsBlock, alias) {
 			t.Errorf("tools block lacks %q", alias)
+		}
+	}
+}
+
+func TestProbeBroken(t *testing.T) {
+	for _, c := range []struct {
+		before, after int
+		want          bool
+	}{
+		{200, 200, false}, {200, -1, true}, {404, 500, true}, {200, 403, true},
+		{403, 403, false}, {404, 403, false}, {302, 403, false}, {200, 302, false}, {403, 200, false},
+	} {
+		if got := probeBroken(c.before, c.after); got != c.want {
+			t.Errorf("%d to %d: broken %v, want %v", c.before, c.after, got, c.want)
 		}
 	}
 }

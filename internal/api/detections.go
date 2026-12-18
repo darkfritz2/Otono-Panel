@@ -65,6 +65,12 @@ func detectionActions(f detectionFinding) []string {
 	switch {
 	case f.Kind == "process" && f.Details["pid"] != nil:
 		out = append(out, "kill")
+	case f.Rule == "plugin-too-large":
+		// Its path is the plugin folder and a partial list cannot be trusted: no reaction.
+	case f.Rule == "plugin-version-changed" && f.AccountID > 0:
+		out = append(out, "trust-baseline") // its path is the plugin folder: nothing to quarantine
+	case (f.Rule == "plugin-changed" || f.Rule == "plugin-new-php") && f.AccountID > 0:
+		out = append(out, "quarantine", "restore", "trust-baseline")
 	case (f.Kind == "file" || f.Kind == "malware") && f.AccountID > 0:
 		out = append(out, "quarantine", "restore")
 	case f.Rule == "webshell-hit" && f.AccountID > 0:
@@ -449,6 +455,24 @@ func (s *Server) runDetectionAction(r *http.Request, f detectionFinding, action,
 			return nil, 502, err
 		}
 		return map[string]any{"messages": result["count"], "ids": result["ids"], "domains": domains}, 0, nil
+	case "trust-baseline":
+		// A new local baseline of the premium plugin from its files now (docs/DETECTIONS.md).
+		dir, version := str("plugin"), str("version")
+		if dir == "" || !strings.HasPrefix(dir, home+"/") {
+			return nil, 409, errors.New("the finding names no plugin of the account")
+		}
+		count, err := detectsched.TrustPlugin(s.Store.DB, endpoint, f.AccountID, username, home, dir, version, str("digest"), currentUser(r).Username)
+		if err != nil {
+			return nil, 409, err
+		}
+		// Every open finding of that plugin folder is answered by the new baseline.
+		res, _ := s.Store.DB.Exec(`UPDATE detection_findings SET status='resolved',resolved_at=UTC_TIMESTAMP(3),note='plugin baseline trusted'
+			WHERE kind='file' AND status='open' AND account_id=? AND rule IN ('plugin-changed','plugin-new-php','plugin-version-changed','plugin-too-large') AND JSON_VALUE(details,'$.plugin')=?`, f.AccountID, dir)
+		resolved := int64(0)
+		if res != nil {
+			resolved, _ = res.RowsAffected()
+		}
+		return map[string]any{"plugin": dir, "version": version, "files": count, "resolved": resolved}, 0, nil
 	case "disable-admin", "restore-admin":
 		database, prefix := str("database"), str("prefix")
 		var owned int

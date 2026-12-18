@@ -213,6 +213,7 @@ func apacheStackConfig(stack string) string {
 		if stack == "nginx_apache" {
 			name = nginxCatchAllName
 		}
+		b += proxyHTTPSEnv
 		return b + "Listen 127.0.0.1:8008\n<VirtualHost 127.0.0.1:8008>\n    ServerName " + name + "\n" + body + "</VirtualHost>\n"
 	}
 	if stack != "apache" && stack != "lsws" {
@@ -243,6 +244,8 @@ func apacheStackConfig(stack string) string {
 	tools := apacheDotfileDeny + apacheToolsBlock
 	if stack == "lsws" {
 		tools += lswsToolsPHP() // LiteSpeed does not use the tools' PHP-FPM pool either
+		// Apache turns the listing off in welcome.conf (a LocationMatch), which LiteSpeed skips.
+		tools += "    <Directory /var/www/html>\n        Options -Indexes\n    </Directory>\n"
 	}
 	// The catch-all host also answers Let's Encrypt's check for the server hostname
 	// (sslHostname), which has no site of its own.
@@ -450,6 +453,19 @@ func apacheHostCertChanged() error {
 // 2090, or 443 for a site without a certificate) gets the catch-all, not the site past its
 // NGINX server. proxy_redirect turns Apache's absolute redirects back into relative ones.
 const nginxCatchAllName = "otono-catchall.invalid"
+
+// proxyHTTPSEnv tells PHP behind NGINX or OpenLiteSpeed that the client used HTTPS
+// (HTTPS=on, as mod_ssl would): Laravel built http:// redirects and Roundcube left Secure
+// off its cookie. Server level, so every backend vhost inherits it. Trusted only from a
+// loopback peer (CONN_REMOTE_ADDR: remoteip has already replaced REMOTE_ADDR with the
+// client), and 8008 listens on 127.0.0.1 only. A client's own header never gets through:
+// every NGINX server that proxies there sets X-Forwarded-Proto $scheme, and OpenLiteSpeed
+// overwrites it with the real scheme, except for a request from the server's own address.
+// shortcut: a local account process can reach 8008 and claim https (same trust as remoteip);
+// RewriteCond %{HTTPS} still reads off (mod_ssl's variable, not the env), use %{ENV:HTTPS}.
+const proxyHTTPSEnv = "<IfModule setenvif_module>\n" +
+	"    SetEnvIfExpr \"(%{CONN_REMOTE_ADDR} -ipmatch '127.0.0.0/8' || %{CONN_REMOTE_ADDR} -ipmatch '::1/128') && req('X-Forwarded-Proto') == 'https'\" HTTPS=on\n" +
+	"</IfModule>\n"
 
 // nginxStackConfig renders NGINX's 00-otono-stack.conf for nginx_apache: default servers on
 // 80, 443 (when there is a certificate) and the webmail port hand every name no site has to
@@ -808,6 +824,12 @@ func (p stackProbe) status() int {
 	return resp.StatusCode
 }
 
+// probeBroken tells whether an address that worked before a switch is broken after it: no
+// answer, a 5xx, or a page (200) that is now refused (403: the new server cannot read the files).
+func probeBroken(before, after int) bool {
+	return after < 0 || after >= 500 || before == 200 && after == 403
+}
+
 // primaryIPv4 is the first global address of the server, for the server-wide pages.
 func primaryIPv4() string {
 	addrs, _ := net.InterfaceAddrs()
@@ -902,7 +924,7 @@ func olsStackReady(sites []map[string]any) ([]string, error) {
 		}
 	}
 	// App trees are group nginx/apache 0750 (webGroupTree); OpenLiteSpeed serves static
-	// files as nobody.
+	// files as nobody, or since 1.9.6 as lswrkr with nobody's groups.
 	for _, group := range []string{"nginx", "apache"} {
 		if _, err := user.LookupGroup(group); err == nil {
 			if out, err := runFor(time.Minute, "usermod", "-aG", group, "nobody"); err != nil {
@@ -1093,29 +1115,34 @@ func switchWebStack(target string, sites []map[string]any) (notes []string, err 
 	if err := startStack(target); err != nil {
 		return rollback(err)
 	}
-	// A check fails when an answer below 500 turns into no answer or a 5xx. Other
-	// differences (403 instead of 404, a redirect that tests %{HTTPS}) are reported.
+	// Differences that are not a failure (probeBroken) are reported: 403 instead of 404, a
+	// redirect that tests %{HTTPS}.
 	stackStep("checking that every site answers as before")
 	var broken, differed []string
 	compared, sitesCompared := 0, 0
+	// The new front server may need a moment. One limit for all probes: a switch that broke
+	// every site must roll back soon.
+	settled := time.Now().Add(20 * time.Second)
 	for i, p := range probes {
 		if before[i] < 0 || before[i] >= 500 {
 			continue
 		} // nothing working to compare with
-		after := -1
-		for try := 0; try < 10; try++ { // the new front server may need a moment
-			if after = p.status(); after >= 0 {
-				break
-			}
+		after := p.status()
+		for probeBroken(before[i], after) && time.Now().Before(settled) {
 			time.Sleep(time.Second)
+			after = p.status()
 		}
 		compared++
 		if i >= 2 {
 			sitesCompared++
 		}
 		switch {
-		case after < 0 || after >= 500:
-			broken = append(broken, fmt.Sprintf("%s answered %d, before %d", p.name, after, before[i]))
+		case probeBroken(before[i], after):
+			hint := ""
+			if after == 403 {
+				hint = " (the new web server may not read its files, or refuses a folder listing)"
+			}
+			broken = append(broken, fmt.Sprintf("%s answered %d, before %d%s", p.name, after, before[i], hint))
 		case after != before[i]:
 			differed = append(differed, fmt.Sprintf("%s %d (before %d)", p.name, after, before[i]))
 		}
@@ -1412,6 +1439,9 @@ func dnfRemovals(out string, allowed map[string]bool) []string {
 }
 
 func init() {
+	// Runs after mail_pipe.go's init (file name order): the pipe helper ("otono-agent
+	// mail-pipe", run as an account user in postfix_local_t) must exit before this reads
+	// /etc/httpd, which that domain may not search. TestPipeHelperRunsFirst checks it.
 	// A missing stack file is written once from the detected setup, so later detection
 	// cannot change the answer (a removed package, an edited httpd.conf).
 	if !fileExists(webStackPath) && fileExists("/etc/httpd/conf/httpd.conf") {

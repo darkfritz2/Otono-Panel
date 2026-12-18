@@ -12,6 +12,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -464,9 +465,11 @@ func cpMailboxes(source string, domains []string) (boxes []map[string]any, skipp
 }
 
 // cpForwarders reads va/<domain>: "local: destination, destination". Plain addresses are
-// imported; pipes, files and the default-account target are named. ":fail:" and
-// ":blackhole:" lines are cPanel's way of refusing an address, which the panel does anyway.
-func cpForwarders(source string, domains []string) (forwarders []map[string]any, catchall map[string]string, skipped []string) {
+// imported, and a pipe to a script in the old home's bin/ becomes a pipe forwarder to the
+// same script under home (mail_pipe.go: pipes run from ~/bin only). Other pipes, files and
+// the default-account target are named. ":fail:" and ":blackhole:" lines are cPanel's way
+// of refusing an address, which the panel does anyway.
+func cpForwarders(source string, domains []string, home string) (forwarders []map[string]any, catchall map[string]string, skipped []string) {
 	catchall = map[string]string{}
 	for _, domain := range domains {
 		text, ok := cpReadSmall(filepath.Join(source, "va", domain))
@@ -483,16 +486,37 @@ func cpForwarders(source string, domains []string) (forwarders []map[string]any,
 				continue
 			}
 			var targets []string
-			for _, dest := range strings.Split(value, ",") {
-				dest = strings.ToLower(strings.Trim(strings.TrimSpace(dest), `"`))
+			pipe := ""
+			parts := strings.Split(value, ",")
+			for _, dest := range parts {
+				dest = strings.Trim(strings.TrimSpace(dest), `"`)
+				if strings.HasPrefix(dest, "|") {
+					// Paths keep their case. Only a pipe that is the whole destination: the
+					// panel's forwarder has one target.
+					if script, err := cpPipeScript(dest, home); err != nil || len(parts) > 1 {
+						if err == nil {
+							err = errors.New("a pipe next to other destinations")
+						}
+						skipped = append(skipped, fmt.Sprintf("forwarder %s@%s to %q (%v)", local, domain, dest, err))
+					} else {
+						pipe = "|" + script
+					}
+					continue
+				}
+				dest = strings.ToLower(dest)
 				if cpEmailRE.MatchString(dest) {
 					targets = append(targets, dest)
 				} else if dest != "" {
-					skipped = append(skipped, fmt.Sprintf("forwarder %s@%s to %q (only addresses are imported)", local, domain, dest))
+					skipped = append(skipped, fmt.Sprintf("forwarder %s@%s to %q (only addresses and pipes to bin/ are imported)", local, domain, dest))
 				}
+			}
+			if pipe != "" {
+				targets = []string{pipe}
 			}
 			switch {
 			case len(targets) == 0:
+			case local == "*" && pipe != "":
+				skipped = append(skipped, "catch-all of "+domain+" to a pipe (a catch-all forwards to an address)")
 			case local == "*":
 				catchall[domain] = targets[0]
 			case cpLocalRE.MatchString(local):
@@ -503,6 +527,25 @@ func cpForwarders(source string, domains []string) (forwarders []map[string]any,
 		}
 	}
 	return forwarders, catchall, skipped
+}
+
+// cpPipeScript maps a cPanel pipe "|/home/<old user>/bin/script" to the script under home.
+// Pipes with arguments (an interpreter and a script) or outside bin/ are refused: the panel
+// runs pipe scripts from ~/bin only (SELinux, mail_pipe.go).
+func cpPipeScript(dest, home string) (string, error) {
+	old := strings.TrimSpace(strings.TrimPrefix(dest, "|"))
+	if strings.ContainsAny(old, " \t") {
+		return "", errors.New("a pipe with arguments; make it one script in ~/bin")
+	}
+	parts := strings.SplitN(strings.TrimPrefix(old, "/"), "/", 3)
+	if len(parts) != 3 || !strings.HasPrefix(parts[0], "home") || !strings.HasPrefix(parts[2], "bin/") {
+		return "", errors.New("pipes run scripts in ~/bin only; move the script there")
+	}
+	script := home + "/" + parts[2]
+	if err := pipeScriptOK(home, script); err != nil {
+		return "", err
+	}
+	return script, nil
 }
 
 // cpNotImported names the parts of the archive the panel has no place for.

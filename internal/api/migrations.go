@@ -313,10 +313,20 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 202, map[string]any{"id": id, "accountId": body.AccountID, "status": "queued"})
 }
 
+// reservedUsername lists the names reservedAccountName refuses.
+func reservedUsername(username string) bool {
+	switch username {
+	case "backups", "nginx", "apache", "nobody", "lswrkr":
+		return true
+	}
+	return false
+}
+
 // reservedAccountName refuses user names whose /home folder the panel keeps for itself
-// (/home/backups holds archives for a restore). The agent refuses them too.
+// (/home/backups holds archives for a restore) and the web server users, which every closed
+// home lets in. The agent refuses them too.
 func reservedAccountName(w http.ResponseWriter, username string) bool {
-	if username == "backups" {
+	if reservedUsername(username) {
 		writeError(w, 400, "validation_failed", "The user name "+username+" is reserved")
 		return true
 	}

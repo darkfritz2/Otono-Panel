@@ -594,11 +594,11 @@ function renderLogin(message = '') {
   activity.reset();
   const fill = tweak('security.login_autocomplete', true);
   app.innerHTML = `<div class="login"><form class="login-card" id="login" ${fill ? '' : 'autocomplete="off"'}><div class="brand" style="color:var(--ink)">${brandMark()}</div>
-    <div class="login-brand">Sign in</div><p class="login-sub">Otono Control Panel</p>
+    <h1 class="login-brand">Sign in</h1><p class="login-sub">Otono Control Panel</p>
     ${message ? `<div class="alert">${esc(message)}</div>` : ''}
-    <div class="field"><label>Username</label><input name="username" autocomplete="${fill ? 'username' : 'off'}" required autofocus></div>
-    <div class="field"><label>Password</label><input name="password" type="password" autocomplete="${fill ? 'current-password' : 'off'}" required></div>
-    <div class="field"><label>2FA / recovery code (if enabled)</label><input name="code" autocomplete="one-time-code"></div>
+    <div class="field"><label for="login-user">Username</label><input id="login-user" name="username" autocomplete="${fill ? 'username' : 'off'}" required autofocus></div>
+    <div class="field"><label for="login-pass">Password</label><input id="login-pass" name="password" type="password" autocomplete="${fill ? 'current-password' : 'off'}" required></div>
+    <div class="field"><label for="login-code">2FA / recovery code (if enabled)</label><input id="login-code" name="code" autocomplete="one-time-code"></div>
     <button class="btn primary" style="width:100%">Sign in</button>
     ${tweak('security.password_reset_email', false) ? '<p class="small" style="text-align:center;margin-top:12px"><a href="#" id="forgot">Forgot your password?</a></p>' : ''}</form></div>`;
   const forgot = document.getElementById('forgot');
@@ -631,13 +631,13 @@ function renderLogin(message = '') {
 // e-mailed #/reset/<token>), choose the new password. Account users and sub-users only.
 function renderReset(token = '', message = '') {
   app.innerHTML = `<div class="login"><form class="login-card" id="reset"><div class="brand" style="color:var(--ink)">${brandMark()}</div>
-    <div class="login-brand">${token ? 'Choose a new password' : 'Reset your password'}</div>
+    <h1 class="login-brand">${token ? 'Choose a new password' : 'Reset your password'}</h1>
     <p class="login-sub">${token ? 'The link works once, for one hour.' : 'We e-mail a one-time link to the address on your account.'}</p>
     ${message ? `<div class="alert">${esc(message)}</div>` : ''}
     ${
       token
-        ? `<div class="field"><label>New password</label><input name="password" type="password" autocomplete="new-password" required autofocus></div>`
-        : `<div class="field"><label>Username</label><input name="username" autocomplete="username" required autofocus></div>`
+        ? `<div class="field"><label for="reset-pass">New password</label><input id="reset-pass" name="password" type="password" autocomplete="new-password" required autofocus></div>`
+        : `<div class="field"><label for="reset-user">Username</label><input id="reset-user" name="username" autocomplete="username" required autofocus></div>`
     }
     <button class="btn primary" style="width:100%">${token ? 'Set password' : 'E-mail me a link'}</button>
     <p class="small" style="text-align:center;margin-top:12px"><a href="#" id="back-login">Back to sign in</a></p></form></div>`;
@@ -4125,7 +4125,7 @@ async function renderMail(content) {
   );
   content.innerHTML += `<div class="grid cols-2"><div class="card"><h2>Mail domains</h2>${domains.items.map((d) => `<div class="small" style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span class="mono">${esc(d.domain)}</span><span>${badge(d.status)} <span class="muted">${d.mailboxes} boxes</span></span></div>`).join('') || '<p class="muted small">No mail domains.</p>'}</div>
     <div class="card"><h2>Mailboxes</h2><div class="table-wrap"><table><thead><tr><th>Email</th><th>Domain</th><th>Quota</th><th>Status</th><th></th></tr></thead><tbody>${boxes.items.map((b) => `<tr><td class="mono small">${esc(b.email)}</td><td>${esc(b.domain)}</td><td>${b.quotaMb ? b.quotaMb + ' MB' : 'unlimited'}</td><td>${badge(b.status)}</td><td>${b.status === 'active' ? `<button class="btn sm primary" data-webmail-mailbox="${b.id}">Webmail</button> ` : ''}<button class="btn sm" data-quota-mailbox="${b.id}">Quota</button> <button class="btn sm" data-pw-mailbox="${b.id}" data-email="${esc(b.email)}">Password</button> <button class="btn sm danger" data-del-mailbox="${b.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No mailboxes.</td></tr>'}</tbody></table></div></div></div>
-    <div class="grid cols-2" style="margin-top:14px"><div class="card"><div style="display:flex;justify-content:space-between"><h2>Forwarders</h2><button class="btn sm" id="add-forwarder">Add</button></div>${forwarders.items.map((f) => `<div class="small" style="display:flex;justify-content:space-between;border-bottom:1px solid var(--line);padding:5px 0"><span class="mono">${esc(f.source)} → ${esc(f.destination)}</span><button class="btn sm danger" data-del-forwarder="${f.id}">Delete</button></div>`).join('') || '<p class="muted small">No forwarders.</p>'}</div>
+    <div class="grid cols-2" style="margin-top:14px"><div class="card"><div style="display:flex;justify-content:space-between"><h2>Forwarders</h2><button class="btn sm" id="add-forwarder">Add</button></div>${forwarders.items.map((f) => `<div class="small" style="display:flex;justify-content:space-between;border-bottom:1px solid var(--line);padding:5px 0"><span class="mono">${esc(f.source)} → ${esc(f.destination)}${f.status !== 'active' ? ` <span class="muted">(${esc(f.status)})</span>` : ''}</span><button class="btn sm danger" data-del-forwarder="${f.id}">Delete</button></div>`).join('') || '<p class="muted small">No forwarders.</p>'}</div>
     <div class="card"><div style="display:flex;justify-content:space-between"><h2>Autoresponders</h2><button class="btn sm" id="add-autoresponder">Add</button></div>${autores.items.map((a) => `<div class="small" style="border-bottom:1px solid var(--line);padding:5px 0"><span class="mono">${esc(a.email)}</span> <span class="muted">${esc(a.subject)}</span> ${badge(a.status)}</div>`).join('') || '<p class="muted small">No autoresponders.</p>'}</div></div>
     <div class="grid cols-2" style="margin-top:14px"><div class="card"><div style="display:flex;justify-content:space-between"><h2>Sieve filters</h2><button class="btn sm" id="add-filter">Add</button></div>${filters.items.map((f) => `<div class="small" style="display:flex;justify-content:space-between;border-bottom:1px solid var(--line);padding:5px 0"><span class="mono">${esc(f.email)}: ${esc(f.field)} ${esc(f.operator)} ${esc(f.value)} → ${esc(f.action)} ${esc(f.actionValue)}</span><button class="btn sm danger" data-del-filter="${f.id}">Delete</button></div>`).join('') || '<p class="muted small">No filters.</p>'}</div>
     <div class="card"><div style="display:flex;justify-content:space-between"><h2>BoxTrapper</h2></div><p class="small muted">Unknown senders must answer a confirmation email before their mail is delivered.</p>${security.items.map((s) => `<div class="small" style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding:5px 0"><strong>${esc(s.domain)}</strong><span>${s.boxtrapper ? badge('active') : badge('disabled')} <button class="btn sm" data-boxtrapper="${s.domainId}" data-on="${s.boxtrapper ? '' : '1'}">${s.boxtrapper ? 'Turn off' : 'Turn on'}</button></span></div>`).join('') || '<p class="muted small">No mail domains.</p>'}</div></div>`;
@@ -4137,7 +4137,7 @@ async function renderMail(content) {
   if (catchalls.some(Boolean)) {
     content.insertAdjacentHTML(
       'beforeend',
-      `<div class="card" style="margin-top:14px"><h2>Default address (catch-all)</h2><p class="small muted">Mail to unknown addresses on the domain is forwarded here. Empty = reject unknown addresses.</p>${domains.items.map((d, i) => (catchalls[i] ? `<div style="display:flex;gap:8px;align-items:center;margin-top:6px"><span class="mono small" style="min-width:180px">@${esc(d.domain)}</span><input data-catchall-input="${d.id}" value="${esc(catchalls[i].destination || '')}" placeholder="user@example.com"><button class="btn sm" data-catchall="${d.id}">Save</button></div>` : '')).join('')}</div>`,
+      `<div class="card" style="margin-top:14px"><h2>Default address (catch-all)</h2><p class="small muted">Mail to unknown addresses on the domain is forwarded here. Empty = reject unknown addresses.</p>${domains.items.map((d, i) => (catchalls[i] ? `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px"><span class="mono small" style="min-width:180px">@${esc(d.domain)}</span><input data-catchall-input="${d.id}" value="${esc(catchalls[i].destination || '')}" placeholder="user@example.com" aria-label="Catch-all address for ${esc(d.domain)}" style="flex:1 1 160px;min-width:0"><button class="btn sm" data-catchall="${d.id}">Save</button></div>` : '')).join('')}</div>`,
     );
     content.querySelectorAll('[data-catchall]').forEach(
       (b) =>
@@ -4249,7 +4249,7 @@ async function renderMail(content) {
   document.getElementById('add-forwarder').onclick = () =>
     openModal(
       'Add forwarder',
-      'Postfix virtual alias.',
+      'Postfix virtual alias. To pipe mail to a program, enter |/home/<user>/bin/script: it runs as the account user with the message on stdin (60 s limit).',
       field(
         'domainId',
         'Mail domain',
@@ -4259,7 +4259,7 @@ async function renderMail(content) {
         domains.items.map((d) => ({ value: d.id, label: d.domain })),
       ) +
         field('source', 'Source (local or full email)', 'sales') +
-        field('destination', 'Destination email'),
+        field('destination', 'Destination email or |/home/<user>/bin/script'),
       async (v) => {
         await api('/api/mail/forwarders', {
           method: 'POST',

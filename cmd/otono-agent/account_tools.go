@@ -272,6 +272,8 @@ func mailDomainDelete(payload map[string]any) (map[string]any, error) {
 	if !domainRE.MatchString(domain) {
 		return nil, errors.New("invalid mail domain")
 	}
+	forwarderMu.Lock() // otono-aliases and the pipe forwarders (mail_pipe.go)
+	defer forwarderMu.Unlock()
 	suffix := "@" + domain
 	onDomain := func(line string) bool {
 		key := strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' || r == ':' })
@@ -298,6 +300,9 @@ func mailDomainDelete(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	if _, err := refreshSuspendAliases(); err != nil { // the domain's identity lines go too
+		return nil, err
+	}
+	if err := prunePipes(); err != nil { // the domain's pipe forwarders
 		return nil, err
 	}
 	archived := ""

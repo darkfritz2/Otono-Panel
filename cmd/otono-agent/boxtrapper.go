@@ -205,6 +205,25 @@ func mailFilter(payload map[string]any) (map[string]any, error) {
 			return map[string]any{"action": "srs-returned"}, nil
 		}
 	}
+	// A pipe forwarder's local alias (mail_pipe.go): Postfix already rewrote the forwarder
+	// address to it, and its local(8) runs the script once the message is back. Mail sent
+	// straight to the alias must get no further than mail to the forwarder would: the
+	// forwarder's domain decides suspension and the spam policy.
+	if pipeAliasRE.MatchString(recipient) {
+		source := pipeSource(recipient)
+		sourceDomain := source[strings.LastIndex(source, "@")+1:]
+		if source == "" || mailDomainSuspended(sourceDomain) {
+			return map[string]any{"action": "discarded", "reason": "no active pipe forwarder"}, nil
+		}
+		filtered, scanResult, scanDone := mailScanFilter(sender, source, sourceDomain, message, trusted, false)
+		if scanDone {
+			return scanResult, nil
+		}
+		if err := reinject(sender, recipient, filtered); err != nil {
+			return nil, err
+		}
+		return map[string]any{"action": "piped"}, nil
+	}
 	rcptDomain := recipient[strings.LastIndex(recipient, "@")+1:]
 	suspended := mailDomainSuspended(rcptDomain)
 	// An address Postfix pinned to itself while its domain was suspended (mail_suspend.go) and

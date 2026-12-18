@@ -290,6 +290,9 @@ func mailSnapRestore(payload map[string]any) (map[string]any, error) {
 		if err := senderIPResync(); err != nil {
 			log.Printf("restore: sender address services: %v", err)
 		}
+		if err := pipeResync(); err != nil { // an older main.cf lacks the pipe forwarder settings
+			log.Printf("restore: pipe forwarders: %v", err)
+		}
 		if _, err := refreshSuspendAliases(); err != nil { // restored forwarders of suspended domains
 			log.Printf("restore: suspended forwarders: %v", err)
 		}

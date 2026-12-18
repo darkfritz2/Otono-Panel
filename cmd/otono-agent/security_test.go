@@ -132,6 +132,15 @@ func TestSecureHome(t *testing.T) {
 	}
 }
 
+// A closed home lets every homeWebUsers name in, so no account may take one.
+func TestHomeWebUsersReserved(t *testing.T) {
+	for _, name := range homeWebUsers {
+		if !reservedAccountNames[name] {
+			t.Errorf("account name %s is not reserved", name)
+		}
+	}
+}
+
 func TestLeechQuoted(t *testing.T) {
 	req, after, ok := leechQuoted(` "GET /a\"b\\ HTTP/1.1" 200 5`)
 	if !ok || req != `GET /a\"b\\ HTTP/1.1` || after != " 200 5" {
@@ -402,6 +411,9 @@ func TestAccountFPMFiles(t *testing.T) {
 		t.Fatal("pool user")
 	}
 	conf := accountFPM{user: "diaverum", rt: rt}.config()
+	if timeout := strings.Index(conf, "process_control_timeout = 10s\n"); timeout < 0 || timeout > strings.Index(conf, "00-otono-global") {
+		t.Errorf("process_control_timeout missing or after the admin's settings:\n%s", conf)
+	}
 	for _, want := range []string{"daemonize = no\n", "include = /etc/otono/php-fpm/diaverum/74/otono-*.conf\n", "error_log = syslog\n", "syslog.ident = otono-php74-diaverum\n"} {
 		if !strings.Contains(conf, want) {
 			t.Fatalf("config lacks %q:\n%s", want, conf)
@@ -448,5 +460,75 @@ func TestRadicaleGone(t *testing.T) {
 		if got := radicaleGone(c.login, c.target); got != c.want {
 			t.Errorf("%s %s: %v", c.login, c.target, got)
 		}
+	}
+}
+
+// Only hashes Radicale's autodetect checks as hashes are mirrored: any other would be
+// compared as a plaintext password, so the hash itself would log in.
+func TestRadicaleHashFromDovecot(t *testing.T) {
+	salt16, h86, h43 := "abcdefghijklmnop", strings.Repeat("a", 86), strings.Repeat("b", 43)
+	for _, c := range []struct {
+		field string
+		want  bool
+	}{
+		{"{SHA512-CRYPT}$6$" + salt16 + "$" + h86, true},
+		{"{CRYPT}$6$rounds=5000$" + salt16 + "$" + h86, true},
+		{"{CRYPT}$5$" + salt16 + "$" + h43, true},
+		{"{CRYPT}$1$abcdefgh$" + strings.Repeat("c", 22), false}, // md5-crypt: not apr1
+		{"{CRYPT}$6$short$" + h86, false},                        // Radicale wants 16 salt characters
+		{"{CRYPT}$6$" + salt16 + "$" + h86 + "x", false},
+		{"{PLAIN}secret", false},
+		{"$2y$10$" + strings.Repeat("d", 53), false}, // bcrypt never comes from otono-users
+		{"", false},
+	} {
+		if got := radicaleHashFromDovecot(c.field) != ""; got != c.want {
+			t.Errorf("%q: %v", c.field, got)
+		}
+	}
+	if s, err := sha512Crypt("a test password"); err != nil || radicaleHashFromDovecot(s) != s {
+		t.Errorf("the panel's own hash must be mirrored: %q %v", s, err)
+	}
+}
+
+// A delete takes only the target's plain folders and never follows a symlink out of the
+// collection root, nor through a symlinked root.
+func TestRadicaleDropCollections(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "collection-root")
+	outside := filepath.Join(base, "outside")
+	for _, d := range []string{"a@x.test/cal", "b@x.test", "a@y.test", "c@sub.x.test", "notmail"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(outside, "keep"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "d@x.test")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "a@x.test", "cal", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := radicaleDropCollections(root, "@x.test"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"a@x.test": false, "b@x.test": false, "a@y.test": true, "c@sub.x.test": true, "notmail": true, "d@x.test": true} {
+		if _, err := os.Lstat(filepath.Join(root, name)); (err == nil) != want {
+			t.Errorf("%s kept=%v", name, err == nil)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(outside, "keep")); err != nil {
+		t.Fatal("a symlink was followed")
+	}
+	link := filepath.Join(base, "linked-root")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	if radicaleDropCollections(link, "@y.test") == nil {
+		t.Fatal("a symlinked collection root must be refused")
+	}
+	if _, err := os.Stat(filepath.Join(root, "a@y.test")); err != nil {
+		t.Fatal("removed through a symlinked root")
 	}
 }

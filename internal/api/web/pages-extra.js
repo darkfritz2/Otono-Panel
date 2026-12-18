@@ -1264,6 +1264,11 @@ async function convertAddonDialog(ui, id) {
         (info.dbUsers || []).map((u) => ({ value: u, label: u })),
         'Extra database users that move',
       ) +
+      ticks(
+        'apps',
+        (info.apps || []).map((a) => ({ value: a.id, label: `${a.name} (${a.runtime}, ${a.root}, port ${a.port})` })),
+        'Apps that move as well (apps inside the moving folders always move)',
+      ) +
       (blocked.length
         ? `<p class="small muted">${blocked.map((a) => `${esc(a.domain)}: ${esc(a.error)}`).join('<br>')}</p>`
         : ''),
@@ -1273,10 +1278,15 @@ async function convertAddonDialog(ui, id) {
       const addon = addons.find((a) => String(a.id) === String(v.siteId));
       const databases = picked('databases').map(Number);
       const dbUsers = picked('dbUsers');
+      const apps = picked('apps').map(Number);
+      const appNames = [
+        ...new Set([...(addon.apps || []), ...(info.apps || []).filter((a) => apps.includes(a.id)).map((a) => a.name)]),
+      ];
       if (
         !confirm(
           `Convert ${addon.domain} into account ${v.username}?\n\nMoves: ${addon.domains.join(', ')}, their mail and DNS` +
             (databases.length ? `, ${databases.length} database(s)` : '') +
+            (appNames.length ? `, apps ${appNames.join(', ')} (restarted as the new user, same port)` : '') +
             '.\nThe sites are briefly unavailable while they switch. The source copies stay in ~/.otono-converted of this account until you delete them.',
         )
       )
@@ -1291,6 +1301,7 @@ async function convertAddonDialog(ui, id) {
           packageId: Number(v.packageId),
           databases,
           dbUsers,
+          apps,
         }),
       });
       ui.toast(`Conversion queued (job ${r.jobId}); follow it on the Jobs page`);

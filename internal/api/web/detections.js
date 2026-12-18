@@ -19,6 +19,7 @@ const actionLabels = {
   'release-mail': 'Release held mail',
   'disable-admin': 'Disable admin',
   'restore-admin': 'Restore admin',
+  'trust-baseline': 'Trust plugin as clean',
 };
 // What each reaction does, shown before it runs.
 const actionConfirm = {
@@ -31,6 +32,8 @@ const actionConfirm = {
   'disable-admin':
     'Remove every role of this WordPress user and end its sessions? The old roles are saved and can be restored.',
   'restore-admin': 'Give this WordPress user back the roles it had before it was disabled?',
+  'trust-baseline':
+    "Take the plugin's files as they are now as its clean baseline? Every open finding of this plugin folder is resolved; only do this once you know the files (or the update) are genuine.",
 };
 const sevClass = { critical: 'danger', warning: 'warn', info: 'ok' };
 const stateClass = { compromised: 'danger', suspicious: 'warn', clean: 'ok' };

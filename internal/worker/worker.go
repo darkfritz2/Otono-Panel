@@ -1268,8 +1268,9 @@ func (w *Worker) processOne() error {
 		finish("completed", "")
 		return nil
 	case "mail.forwarder":
-		var endpoint, source, destination string
-		if err := w.Store.DB.QueryRow(`SELECT n.endpoint,f.source,f.destination FROM mail_forwarders f JOIN mail_domains m ON m.id=f.domain_id JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id WHERE f.id=?`, payload.ForwarderID).Scan(&endpoint, &source, &destination); err != nil {
+		// The pipe forwarder's Unix user is the domain's account, read here, never from the job.
+		var endpoint, source, destination, username string
+		if err := w.Store.DB.QueryRow(`SELECT n.endpoint,f.source,f.destination,a.username FROM mail_forwarders f JOIN mail_domains m ON m.id=f.domain_id JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id WHERE f.id=?`, payload.ForwarderID).Scan(&endpoint, &source, &destination, &username); err != nil {
 			if payload.ForwarderID > 0 {
 				finish("failed", err.Error())
 				return nil
@@ -1283,7 +1284,12 @@ func (w *Worker) processOne() error {
 		}
 		// A job without a forwarder id carries the addresses itself: the row is already
 		// deleted, so it is a removal.
-		if _, err := w.Agent.Call(endpoint, "mail.forwarder", map[string]any{"source": source, "destination": destination, "remove": payload.Remove || payload.ForwarderID == 0 && payload.Source != ""}); err != nil {
+		remove := payload.Remove || payload.ForwarderID == 0 && payload.Source != ""
+		if !remove && strings.HasPrefix(destination, "|") && username == "" {
+			finish("failed", "pipe forwarder without an account")
+			return nil
+		}
+		if _, err := w.Agent.Call(endpoint, "mail.forwarder", map[string]any{"source": source, "destination": destination, "user": username, "remove": remove}); err != nil {
 			if payload.ForwarderID > 0 {
 				_, _ = w.Store.DB.Exec("UPDATE mail_forwarders SET status='failed' WHERE id=?", payload.ForwarderID)
 			}

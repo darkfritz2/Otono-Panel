@@ -53,10 +53,15 @@ func (s *Server) convertAddonInfo(w http.ResponseWriter, r *http.Request) {
 	for _, a := range list {
 		item := map[string]any{"id": a.id, "domain": a.domain, "root": a.root}
 		// The new home is not known yet: plan against a placeholder, the POST plans again.
-		if plan, err := worker.LoadConvertPlan(s.Store.DB, id, a.id, home, "/home/new"); err != nil {
+		if plan, err := worker.LoadConvertPlan(s.Store.DB, id, a.id, home, "/home/new", nil); err != nil {
 			item["error"] = err.Error()
 		} else {
 			item["domains"] = plan.Domains
+			apps := []string{} // the apps that move with it on their own (their folder moves)
+			for _, app := range plan.Apps {
+				apps = append(apps, app.Name)
+			}
+			item["apps"] = apps
 		}
 		addons = append(addons, item)
 	}
@@ -71,7 +76,20 @@ func (s *Server) convertAddonInfo(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 	}
-	writeJSON(w, 200, map[string]any{"addons": addons, "databases": databases, "dbUsers": s.convertDBUsers(id)})
+	// Node.js, Python and Ruby apps the administrator may move as well (folder copied as is).
+	apps := []map[string]any{}
+	if rows, err := s.Store.DB.Query("SELECT id,name,runtime,app_root,port FROM app_services WHERE account_id=? AND runtime IN ('node','python','ruby') ORDER BY name", id); err == nil {
+		for rows.Next() {
+			var appID int64
+			var name, runtime, root string
+			var port int
+			if rows.Scan(&appID, &name, &runtime, &root, &port) == nil {
+				apps = append(apps, map[string]any{"id": appID, "name": name, "runtime": runtime, "root": root, "port": port})
+			}
+		}
+		rows.Close()
+	}
+	writeJSON(w, 200, map[string]any{"addons": addons, "databases": databases, "dbUsers": s.convertDBUsers(id), "apps": apps})
 }
 
 func (s *Server) convertDBUsers(accountID int64) []string {
@@ -100,6 +118,7 @@ type convertAddonForm struct {
 	PackageID int64    `json:"packageId"`
 	Databases []int64  `json:"databases"`
 	DBUsers   []string `json:"dbUsers"`
+	Apps      []int64  `json:"apps"` // Node.js, Python, Ruby apps that move as well
 }
 
 // convertDatabases checks the chosen databases and users against the source's rows
@@ -190,7 +209,9 @@ func (s *Server) convertAddon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	home := "/home/" + body.Username
-	plan, err := worker.LoadConvertPlan(s.Store.DB, id, body.SiteID, srcHome, home)
+	body.Databases = slices.Compact(slices.Sorted(slices.Values(body.Databases))) // an id twice would fail the job's row checks
+	body.Apps = slices.Compact(slices.Sorted(slices.Values(body.Apps)))
+	plan, err := worker.LoadConvertPlan(s.Store.DB, id, body.SiteID, srcHome, home, body.Apps)
 	if err != nil {
 		writeError(w, 400, "validation_failed", err.Error())
 		return
@@ -281,7 +302,10 @@ func (s *Server) convertAddon(w http.ResponseWriter, r *http.Request) {
 	if body.Databases == nil {
 		body.Databases = []int64{}
 	}
-	payload, _ := json.Marshal(map[string]any{"accountId": id, "newAccountId": newID, "siteId": body.SiteID, "databases": body.Databases, "dbUsers": moveUsers})
+	if body.Apps == nil {
+		body.Apps = []int64{}
+	}
+	payload, _ := json.Marshal(map[string]any{"accountId": id, "newAccountId": newID, "siteId": body.SiteID, "databases": body.Databases, "dbUsers": moveUsers, "apps": body.Apps})
 	res, err = tx.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('account.convert','queued',?)`, payload)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
@@ -293,6 +317,14 @@ func (s *Server) convertAddon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := currentUser(r)
-	_ = s.Store.Audit(u.ID, u.Username, "account.convert", "account", security.Itoa(newID), map[string]any{"from": srcUser, "domain": domain, "domains": plan.Domains, "package": pkgName, "databases": body.Databases, "dbUsers": moveUsers})
-	writeJSON(w, 202, map[string]any{"newAccountId": newID, "jobId": jobID, "domains": plan.Domains})
+	_ = s.Store.Audit(u.ID, u.Username, "account.convert", "account", security.Itoa(newID), map[string]any{"from": srcUser, "domain": domain, "domains": plan.Domains, "package": pkgName, "databases": body.Databases, "dbUsers": moveUsers, "apps": convertAppNames(plan)})
+	writeJSON(w, 202, map[string]any{"newAccountId": newID, "jobId": jobID, "domains": plan.Domains, "apps": convertAppNames(plan)})
+}
+
+func convertAppNames(plan worker.ConvertPlan) []string {
+	names := []string{}
+	for _, a := range plan.Apps {
+		names = append(names, a.Name)
+	}
+	return names
 }

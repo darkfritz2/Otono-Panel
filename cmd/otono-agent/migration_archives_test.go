@@ -104,7 +104,7 @@ func TestCPanelParts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "va", "example.ro"), []byte(va), 0600); err != nil {
 		t.Fatal(err)
 	}
-	fwd, catchall, skippedFwd := cpForwarders(dir, []string{"example.ro"})
+	fwd, catchall, skippedFwd := cpForwarders(dir, []string{"example.ro"}, "/home/acct")
 	if len(fwd) != 1 || fwd[0]["source"] != "info@example.ro" || fwd[0]["destination"] != "a@b.ro" || len(catchall) != 0 || len(skippedFwd) < 2 {
 		t.Fatalf("forwarders %v %v %v", fwd, catchall, skippedFwd)
 	}

@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -183,5 +186,30 @@ func TestDetectAuditFixes(t *testing.T) {
 	}
 	if got := grantDB("mau_wp"); got != "`mau\\_wp`.*" {
 		t.Errorf("grantDB = %s", got)
+	}
+}
+
+func TestHashPluginTree(t *testing.T) {
+	dir := t.TempDir()
+	must := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.MkdirAll(dir+"/inc", 0o755))
+	must(os.WriteFile(dir+"/main.php", []byte("<?php echo 1;"), 0o644))
+	must(os.WriteFile(dir+"/inc/a.php", []byte("<?php echo 2;"), 0o644))
+	must(os.WriteFile(dir+"/style.css", []byte("body{}"), 0o644))
+	must(os.Symlink("/etc/passwd", dir+"/link.php")) // never followed
+	files, incomplete, err := hashPluginTree(dir, 10)
+	if err != nil || incomplete {
+		t.Fatalf("err %v incomplete %v", err, incomplete)
+	}
+	sum := sha256.Sum256([]byte("<?php echo 1;"))
+	if len(files) != 2 || files["main.php"] != hex.EncodeToString(sum[:]) || files["inc/a.php"] == "" {
+		t.Fatalf("files = %v", files)
+	}
+	if _, incomplete, _ = hashPluginTree(dir, 1); !incomplete {
+		t.Error("a cap that was hit must set incomplete")
 	}
 }

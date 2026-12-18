@@ -44,8 +44,9 @@ var cronPAMLines = []string{
 }
 
 // homeWebUsers are the web server users (NGINX, Apache, OpenLiteSpeed) that must still
-// reach public_html through a closed home.
-var homeWebUsers = []string{"nginx", "apache", "nobody"}
+// reach public_html through a closed home. lswrkr: OpenLiteSpeed's workers since 1.9.6
+// (created by its package); nobody before that, and still its main user.
+var homeWebUsers = []string{"nginx", "apache", "nobody", "lswrkr"}
 
 // secureHome closes an account home to other accounts: mode 0710 (the group is the
 // account's own) plus ACL entries giving the web servers --x. chown keeps the ACL; a

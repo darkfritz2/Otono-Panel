@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -178,6 +179,18 @@ func appControl(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	switch action {
+	case "status": // the convert job checks a moved app stays up (worker convert.go)
+		out, _ := exec.Command("systemctl", "is-active", unit).Output()
+		listening := false
+		if raw, err := os.ReadFile("/etc/systemd/system/" + unit + ".service"); err == nil {
+			if m := appPortRE.FindStringSubmatch(string(raw)); m != nil {
+				if c, err := net.DialTimeout("tcp", "127.0.0.1:"+m[1], 2*time.Second); err == nil {
+					_ = c.Close()
+					listening = true
+				}
+			}
+		}
+		return map[string]any{"unit": unit, "active": strings.TrimSpace(string(out)) == "active", "listening": listening}, nil
 	case "start", "stop", "restart":
 		if out, err := exec.Command("systemctl", action, unit).CombinedOutput(); err != nil {
 			return nil, errors.New(strings.TrimSpace(string(out)))

@@ -63,8 +63,10 @@ type response struct {
 var (
 	usernameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{2,31}$`)
 	// reservedAccountNames are folders the panel keeps under /home (backups: archives the
-	// administrator drops there for a restore), so no account may own them.
-	reservedAccountNames = map[string]bool{"backups": true}
+	// administrator drops there for a restore), so no account may own them, and the web
+	// server users (homeWebUsers), which closed homes let in: an account created under such
+	// a name before its package is installed would get into every home.
+	reservedAccountNames = map[string]bool{"backups": true, "nginx": true, "apache": true, "nobody": true, "lswrkr": true}
 	// Mail local part: dot-atom subset, no spaces or Postfix map metacharacters.
 	mailLocalRE = regexp.MustCompile(`^[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*$`)
 	domainRE    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
@@ -490,6 +492,14 @@ func dispatch(req request) (map[string]any, error) {
 		return accountConvertCopy(req.Payload)
 	case "account.convert.mail":
 		return accountConvertMail(req.Payload)
+	case "account.convert.verify": // account_convert_check.go
+		return accountConvertVerify(req.Payload)
+	case "account.convert.mailsync":
+		return accountConvertMailSync(req.Payload)
+	case "account.convert.venv":
+		return accountConvertVenv(req.Payload)
+	case "account.convert.dbcheck":
+		return accountConvertDBCheck(req.Payload)
 	case "account.convert.release":
 		serverToolMu.Lock()
 		defer serverToolMu.Unlock() // drops PHP pools, as site.remove does
@@ -580,6 +590,8 @@ func dispatch(req request) (map[string]any, error) {
 		return detectFiles(req.Payload)
 	case "detect.wpverify":
 		return detectWPVerify(req.Payload)
+	case "detect.wphash":
+		return detectWPHash(req.Payload)
 	case "detect.quarantine":
 		return detectQuarantine(req.Payload)
 	case "detect.db":
@@ -778,6 +790,8 @@ func dispatch(req request) (map[string]any, error) {
 		return mailSenderIPs(req.Payload)
 	case "mail.mailbox":
 		return mailMailbox(req.Payload)
+	case "radicale.sync":
+		return radicaleSync(req.Payload)
 	case "mail.sso":
 		return mailSSO(req.Payload)
 	case "mail.forwarder":
@@ -3226,6 +3240,9 @@ func mailConfigure() error {
 			return fmt.Errorf("postconf %s: %s", setting[0], strings.TrimSpace(string(out)))
 		}
 	}
+	if err := pipeResync(); err != nil { // pipe forwarders (mail_pipe.go)
+		return err
+	}
 	if tlsCert != "" && tlsKey != "" {
 		for _, setting := range [][2]string{{"smtpd_tls_cert_file", tlsCert}, {"smtpd_tls_key_file", tlsKey}, {"smtpd_tls_security_level", "may"}, {"smtp_tls_security_level", "may"}, {"smtpd_tls_protocols", ">=TLSv1.2"}, {"smtpd_tls_mandatory_protocols", ">=TLSv1.2"}} {
 			_, _ = exec.Command("postconf", "-e", setting[0]+"="+setting[1]).CombinedOutput()
@@ -3249,8 +3266,9 @@ plugin {
   sieve = /var/vmail/%d/%n/sieve/dovecot.sieve
   quota = maildir:User quota
 }
+# $mail_plugins keeps quota for delivery: a bare list here dropped it, so full mailboxes kept taking mail.
 protocol lmtp {
-  mail_plugins = sieve
+  mail_plugins = $mail_plugins sieve
 }
 # Suspended accounts (mail_suspend.go): their domains cannot sign in, webmail included.
 passdb {
@@ -3429,12 +3447,14 @@ func mailMailbox(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	hash := []byte("{CRYPT}" + imported + "\n")
+	davHash := imported // Radicale gets the same hash (radicale.go)
 	if imported == "" {
 		crypted, err := sha512Crypt(password) // not doveadm pw -p: argv is readable in /proc
 		if err != nil {
 			return nil, err
 		}
 		hash = []byte("{SHA512-CRYPT}" + crypted + "\n")
+		davHash = crypted
 	}
 	owner, err := mailOwnerFrom(payload)
 	if err != nil {
@@ -3471,7 +3491,27 @@ func mailMailbox(payload map[string]any) (map[string]any, error) {
 		_ = exec.Command("chcon", "-R", "-t", "mail_spool_t", maildir).Run()
 		line = email + ":" + strings.TrimSpace(string(hash)) + ":5000:5000::" + maildir + "::" + mailExtraWithoutLocation(existingExtra)
 	}
-	if err := mailReplaceLine(email, line); err != nil {
+	groupware := "calendar-contacts"
+	// A hash Radicale cannot check ($1$, short salt) would work there as a plaintext
+	// password: the login is removed instead, so an old calendar password does not outlive
+	// the mailbox's, and comes back when the mailbox gets a new password.
+	if !radicaleHashRE.MatchString(davHash) {
+		davHash = ""
+		groupware = "calendar-contacts-after-new-password"
+	}
+	// Both files change under mailUsersMu, so radicale.sync and a second change of the same
+	// mailbox cannot leave Radicale with another password than Dovecot. A failed mirror
+	// removes the calendar login rather than keep the old password working.
+	mailUsersMu.Lock()
+	err = mailReplaceLineLocked(email, line)
+	if err == nil {
+		if derr := radicaleSet(email, davHash); derr != nil {
+			groupware = "mailbox-ok-groupware-sync-failed: " + derr.Error()
+			_ = radicaleSet(email, "")
+		}
+	}
+	mailUsersMu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	if quota := intValue(payload, "quotaMb", 0); quota > 0 {
@@ -3483,16 +3523,6 @@ func mailMailbox(payload map[string]any) (map[string]any, error) {
 	refreshCatchall() // before the reload: texthash maps are read at daemon start
 	if err := mailReload(); err != nil {
 		return nil, err
-	}
-	groupware := "not-configured"
-	// An imported hash has no password for Radicale (an empty one must never be set there):
-	// calendars start working when the mailbox gets a new password.
-	if imported != "" {
-		groupware = "calendar-contacts-after-new-password"
-	} else if err := radicaleUpsert(email, password); err == nil {
-		groupware = "calendar-contacts"
-	} else {
-		groupware = "mailbox-ok-groupware-sync-failed: " + err.Error()
 	}
 	return map[string]any{"email": email, "maildir": maildir, "active": true, "groupware": groupware}, nil
 }
@@ -3506,13 +3536,25 @@ func validMailAddress(value string) bool {
 	return mailLocalRE.MatchString(parts[0]) && domainRE.MatchString(parts[1])
 }
 
-// mailForwarder sets or removes one alias line (source to destination).
+// mailForwarder sets or removes one alias line (source to destination). A destination
+// "|/home/<user>/bin/script" is a pipe forwarder run as payload "user" (mail_pipe.go).
 func mailForwarder(payload map[string]any) (map[string]any, error) {
 	source := strings.ToLower(str(payload, "source"))
 	destination := str(payload, "destination")
 	remove, _ := payload["remove"].(bool)
-	if !validMailAddress(source) || (!remove && !validMailAddress(destination)) {
+	pipe, isPipe := strings.CutPrefix(destination, "|")
+	if !validMailAddress(source) || (!remove && !isPipe && !validMailAddress(destination)) {
 		return nil, errors.New("invalid forwarder address")
+	}
+	forwarderMu.Lock()
+	defer forwarderMu.Unlock()
+	defer func() { _ = prunePipes() }() // also after a failure: no orphan pipe alias
+	if !remove && isPipe {
+		alias, err := pipeSet(str(payload, "user"), pipe)
+		if err != nil {
+			return nil, err
+		}
+		destination = alias
 	}
 	path := "/etc/postfix/otono-aliases"
 	raw, _ := os.ReadFile(path)
@@ -3534,6 +3576,9 @@ func mailForwarder(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	if _, err := refreshSuspendAliases(); err != nil { // a new forwarder of a suspended domain stays blocked
+		return nil, err
+	}
+	if err := prunePipes(); err != nil { // the old pipe alias of this source, if any
 		return nil, err
 	}
 	if err := mailReload(); err != nil {
