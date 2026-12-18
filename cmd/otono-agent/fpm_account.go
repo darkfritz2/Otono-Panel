@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"otonopanel/v3/internal/phprt"
@@ -361,8 +362,7 @@ func accountFPMMasters() []accountFPM {
 }
 
 // restartAccountFPMs restarts every master of a runtime after its php.ini, extensions or
-// global settings changed (a reload does not read php.d again). Site masters get their
-// php.d rebuilt first: an extension installed or removed server-wide changes it.
+// global settings changed (a reload does not read php.d again).
 func restartAccountFPMs(rt phprt.Runtime) error {
 	var failed []string
 	for _, m := range accountFPMMasters() {
@@ -371,29 +371,39 @@ func restartAccountFPMs(rt phprt.Runtime) error {
 		}
 		unlock := fpmUserLock(m.user)
 		if len(m.pools()) > 0 {
-			// A site's choices are checked again first: an extension installed or removed
-			// server-wide can make them fail. Such a master is not restarted (it keeps the
-			// extensions it loaded) and is reported, so the admin sees it.
-			if m.site != "" {
-				on, off := readExtChoices(m.choicesPath())
-				if err := phpCheckChoices(m.rt, on, off); err != nil && !errors.Is(err, errPHPUnavailable) {
-					failed = append(failed, m.site+": its extension choices no longer load ("+err.Error()+"); the site keeps running, change its choices")
-					unlock()
-					continue
-				}
-			}
-			if _, err := m.setup(); err != nil {
+			if err := m.restartTested(); err != nil {
 				failed = append(failed, err.Error())
-			} else if err := m.test(); err != nil {
-				failed = append(failed, err.Error())
-			} else if out, err := runFor(60*time.Second, "systemctl", "restart", m.unit()); err != nil {
-				failed = append(failed, m.unit()+": "+lastLines(out, 2))
 			}
 		}
 		unlock()
 	}
 	if len(failed) > 0 {
 		return errors.New(strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+// restartTested restarts a master once its config passes the test. A site master gets its
+// php.d rebuilt first: an extension installed or removed server-wide changes it. The caller
+// holds fpmUserLock.
+func (m accountFPM) restartTested() error {
+	// A site's choices are checked again first: an extension installed or removed
+	// server-wide can make them fail. Such a master is not restarted (it keeps the
+	// extensions it loaded) and is reported, so the admin sees it.
+	if m.site != "" {
+		on, off := readExtChoices(m.choicesPath())
+		if err := phpCheckChoices(m.rt, on, off); err != nil && !errors.Is(err, errPHPUnavailable) {
+			return errors.New(m.site + ": its extension choices no longer load (" + err.Error() + "); the site keeps running, change its choices")
+		}
+	}
+	if _, err := m.setup(); err != nil {
+		return err
+	}
+	if err := m.test(); err != nil {
+		return err
+	}
+	if out, err := runFor(60*time.Second, "systemctl", "restart", m.unit()); err != nil {
+		return fmt.Errorf("%s: %s", m.unit(), lastLines(out, 2))
 	}
 	return nil
 }
@@ -620,27 +630,60 @@ func ensureFPMRuntimeDirKept() {
 	}
 }
 
-// refreshUpdatedFPMs restarts account masters whose php-fpm binary was replaced by a
-// package update (dnf restarts only the stock units): they would keep running the old
-// build, security fixes included. Checked every 5 minutes.
+// fpmFilesReplaced reports whether a master's /proc/<pid>/maps still holds a php-fpm binary
+// or a PHP extension that is no longer on disk. Other deleted mappings do not count: opcache's
+// shared memory always shows as "/dev/zero (deleted)".
+func fpmFilesReplaced(maps string) bool {
+	for _, line := range strings.Split(maps, "\n") {
+		path, deleted := strings.CutSuffix(line, " (deleted)")
+		if deleted && (strings.HasSuffix(path, "/php-fpm") || strings.Contains(path, "/php/modules/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// rpmBusy reports whether a package transaction runs: rpm holds a write lock on this file.
+func rpmBusy() bool {
+	f, err := os.Open("/var/lib/rpm/.rpm.lock")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	lock := syscall.Flock_t{Type: syscall.F_RDLCK}
+	return syscall.FcntlFlock(f.Fd(), syscall.F_GETLK, &lock) == nil && lock.Type == syscall.F_WRLCK
+}
+
+// refreshUpdatedFPMs restarts account masters whose php-fpm binary or extensions were
+// replaced by a package update (dnf restarts only the stock units): they would keep running
+// the old build, security fixes included. Checked every 5 minutes. A master whose config
+// fails on the new build keeps running the old one: its sites stay up, and the log says so.
 func refreshUpdatedFPMs() {
 	for _, m := range accountFPMMasters() {
-		unit := m.unit()
-		out, err := runFor(10*time.Second, "systemctl", "show", "-p", "MainPID", "--value", unit)
-		pid := strings.TrimSpace(out)
-		if err != nil || pid == "" || pid == "0" {
-			continue
+		// Halfway through an update the new binary would start without the extensions not
+		// yet replaced, and php-fpm -t passes when one does not load. The next check does it.
+		if rpmBusy() {
+			return
 		}
-		exe, err := os.Readlink("/proc/" + pid + "/exe")
-		if err != nil || !strings.HasSuffix(exe, " (deleted)") {
-			continue
-		}
-		unlock := fpmUserLock(m.user)
-		if out, err := runFor(60*time.Second, "systemctl", "restart", unit); err != nil {
-			log.Printf("php-fpm: %s after a PHP update: %s", unit, lastLines(out, 2))
-		} else {
-			log.Printf("php-fpm: %s restarted on the updated PHP build", unit)
-		}
-		unlock()
+		m.refreshUpdated()
 	}
+}
+
+func (m accountFPM) refreshUpdated() {
+	// Read under the lock: a site change may be stopping or removing this master.
+	defer fpmUserLock(m.user)()
+	out, err := runFor(10*time.Second, "systemctl", "show", "-p", "MainPID", "--value", m.unit())
+	pid := strings.TrimSpace(out)
+	if err != nil || pid == "" || pid == "0" || len(m.pools()) == 0 {
+		return
+	}
+	maps, err := os.ReadFile("/proc/" + pid + "/maps")
+	if err != nil || !fpmFilesReplaced(string(maps)) {
+		return
+	}
+	if err := m.restartTested(); err != nil {
+		log.Printf("php-fpm: %s not restarted on the updated PHP build: %v", m.unit(), err)
+		return
+	}
+	log.Printf("php-fpm: %s restarted on the updated PHP build", m.unit())
 }
