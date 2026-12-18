@@ -23,8 +23,14 @@ var fstabMu sync.Mutex
 
 const jailsRoot = "/var/lib/otono/jails"
 
-// jailFstabLine is the bind-mount line setupSSHJail writes for an account.
+// jailFstabLine is the bind-mount line setupSSHJail writes for an account. nofail: a home
+// that is missing at boot (its disk did not mount) must not stop the server in emergency mode.
 func jailFstabLine(home, mountPoint string) string {
+	return home + " " + mountPoint + " none bind,nofail 0 0"
+}
+
+// jailFstabLineOld is the line builds before 2026-12-18 wrote.
+func jailFstabLineOld(home, mountPoint string) string {
 	return home + " " + mountPoint + " none bind 0 0"
 }
 
@@ -140,27 +146,12 @@ func setupSSHJail(cfg isolationConfig) error {
 			return fmt.Errorf("bind home: %w", err)
 		}
 	}
-	fstabMu.Lock()
-	defer fstabMu.Unlock()
-	fstab, _ := os.ReadFile("/etc/fstab")
-	line := jailFstabLine(cfg.Home, mountPoint)
-	if !containsLine(string(fstab), line) {
-		// Without the line the jail is empty after a reboot: report it.
-		file, err := os.OpenFile("/etc/fstab", os.O_APPEND|os.O_WRONLY, 0644)
-		if err != nil {
-			return fmt.Errorf("fstab: %w", err)
-		}
-		prefix := "" // a newline only where the file lacks one: no blank line per jail
-		if len(fstab) > 0 && fstab[len(fstab)-1] != '\n' {
-			prefix = "\n"
-		}
-		_, werr := file.WriteString(prefix + line + "\n")
-		if cerr := file.Close(); werr == nil {
-			werr = cerr
-		}
-		if werr != nil {
-			return fmt.Errorf("fstab: %w", werr)
-		}
+	// The new line first: a crash in between must not leave the jail without one.
+	if err := addFstabLine(jailFstabLine(cfg.Home, mountPoint)); err != nil {
+		return fmt.Errorf("fstab: %w", err) // without it the jail is empty after a reboot
+	}
+	if err := dropFstabLines(jailFstabLineOld(cfg.Home, mountPoint)); err != nil {
+		return err
 	}
 	configPath := "/etc/ssh/sshd_config.d/99-otono-" + cfg.Username + ".conf"
 	config := fmt.Sprintf(`Match User %s
@@ -287,11 +278,34 @@ func sshJailUnmount(username, home string) error {
 		_ = os.Remove(dir)
 	}
 	// The fstab line goes even if the unmount failed: the live mount ends at reboot, the line would not.
-	return errors.Join(unmountErr, dropJailFstabLine(home, mountPoint))
+	return errors.Join(unmountErr, dropFstabLines(jailFstabLine(home, mountPoint), jailFstabLineOld(home, mountPoint)))
 }
 
-// dropJailFstabLine removes the account's jail line from /etc/fstab, keeping a backup.
-func dropJailFstabLine(home, mountPoint string) error {
+// addFstabLine appends line to /etc/fstab unless it is there.
+func addFstabLine(line string) error {
+	fstabMu.Lock()
+	defer fstabMu.Unlock()
+	fstab, err := os.ReadFile("/etc/fstab")
+	if err != nil {
+		return err
+	}
+	if containsLine(string(fstab), line) {
+		return nil
+	}
+	file, err := os.OpenFile("/etc/fstab", os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	prefix := "" // a newline only where the file lacks one: no blank line per jail
+	if len(fstab) > 0 && fstab[len(fstab)-1] != '\n' {
+		prefix = "\n"
+	}
+	_, werr := file.WriteString(prefix + line + "\n")
+	return errors.Join(werr, file.Close())
+}
+
+// dropFstabLines removes an account's jail lines from /etc/fstab, keeping a backup.
+func dropFstabLines(lines ...string) error {
 	fstabMu.Lock()
 	defer fstabMu.Unlock()
 	info, err := os.Stat("/etc/fstab")
@@ -302,7 +316,11 @@ func dropJailFstabLine(home, mountPoint string) error {
 	if err != nil {
 		return err
 	}
-	kept, changed := dropLine(string(raw), jailFstabLine(home, mountPoint))
+	kept, changed := string(raw), false
+	for _, line := range lines {
+		next, dropped := dropLine(kept, line)
+		kept, changed = next, changed || dropped
+	}
 	if !changed {
 		return nil
 	}

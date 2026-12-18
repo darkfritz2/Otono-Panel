@@ -89,6 +89,17 @@ healthy() {
 	return 1
 }
 
+# An agent built before 2026-12-18 does not know the sockets systemd holds for it: Postfix
+# would wait on them. Run before each restart, so a rollback is covered too.
+drop_policy_socket() {
+	local dropin=/etc/systemd/system/otono-agent.service.d/mail-policy.conf
+	[ -f "$dropin" ] || return 0
+	grep -q 'otono-agent-mail.socket' "$BIN_DIR/otono-agent" && return 0
+	systemctl disable --now otono-agent-mail.socket || true
+	rm -f "$dropin" /etc/systemd/system/otono-agent-mail.socket
+	systemctl daemon-reload
+}
+
 before=$(denials)
 backup="/root/otono-bin-backup-$(date +%Y%m%d%H%M%S)"
 mkdir -m 0700 "$backup"
@@ -104,6 +115,7 @@ echo "backup: $backup"
 for name in "${names[@]}"; do
 	install -m 0755 "$BUILD_DIR/$name" "$BIN_DIR/$name"
 done
+drop_policy_socket
 for s in $(services); do
 	systemctl restart "$s"
 done
@@ -113,6 +125,7 @@ if ! healthy; then
 	for name in "${names[@]}"; do
 		if [ -f "$backup/$name" ]; then install -m 0755 "$backup/$name" "$BIN_DIR/$name"; fi
 	done
+	drop_policy_socket || true
 	if [ -s "$backup/user_totp.sql" ]; then mysql otono_v3 <"$backup/user_totp.sql" || echo "user_totp not restored" >&2; fi
 	for s in $(services); do
 		systemctl restart "$s" || true

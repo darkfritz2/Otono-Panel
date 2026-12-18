@@ -32,14 +32,19 @@ func (s *Server) terminatePreview(w http.ResponseWriter, r *http.Request) {
 		"databases":   "SELECT COUNT(*) FROM account_databases WHERE account_id=?",
 		"ftpAccounts": "SELECT COUNT(*) FROM ftp_accounts WHERE account_id=?",
 		"apps":        "SELECT COUNT(*) FROM app_services WHERE account_id=?",
-		"backups":     "SELECT COUNT(*) FROM backups WHERE account_id=?",
+		"backups":     "SELECT COUNT(*) FROM backups WHERE account_id=? AND status='completed' AND type<>'home'",
 	} {
 		var n int
-		_ = s.Store.DB.QueryRow(query, id).Scan(&n)
+		// A count that failed must not show as 0 before a deletion that cannot be undone.
+		if err := s.Store.DB.QueryRow(query, id).Scan(&n); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
 		counts[key] = n
 	}
 	writeJSON(w, 200, map[string]any{
-		// counts.backups are kept (retention removes them); nothing else is archived.
+		// counts.backups are the ones that stay (the worker drops unfinished ones and those in
+		// the home) until retention removes them; nothing else is archived.
 		"domain": domain, "username": username, "homeDir": home, "status": status, "diskUsedMb": diskMB, "counts": counts,
 	})
 }

@@ -91,6 +91,7 @@ func main() {
 		return
 	}
 	log.SetFlags(log.LstdFlags | log.LUTC)
+	inheritPolicySockets() // before anything below runs a command
 	if err := layout.Default().Ensure(); err != nil {
 		log.Fatalf("create node config layout: %v", err)
 	}
@@ -116,6 +117,7 @@ func main() {
 	}()
 	go greylistListen(newGreylistStore())
 	go sendLimitListen()
+	go ensurePolicySocket()
 	startCgroupGuard()
 	recoverMoves()
 	go startAgentTLS()

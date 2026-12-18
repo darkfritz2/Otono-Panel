@@ -95,6 +95,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/accounts/{id}", s.updateAccount)
 	mux.HandleFunc("DELETE /api/accounts/{id}", s.deleteAccount)
 	mux.HandleFunc("POST /api/accounts/{id}/action", s.accountAction)
+	mux.HandleFunc("GET /api/accounts/{id}/terminate-preview", s.terminatePreview)
 	mux.HandleFunc("POST /api/accounts/{id}/isolation", s.accountIsolation)
 	mux.HandleFunc("GET /api/accounts/{id}/outgoing-mail", s.accountOutgoingMail)
 	mux.HandleFunc("POST /api/accounts/{id}/outgoing-mail", s.accountOutgoingMail)

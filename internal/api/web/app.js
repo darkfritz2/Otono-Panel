@@ -386,6 +386,52 @@ function openModal(title, subtitle, bodyHtml, onSubmit, submitLabel = 'Save') {
   };
 }
 
+// terminateModal shows what a terminate removes and asks for the domain before it queues one.
+async function terminateModal(a, reason) {
+  let p;
+  try {
+    p = await api(`/api/accounts/${a.id}/terminate-preview`);
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  const c = p.counts;
+  const rows = [
+    ['Linux user and home', `${p.username}, ${p.homeDir} (${p.diskUsedMb} MB)`],
+    ['Sites', c.sites],
+    ['DNS zones', c.dnsZones],
+    ['Mail domains', c.mailDomains],
+    ['Mailboxes', c.mailboxes],
+    ['Forwarders', c.forwarders],
+    ['Databases', c.databases],
+    ['FTP logins', c.ftpAccounts],
+    ['Applications', c.apps],
+  ];
+  openModal(
+    `Terminate ${p.domain}`,
+    'Everything below is deleted and cannot be undone.',
+    `<div class="table-wrap"><table><tbody>${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table></div>
+    <p class="small">${c.backups ? `${esc(c.backups)} backup(s) stay until retention removes them. Backups in the home are deleted.` : 'No backup outside the home exists: nothing can be restored afterwards.'}</p>
+    ${field('confirm', `Type ${p.domain} to confirm`)}`,
+    async () => {
+      await api(`/api/accounts/${a.id}/action`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'terminate', reason }),
+      });
+      toast('Terminate queued');
+      renderPage();
+    },
+    'Terminate',
+  );
+  const form = document.getElementById('modal-form');
+  const button = form.querySelector('button[type=submit]');
+  button.className = 'btn danger';
+  button.disabled = true;
+  form.confirm.oninput = () => {
+    button.disabled = form.confirm.value.trim().toLowerCase() !== p.domain.toLowerCase();
+  };
+}
+
 // codeEditor turns a textarea in the open dialog into a CodeMirror 5 editor (vendor/, loaded on
 // first use as a classic script: it is a UMD build that sets window.CodeMirror) with line
 // numbers and colours chosen from the file name. It returns null, leaving the textarea, when
@@ -1572,21 +1618,7 @@ async function renderAccounts(content) {
               renderPage();
             },
           ),
-        terminate: async () => {
-          if (
-            !confirm(
-              `Terminate ${a.domain}? Everything of the account is deleted. Its backups stay in Backups until retention removes them.`,
-            )
-          )
-            return;
-          await api(`/api/accounts/${a.id}/action`, {
-            method: 'POST',
-            body: JSON.stringify({ action: 'terminate', reason: 'Administrator action' }),
-          });
-          modalClose();
-          toast('Terminate queued');
-          renderPage();
-        },
+        terminate: () => terminateModal(a, 'Administrator action'),
         forcepw: () => forcePassword(a),
         outmail: () => outgoingMailModal(a),
         cache: async () => {
@@ -2098,21 +2130,7 @@ async function renderResellerPage(route, content) {
               toast(e.message);
             }
           };
-          document.getElementById('ra-terminate').onclick = async () => {
-            if (
-              !confirm(
-                `Terminate ${a.domain}? Everything of the account is deleted. Its backups stay until retention removes them.`,
-              )
-            )
-              return;
-            await api(`/api/accounts/${a.id}/action`, {
-              method: 'POST',
-              body: JSON.stringify({ action: 'terminate', reason: 'Reseller action' }),
-            });
-            modalClose();
-            toast('Terminate queued');
-            renderPage();
-          };
+          document.getElementById('ra-terminate').onclick = () => terminateModal(a, 'Reseller action');
         }),
     );
     return;
@@ -3290,6 +3308,7 @@ async function renderMigrations(content) {
         field('cpanelUser', 'Account user name on the cPanel server') +
         field('password', 'Account password', '', 'password', false) +
         field('token', 'Or an API token instead of the password', '', 'password', false) +
+        field('certSha256', 'Certificate SHA-256 fingerprint (only for a self-signed certificate)', '', 'text', false) +
         '<label class="small"><input type="checkbox" name="useExisting"> Use the newest backup already in the account\'s home instead of making a new one</label>',
       async (v) => {
         await api('/api/migrations/transfer', {
@@ -3300,6 +3319,7 @@ async function renderMigrations(content) {
             cpanelUser: v.cpanelUser,
             password: v.password,
             token: v.token,
+            certSha256: v.certSha256,
             useExisting: Boolean(v.useExisting),
           }),
         });

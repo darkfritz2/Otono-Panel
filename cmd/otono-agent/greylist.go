@@ -10,7 +10,7 @@ package main
 // logged-in senders, defers a domain over its limit and feeds the spammer alert.
 //
 // Postfix speaks its policy protocol: name=value lines, an empty line, then one
-// "action=..." answer. When the agent is down Postfix carries on (default action DUNNO).
+// "action=..." answer. systemd holds both ports (mail_policy_socket.go). When the agent is down Postfix carries on (default action DUNNO).
 
 import (
 	"bufio"
@@ -118,10 +118,7 @@ var greylistConns = make(chan struct{}, greylistConnsMax)
 // greylistListen serves the greylist policy port: only Postfix's smtpd may ask (any other
 // local user could fill the store or learn who mails whom), at most greylistConnsMax at once.
 func greylistListen(store *greylistStore) {
-	listener, err := net.Listen("tcp", "127.0.0.1:10023")
-	if err != nil {
-		return
-	}
+	listener := policyListener(greylistAddr)
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -286,11 +283,7 @@ func (s *sendStats) count(now time.Time, domain, login, rcpt string, limit, spam
 // sendLimitListen serves the send-limit policy port: Postfix's own connections only, and at
 // most sendConnsMax of them at a time.
 func sendLimitListen() {
-	listener, err := net.Listen("tcp", sendLimitAddr) // postfix_policyd_port_t: Postfix may connect under SELinux
-	if err != nil {
-		log.Printf("send limit policy: %v", err)
-		return
-	}
+	listener := policyListener(sendLimitAddr) // postfix_policyd_port_t: Postfix may connect under SELinux
 	for {
 		conn, err := listener.Accept()
 		if err != nil {

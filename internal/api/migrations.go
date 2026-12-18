@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -46,14 +47,16 @@ func (s *Server) listMigrations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": items})
 }
 
+var certSHA256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // createMigrationTransfer queues the download of an account from a remote cPanel server.
 func (s *Server) createMigrationTransfer(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
 	var body struct {
-		Host, Port, CpanelUser, Password, Token string
-		UseExisting                             bool
+		Host, Port, CpanelUser, Password, Token, CertSHA256 string
+		UseExisting                                         bool
 	}
 	if !decode(w, r, &body) {
 		return
@@ -64,6 +67,12 @@ func (s *Server) createMigrationTransfer(w http.ResponseWriter, r *http.Request)
 		writeError(w, 400, "validation_failed", "host, cPanel user and a password or API token are required")
 		return
 	}
+	// As openssl prints it, with or without colons.
+	body.CertSHA256 = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(body.CertSHA256), ":", ""))
+	if body.CertSHA256 != "" && !certSHA256RE.MatchString(body.CertSHA256) {
+		writeError(w, 400, "validation_failed", "The certificate fingerprint must be a SHA-256 fingerprint (64 hex digits)")
+		return
+	}
 	res, err := s.Store.DB.Exec("INSERT INTO migrations(kind,source_host,source_account,status,progress,message) VALUES ('transfer',?,?,'queued',0,'')", body.Host, body.CpanelUser)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
@@ -71,9 +80,9 @@ func (s *Server) createMigrationTransfer(w http.ResponseWriter, r *http.Request)
 	}
 	id, _ := res.LastInsertId()
 	// The password and token stay in the job only until it ends (finish removes them).
-	payload, _ := json.Marshal(map[string]any{"migrationId": id, "host": body.Host, "port": body.Port, "cpanelUser": body.CpanelUser, "password": body.Password, "token": body.Token, "useExisting": fmt.Sprint(body.UseExisting)})
+	payload, _ := json.Marshal(map[string]any{"migrationId": id, "host": body.Host, "port": body.Port, "cpanelUser": body.CpanelUser, "password": body.Password, "token": body.Token, "certSha256": body.CertSHA256, "useExisting": fmt.Sprint(body.UseExisting)})
 	_, _ = s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.transfer','queued',?)", payload)
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.transfer", "migration", security.Itoa(id), map[string]any{"host": body.Host, "cpanelUser": body.CpanelUser})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.transfer", "migration", security.Itoa(id), map[string]any{"host": body.Host, "cpanelUser": body.CpanelUser, "certSha256": body.CertSHA256})
 	writeJSON(w, 202, map[string]any{"id": id})
 }
 

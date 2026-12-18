@@ -13,8 +13,11 @@ package main
 // transfer (the worker then fails it); keep it on disk if transfers must survive restarts.
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -132,14 +135,50 @@ func newUAPIClient(payload map[string]any) (*uapiClient, string, error) {
 	} else {
 		c.auth = "Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+password))
 	}
-	// cPanel servers often have self-signed certificates, so the certificate is not verified.
-	// shortcut: the login crosses a connection that is not authenticated; add certificate
-	// pinning (a fingerprint field) if transfers run over networks that cannot be trusted.
+	tlsConfig, err := transferTLS(str(payload, "certSha256"))
+	if err != nil {
+		return nil, "", err
+	}
 	c.http = &http.Client{
-		Transport:     &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ResponseHeaderTimeout: 2 * time.Minute},
+		Transport:     &http.Transport{TLSClientConfig: tlsConfig, ResponseHeaderTimeout: 2 * time.Minute},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return c, username, nil
+}
+
+// transferTLS checks the server before the login is sent: against the system's certificate
+// authorities, or, for a server with a self-signed certificate (common on cPanel) or one
+// reached by IP address, against the SHA-256 fingerprint the administrator gave.
+func transferTLS(fingerprint string) (*tls.Config, error) {
+	if fingerprint == "" {
+		return &tls.Config{MinVersion: tls.VersionTLS12}, nil
+	}
+	want, err := hex.DecodeString(strings.ReplaceAll(fingerprint, ":", ""))
+	if err != nil || len(want) != sha256.Size {
+		return nil, errors.New("the certificate fingerprint must be a SHA-256 fingerprint (64 hex digits)")
+	}
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true, // VerifyConnection replaces the check, resumed sessions included
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			got := sha256.Sum256(cs.PeerCertificates[0].Raw)
+			if !bytes.Equal(got[:], want) {
+				return fmt.Errorf("the server's certificate does not match the given fingerprint (it has %X)", got)
+			}
+			return nil
+		},
+	}, nil
+}
+
+// transferTLSError names the fingerprint of a certificate the system does not trust, so the
+// administrator can compare it with the server's own before allowing it.
+func transferTLSError(err error) error {
+	var bad *tls.CertificateVerificationError
+	if !errors.As(err, &bad) || len(bad.UnverifiedCertificates) == 0 {
+		return err
+	}
+	return fmt.Errorf("the server's certificate is not trusted (%v); the login was not sent. Its SHA-256 fingerprint is %X: compare it with the certificate on that server, then start the transfer again with the fingerprint",
+		bad.Err, sha256.Sum256(bad.UnverifiedCertificates[0].Raw))
 }
 
 // call runs one UAPI function and decodes its data into out.
@@ -148,7 +187,7 @@ func (c *uapiClient) call(module, function string, args url.Values, out any) err
 	req.Header.Set("Authorization", c.auth)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return transferTLSError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
@@ -275,7 +314,7 @@ func runTransfer(id string, c *uapiClient, username string, fresh bool) (string,
 	req.Header.Set("Authorization", c.auth)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", "", err
+		return "", "", transferTLSError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {

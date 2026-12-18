@@ -2063,22 +2063,26 @@ func (w *Worker) processOne() error {
 		}
 		var moving int
 		// account.convert counts for both sides: the new account's job runs in the source's turn.
-		_ = w.Store.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running') AND ((type='account.move' AND JSON_VALUE(payload,'$.accountId')=?)
+		err = w.Store.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running') AND ((type='account.move' AND JSON_VALUE(payload,'$.accountId')=?)
 			OR (type='account.convert' AND JSON_VALUE(payload,'$.newAccountId')=?))`, payload.AccountID, payload.AccountID).Scan(&moving)
-		if moving == 0 && jobType == "account.terminate" {
+		if err == nil && moving == 0 && jobType == "account.terminate" {
 			// A conversion that failed after the rows moved: the new account holds the moved
 			// mail, databases and sites; terminating it would purge them. Retry the job first.
 			// shortcut: no override, add one if a conversion can fail for good after its rows moved.
-			_ = w.Store.DB.QueryRow(`SELECT COUNT(*) FROM jobs j JOIN sites s ON s.id=JSON_VALUE(j.payload,'$.siteId') AND s.account_id=?
+			err = w.Store.DB.QueryRow(`SELECT COUNT(*) FROM jobs j JOIN sites s ON s.id=JSON_VALUE(j.payload,'$.siteId') AND s.account_id=?
 				WHERE j.type='account.convert' AND j.status='failed' AND JSON_VALUE(j.payload,'$.newAccountId')=?
 				AND NOT EXISTS (SELECT 1 FROM jobs k WHERE k.type='account.convert' AND k.id>j.id AND k.status='completed' AND JSON_VALUE(k.payload,'$.newAccountId')=?)`,
 				payload.AccountID, payload.AccountID, payload.AccountID).Scan(&moving)
 		}
-		if moving > 0 {
+		if err != nil || moving > 0 {
 			// The move holds the account frozen; changing its state now would undo that.
 			// Only undo a pending status set by the API; WHMCS jobs set none.
 			if restore := payload.PreviousStatus; restore != "" && (status == "suspending" || status == "unsuspending" || status == "terminating") {
 				_, _ = w.Store.DB.Exec("UPDATE accounts SET status=? WHERE id=?", restore, payload.AccountID)
+			}
+			if err != nil {
+				finish("failed", "cannot check for a running move: "+err.Error())
+				return nil
 			}
 			finish("failed", "the account is being moved or converted; try again when that job has finished")
 			return nil
@@ -2108,16 +2112,27 @@ func (w *Worker) processOne() error {
 			agentPayload["mailDomains"] = mailDomains
 		}
 		if jobType == "account.terminate" {
+			// A list that cannot be read stops the job before anything is removed: the rows go
+			// afterwards, and with them the only record of a site or zone left behind.
+			var listErr error
 			list := func(query string) []string {
 				out := []string{}
-				if rows, err := w.Store.DB.Query(query, payload.AccountID); err == nil {
-					for rows.Next() {
-						var d string
-						if rows.Scan(&d) == nil {
-							out = append(out, d)
-						}
+				rows, err := w.Store.DB.Query(query, payload.AccountID)
+				if err != nil {
+					listErr = err
+					return out
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var d string
+					if err := rows.Scan(&d); err != nil {
+						listErr = err
+						return out
 					}
-					rows.Close()
+					out = append(out, d)
+				}
+				if err := rows.Err(); err != nil {
+					listErr = err
 				}
 				return out
 			}
@@ -2128,11 +2143,21 @@ func (w *Worker) processOne() error {
 			// account whose conversion failed before its rows moved (convert.go) has that domain
 			// still served by the source account: leave it alone.
 			var foreign int
-			_ = w.Store.DB.QueryRow("SELECT (SELECT COUNT(*) FROM sites WHERE domain=? AND account_id<>?)+(SELECT COUNT(*) FROM dns_zones WHERE domain=? AND account_id<>?)", domain, payload.AccountID, domain, payload.AccountID).Scan(&foreign)
+			if err := w.Store.DB.QueryRow("SELECT (SELECT COUNT(*) FROM sites WHERE domain=? AND account_id<>?)+(SELECT COUNT(*) FROM dns_zones WHERE domain=? AND account_id<>?)", domain, payload.AccountID, domain, payload.AccountID).Scan(&foreign); err != nil {
+				listErr = err
+			}
 			if foreign > 0 {
 				agentPayload["domain"] = ""
 			}
-
+			if listErr != nil {
+				restore := payload.PreviousStatus
+				if restore == "" {
+					restore = status
+				}
+				_, _ = w.Store.DB.Exec("UPDATE accounts SET status=? WHERE id=?", restore, payload.AccountID)
+				finish("failed", "nothing was removed: "+listErr.Error())
+				return nil
+			}
 		}
 		result, err := w.Agent.Call(endpoint, op, agentPayload)
 		if err != nil {
@@ -2636,6 +2661,12 @@ func (w *Worker) applyResources(accountID int64, sites bool) error {
 // Rows whose agent call fails are kept so an admin can retry; the errors are returned.
 func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
 	errs := []string{}
+	// A list that breaks off counts as an error: the account's rows then stay.
+	listFailed := func(err error) {
+		if err != nil {
+			errs = append(errs, "list: "+err.Error())
+		}
+	}
 	type item struct {
 		id      int64
 		op      string
@@ -2647,24 +2678,34 @@ func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
 		for rows.Next() {
 			var id int64
 			var u string
-			if rows.Scan(&id, &u) == nil {
-				items = append(items, item{id, "ftp.delete", map[string]any{"username": u}, "DELETE FROM ftp_accounts WHERE id=?"})
+			if err := rows.Scan(&id, &u); err != nil {
+				listFailed(err)
+				continue
 			}
+			items = append(items, item{id, "ftp.delete", map[string]any{"username": u}, "DELETE FROM ftp_accounts WHERE id=?"})
 		}
+		listFailed(rows.Err())
 		rows.Close()
+	} else {
+		listFailed(err)
 	}
 	if rows, err := w.Store.DB.Query("SELECT id,name,username,engine,remote_hosts FROM account_databases WHERE account_id=?", accountID); err == nil {
 		for rows.Next() {
 			var id int64
 			var name, user, engine string
 			var remote []byte
-			if rows.Scan(&id, &name, &user, &engine, &remote) == nil {
-				var hosts []string
-				_ = json.Unmarshal(remote, &hosts)
-				items = append(items, item{id, "database.delete", map[string]any{"name": name, "username": user, "engine": engine, "remoteHosts": hosts}, "DELETE FROM account_databases WHERE id=?"})
+			if err := rows.Scan(&id, &name, &user, &engine, &remote); err != nil {
+				listFailed(err)
+				continue
 			}
+			var hosts []string
+			_ = json.Unmarshal(remote, &hosts)
+			items = append(items, item{id, "database.delete", map[string]any{"name": name, "username": user, "engine": engine, "remoteHosts": hosts}, "DELETE FROM account_databases WHERE id=?"})
 		}
+		listFailed(rows.Err())
 		rows.Close()
+	} else {
+		listFailed(err)
 	}
 	var accountName string
 	_ = w.Store.DB.QueryRow("SELECT username FROM accounts WHERE id=?", accountID).Scan(&accountName)
@@ -2672,33 +2713,48 @@ func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
 		for rows.Next() {
 			var id int64
 			var user string
-			if rows.Scan(&id, &user) == nil {
-				items = append(items, item{id, "database.user.delete", map[string]any{"username": user, "account": accountName}, "DELETE FROM account_database_users WHERE id=?"})
+			if err := rows.Scan(&id, &user); err != nil {
+				listFailed(err)
+				continue
 			}
+			items = append(items, item{id, "database.user.delete", map[string]any{"username": user, "account": accountName}, "DELETE FROM account_database_users WHERE id=?"})
 		}
+		listFailed(rows.Err())
 		rows.Close()
+	} else {
+		listFailed(err)
 	}
 	// WordPress databases are created by the agent and recorded only on the app row.
 	if rows, err := w.Store.DB.Query("SELECT id,db_name,db_user FROM app_services WHERE account_id=? AND db_name<>''", accountID); err == nil {
 		for rows.Next() {
 			var id int64
 			var name, user string
-			if rows.Scan(&id, &name, &user) == nil {
-				items = append(items, item{id, "database.delete", map[string]any{"name": name, "username": user, "engine": "mysql"}, "DELETE FROM app_services WHERE id=?"})
+			if err := rows.Scan(&id, &name, &user); err != nil {
+				listFailed(err)
+				continue
 			}
+			items = append(items, item{id, "database.delete", map[string]any{"name": name, "username": user, "engine": "mysql"}, "DELETE FROM app_services WHERE id=?"})
 		}
+		listFailed(rows.Err())
 		rows.Close()
+	} else {
+		listFailed(err)
 	}
 	if rows, err := w.Store.DB.Query("SELECT id,domain FROM mail_domains WHERE account_id=?", accountID); err == nil {
 		for rows.Next() {
 			var id int64
 			var d string
-			if rows.Scan(&id, &d) == nil {
-				// Terminate deletes the mail; the account's backups (kept, under retention) hold it.
-				items = append(items, item{id, "mail.domain.delete", map[string]any{"domain": d, "purge": true}, "DELETE FROM mail_domains WHERE id=?"})
+			if err := rows.Scan(&id, &d); err != nil {
+				listFailed(err)
+				continue
 			}
+			// Terminate deletes the mail; the account's backups (kept, under retention) hold it.
+			items = append(items, item{id, "mail.domain.delete", map[string]any{"domain": d, "purge": true}, "DELETE FROM mail_domains WHERE id=?"})
 		}
+		listFailed(rows.Err())
 		rows.Close()
+	} else {
+		listFailed(err)
 	}
 	for _, it := range items {
 		if _, err := w.Agent.Call(endpoint, it.op, it.payload); err != nil {

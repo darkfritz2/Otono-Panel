@@ -63,6 +63,16 @@ func readUpdateStatus() (updateStatus, bool) {
 	return st, true
 }
 
+// updateApplying: a panel update, or its rollback, runs now.
+func updateApplying() bool {
+	st, ok := readUpdateStatus()
+	if !ok || st.State != "applying" {
+		return false
+	}
+	started, err := time.Parse(time.RFC3339, st.Started)
+	return err == nil && time.Since(started) < 45*time.Minute // dump 10 + health 2 + restore 15 + health 2, with margin
+}
+
 func writeUpdateStatus(st updateStatus) error {
 	if err := os.MkdirAll(updateRoot, 0700); err != nil {
 		return err
@@ -118,10 +128,8 @@ func panelUpdate(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("an update is already being prepared")
 	}
 	defer updateMu.Unlock()
-	if st, ok := readUpdateStatus(); ok && st.State == "applying" {
-		if started, err := time.Parse(time.RFC3339, st.Started); err == nil && time.Since(started) < 45*time.Minute { // dump 10 + health 2 + restore 15 + health 2, with margin
-			return nil, errors.New("an update is being applied")
-		}
+	if updateApplying() {
+		return nil, errors.New("an update is being applied")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
