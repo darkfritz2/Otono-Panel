@@ -4,12 +4,17 @@ package api
 // cluster peers and bandwidth limits. serverCall is the shared path to the local agent.
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+
+	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/store"
 )
 
 // serverCall runs an agent operation on the panel's own node. On failure it writes the
@@ -103,6 +108,12 @@ func (s *Server) adminNetwork(w http.ResponseWriter, r *http.Request) {
 		result, ok = s.serverCall(w, "network.resolvers", map[string]any{"resolvers": body.Resolvers})
 	case "nameservers":
 		result, ok = s.serverCall(w, "network.nameservers", map[string]any{"nameservers": body.Nameservers})
+		if ok { // the agent checked and cleaned the names; new zones read them from here
+			if err := s.Store.SetSetting(nameserversKey, result["nameservers"]); err != nil {
+				writeError(w, 500, "internal_error", err.Error())
+				return
+			}
+		}
 	default:
 		writeError(w, 400, "validation_failed", "Unknown network action")
 		return
@@ -279,7 +290,12 @@ func (s *Server) adminDNSClusters(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		rows.Close()
-		writeJSON(w, 200, map[string]any{"items": items})
+		// Without the agent the list still opens; setup holds the key, so only administrators see it.
+		var info map[string]any
+		if endpoint, err := s.localEndpoint(); err == nil {
+			info, _ = s.Agent.Call(endpoint, "dns.cluster.info", map[string]any{})
+		}
+		writeJSON(w, 200, map[string]any{"items": items, "public": info["public"], "setup": info["setup"]})
 	case http.MethodPost:
 		var body struct{ Name, Peer string }
 		if !decode(w, r, &body) {
@@ -289,12 +305,24 @@ func (s *Server) adminDNSClusters(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "validation_failed", "Name and peer are required")
 			return
 		}
+		body.Peer = strings.TrimSpace(body.Peer)
+		if !dnsPeerOK(body.Peer) {
+			writeError(w, 400, "validation_failed", dnsPeerFormat)
+			return
+		}
+		dnsClusterMu.Lock()
+		defer dnsClusterMu.Unlock()
 		res, err := s.Store.DB.Exec("INSERT INTO dns_clusters(name,peer) VALUES (?,?)", body.Name, body.Peer)
 		if err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
 		id, _ := res.LastInsertId()
+		if !s.applyDNSCluster(w, 0) {
+			_, _ = s.Store.DB.Exec("DELETE FROM dns_clusters WHERE id=?", id)
+			return
+		}
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "dns.cluster.add", "dns_cluster", security.Itoa(id), map[string]any{"peer": body.Peer})
 		writeJSON(w, 201, map[string]any{"id": id})
 	case http.MethodDelete:
 		id, ok := parseID(r)
@@ -302,9 +330,83 @@ func (s *Server) adminDNSClusters(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "invalid_id", "Invalid cluster")
 			return
 		}
+		dnsClusterMu.Lock()
+		defer dnsClusterMu.Unlock()
+		if !s.applyDNSCluster(w, id) {
+			return
+		}
 		_, _ = s.Store.DB.Exec("DELETE FROM dns_clusters WHERE id=?", id)
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "dns.cluster.remove", "dns_cluster", security.Itoa(id), nil)
 		writeJSON(w, 200, map[string]any{"ok": true})
 	}
+}
+
+// dnsClusterMu: the agent gets the whole list, so two changes at once could lose a peer.
+var dnsClusterMu sync.Mutex
+
+const dnsPeerFormat = "The peer must be an IP address, or address:port"
+
+func dnsPeerOK(peer string) bool {
+	_, err := netip.ParseAddr(peer)
+	if err != nil {
+		_, err = netip.ParseAddrPort(peer)
+	}
+	return err == nil
+}
+
+// applyDNSCluster gives the agent the whole list of peers, without the one being removed
+// (except). It writes the error of a refused list.
+// shortcut: the zones of the first node only; call every node when zones live on more than one.
+func (s *Server) applyDNSCluster(w http.ResponseWriter, except int64) bool {
+	rows, err := s.Store.DB.Query("SELECT peer FROM dns_clusters WHERE id<>? ORDER BY id", except)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return false
+	}
+	defer rows.Close()
+	peers := []string{}
+	for rows.Next() {
+		var peer string
+		if err := rows.Scan(&peer); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return false
+		}
+		if dnsPeerOK(peer) {
+			peers = append(peers, peer)
+		} // else a host name an older version saved: it copies nothing and must not block the others
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return false
+	}
+	_, ok := s.serverCall(w, "dns.cluster.apply", map[string]any{"peers": peers})
+	return ok
+}
+
+// openDNS: POST /api/server/dns-public. The name server answers the internet for the panel's zones.
+func (s *Server) openDNS(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	result, ok := s.serverCall(w, "dns.public", map[string]any{})
+	if !ok {
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "dns.public", "server", "dns", map[string]any{"ip": clientIP(r)})
+	writeJSON(w, 200, result)
+}
+
+// recountUsage: POST /api/server/bandwidth. Every account's disk and bandwidth use is counted
+// again, starting within a minute (metricssched usage.go).
+func (s *Server) recountUsage(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if _, err := s.Store.DB.Exec("UPDATE accounts SET usage_at=NULL"); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	writeJSON(w, 202, map[string]any{"status": "queued"})
 }
 
 // testDNSCluster lets the agent reach a peer and stores the result.
@@ -341,21 +443,26 @@ func (s *Server) adminBandwidth(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query(`SELECT a.id,a.domain,a.bandwidth_used_mb,COALESCE(NULLIF(a.bandwidth_limit_mb,0),p.bandwidth_mb),a.bandwidth_limit_mb FROM accounts a JOIN packages p ON p.id=a.package_id ORDER BY a.bandwidth_used_mb DESC`)
+	rows, err := s.Store.DB.Query(`SELECT a.id,a.domain,a.disk_used_mb,a.bandwidth_used_mb,` + store.AccountLimitsSQL + `,a.bandwidth_limit_mb,a.usage_at FROM accounts a JOIN packages p ON p.id=a.package_id ORDER BY a.bandwidth_used_mb DESC`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	items := []map[string]any{}
 	for rows.Next() {
-		var id, used, limit, override int64
+		var id, disk, used, diskLimit, limit, override int64
 		var domain string
-		if rows.Scan(&id, &domain, &used, &limit, &override) == nil {
+		var counted sql.NullTime
+		if rows.Scan(&id, &domain, &disk, &used, &diskLimit, &limit, &override, &counted) == nil {
 			pct := 0
 			if limit > 0 {
 				pct = int(used * 100 / limit)
 			}
-			items = append(items, map[string]any{"id": id, "domain": domain, "usedMb": used, "limitMb": limit, "overrideMb": override, "percent": pct})
+			item := map[string]any{"id": id, "domain": domain, "diskMb": disk, "diskLimitMb": diskLimit, "usedMb": used, "limitMb": limit, "overrideMb": override, "percent": pct}
+			if counted.Valid {
+				item["countedAt"] = counted.Time
+			}
+			items = append(items, item)
 		}
 	}
 	rows.Close()

@@ -104,7 +104,10 @@ func (s *Server) createDNSZone(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"id": existing, "existing": true})
 		return
 	}
-	primary := "ns1." + domain
+	var ns1, ns2 string // of the account's reseller, if it has one
+	_ = s.Store.DB.QueryRow("SELECT r.nameserver1,r.nameserver2 FROM accounts a JOIN resellers r ON r.id=a.reseller_id WHERE a.id=?", body.AccountID).Scan(&ns1, &ns2)
+	nameservers := s.zoneNameservers(domain, ns1, ns2)
+	primary := nameservers[0]
 	res, err := s.Store.DB.Exec(`INSERT INTO dns_zones(account_id,node_id,domain,primary_ns,admin_email,serial,status) VALUES (?,?,?,?,?,1,'pending')`,
 		body.AccountID, nodeID, domain, primary, "hostmaster@"+domain)
 	if err != nil {
@@ -112,27 +115,12 @@ func (s *Server) createDNSZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	zoneID, _ := res.LastInsertId()
-	// The same defaults as a new account's zone: in-zone name servers need their A records,
-	// or named-checkzone refuses the zone.
 	var ip string
 	_ = s.Store.DB.QueryRow("SELECT ip_address FROM accounts WHERE id=?", body.AccountID).Scan(&ip)
 	if addr, err := netip.ParseAddr(ip); err != nil || addr.IsLoopback() {
 		ip = s.serverIP()
 	}
-	records := [][4]any{
-		{"@", "NS", primary, 0},
-		{"@", "NS", "ns2." + domain, 0},
-		{"ns1", addressType(ip), ip, 0},
-		{"ns2", addressType(ip), ip, 0},
-		{"@", addressType(ip), ip, 0},
-		{"www", "CNAME", domain, 0},
-		{"mail", addressType(ip), ip, 0},
-		{"@", "MX", "mail." + domain, 10},
-		{"autoconfig", "CNAME", "mail." + domain, 0},
-		{"autodiscover", "CNAME", "mail." + domain, 0},
-		{"@", "TXT", "v=spf1 a mx ~all", 0},
-	}
-	for _, record := range s.newZoneRecords(records) {
+	for _, record := range s.newZoneRecords(starterRecords(domain, ip, nameservers)) {
 		_, _ = s.Store.DB.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`,
 			zoneID, record[0], record[1], record[2], store.DefaultDNSTTL, record[3])
 	}

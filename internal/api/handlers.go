@@ -172,6 +172,7 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		writeError(w, 500, "internal_error", "Password hashing failed")
 		return 0, false
 	}
+	nameservers := s.zoneNameservers(body.Domain, "", "")
 	tx, err := s.Store.DB.Begin()
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
@@ -219,7 +220,7 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		_, err = tx.Exec("UPDATE dns_zones SET account_id=?,node_id=?,serial=serial+1,status='pending' WHERE id=?", accountID, body.NodeID, zoneID)
 	} else {
 		zoneRes, err = tx.Exec(`INSERT INTO dns_zones(account_id,node_id,domain,primary_ns,admin_email,serial,status) VALUES (?,?,?,?,?,1,'pending')`,
-			accountID, body.NodeID, body.Domain, "ns1."+body.Domain, "hostmaster@"+body.Domain)
+			accountID, body.NodeID, body.Domain, nameservers[0], "hostmaster@"+body.Domain)
 	}
 	if err != nil {
 		if isUnique(err) {
@@ -229,19 +230,7 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		}
 		return 0, false
 	}
-	defaultRecords := [][4]any{
-		{"@", "NS", "ns1." + body.Domain, 0},
-		{"@", "NS", "ns2." + body.Domain, 0},
-		{"ns1", addressType(body.IPAddress), body.IPAddress, 0},
-		{"ns2", addressType(body.IPAddress), body.IPAddress, 0},
-		{"@", addressType(body.IPAddress), body.IPAddress, 0},
-		{"www", "CNAME", body.Domain, 0},
-		{"mail", addressType(body.IPAddress), body.IPAddress, 0},
-		{"@", "MX", "mail." + body.Domain, 10},
-		{"autoconfig", "CNAME", "mail." + body.Domain, 0},
-		{"autodiscover", "CNAME", "mail." + body.Domain, 0},
-		{"@", "TXT", "v=spf1 a mx ~all", 0},
-	}
+	defaultRecords := starterRecords(body.Domain, body.IPAddress, nameservers)
 	if kept {
 		defaultRecords = nil
 	} else {

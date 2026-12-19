@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/store"
 )
 
 // whmcs implements a compact WHMCS server-module style endpoint. Authenticate
@@ -60,10 +61,10 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 			fail("account not found")
 			return
 		}
-		var disk, bandwidth int64
+		var disk, bandwidth, diskLimit, bandwidthLimit int64
 		var status string
-		_ = s.Store.DB.QueryRow("SELECT disk_used_mb,bandwidth_used_mb,status FROM accounts WHERE id=?", accountID).Scan(&disk, &bandwidth, &status)
-		writeJSON(w, 200, map[string]any{"result": "success", "accountid": accountID, "diskused": disk, "disklimit": 0, "bwused": bandwidth, "bwlimit": 0, "status": status})
+		_ = s.Store.DB.QueryRow("SELECT a.disk_used_mb,a.bandwidth_used_mb,"+store.AccountLimitsSQL+",a.status FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?", accountID).Scan(&disk, &bandwidth, &diskLimit, &bandwidthLimit, &status)
+		writeJSON(w, 200, map[string]any{"result": "success", "accountid": accountID, "diskused": disk, "disklimit": diskLimit, "bwused": bandwidth, "bwlimit": bandwidthLimit, "status": status})
 	case "suspendaccount", "unsuspendaccount":
 		if accountID == 0 {
 			fail("account not found")

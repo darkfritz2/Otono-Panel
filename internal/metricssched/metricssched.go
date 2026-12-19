@@ -162,14 +162,16 @@ func Collect(db *sql.DB) error {
 }
 
 // alert opens a monitor event and notifies the administrator, unless an open event of
-// this kind already exists for the node. So a lasting condition sends one message.
-func alert(db *sql.DB, nodeID int64, kind, severity, message string) {
+// this kind already exists for the node. So a lasting condition sends one message. It
+// reports whether the event is new.
+func alert(db *sql.DB, nodeID int64, kind, severity, message string) bool {
 	var count int
 	_ = db.QueryRow("SELECT COUNT(*) FROM monitor_events WHERE node_id=? AND kind=? AND resolved_at IS NULL", nodeID, kind).Scan(&count)
 	if count == 0 {
 		_, _ = db.Exec("INSERT INTO monitor_events(node_id,severity,kind,message) VALUES (?,?,?,?)", nodeID, severity, kind, message)
 		sendNotification(db, "["+severity+"] "+kind, message)
 	}
+	return count == 0
 }
 
 // sendNotification sends a monitor message. The "monitor" event cannot be switched off.
@@ -211,12 +213,14 @@ func Start(ctx context.Context, db *sql.DB) {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		_ = Collect(db)
+		usageDue(db)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				_ = Collect(db)
+				usageDue(db)
 			}
 		}
 	}()

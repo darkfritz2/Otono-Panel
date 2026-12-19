@@ -236,6 +236,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		home := "/home/" + body.Username
+		nameservers := s.zoneNameservers(body.Domain, "", "")
 		tx, err := s.Store.DB.Begin()
 		if err != nil {
 			writeError(w, 500, "internal_error", err.Error())
@@ -266,7 +267,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
-		zoneRes, err := tx.Exec(`INSERT INTO dns_zones(account_id,node_id,domain,primary_ns,admin_email,serial,status) VALUES (?,?,?,?,?,1,'pending')`, accountID, body.NodeID, body.Domain, "ns1."+body.Domain, "hostmaster@"+body.Domain)
+		zoneRes, err := tx.Exec(`INSERT INTO dns_zones(account_id,node_id,domain,primary_ns,admin_email,serial,status) VALUES (?,?,?,?,?,1,'pending')`, accountID, body.NodeID, body.Domain, nameservers[0], "hostmaster@"+body.Domain)
 		if isUnique(err) {
 			writeError(w, 409, "conflict", "A DNS zone for the domain exists already: remove it, or create the account first and restore into it")
 			return
@@ -276,8 +277,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		zoneID, _ := zoneRes.LastInsertId()
-		defaultRecords := [][4]any{{"@", "NS", "ns1." + body.Domain, 0}, {"@", "NS", "ns2." + body.Domain, 0}, {"ns1", "A", ip, 0}, {"ns2", "A", ip, 0}, {"@", "A", ip, 0}, {"www", "CNAME", body.Domain, 0}, {"mail", "A", ip, 0}, {"@", "MX", "mail." + body.Domain, 10}, {"@", "TXT", "v=spf1 a mx ~all", 0}}
-		for _, record := range defaultRecords {
+		for _, record := range s.newZoneRecords(starterRecords(body.Domain, ip, nameservers)) {
 			if _, err := tx.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`, zoneID, record[0], record[1], record[2], store.DefaultDNSTTL, record[3]); err != nil {
 				writeError(w, 500, "internal_error", err.Error())
 				return

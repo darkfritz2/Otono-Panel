@@ -242,7 +242,7 @@ func (s *Server) traceroute(w http.ResponseWriter, r *http.Request) {
 }
 
 // Optional user notifications; security notices (password changes) are always sent.
-var optionalUserEvents = map[string]bool{"account_welcome": true, "account_suspended": true}
+var optionalUserEvents = map[string]bool{"account_welcome": true, "account_suspended": true, "account_over_limit": true}
 
 // myContact reads (GET) or updates (PUT) the signed-in user's contact information and
 // notification preferences. Changing the main address needs the current password.

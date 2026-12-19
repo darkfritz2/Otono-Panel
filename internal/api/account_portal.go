@@ -139,8 +139,12 @@ func (s *Server) accountSites(w http.ResponseWriter, r *http.Request) {
 }
 
 // requireAccountFeature returns the user's account id when the account's feature list
-// enables key. It does not check the role: a user with no account gets a 404.
+// enables key. A user with no account gets a 404. A reseller gets the customer's account it
+// names, if its privileges allow the feature (resellerScope).
 func (s *Server) requireAccountFeature(w http.ResponseWriter, r *http.Request, key string) (int64, bool) {
+	if u := currentUser(r); u != nil && u.Role == "reseller" {
+		return s.resellerScope(w, r, key)
+	}
 	accountID, _, _, err := s.currentAccount(r)
 	if err != nil {
 		writeError(w, 404, "no_account", "No account")
@@ -309,12 +313,8 @@ func (s *Server) accountCreateBackup(w http.ResponseWriter, r *http.Request) {
 	if s.homeBackupBusy(w, accountID) {
 		return
 	}
-	var used, limit int64
-	_ = s.Store.DB.QueryRow("SELECT a.disk_used_mb,p.disk_mb FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?", accountID).Scan(&used, &limit)
-	if limit > 0 && used >= limit {
-		writeError(w, 400, "no_space", fmt.Sprintf("No disk space left for a backup: the account uses %d MB of %d MB", used, limit))
-		return
-	}
+	// The agent measures the home before it writes and refuses a full one; disk_used_mb can be
+	// hours old.
 	res, err := s.Store.DB.Exec("INSERT INTO backups(account_id,type,status) VALUES (?,'home','queued')", accountID)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())

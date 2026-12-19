@@ -3,11 +3,15 @@ package api
 // Authorization helpers for handlers that serve both the administrator panel and the account
 // panel, and the package limit checks.
 
-import "net/http"
+import (
+	"net/http"
+	"strconv"
+)
 
 // accountScope authorizes a hosting-feature request shared by the administrator and account panels
 // routes. Administrators get scope 0 (every account); account owners and their
-// sub-users get their own account id, and only when the feature is enabled.
+// sub-users get their own account id, and only when the feature is enabled. A reseller gets the
+// account it names, when it may manage it (resellerScope).
 func (s *Server) accountScope(w http.ResponseWriter, r *http.Request, feature string) (int64, bool) {
 	u := currentUser(r)
 	if u == nil {
@@ -17,11 +21,52 @@ func (s *Server) accountScope(w http.ResponseWriter, r *http.Request, feature st
 	switch u.Role {
 	case "admin":
 		return 0, true
-	case "account":
+	case "account", "reseller":
 		return s.requireAccountFeature(w, r, feature)
 	}
 	writeError(w, http.StatusForbidden, "forbidden", "This operation is not available to your role")
 	return 0, false
+}
+
+// resellerFeaturePrivileges: the account features a reseller may use on its customers' accounts,
+// and the privilege each needs. Any other feature is refused.
+var resellerFeaturePrivileges = map[string]string{
+	"zone_editor":          "manage_dns",
+	"advanced_zone_editor": "manage_dns",
+	"ssl_certificates":     "manage_ssl",
+	"backup_manager":       "manage_backups",
+}
+
+// resellerScope returns the account named by ?accountId= when the signed-in reseller owns it and
+// holds the privilege of the feature. The handler then works on that one account, as for its
+// owner; the scope is never 0 (every account). The account's feature list is not asked: the
+// administrator's privilege decides.
+func (s *Server) resellerScope(w http.ResponseWriter, r *http.Request, feature string) (int64, bool) {
+	privilege := resellerFeaturePrivileges[feature]
+	if privilege == "" {
+		writeError(w, http.StatusForbidden, "forbidden", "This operation is not available to your role")
+		return 0, false
+	}
+	reseller, err := s.resellerByUser(currentUser(r).ID)
+	if err != nil || reseller.Status != "active" {
+		writeError(w, http.StatusForbidden, "forbidden", "Active reseller profile required")
+		return 0, false
+	}
+	if !hasPrivilege(reseller, privilege) {
+		writeError(w, http.StatusForbidden, "forbidden", privilege+" privilege required")
+		return 0, false
+	}
+	id, err := strconv.ParseInt(r.URL.Query().Get("accountId"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_account", "Choose an account")
+		return 0, false
+	}
+	var owned int
+	if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM accounts WHERE id=? AND reseller_id=? AND status IN ('active','suspended')", id, reseller.ID).Scan(&owned); err != nil || owned != 1 {
+		writeError(w, http.StatusNotFound, "not_found", "Account not found")
+		return 0, false
+	}
+	return id, true
 }
 
 // ownedRow checks that the account_id selected by query for id is inside scope.

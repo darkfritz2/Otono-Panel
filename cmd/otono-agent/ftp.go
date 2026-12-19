@@ -8,8 +8,23 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
+
+const (
+	ftpConfigPath   = "/etc/pure-ftpd/pure-ftpd.conf"
+	ftpConfigHeader = "# Otono Panel v3 Pure-FTPd configuration"
+	// Pure-FTPd greets every client with a random entry of this file; it holds one.
+	ftpBannerPath    = "/etc/pure-ftpd/otono-banner"
+	ftpBannerDefault = "Otono FTP"
+)
+
+// ftpNumberRE: the limits go into the config file as they are.
+var ftpNumberRE = regexp.MustCompile(`^[0-9]{0,5}$`)
+
+// ftpBannerRE: one printable line. A line with only "%" separates the entries of the file.
+var ftpBannerRE = regexp.MustCompile(`^[^\x00-\x1f\x7f]{1,255}$`)
 
 // pureFTPConfig renders pure-ftpd.conf; empty settings get defaults.
 func pureFTPConfig(settings map[string]string) string {
@@ -29,11 +44,7 @@ func pureFTPConfig(settings map[string]string) string {
 	if passiveMax == "" {
 		passiveMax = "30100"
 	}
-	banner := settings["banner"]
-	if banner == "" {
-		banner = "Otono Panel FTP"
-	}
-	return fmt.Sprintf(`# Otono Panel v3 Pure-FTPd configuration
+	return fmt.Sprintf(ftpConfigHeader+`
 PureDB /etc/pure-ftpd/pureftpd.pdb
 ChrootEveryone yes
 NoAnonymous yes
@@ -41,17 +52,51 @@ Daemonize yes
 MaxClientsNumber %s
 MaxClientsPerIP %s
 PassivePortRange %s %s
+FortunesFile `+ftpBannerPath+`
 `, maxClients, maxPerIP, passiveMin, passiveMax)
 }
 
-// ensurePureFTP writes the Pure-FTPd config and makes sure the password file exists (0600).
+// ensurePureFTP writes the Pure-FTPd config and banner and makes sure the password file exists
+// (0600). Settings nil keeps a config the panel wrote before, else writes the defaults.
 func ensurePureFTP(settings map[string]string) error {
 	if err := os.MkdirAll("/etc/pure-ftpd", 0755); err != nil {
 		return err
 	}
-	if err := os.WriteFile("/etc/pure-ftpd/pure-ftpd.conf", []byte(pureFTPConfig(settings)), 0644); err != nil {
+	if settings == nil {
+		// Only a login is added: the saved limits and banner stay.
+		if raw, err := os.ReadFile(ftpConfigPath); err == nil && strings.HasPrefix(string(raw), ftpConfigHeader) {
+			return touchFTPPasswords()
+		}
+		settings = map[string]string{}
+	}
+	for _, key := range []string{"maxClients", "maxPerIP", "passiveMin", "passiveMax"} {
+		if !ftpNumberRE.MatchString(settings[key]) {
+			return fmt.Errorf("invalid FTP setting %s", key)
+		}
+	}
+	banner := strings.TrimSpace(settings["banner"])
+	if banner == "" {
+		banner = ftpBannerDefault
+	}
+	if !ftpBannerRE.MatchString(banner) || banner == "%" {
+		return errors.New("invalid FTP banner")
+	}
+	// The banner first: Pure-FTPd does not start with a config that names a missing file.
+	if err := os.WriteFile(ftpBannerPath, []byte(banner+"\n"), 0644); err != nil {
 		return err
 	}
+	// The agent's umask takes the read right away; Pure-FTPd reads the file without being root.
+	if err := os.Chmod(ftpBannerPath, 0644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(ftpConfigPath, []byte(pureFTPConfig(settings)), 0644); err != nil {
+		return err
+	}
+	return touchFTPPasswords()
+}
+
+// touchFTPPasswords makes the password file if it is missing, readable by root only.
+func touchFTPPasswords() error {
 	_ = exec.Command("touch", "/etc/pure-ftpd/pureftpd.passwd").Run()
 	_ = exec.Command("chmod", "0600", "/etc/pure-ftpd/pureftpd.passwd").Run()
 	return nil
@@ -129,7 +174,7 @@ func ftpCreate(payload map[string]any) (map[string]any, error) {
 			return nil, errors.New("FTP home escapes the account home")
 		}
 	}
-	if err := ensurePureFTP(map[string]string{}); err != nil {
+	if err := ensurePureFTP(nil); err != nil {
 		return nil, err
 	}
 	args := []string{"useradd", username, "-u", strings.TrimSpace(string(uidOut)), "-g", strings.TrimSpace(string(gidOut)), "-d", home, "-m"}
@@ -190,10 +235,15 @@ func ftpSettings(payload map[string]any) (map[string]any, error) {
 		"passiveMin": str(payload, "passiveMin"), "passiveMax": str(payload, "passiveMax"),
 		"banner": str(payload, "banner"),
 	}
+	previous, readErr := os.ReadFile(ftpConfigPath)
 	if err := ensurePureFTP(settings); err != nil {
 		return nil, err
 	}
 	if err := exec.Command("systemctl", "restart", "pure-ftpd").Run(); err != nil {
+		if readErr == nil { // refused settings must not leave the server without FTP
+			_ = os.WriteFile(ftpConfigPath, previous, 0644)
+			_ = exec.Command("systemctl", "restart", "pure-ftpd").Run()
+		}
 		return nil, fmt.Errorf("pure-ftpd restart: %w", err)
 	}
 	return map[string]any{"settings": settings}, nil

@@ -58,12 +58,19 @@ addEventListener('unhandledrejection', (event) => {
 
 // api: call the panel API and return the parsed JSON body. On any failed answer it throws an Error
 // that carries the server's message, so a caller can show error.message.
+// resellerPath: a reseller works on one customer's account at a time (the picker on its DNS, SSL and
+// backup pages); those requests name it. The server checks that the reseller owns it.
+const resellerPath = (path) =>
+  state.user?.role === 'reseller' && /^\/api\/(dns|certificates|backups|account\/backups)\b/.test(path)
+    ? `${path}${path.includes('?') ? '&' : '?'}accountId=${Number(state.resellerAccount?.id) || 0}`
+    : path;
+
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   // Only requests that change something carry the CSRF token. It came with the login or /api/me
   // answer and lives in memory only.
   if (state.csrf && options.method && options.method !== 'GET') headers['X-CSRF-Token'] = state.csrf;
-  const res = await fetch(path, { credentials: 'same-origin', ...options, headers });
+  const res = await fetch(resellerPath(path), { credentials: 'same-origin', ...options, headers });
   let data = null;
   try {
     data = await res.json();
@@ -814,7 +821,7 @@ const NAV = {
           'change owner reseller move home partition rearrange convert addon domain to account split',
         ],
         ['shellaccess', 'Shell access', 'ssh shell jail jailed bash nologin terminal disabled'],
-        ['bandwidth', 'Bandwidth', 'bandwidth limits usage traffic'],
+        ['bandwidth', 'Disk & bandwidth', 'bandwidth disk space limits usage traffic quota'],
         ['emailusers', 'Email all users', 'broadcast message notice announcement'],
         ['packages', 'Packages', 'plans limits quotas'],
         ['features', 'Feature lists', 'features permissions'],
@@ -943,6 +950,15 @@ const NAV = {
       [
         ['accounts', 'My accounts', 'create suspend terminate'],
         ['rpackages', 'Packages', 'plans limits'],
+      ],
+    ],
+    [
+      'sites',
+      'Customer sites',
+      [
+        ['dns', 'DNS zones', 'records nameservers'],
+        ['ssl', 'SSL/TLS', 'certificates https letsencrypt'],
+        ['backups', 'Backups', 'restore download'],
       ],
     ],
     ['server', 'Server', [['resources', 'IPs & nameservers', 'ip addresses ns']]],
@@ -1087,11 +1103,22 @@ const accountNavGate = {
   nettools: 'network_tools',
 };
 
+// The privilege a reseller needs for each page on its customers' accounts.
+const resellerNavGate = { dns: 'manage_dns', ssl: 'manage_ssl', backups: 'manage_backups' };
+
 // currentNav: the NAV groups of the signed-in role. For an account, items of features that are
 // turned off are left out, and so are groups that become empty.
 function currentNav() {
   const role = state.user?.role === 'account' ? 'account' : state.user?.role === 'reseller' ? 'reseller' : 'admin';
-  if (role !== 'account') return NAV[role];
+  if (role === 'admin') return NAV.admin;
+  if (role === 'reseller')
+    return NAV.reseller
+      .map(([id, label, items]) => [
+        id,
+        label,
+        items.filter(([key]) => !resellerNavGate[key] || state.resellerPrivileges?.includes(resellerNavGate[key])),
+      ])
+      .filter((g) => g[2].length);
   return NAV.account
     .map(([id, label, items]) => [
       id,
@@ -1149,6 +1176,8 @@ async function renderShell() {
       state.accountUnavailable = {};
     }
   }
+  if (state.user.role === 'reseller')
+    state.resellerPrivileges = (await api('/api/reseller/overview').catch(() => ({}))).privileges || [];
   const roleLabel =
     state.user.role === 'account' ? 'Account' : state.user.role === 'reseller' ? 'Reseller' : 'Administrator';
   app.innerHTML = `<div class="shell"><aside class="sidebar" id="sidebar"><div class="brand">${brandMark()}</div><nav class="nav-groups" aria-label="Main">
@@ -1335,6 +1364,7 @@ const isAdmin = () => state.user?.role === 'admin';
 // Customers get a one-item account list so the shared admin forms keep working.
 async function accountsList() {
   if (isAdmin()) return api('/api/accounts');
+  if (state.user?.role === 'reseller') return { items: [state.resellerAccount] };
   const o = await api('/api/account/overview');
   return { items: [{ id: o.accountId, domain: o.domain }] };
 }
@@ -2168,6 +2198,7 @@ async function renderResellerPage(route, content) {
     return;
   }
   if (route === 'rpackages') return renderResellerPackages(content);
+  if (resellerNavGate[route]) return renderResellerCustomer(route, content);
   const data = await api('/api/reseller/overview');
   if (route === 'resources') {
     content.innerHTML = head('IPs & nameservers', 'Resources delegated to your reseller profile.');
@@ -2182,6 +2213,35 @@ async function renderResellerPage(route, content) {
     ) +
     `<div class="grid cols-3">${statCard('Accounts', `${data.accountCount} / ${data.maxAccounts || '∞'}`, 'Used of your limit', '/accounts')}${statCard('Disk used', `${fmt(data.diskUsedMb)} MB`, `limit ${data.maxDiskMb ? fmt(data.maxDiskMb) + ' MB' : 'unlimited'}`)}${statCard('IPs', data.ips.length, `NS ${esc(data.nameserver1 || '—')} · ${esc(data.nameserver2 || '—')}`, '/resources')}</div>` +
     `<h2 class="section-title">Common tasks</h2>${quickActions()}<h2 class="section-title">All tools</h2>${toolDirectory()}`;
+}
+
+// renderResellerCustomer: the DNS, SSL or backup page of one customer's account, with a picker.
+async function renderResellerCustomer(route, content) {
+  const accounts = (await api('/api/reseller/accounts')).items.filter((a) =>
+    ['active', 'suspended'].includes(a.status),
+  );
+  if (!accounts.length) {
+    content.innerHTML = head('No accounts', 'Create an account first; its DNS, SSL and backups are managed here.');
+    return;
+  }
+  state.resellerAccount =
+    accounts.find((a) => String(a.id) === sessionStorage.getItem('otono-reseller-account')) || accounts[0];
+  if (route === 'dns') await renderDNS(content);
+  else if (route === 'ssl') await renderCertificates(content);
+  else await renderAccountPage('backups', content);
+  // Uploading a backup needs the customer's File Manager.
+  document.getElementById('account-backup-upload')?.remove();
+  content.insertAdjacentHTML(
+    'afterbegin',
+    `<label class="small" style="display:block;margin-bottom:14px">Customer account <input id="reseller-customer-q" type="search" placeholder="Search" style="max-width:180px"> <select id="reseller-customer" style="max-width:260px">${accounts.map((a) => `<option value="${esc(a.id)}" ${a === state.resellerAccount ? 'selected' : ''}>${esc(a.domain)}</option>`).join('')}</select></label>`,
+  );
+  const pick = (id) => {
+    sessionStorage.setItem('otono-reseller-account', id); // a reload keeps the customer
+    history.replaceState(null, '', `/${route}`); // an open zone belongs to the account before
+    renderPage();
+  };
+  document.getElementById('reseller-customer').onchange = (e) => pick(e.target.value);
+  selectSearch('reseller-customer-q', 'reseller-customer', pick);
 }
 
 // ---- Admin: resellers (/resellers) ---------------------------------------------------------
@@ -5223,7 +5283,7 @@ async function renderAccountPage(route, content) {
       if (b.status !== 'completed') return '';
       const restore = `<button class="btn sm" data-restore="${esc(b.id)}" ${busy ? 'disabled' : ''}>Restore</button>`;
       if (b.type === 'home') return restore;
-      return `<a class="btn sm" href="/api/account/backups/${esc(b.id)}/download">Download</a> ${restore}`;
+      return `<a class="btn sm" href="${esc(resellerPath(`/api/account/backups/${b.id}/download`))}">Download</a> ${restore}`;
     };
     content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Created</th><th>Size</th><th>Status</th><th>File</th><th></th></tr></thead><tbody>${
       data.items
@@ -5424,8 +5484,8 @@ async function renderServerAdmin(content, section = 'all') {
       'The server name, the DNS resolvers it uses, the nameservers given to new accounts, and its IP addresses.',
     ],
     services: ['Service manager', 'Service status and restart, and running processes.'],
-    dnscluster: ['DNS cluster', 'Peers that receive this server’s DNS zones.'],
-    bandwidth: ['Bandwidth', 'Monthly bandwidth use and limits per account.'],
+    dnscluster: ['DNS cluster', 'Other name servers that keep a copy of this server’s DNS zones.'],
+    bandwidth: ['Disk & bandwidth', 'Disk space, web traffic of this month and the limits of each account.'],
     emailusers: ['Email all users', 'Send a plain-text message to every active mailbox and account owner.'],
   };
   content.innerHTML = head(
@@ -5434,7 +5494,7 @@ async function renderServerAdmin(content, section = 'all') {
   );
   if (want('networking'))
     content.innerHTML += `<div class="card" style="margin-bottom:14px"><h2>Hostname</h2><p class="small muted">Current: <span class="mono">${esc(network.fqdn || network.hostname || '')}</span>. Use a fully qualified name that resolves to this server, such as <span class="mono">server.example.com</span>. Mail uses it in HELO and as the sender domain for system mail.</p><div style="display:flex;gap:8px;align-items:end"><label class="small" style="flex:1">New hostname<input id="net-hostname" value="${esc(network.fqdn || network.hostname || '')}"></label><button class="btn primary" id="save-hostname">Change hostname</button></div></div>
-    <div class="grid cols-2" style="margin-bottom:14px"><div class="card"><h2>Resolvers</h2><p class="small muted">DNS servers this server uses for lookups.</p><label class="small">Resolvers (comma separated)<input id="net-resolvers" value="${esc((network.resolvers || []).join(', '))}"></label><button class="btn sm" id="save-resolvers">Save resolvers</button></div><div class="card"><h2>Nameservers</h2><p class="small muted">Given to new accounts and DNS zones.</p><label class="small">Nameservers<input id="net-ns" value="${esc((network.nameservers || []).join(', '))}"></label><button class="btn sm" id="save-ns">Save nameservers</button></div></div>`;
+    <div class="grid cols-2" style="margin-bottom:14px"><div class="card"><h2>Resolvers</h2><p class="small muted">DNS servers this server uses for lookups.</p><label class="small">Resolvers (comma separated)<input id="net-resolvers" value="${esc((network.resolvers || []).join(', '))}"></label><button class="btn sm" id="save-resolvers">Save resolvers</button></div><div class="card"><h2>Nameservers</h2><p class="small muted">Given to new DNS zones; existing zones keep theirs, and a reseller’s own come first. Leave empty for ns1 and ns2 of each domain.</p><label class="small">Nameservers<input id="net-ns" value="${esc((network.nameservers || []).join(', '))}"></label><button class="btn sm" id="save-ns">Save nameservers</button></div></div>`;
   if (want('services'))
     content.innerHTML += `<div class="card"><h2>Services</h2><div class="table-wrap"><table><thead><tr><th>Unit</th><th>Active</th><th></th></tr></thead><tbody>${(services.items || []).map((s) => `<tr><td class="mono small">${esc(s.name)}</td><td>${badge(s.active)}</td><td><button class="btn sm" data-service-restart="${s.name}">Restart</button></td></tr>`).join('')}</tbody></table></div></div>`;
   if (want('services'))
@@ -5450,9 +5510,9 @@ async function renderServerAdmin(content, section = 'all') {
   if (want('networking'))
     content.innerHTML += `<div class="card" style="margin-top:14px"><h2>IP addresses</h2><div class="table-wrap"><table><thead><tr><th>Address</th><th>Interface</th><th></th></tr></thead><tbody>${(ips.items || []).map((i) => `<tr><td class="mono">${esc(i.address)}</td><td>${esc(i.interface)}</td><td><button class="btn sm danger" data-ip-delete="${i.id}">Remove</button></td></tr>`).join('') || '<tr><td colspan="3" class="muted">No managed IPs.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-ip" style="margin-top:8px">Add IP alias</button></div>`;
   if (want('dnscluster'))
-    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>DNS cluster</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Peer</th><th>Status</th><th></th></tr></thead><tbody>${(clusters.items || []).map((c) => `<tr><td>${esc(c.name)}</td><td class="mono small">${esc(c.peer)}</td><td>${badge(c.status)}</td><td><button class="btn sm" data-cluster-test="${c.id}">Test</button> <button class="btn sm danger" data-cluster-delete="${c.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No peers.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-cluster" style="margin-top:8px">Add peer</button></div>`;
+    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>DNS cluster</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Peer</th><th>Status</th><th></th></tr></thead><tbody>${(clusters.items || []).map((c) => `<tr><td>${esc(c.name)}</td><td class="mono small">${esc(c.peer)}</td><td>${badge(c.status)}${c.lastError ? `<div class="small muted">${esc(c.lastError)}</div>` : ''}</td><td><button class="btn sm" data-cluster-test="${c.id}">Test</button> <button class="btn sm danger" data-cluster-delete="${c.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No peers.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-cluster" style="margin-top:8px">Add peer</button>${clusters.public === false ? `<p class="small" style="margin-top:14px">The name server answers only this server now, so no peer can copy a zone and nobody can look one up.</p><button class="btn sm" id="dns-public">Answer the internet</button>` : ''}${clusters.setup ? `<h3 style="margin-top:14px">Set up a peer</h3><p class="small muted">Once per peer, in its named.conf (BIND 9.18 or later). New, changed and removed zones then follow by themselves. The key is a secret.</p><textarea class="mono small" rows="16" style="width:100%" readonly>${esc(clusters.setup)}</textarea>` : ''}</div>`;
   if (want('bandwidth'))
-    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Bandwidth limits</h2><div class="table-wrap"><table><thead><tr><th>Account</th><th>Used MB</th><th>Limit MB</th><th>Usage</th><th></th></tr></thead><tbody>${(bandwidth.items || []).map((b) => `<tr><td>${esc(b.domain)}</td><td>${b.usedMb}</td><td>${b.limitMb}${b.overrideMb ? ' (override)' : ''}</td><td>${b.percent}%</td><td><button class="btn sm" data-bw-limit="${b.id}" data-bw-value="${b.overrideMb || b.limitMb}">Set limit</button></td></tr>`).join('')}</tbody></table></div></div>`;
+    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Use and limits</h2><p class="small muted">Counted every 6 hours. Bandwidth is the web traffic in the site logs; FTP and mail are not in it.</p><div class="table-wrap"><table><thead><tr><th>Account</th><th>Disk MB</th><th>Bandwidth MB</th><th>Limit MB</th><th>Usage</th><th></th></tr></thead><tbody>${(bandwidth.items || []).map((b) => `<tr><td>${esc(b.domain)}<div class="small muted">${b.countedAt ? esc(new Date(b.countedAt).toLocaleString()) : 'Not counted yet'}</div></td><td>${fmt(b.diskMb)} / ${b.diskLimitMb ? fmt(b.diskLimitMb) : '∞'}</td><td>${fmt(b.usedMb)}</td><td>${b.limitMb ? fmt(b.limitMb) : '∞'}${b.overrideMb ? ' (override)' : ''}</td><td>${b.percent}%</td><td><button class="btn sm" data-bw-limit="${b.id}" data-bw-value="${b.overrideMb || b.limitMb}">Set limit</button></td></tr>`).join('')}</tbody></table></div><button class="btn sm" id="recount-usage" style="margin-top:8px">Count now</button></div>`;
   document.querySelectorAll('[data-service-restart]').forEach(
     (b) =>
       (b.onclick = async () => {
@@ -5545,8 +5605,8 @@ async function renderServerAdmin(content, section = 'all') {
   (document.getElementById('add-cluster') || {}).onclick = () =>
     openModal(
       'Add DNS cluster peer',
-      'Peer must expose DNS on TCP/53.',
-      field('name', 'Name', 'dns2') + field('peer', 'Peer host:port', '10.0.0.2:53'),
+      'A name server that will copy all zones of this server. After adding it, set it up with the lines shown on this page.',
+      field('name', 'Name', 'dns2') + field('peer', 'IP address, or address:port', ''),
       async (v) => {
         await api('/api/server/dns-clusters', { method: 'POST', body: JSON.stringify(v) });
         toast('Cluster peer added');
@@ -5556,11 +5616,26 @@ async function renderServerAdmin(content, section = 'all') {
   document.querySelectorAll('[data-cluster-test]').forEach(
     (b) =>
       (b.onclick = async () => {
-        await api(`/api/server/dns-clusters/${b.dataset.clusterTest}/test`, { method: 'POST', body: '{}' });
-        toast('Cluster test complete');
+        const r = await api(`/api/server/dns-clusters/${b.dataset.clusterTest}/test`, { method: 'POST', body: '{}' });
+        toast(r.ok ? `The peer has all ${r.zones} zones` : r.error);
         renderPage();
       }),
   );
+  (document.getElementById('dns-public') || {}).onclick = async () => {
+    if (
+      !confirm(
+        'Open the name server to the internet? It answers for the zones of this panel only; looking up other names stays limited to this server. Port 53 opens in the firewall.',
+      )
+    )
+      return;
+    await api('/api/server/dns-public', { method: 'POST', body: '{}' });
+    toast('The name server answers the internet');
+    renderPage();
+  };
+  (document.getElementById('recount-usage') || {}).onclick = async () => {
+    await api('/api/server/bandwidth', { method: 'POST', body: '{}' });
+    toast('Counting starts within a minute');
+  };
   document.querySelectorAll('[data-cluster-delete]').forEach(
     (b) =>
       (b.onclick = async () => {

@@ -50,17 +50,30 @@ func writeZonesConf(data []byte) error {
 
 // commitZonesConf writes data and checks the named configuration. When the
 // check fails, the previous content goes back.
+//
+// Every change of a zone line passes here, so here the lines get who may read and copy the zone,
+// and the cluster's catalog follows (dns_cluster.go).
 func commitZonesConf(data, previous []byte) error {
-	if err := writeZonesConf(data); err != nil {
+	cluster, err := readDNSCluster()
+	if err != nil {
+		return fmt.Errorf("read the DNS cluster: %w", err)
+	}
+	conf, zones := clusterZonesConf(string(data), cluster)
+	if err := writeZonesConf([]byte(conf)); err != nil {
 		return err
 	}
-	if out, err := exec.Command("named-checkconf").CombinedOutput(); err != nil {
+	if out, checkErr := exec.Command("named-checkconf").CombinedOutput(); checkErr != nil {
+		err = fmt.Errorf("named-checkconf: %s", strings.TrimSpace(string(out)))
+	} else if len(cluster.Peers) > 0 {
+		// After the check: a peer drops a zone that the catalog no longer names.
+		err = writeCatalogZone(zones)
+	}
+	if err != nil {
 		if rerr := writeZonesConf(previous); rerr != nil {
 			log.Printf("restore %s: %v", zonesConfPath, rerr)
 		}
-		return fmt.Errorf("named-checkconf: %s", strings.TrimSpace(string(out)))
 	}
-	return nil
+	return err
 }
 
 // secureZonesConf fixes the mode of a zone include written by older agents (0644).

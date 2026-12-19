@@ -591,6 +591,10 @@ const DefaultDNSTTL = 14400
 
 var RetryableJobs = map[string]bool{"site.apply": true, "dns.apply": true, "mail.domain": true, "mail.auth": true, "mail.senderips": true, "account.package": true, "account.convert": true}
 
+// AccountLimitsSQL selects the disk and the monthly bandwidth limit of account a with package p,
+// in MB (0: unlimited). The account's own value wins over the package's.
+const AccountLimitsSQL = "COALESCE(a.quota_override_mb,p.disk_mb),COALESCE(NULLIF(a.bandwidth_limit_mb,0),p.bandwidth_mb)"
+
 // WebhookEvents are the audit actions sent to webhooks. Payloads name the event and its
 // target only: audit metadata and job payloads can hold secrets and are never sent.
 var WebhookEvents = []string{

@@ -27,14 +27,15 @@ var Events = map[string]string{
 	"account_terminated":   "Admin: a hosting account was terminated",
 	"account_welcome":      "Owner: welcome e-mail when the account is ready",
 	"account_suspended":    "Owner: account suspended or unsuspended",
+	"account_over_limit":   "Owner: the account used all of its disk space or monthly bandwidth",
 	"password_changed":     "User: their panel password was changed",
 	"password_must_change": "User: an administrator requires a new password",
 	"security_detection":   "Admin: a site-compromise detection found something critical",
 }
 
 // offByDefault: events sent only once an administrator switches them on. The billing system
-// (WHMCS) usually tells the customer about a suspension itself.
-var offByDefault = map[string]bool{"account_suspended": true}
+// (WHMCS) usually tells the customer about a suspension or overuse itself.
+var offByDefault = map[string]bool{"account_suspended": true, "account_over_limit": true}
 
 // SMTPAddr is the local MTA. Submitting over SMTP needs no setgid sendmail, which the
 // sandboxed otonod unit (NoNewPrivileges, read-only /var) cannot run.

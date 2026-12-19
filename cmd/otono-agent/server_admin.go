@@ -311,12 +311,10 @@ func networkNameservers(payload map[string]any) (map[string]any, error) {
 			return nil, errors.New("invalid nameserver hostname")
 		}
 		servers = append(servers, host)
-		if len(servers) > 4 {
-			break
-		}
 	}
-	if len(servers) == 0 {
-		return nil, errors.New("at least one nameserver is required")
+	// No name: new zones get ns1 and ns2 of their own domain again.
+	if len(servers) == 1 || len(servers) > 4 {
+		return nil, errors.New("give 2 to 4 nameservers, or none")
 	}
 	if err := os.MkdirAll("/etc/otono", 0750); err != nil {
 		return nil, err
@@ -402,22 +400,6 @@ func networkIP(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("invalid IP action")
 	}
 	return map[string]any{"address": cidr, "ip": addr.String(), "interface": iface, "action": action}, nil
-}
-
-// dnsClusterTest checks that a DNS cluster peer accepts TCP connections (port 53 unless given).
-func dnsClusterTest(payload map[string]any) (map[string]any, error) {
-	peer := strings.TrimSpace(str(payload, "peer"))
-	host, port, err := net.SplitHostPort(peer)
-	if err != nil {
-		host = peer
-		port = "53"
-	}
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 5*time.Second)
-	if err != nil {
-		return map[string]any{"ok": false, "error": err.Error()}, nil
-	}
-	conn.Close()
-	return map[string]any{"ok": true, "peer": peer}, nil
 }
 
 var _ = filepath.Separator

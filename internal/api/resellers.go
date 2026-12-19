@@ -227,6 +227,7 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	home := "/home/" + body.Username
+	nameservers := s.zoneNameservers(body.Domain, reseller.Nameserver1, reseller.Nameserver2)
 	hash, err := security.HashPassword(body.Password)
 	if err != nil {
 		writeError(w, 500, "internal_error", "Password hashing failed")
@@ -283,14 +284,7 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	ns1, ns2 := reseller.Nameserver1, reseller.Nameserver2
-	if ns1 == "" {
-		ns1 = "ns1." + body.Domain
-	}
-	if ns2 == "" {
-		ns2 = "ns2." + body.Domain
-	}
-	zoneRes, err := tx.Exec(`INSERT INTO dns_zones(account_id,node_id,domain,primary_ns,admin_email,serial,status) VALUES (?,?,?,?,?,1,'pending')`, accountID, body.NodeID, body.Domain, ns1, "hostmaster@"+body.Domain)
+	zoneRes, err := tx.Exec(`INSERT INTO dns_zones(account_id,node_id,domain,primary_ns,admin_email,serial,status) VALUES (?,?,?,?,?,1,'pending')`, accountID, body.NodeID, body.Domain, nameservers[0], "hostmaster@"+body.Domain)
 	if isUnique(err) { // an administrator's, or kept from a terminated account
 		writeError(w, 409, "conflict", "A DNS zone for this domain exists: ask the administrator")
 		return
@@ -300,15 +294,7 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	zoneID, _ := zoneRes.LastInsertId()
-	address := addressType(addr.String())
-	records := [][4]any{{"@", "NS", ns1, 0}, {"@", "NS", ns2, 0}, {"@", address, addr.String(), 0}, {"www", address, addr.String(), 0}, {"mail", address, addr.String(), 0}, {"autoconfig", address, addr.String(), 0}, {"autodiscover", address, addr.String(), 0}, {"@", "MX", "mail." + body.Domain, 10}, {"@", "TXT", "v=spf1 a mx ~all", 0}}
-	if strings.HasSuffix(ns1, "."+body.Domain) {
-		records = append(records, [4]any{"ns1", address, addr.String(), 0})
-	}
-	if strings.HasSuffix(ns2, "."+body.Domain) {
-		records = append(records, [4]any{"ns2", address, addr.String(), 0})
-	}
-	for _, record := range s.newZoneRecords(records) {
+	for _, record := range s.newZoneRecords(starterRecords(body.Domain, addr.String(), nameservers)) {
 		if _, err := tx.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`, zoneID, record[0], record[1], record[2], store.DefaultDNSTTL, record[3]); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return

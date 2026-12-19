@@ -72,6 +72,12 @@ func dispatch(req request) (map[string]any, error) {
 		return wafCRS(req.Payload)
 	case "software.packages":
 		return softwarePackages(req.Payload)
+	case "dns.cluster.apply":
+		return dnsClusterApply(req.Payload)
+	case "dns.cluster.info":
+		return dnsClusterInfo(req.Payload)
+	case "dns.public":
+		return dnsPublic(req.Payload)
 	case "dns.cluster.test":
 		return dnsClusterTest(req.Payload)
 	case "app.deploy":
@@ -351,6 +357,8 @@ func dispatch(req request) (map[string]any, error) {
 		return fileArchive(req.Payload)
 	case "file.extract":
 		return fileExtract(req.Payload)
+	case "account.measure":
+		return accountMeasure(req.Payload)
 	case "metrics.snapshot":
 		return metricsSnapshot(req.Payload)
 	case "mail.tls": // status only: the certificates are chosen by name (mail_tls.go)

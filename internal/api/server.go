@@ -387,6 +387,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/server/ips", s.adminServerIPs)
 	mux.HandleFunc("POST /api/server/ips", s.adminServerIPs)
 	mux.HandleFunc("DELETE /api/server/ips/{id}", s.adminServerIPs)
+	mux.HandleFunc("POST /api/server/dns-public", s.openDNS)
+	mux.HandleFunc("POST /api/server/bandwidth", s.recountUsage)
 	mux.HandleFunc("GET /api/server/dns-clusters", s.adminDNSClusters)
 	mux.HandleFunc("POST /api/server/dns-clusters", s.adminDNSClusters)
 	mux.HandleFunc("DELETE /api/server/dns-clusters/{id}", s.adminDNSClusters)

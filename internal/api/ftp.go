@@ -7,6 +7,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"otonopanel/v3/internal/security"
 )
@@ -39,6 +40,11 @@ func (s *Server) saveFTPSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.MaxClients < 1 || body.MaxPerIP < 1 || body.PassiveMin < 1024 || body.PassiveMax <= body.PassiveMin || body.PassiveMax > 65535 {
 		writeError(w, 400, "validation_failed", "Invalid FTP limits or passive port range")
+		return
+	}
+	body.Banner = strings.TrimSpace(body.Banner)
+	if len(body.Banner) > 255 || body.Banner == "%" || strings.ContainsFunc(body.Banner, unicode.IsControl) {
+		writeError(w, 400, "validation_failed", "The banner is one line of at most 255 bytes")
 		return
 	}
 	if _, err := s.Store.DB.Exec(`UPDATE ftp_settings SET max_clients=?,max_per_ip=?,passive_min=?,passive_max=?,banner=? WHERE id=1`, body.MaxClients, body.MaxPerIP, body.PassiveMin, body.PassiveMax, body.Banner); err != nil {
