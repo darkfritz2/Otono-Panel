@@ -318,8 +318,9 @@ func defaultDBServer() (*dbServer, error) {
 	return reg.server(reg.Default)
 }
 
-// databasePlaceNote says where imported or restored databases are, when the administrator may
-// expect them elsewhere. foreign: the site's settings come from another panel and name localhost.
+// databasePlaceNote says where imported or restored databases are when there are other servers: the
+// settings that come with them may name another place. A backup does not say where they were.
+// foreign: the settings come from another panel and cannot name one of these servers.
 func databasePlaceNote(databases []string, foreign bool) string {
 	reg, err := readDBRegistry()
 	if err != nil {
@@ -333,8 +334,8 @@ func databasePlaceNote(databases []string, foreign bool) string {
 			here = true
 		}
 	}
-	if here && reg.Default != 0 {
-		notes = append(notes, "the databases were made on this server, not on the server for new databases, because the site's settings name localhost; a site whose settings name another database server needs 127.0.0.1 there")
+	if here && len(reg.Servers) > 0 {
+		notes = append(notes, "the databases were made on this server, not on another database server; a site whose settings name another one needs 127.0.0.1 there")
 	}
 	if foreign && len(elsewhere) > 0 {
 		notes = append(notes, "the site's settings must name the server of these databases: "+strings.Join(elsewhere, ", "))
@@ -477,14 +478,18 @@ func dropDBUser(user string) error {
 		return err
 	}
 	for _, s := range servers {
-		if _, err := s.script("", fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s'; FLUSH PRIVILEGES;", user, s.userHost())); err != nil {
-			return err
-		}
-		if err := rememberDBUser(s, user, false); err != nil {
+		if err := s.dropUser(user); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *dbServer) dropUser(user string) error {
+	if _, err := s.script("", fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s'; FLUSH PRIVILEGES;", user, s.userHost())); err != nil {
+		return err
+	}
+	return rememberDBUser(s, user, false)
 }
 
 // dbUserRecorded: the panel made this user on s. On another server, a user that is not recorded

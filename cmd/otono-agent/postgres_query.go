@@ -31,6 +31,9 @@ const (
 // stderr, so that a query that outlives psql can be ended. printenv: \getenv needs version 15.
 const pgQueryScript = "SELECT pg_catalog.pg_backend_pid() AS pid \\gset\n\\warn " + pgBackendMark + ":pid\n\\set q `printenv OTONO_SQL`\nSELECT :'q' \\gexec\n"
 
+// pgUserComment marks the user of a customer's database, as pgRoleComment does an account's role.
+const pgUserComment = "Otono Panel: user of one database"
+
 const pgBackendMark = "OTONO_BACKEND "
 
 const pgTablesSQL = `SELECT n.nspname AS "schema", c.relname AS "name",
@@ -173,8 +176,34 @@ func pgBackend(stderr string) (rest string, pid int) {
 	return before + after, pid
 }
 
+// pgName: a name that can be a customer's, in a statement about something that may exist already.
 func pgName(name string) bool {
-	return databaseIdent(name) && len(name) <= 63 && name != "postgres" && !strings.HasPrefix(name, "template") && !strings.HasPrefix(name, "pg_")
+	return databaseIdent(name) && len(name) <= 63 && name != "postgres" && name != "template0" && name != "template1"
+}
+
+// pgNewName: a name for something new. PostgreSQL refuses roles that start with pg_.
+func pgNewName(name string) bool { return pgName(name) && !strings.HasPrefix(name, "pg_") }
+
+// pgCloseSQL takes the right to connect from PUBLIC. PostgreSQL gives it to every role.
+func pgCloseSQL(databases []string) string {
+	return `SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', datname) FROM pg_database WHERE datname IN ('` + strings.Join(databases, "','") + `') AND (datacl IS NULL OR datacl::text LIKE '%{=%' OR datacl::text LIKE '%,=%') \gexec`
+}
+
+func pgMarkUser(role string) string {
+	return fmt.Sprintf(`COMMENT ON ROLE "%s" IS '%s';`, role, pgUserComment)
+}
+
+// pgDropLeftUser drops the user of a database that is gone already: an earlier deletion stopped
+// between the two. Only a role the panel marked as such, and none that still owns a database.
+func pgDropLeftUser(role string) error {
+	out, err := pgAdmin(`SELECT 1 FROM pg_roles r WHERE r.rolname='` + role + `' AND COALESCE(shobj_description(r.oid,'pg_authid'),'')='` + pgUserComment + `' AND NOT EXISTS (SELECT 1 FROM pg_database d WHERE d.datdba=r.oid);`)
+	if err != nil {
+		return fmt.Errorf("postgresql: %s", pgMessage(out))
+	}
+	if out != "1" {
+		return nil
+	}
+	return pgRun(fmt.Sprintf(`DROP ROLE "%s";`, role))
 }
 
 // pgOtherRoles takes databases away from the query role of every account but username: after
@@ -206,6 +235,11 @@ func postgresRelease(payload map[string]any) (map[string]any, error) {
 	pgRoleMu.Lock()
 	defer pgRoleMu.Unlock()
 	sql, after := pgOtherRoles(username, owners)
+	names := []string{}
+	for db := range owners {
+		names = append(names, db)
+	}
+	sql = append(sql, pgCloseSQL(names))
 	if err := pgRun("BEGIN;\n" + strings.Join(sql, "\n") + "\nCOMMIT;\n" + after); err != nil {
 		return nil, err
 	}
@@ -217,7 +251,7 @@ func postgresRelease(payload map[string]any) (map[string]any, error) {
 func pgAccountRole(username, name string, owners map[string]string, panel []string) error {
 	pgRoleMu.Lock()
 	defer pgRoleMu.Unlock()
-	if !pgName(username) {
+	if !pgNewName(username) {
 		return errors.New("this account name cannot be a PostgreSQL role")
 	}
 	ask := func(what, sql string) (string, error) {
@@ -260,10 +294,10 @@ func pgAccountRole(username, name string, owners map[string]string, panel []stri
 	default:
 		return errors.New("PostgreSQL has a role named " + username + " that the panel did not make")
 	}
-	closed := []string{"'" + name + "'"}
+	closed := []string{name}
 	for _, db := range panel {
 		if pgName(db) {
-			closed = append(closed, "'"+db+"'")
+			closed = append(closed, db)
 		}
 	}
 	others, after := pgOtherRoles(username, found)
@@ -271,10 +305,9 @@ func pgAccountRole(username, name string, owners map[string]string, panel []stri
 	sql = append(sql,
 		// Rights on databases that are no longer this account's.
 		fmt.Sprintf(`SELECT format('REVOKE %%I FROM %%I', g.rolname, u.rolname) FROM pg_auth_members m JOIN pg_roles g ON g.oid=m.roleid JOIN pg_roles u ON u.oid=m.member WHERE u.rolname='%s' AND g.rolname NOT IN (%s) \gexec`, username, strings.Join(roles, ",")),
-		// PostgreSQL lets every role connect to every database. Until now only owners could sign
-		// in; the account roles must not see another account's tables. A database that the panel
+		// Until now only owners could sign in; the account roles must not see another account's tables. A database that the panel
 		// did not make keeps the rights its administrator gave it.
-		`SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', datname) FROM pg_database WHERE datname IN (`+strings.Join(closed, ",")+`) AND (datacl IS NULL OR datacl::text LIKE '%{=%' OR datacl::text LIKE '%,=%') \gexec`)
+		pgCloseSQL(closed))
 	for db, owner := range found {
 		sql = append(sql,
 			fmt.Sprintf(`GRANT "%s" TO "%s";`, owner, username),

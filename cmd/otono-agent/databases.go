@@ -77,10 +77,10 @@ func databaseCreate(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("unsupported charset")
 	}
 	if engine == "postgres" || engine == "postgresql" {
-		if !pgName(name) || !pgName(username) {
+		if !pgNewName(name) || !pgNewName(username) {
 			return nil, errors.New("invalid database or username")
 		}
-		if err := pgRun(fmt.Sprintf(`CREATE ROLE "%s" LOGIN PASSWORD '%s';`, username, password)); err != nil {
+		if err := pgRun(fmt.Sprintf("BEGIN;\nCREATE ROLE \"%s\" LOGIN PASSWORD '%s';\n%s\nCOMMIT;", username, password, pgMarkUser(username))); err != nil {
 			return nil, err
 		}
 		if err := pgRun(fmt.Sprintf(`CREATE DATABASE "%s" OWNER "%s";`, name, username)); err != nil {
@@ -130,16 +130,21 @@ func databaseDelete(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("invalid database or username")
 	}
 	if engine == "postgres" || engine == "postgresql" {
-		// A database that was never made (the name of its role was taken) has no role to drop
-		// either: the role of that name is somebody else's.
+		if !pgName(name) || !pgName(username) { // databaseCreate refused it: nothing is there
+			return map[string]any{"name": name, "engine": "postgres", "deleted": true}, nil
+		}
 		there, err := pgOwnedBy(name, username)
 		if err != nil {
 			return nil, err
 		}
 		if there {
-			if err := pgRun(fmt.Sprintf("DROP DATABASE \"%s\";\nDROP ROLE \"%s\";", name, username)); err != nil {
+			// Marked first (older ones are not), so that a next try finds it when only half of this works.
+			if err := pgRun(fmt.Sprintf("%s\nDROP DATABASE \"%s\";\nDROP ROLE \"%s\";", pgMarkUser(username), name, username)); err != nil {
 				return nil, err
 			}
+		} else if err := pgDropLeftUser(username); err != nil {
+			// Any other role of this name is somebody else's, and why the database was never made.
+			return nil, err
 		}
 		return map[string]any{"name": name, "engine": "postgres", "deleted": true}, nil
 	}

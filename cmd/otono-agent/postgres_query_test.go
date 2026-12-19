@@ -86,13 +86,16 @@ func TestPostgresAnswer(t *testing.T) {
 func TestPostgresKeepsOtherRoles(t *testing.T) {
 	old := pgAdmin
 	defer func() { pgAdmin = old }()
-	owner, sent := "", []string{}
+	owner, left, sent := "", "", []string{}
 	pgAdmin = func(sql string) (string, error) {
+		if strings.HasPrefix(sql, "SELECT 1 FROM pg_roles") {
+			return left, nil
+		}
 		if strings.Contains(sql, "FROM pg_database d") {
 			return owner, nil
 		}
 		sent = append(sent, sql)
-		if strings.HasPrefix(sql, "CREATE ROLE") {
+		if strings.Contains(sql, "CREATE ROLE") {
 			return `ERROR:  role "zzbob_x" already exists`, errors.New("exit status 3")
 		}
 		return "", nil
@@ -123,6 +126,11 @@ func TestPostgresKeepsOtherRoles(t *testing.T) {
 	if _, err := databaseDelete(db); err != nil || len(sent) != 1 || !strings.Contains(sent[0], `DROP ROLE "zzbob_x"`) {
 		t.Errorf("own database: %v %q", err, sent)
 	}
+	// The database went, its user did not: the next try finishes it.
+	owner, left, sent = "", "1", nil
+	if _, err := databaseDelete(db); err != nil || len(sent) != 1 || sent[0] != `DROP ROLE "zzbob_x";` {
+		t.Errorf("left over user: %v %q", err, sent)
+	}
 	// A role made just before its database failed goes again.
 	pgAdmin = func(sql string) (string, error) {
 		sent = append(sent, sql)
@@ -137,6 +145,51 @@ func TestPostgresKeepsOtherRoles(t *testing.T) {
 	}
 }
 
+// The account "templateshop" is a customer like any other, and what databaseCreate refuses can
+// still be deleted from the panel.
+func TestPostgresNames(t *testing.T) {
+	old := pgAdmin
+	defer func() { pgAdmin = old }()
+	owner, sent := "", ""
+	pgAdmin = func(sql string) (string, error) {
+		if strings.Contains(sql, "FROM pg_database d") && !strings.HasPrefix(sql, "SELECT 1") {
+			return owner, nil
+		}
+		sent += sql
+		return "", nil
+	}
+	db := func(name string) map[string]any {
+		return map[string]any{"name": name, "username": name, "password": "zz-password-123", "engine": "postgres"}
+	}
+	for _, name := range []string{"templateshop_db", "pg_old"} {
+		owner, sent = name+" false", ""
+		if _, err := databasePassword(db(name)); err != nil || !strings.Contains(sent, `ALTER ROLE "`+name+`"`) {
+			t.Errorf("password of %s: %v %s", name, err, sent)
+		}
+		if _, err := databaseDelete(db(name)); err != nil || !strings.Contains(sent, `DROP DATABASE "`+name+`"`) {
+			t.Errorf("delete %s: %v %s", name, err, sent)
+		}
+		if _, err := postgresRelease(map[string]any{"username": "templateshop", "databases": []any{db(name)}}); err != nil {
+			t.Errorf("release %s: %v", name, err)
+		}
+	}
+	if _, err := databaseCreate(db("templateshop_db")); err != nil {
+		t.Errorf("create: %v", err)
+	}
+	for _, name := range []string{"postgres", "template0", "template1", "pg_new", "a" + strings.Repeat("b", 63)} {
+		sent, owner = "", ""
+		if _, err := databaseCreate(db(name)); err == nil || sent != "" {
+			t.Errorf("%s created: %s", name, sent)
+		}
+		if _, err := databaseDelete(db(name)); err != nil || strings.Contains(sent, "DROP") {
+			t.Errorf("the refused %s cannot be removed, or was dropped: %v %s", name, err, sent)
+		}
+		if _, err := databasePassword(db(name)); err == nil {
+			t.Errorf("password of %s", name)
+		}
+	}
+}
+
 func TestPostgresRelease(t *testing.T) {
 	old := pgAdmin
 	defer func() { pgAdmin = old }()
@@ -146,7 +199,7 @@ func TestPostgresRelease(t *testing.T) {
 	if _, err := postgresRelease(map[string]any{"username": "zznew", "databases": moved}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"REVOKE %I FROM %I", "g.rolname IN ('zzold_shop')", "REVOKE ALL ON DATABASE", "u.rolname<>'zznew'", "COMMIT;\nSELECT pg_terminate_backend"} {
+	for _, want := range []string{"REVOKE %I FROM %I", "g.rolname IN ('zzold_shop')", "REVOKE ALL ON DATABASE", "u.rolname<>'zznew'", "REVOKE CONNECT ON DATABASE", "datname IN ('zzold_shop')", "COMMIT;\nSELECT pg_terminate_backend"} {
 		if !strings.Contains(sent, want) {
 			t.Errorf("%q is missing: %s", want, sent)
 		}
