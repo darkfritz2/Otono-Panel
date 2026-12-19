@@ -2,7 +2,7 @@ package main
 
 // Mail of a suspended account (account.suspend). Its mailboxes cannot sign in: a Dovecot deny
 // passdb lists its domains, ahead of the webmail sign-on passdb, so IMAP, POP3, SMTP AUTH and
-// webmail all refuse. Mail for its domains is kept by the filter (deliverLocal) in a root-only
+// webmail all refuse; its calendar logins leave Radicale's users file. Mail for its domains is kept by the filter (deliverLocal) in a root-only
 // spool instead of the closed home, and delivered on unsuspend. Not Postfix's hold queue:
 // MailScanner reads that queue as its input. Forwarders and catch-alls are expanded by Postfix
 // before the filter, so a first alias map (suspendAliasMap) maps each of the domain's alias
@@ -258,6 +258,7 @@ func mailSuspend(user string, domains []string) (err error) {
 			_ = writeSuspendPassdb()
 			suspendMu.Unlock()
 			_ = applySuspendAliases(false)
+			_ = radicaleSuspendSync()
 		}
 	}()
 	if err != nil {
@@ -265,6 +266,11 @@ func mailSuspend(user string, domains []string) (err error) {
 	}
 	if err = applySuspendAliases(false); err != nil {
 		return fmt.Errorf("forwarders: %w", err)
+	}
+	// Radicale does not read Dovecot's deny list. A fault there must not keep an account from
+	// being suspended; the agent tries again at its next start.
+	if err := radicaleSuspendSync(); err != nil {
+		log.Printf("suspend %s: calendar logins stay open: %v", user, err)
 	}
 	for _, d := range st.Domains {
 		_ = exec.Command("doveadm", "kick", "*@"+d).Run() // open IMAP/POP3 sessions
@@ -293,6 +299,7 @@ func mailUnsuspend(user string) error {
 			return err
 		}
 	}
+	calendars := radicaleSuspendSync() // an error waits until the mail works again
 	// Forwarders back before the flush: kept mail to them is forwarded. Postfix's reload returns
 	// before its cleanup processes restart; a message pinned meanwhile is resubmitted by the filter.
 	if err := applySuspendAliases(true); err != nil {
@@ -305,6 +312,9 @@ func mailUnsuspend(user string) error {
 	}
 	if left > 0 {
 		return fmt.Errorf("%d kept message(s) could not be delivered yet (in %s); run unsuspend again", left, suspendSpoolDir(user))
+	}
+	if calendars != nil {
+		return fmt.Errorf("calendar logins: %w", calendars)
 	}
 	return nil
 }

@@ -43,7 +43,8 @@ func radicaleHashFromDovecot(field string) string {
 }
 
 // radicaleWriteLocked rewrites the users file without the logins drop matches and with the
-// lines of add appended. It does nothing when Radicale is not installed.
+// lines of add appended. A suspended account has no login there, whoever writes the file: its
+// hash comes back from otono-users on unsuspend. It does nothing when Radicale is not installed.
 func radicaleWriteLocked(drop func(login string) bool, add []string) error {
 	raw, err := os.ReadFile(radicaleUsers)
 	if os.IsNotExist(err) {
@@ -52,14 +53,7 @@ func radicaleWriteLocked(drop func(login string) bool, add []string) error {
 	if err != nil {
 		return err
 	}
-	lines := []string{}
-	for _, line := range strings.Split(string(raw), "\n") {
-		if login, _, _ := strings.Cut(line, ":"); strings.TrimSpace(line) == "" || drop(login) {
-			continue
-		}
-		lines = append(lines, line)
-	}
-	lines = append(lines, add...)
+	lines := radicaleLines(string(raw), drop, add, suspendedMailDomains())
 	group, err := user.LookupGroup("radicale")
 	if err != nil {
 		return err
@@ -98,6 +92,33 @@ func radicaleWriteLocked(drop func(login string) bool, add []string) error {
 	return err
 }
 
+func radicaleLines(old string, drop func(login string) bool, add []string, suspended map[string]string) []string {
+	lines := []string{}
+	keep := func(line string, drop func(string) bool) {
+		login, _, _ := strings.Cut(line, ":")
+		if _, off := suspended[login[strings.LastIndex(login, "@")+1:]]; off || strings.TrimSpace(line) == "" || drop(login) {
+			return
+		}
+		lines = append(lines, line)
+	}
+	for _, line := range strings.Split(old, "\n") {
+		keep(line, drop)
+	}
+	for _, line := range add {
+		keep(line, func(string) bool { return false })
+	}
+	return lines
+}
+
+// radicaleSuspendSync brings the calendar logins in line with the suspended accounts.
+func radicaleSuspendSync() error {
+	if !fileExists(radicaleUsers) || !fileExists(dovecotUsersFile) {
+		return nil
+	}
+	_, err := radicaleSync(nil)
+	return err
+}
+
 // radicaleSet gives a login the mailbox's password hash; an empty hash removes the login
 // (its calendars stay) until the mailbox gets a hash Radicale can check.
 func radicaleSet(email, hash string) error {
@@ -118,8 +139,7 @@ func radicaleSet(email, hash string) error {
 // or imported before this mirror existed, log in with their password. payload "email"
 // limits it to one mailbox. A mailbox with a hash Radicale cannot check ($1$, short salt)
 // loses its calendar login (an old one must not outlive the mailbox password); a mailbox of
-// a suspended account is left as it is. Both are named.
-// shortcut: suspension does not lock calendar logins, add it to mailSuspend when needed.
+// a suspended account has none until the unsuspend. Both are named.
 func radicaleSync(payload map[string]any) (map[string]any, error) {
 	only := strings.ToLower(str(payload, "email"))
 	if only != "" && !validMailAddress(only) {

@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestSuspendPassdbText(t *testing.T) {
 	if got := suspendPassdbText(map[string]string{}); got != "" {
@@ -32,5 +35,14 @@ func TestSuspendAliasText(t *testing.T) {
 	}
 	if got := suspendAliasText(map[string]string{}, aliases, catchall); got != "" {
 		t.Fatalf("nothing suspended, map = %q", got)
+	}
+}
+
+// A suspended account has no calendar login, also not after a password change meanwhile.
+func TestRadicaleLinesSuspended(t *testing.T) {
+	old := "a@off.test:h1\nb@on.test:h2\nc@on.test:h3\n"
+	got := radicaleLines(old, func(login string) bool { return login == "c@on.test" }, []string{"d@off.test:h4", "e@on.test:h5"}, map[string]string{"off.test": "zzoff"})
+	if want := "b@on.test:h2 e@on.test:h5"; strings.Join(got, " ") != want {
+		t.Errorf("got %v want %s", got, want)
 	}
 }
