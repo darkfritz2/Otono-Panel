@@ -281,7 +281,14 @@ if ( 'config' === $args[0] ) {
 	$text = file_get_contents( $config );
 	$line = '/define\( *\'' . $args[2] . '\'.*\);\n/';
 	if ( 'has' === $args[1] ) { exit( preg_match( $line, $text ) ? 0 : 1 ); }
-	if ( 'get' === $args[1] ) { require $config; echo "noise\n", constant( $args[2] ), "\n"; exit( 0 ); }
+	if ( 'get' === $args[1] ) { // as the real one: it runs the file, "has" only searches it
+		echo "noise\n";
+		require $config;
+		fwrite( STDERR, str_repeat( 'PHP Deprecated: a long notice. ', 30 ) . "\n" );
+		defined( $args[2] ) || stop( "The constant '{$args[2]}' is not defined in the 'wp-config.php' file." );
+		echo json_encode( constant( $args[2] ) ), "\nPHP Deprecated: at the end\n";
+		exit( 0 );
+	}
 	$value = in_array( '--raw', $flags, true ) ? $args[3] : var_export( $args[3], true );
 	$text  = preg_replace( $line, '', $text );
 	$text  = str_replace( "<?php\n", "<?php\ndefine( '{$args[2]}', $value );\n", $text );
@@ -542,11 +549,13 @@ func TestWordPressSite(t *testing.T) {
 		}
 		must(os.Remove(site + "/uploads"))
 		original := read("wp-config.php")
+		must(os.WriteFile(site+"/more.php", []byte("<?php\ndefine( 'WP_CONTENT_DIR', dirname( __DIR__ ) . '/zz-bare' );\n"), 0644))
 		for _, set := range []string{
 			`'WP_CONTENT_DIR', ABSPATH . '../zz-bare'`,               // outside
 			`'WP_CONTENT_DIR', ABSPATH . 'wp-content/../../zz-bare'`, // outside, written to look inside
 			`'WP_CONTENT_DIR', '` + site + `/wp-content'`,            // inside, but the original's
 			`'UPLOADS', '../zz-bare'`,
+			`'ZZ', 1 ); require( __DIR__ . '/more.php'`, // set in an included file
 		} {
 			must(os.WriteFile(site+"/wp-config.php", []byte(strings.Replace(original, "<?php\n", "<?php\ndefine( "+set+" );\n", 1)), 0644))
 			if _, err := wordpressManage(manage); err == nil || !strings.Contains(err.Error(), "to a folder outside the site") {
