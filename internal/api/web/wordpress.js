@@ -10,8 +10,7 @@ const button = (esc, label, data, cls = '') =>
 const card = (title, body, actions = '') =>
   `<div class="card" style="margin-top:14px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px"><h2>${title}</h2><div>${actions}</div></div>${body}</div>`;
 // buttons: a row of buttons that wraps with space between the lines.
-const buttons = (list) =>
-  `<div style="display:flex;gap:6px;flex-wrap:wrap">${list.filter(Boolean).join('')}</div>`;
+const buttons = (list) => `<div style="display:flex;gap:6px;flex-wrap:wrap">${list.filter(Boolean).join('')}</div>`;
 const table = (cols, rows, empty) =>
   `<div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${cols.length}" class="muted">${empty}</td></tr>`}</tbody></table></div>`;
 const isWeb = (url) => /^https?:\/\//i.test(url);
@@ -531,8 +530,7 @@ function switchesCard({ esc }, info, maintenance) {
 }
 
 const UNMANAGED = '<span class="small muted">unusual folder name: manage it in wp-admin</span>';
-const versionCell = (esc, x) =>
-  `${esc(x.version)}${x.update ? ` ${pill('warn', `${esc(x.update)} available`)}` : ''}`;
+const versionCell = (esc, x) => `${esc(x.version)}${x.update ? ` ${pill('warn', `${esc(x.update)} available`)}` : ''}`;
 
 function pluginsCard({ esc }, info) {
   const rows = info.plugins.map((p) => {
