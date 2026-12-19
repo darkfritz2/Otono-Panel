@@ -218,7 +218,12 @@ func clamScan(username, home string, spec malwareSpec) (r clamResult) {
 	if runErr == nil && len(found) >= clamMaxFindings {
 		runErr = fmt.Errorf("more than %d findings", clamMaxFindings)
 	}
-	return end(runErr)
+	r = end(runErr)
+	// Not a reason to start over each night: a file the account user closed to itself stays so.
+	if runErr == nil && code == 2 && r.note == "" {
+		r.note = "ClamAV could not read some files"
+	}
+	return r
 }
 
 // clamdFiles sends every file of each to clamd: keep gets the infected ones, pass those it said
