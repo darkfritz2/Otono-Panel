@@ -102,4 +102,11 @@ func TestPMASSOEnd(t *testing.T) {
 	if sql, _ := os.ReadFile(out); string(sql) != want {
 		t.Errorf("sent to mariadb: %q", sql)
 	}
+	// A failed drop is reported, and the owner file stays for the next try.
+	if err := os.WriteFile(filepath.Join(dir, "mariadb"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pmaSSOEnd(map[string]any{"owner": "u2"}); err == nil || !fileExists(filepath.Join(dir, "u2")) {
+		t.Errorf("failed drop: error %v, owner file kept %v", err, fileExists(filepath.Join(dir, "u2")))
+	}
 }
