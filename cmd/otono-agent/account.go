@@ -522,6 +522,7 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 	}
 	if account != nil { // a forced userdel: the uid will be used again
 		_ = exec.Command("pkill", "-KILL", "-u", account.Uid).Run()
+		quarantineForget(account.Uid)
 	}
 	// Addon, subdomain, alias and redirect sites have their own web server files.
 	extra, _ := payload["domains"].([]any)

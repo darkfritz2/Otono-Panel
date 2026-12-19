@@ -64,6 +64,7 @@ var routeTable = map[string]string{
 		GET /api/account/files/privacy
 		POST /api/account/files/privacy
 		DELETE /api/account/files/privacy
+		POST /api/account/malware/quarantine/{id}/restore
 		GET /api/account/files/leech
 		PUT /api/account/files/leech
 		DELETE /api/account/files/leech
@@ -253,7 +254,8 @@ var routeTable = map[string]string{
 		GET /api/account/waf
 		PATCH /api/account/waf
 		GET /api/account/malware
-		POST /api/account/malware`,
+		POST /api/account/malware
+		POST /api/account/malware/findings/{id}/quarantine`,
 	"stats": `
 		GET /api/account/stats
 		GET /api/account/metrics

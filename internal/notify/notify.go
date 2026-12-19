@@ -31,11 +31,13 @@ var Events = map[string]string{
 	"password_changed":     "User: their panel password was changed",
 	"password_must_change": "User: an administrator requires a new password",
 	"security_detection":   "Admin: a site-compromise detection found something critical",
+	"malware_summary":      "Admin: summary of the scheduled malware scan, when it found something or failed",
+	"malware_found":        "Owner: a malware scan found suspicious files in the account",
 }
 
 // offByDefault: events sent only once an administrator switches them on. The billing system
 // (WHMCS) usually tells the customer about a suspension or overuse itself.
-var offByDefault = map[string]bool{"account_suspended": true, "account_over_limit": true}
+var offByDefault = map[string]bool{"account_suspended": true, "account_over_limit": true, "malware_found": true}
 
 // SMTPAddr is the local MTA. Submitting over SMTP needs no setgid sendmail, which the
 // sandboxed otonod unit (NoNewPrivileges, read-only /var) cannot run.

@@ -30,8 +30,11 @@ import (
 type walkEntry struct {
 	rel  string // relative to the walk root, with /
 	size int64
-	dir  int // fd of its folder, valid during the callback
-	name string
+	// ctime is when the content, name, owner or mode last changed (Unix time). Unlike mtime an
+	// account cannot set it.
+	ctime int64
+	dir   int // fd of its folder, valid during the callback
+	name  string
 }
 
 // open opens the file for reading, refusing anything but a regular file.
@@ -84,7 +87,7 @@ func walkPruned(root string, maxEntries int, skip func(rel string) bool, fn func
 			}
 			switch st.Mode & unix.S_IFMT {
 			case unix.S_IFREG:
-				fn(walkEntry{rel: child, size: st.Size, dir: fd, name: name})
+				fn(walkEntry{rel: child, size: st.Size, ctime: int64(st.Ctim.Sec), dir: fd, name: name})
 			case unix.S_IFDIR:
 				if depth >= 40 || (skip != nil && skip(child)) {
 					continue

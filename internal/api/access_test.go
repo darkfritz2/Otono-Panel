@@ -113,7 +113,8 @@ var ownerOnlyRoutes = map[string]string{
 	"GET /api/account/tokens": "account owner", "POST /api/account/tokens": "account owner", "DELETE /api/account/tokens/{id}": "account owner",
 	"GET /api/account/users": "account owner", "POST /api/account/users": "account owner", "PATCH /api/account/users/{id}": "account owner",
 	"DELETE /api/account/users/{id}": "account owner", "POST /api/account/users/{id}/link": "account owner",
-	"PATCH /api/branding": "administrator", "PUT /api/admin/catalog": "administrator",
+	"POST /api/account/imunify/open": "account owner: the page opens as the account's system user",
+	"PATCH /api/branding":            "administrator", "PUT /api/admin/catalog": "administrator",
 	"GET /api/mailfilter/conftest": "administrator", "POST /api/mailfilter/simulate": "administrator",
 }
 

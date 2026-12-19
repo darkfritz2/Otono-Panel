@@ -25,6 +25,7 @@ const navArea = {
   cache: 'websites',
   ipblocker: 'websites',
   waf: 'websites',
+  malware: 'websites',
   sitetools: 'websites',
   sitesettings: 'websites',
   dns: 'dns',

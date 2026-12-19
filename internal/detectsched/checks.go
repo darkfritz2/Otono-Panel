@@ -482,7 +482,11 @@ func checkFiles(db *sql.DB, n node, start time.Time) error {
 			}
 		}
 		ok := true
+		ignored := loadIgnores(db, a.id)
 		record := func(f fileFinding) {
+			if ignored.match(FindingPath(map[string]any{"path": f.Path}, a.home), "") {
+				return // the malware scanner's ignore list (docs/MALWARE.md)
+			}
 			details := map[string]any{"path": f.Path, "detail": f.Detail}
 			for k, v := range f.Extra {
 				details[k] = v
@@ -511,7 +515,6 @@ func checkFiles(db *sql.DB, n node, start time.Time) error {
 				ok = verifyWordPress(db, n, a, wp.Root, wp.Version, wp.Locale, wp.Plugins, record) && ok
 			}
 		}
-		importClamAV(db, n, a, list, start)
 		if ok {
 			scanned = append(scanned, a.id)
 		} else {
@@ -590,28 +593,6 @@ func verifyWordPress(db *sql.DB, n node, a account, root, version, locale string
 		}
 	}
 	return ok
-}
-
-// importClamAV turns the account's latest malware scan (Security › WAF & malware) into
-// findings, so the registry shows them beside the rest. No signature is copied here.
-func importClamAV(db *sql.DB, n node, a account, list []site, start time.Time) {
-	var raw []byte
-	if db.QueryRow("SELECT COALESCE(findings,'[]') FROM malware_scans WHERE account_id=? AND status='completed' ORDER BY id DESC LIMIT 1", a.id).Scan(&raw) != nil {
-		return
-	}
-	var items []struct{ Path, Virus string }
-	if json.Unmarshal(raw, &items) != nil {
-		return
-	}
-	for i, item := range items {
-		if i >= 500 {
-			break
-		}
-		Record(db, Finding{NodeID: n.id, AccountID: a.id, SiteID: siteOfPath(list, a.id, item.Path), Kind: "malware", Rule: "clamav", Severity: "critical",
-			Title: "Malware signature " + item.Virus + ": " + item.Path, Key: item.Path + "|" + item.Virus,
-			Details: map[string]any{"path": item.Path, "signature": item.Virus}})
-	}
-	resolveStale(db, "malware", n.id, []int64{a.id}, start)
 }
 
 // ---- cloaking ----

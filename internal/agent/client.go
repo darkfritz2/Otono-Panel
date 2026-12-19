@@ -170,7 +170,7 @@ var longOps = map[string]bool{
 	"backup.create": true, "backup.home": true, "backup.home.restore": true, "backup.account.restore": true,
 	"backup.restore": true, "backup.adopt": true, "backup.partial": true, "backup.archive": true, "backup.destination": true,
 	"migration.inspect": true, "migration.restore": true, "migration.transfer": true, "account.move": true, "account.convert.copy": true,
-	"mail.home.move": true, "mail.import": true, "account.terminate.keephome": true, "security.scan": true, "mail.scan": true, "web.stack": true, "php.stack": true,
+	"mail.home.move": true, "mail.import": true, "account.terminate.keephome": true, "malware.scan": true, "mail.scan": true, "web.stack": true, "php.stack": true,
 	"catalog.install": true, "wordpress.install": true, "mail.mailscanner": true, "mail.scanners": true, "panel.backup": true, "panel.backup.pack": true,
 	"backup.prune": true, "backup.engine": true, // restic forget --prune, the restic install
 	// Detections that walk whole homes, many databases or many sites (docs/DETECTIONS.md).

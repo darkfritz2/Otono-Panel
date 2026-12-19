@@ -934,7 +934,8 @@ const NAV = {
         ['advisor', 'Security advisor', 'scan recommendations'],
         ['security', 'Brute-force protection', 'brute force login failures countries'],
         ['ipblocker', 'IP blocker', 'deny block'],
-        ['waf', 'WAF & malware', 'modsecurity clamav scanner'],
+        ['malware', 'Malware scanner', 'virus clamav infected webshell quarantine clean scan'],
+        ['waf', 'WAF', 'modsecurity firewall web application'],
         ['crs', 'OWASP rule set', 'crs modsecurity rules'],
         ['geoip', 'GeoIP', 'country database'],
         ['2fa', 'Two-factor', '2fa totp authentication'],
@@ -1068,7 +1069,8 @@ const NAV = {
       'security',
       'Security',
       [
-        ['waf', 'WAF & malware', 'modsecurity scan'],
+        ['malware', 'Malware scanner', 'virus infected hacked clean scan quarantine'],
+        ['waf', 'WAF', 'modsecurity firewall'],
         ['ipblocker', 'IP blocker', 'deny block'],
         ['2fa', 'Two-factor', '2fa totp'],
         ['users', 'People', 'users sub-users team access invite'],
@@ -1146,6 +1148,7 @@ const accountNavGate = {
   mailinglists: 'mailing_lists',
   emailtools: 'mail_accounts',
   nettools: 'network_tools',
+  malware: 'malware_scanner',
   users: 'subusers',
   apitokens: 'api_tokens',
 };
@@ -4204,7 +4207,7 @@ async function databaseUsersCard(box, accounts) {
   );
 }
 
-// ---- WAF and malware scan (/waf) -----------------------------------------------------------
+// ---- WAF (/waf) ---------------------------------------------------------------------------
 async function renderWAF(content) {
   const isAccount = state.user.role === 'account';
   let accountId = 0;
@@ -4213,23 +4216,15 @@ async function renderWAF(content) {
   else {
     accounts = await api('/api/accounts');
     if (!accounts.items.length) {
-      content.innerHTML = head('WAF / Malware', 'No accounts.');
+      content.innerHTML = head('WAF', 'No accounts.');
       return;
     }
     accountId = Number(state.wafAccount || accounts.items[0].id);
   }
   const base = isAccount ? '/api/account' : `/api/accounts/${accountId}`;
-  const [waf, scans] = await Promise.all([
-    api(`${base}/waf`),
-    api(isAccount ? '/api/account/malware' : `/api/security/malware?accountId=${accountId}`),
-  ]);
-  content.innerHTML = head(
-    'WAF / Malware',
-    'ModSecurity rules and ClamAV malware scanning for the account home.',
-    `<button class="btn" id="scan-home">Scan home</button>`,
-  );
+  const waf = await api(`${base}/waf`);
+  content.innerHTML = head('WAF', 'ModSecurity rules for the sites of the account.');
   content.innerHTML += `<div class="card">${isAccount ? '' : `<label class="small">Account <select id="waf-account">${accounts.items.map((a) => `<option value="${a.id}" ${a.id === accountId ? 'selected' : ''}>${esc(a.domain)}</option>`).join('')}</select></label>`}${waf.unavailable ? `<div class="alert">${esc(waf.unavailable)}</div>` : ''}<div style="margin-top:8px"><label class="small"><input type="checkbox" id="waf-enabled" ${waf.enabled ? 'checked' : ''} ${waf.unavailable ? 'disabled' : ''}> Enable ModSecurity WAF for this account</label></div><label class="small">Mode <select id="waf-mode" ${waf.unavailable ? 'disabled' : ''}><option value="on" ${waf.mode !== 'detection' ? 'selected' : ''}>Blocking</option><option value="detection" ${waf.mode === 'detection' ? 'selected' : ''}>Detection only</option></select></label> <button class="btn primary" id="save-waf" ${waf.unavailable ? 'disabled' : ''}>Save WAF</button><p class="small muted">Uses the Otono minimal WAF rules; site.apply is queued for Apache sites.</p></div>`;
-  content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Malware scans</h2><div class="table-wrap"><table><thead><tr><th>Started</th><th>Status</th><th>Infected</th><th>Findings</th></tr></thead><tbody>${(scans.items || []).map((s) => `<tr><td class="small">${new Date(s.startedAt).toLocaleString()}</td><td>${badge(s.status)}</td><td>${s.infected}</td><td class="mono small">${(s.findings || []).map((f) => esc(f.path + ' — ' + f.virus)).join('<br>') || '—'}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No scans.</td></tr>'}</tbody></table></div></div>`;
   if (!isAccount)
     document.getElementById('waf-account').onchange = (e) => {
       state.wafAccount = Number(e.target.value);
@@ -4244,15 +4239,6 @@ async function renderWAF(content) {
       }),
     });
     toast(`WAF ${r.enabled ? 'enabled' : 'disabled'} for ${r.sites} site(s)`);
-    renderPage();
-  };
-  document.getElementById('scan-home').onclick = async () => {
-    toast('Scanning account home…');
-    const r = await api(isAccount ? '/api/account/malware' : `/api/security/malware?accountId=${accountId}`, {
-      method: 'POST',
-      body: '{}',
-    });
-    toast(`Scan complete: ${r.infected} infected`);
     renderPage();
   };
 }
