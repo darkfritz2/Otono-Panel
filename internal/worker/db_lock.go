@@ -48,17 +48,30 @@ func (w *Worker) databaseLocks(endpoint string, accountID int64, action string) 
 	return err
 }
 
-// databaseLocksNow runs it as a step of another job. When it fails, a job of its own says so on the
-// Jobs page, where it can be tried again.
-func (w *Worker) databaseLocksNow(endpoint string, accountID int64, action string) string {
+// queueDatabaseLocks queues a job for the locks before a job changes the account's status: a panel
+// restart in between would leave them wrong, and the same suspend or unsuspend is refused then.
+func (w *Worker) queueDatabaseLocks(accountID int64, action string) int64 {
+	if action == "forget" {
+		return 0
+	}
+	res, err := w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('account.dblock','queued',JSON_OBJECT('accountId',?))", accountID)
+	if err != nil {
+		log.Printf("database users of account %d: %v", accountID, err)
+		return 0
+	}
+	id, _ := res.LastInsertId()
+	return id
+}
+
+// databaseLocksNow runs it as a step of another job. The queued job goes when that went well; else it
+// says so on the Jobs page, where it can be tried again.
+func (w *Worker) databaseLocksNow(endpoint string, accountID int64, action string, queued int64) string {
 	err := w.databaseLocks(endpoint, accountID, action)
 	if err == nil {
+		_, _ = w.Store.DB.Exec("DELETE FROM jobs WHERE id=? AND status='queued'", queued)
 		return ""
 	}
 	log.Printf("database users of account %d (%s): %v", accountID, action, err)
-	if action != "forget" {
-		_, _ = w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('account.dblock','queued',JSON_OBJECT('accountId',?))", accountID)
-	}
 	return "database users (" + action + "): " + err.Error()
 }
 
@@ -67,7 +80,7 @@ func (w *Worker) databaseLocksNow(endpoint string, accountID int64, action strin
 func (w *Worker) relockDatabases(endpoint string, databaseID int64) {
 	var accountID int64
 	if w.Store.DB.QueryRow("SELECT a.id FROM accounts a JOIN account_databases d ON d.account_id=a.id WHERE d.id=? AND a.status='suspended'", databaseID).Scan(&accountID) == nil {
-		_ = w.databaseLocksNow(endpoint, accountID, "lock")
+		_ = w.databaseLocksNow(endpoint, accountID, "lock", w.queueDatabaseLocks(accountID, "lock"))
 	}
 }
 
