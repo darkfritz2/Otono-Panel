@@ -369,25 +369,33 @@ func (s wpSite) wp(loaded bool, timeout time.Duration, args ...string) (string, 
 	return out, nil
 }
 
-// folderConstant reads a folder that wp-config.php may set, relative to the site, or "" when it
-// does not. It runs wp-config.php without WordPress, so no file of that folder is loaded.
+// wpFolderConstants are the folders wp-config.php may set by hand.
+var wpFolderConstants = []string{"WP_CONTENT_DIR", "WP_PLUGIN_DIR", "WPMU_PLUGIN_DIR", "UPLOADS"}
+
+// folderConstant reads one of wpFolderConstants, relative to the site, or "" when it is not set.
+// "config get" runs wp-config.php and the files it includes, but not WordPress, so nothing of that
+// folder is loaded ("config has" only searches the text). Any answer but these two is an error.
 func (s wpSite) folderConstant(name string) (string, error) {
-	if _, err := s.wp(false, 10*time.Second, "config", "has", name, "--type=constant"); errors.Is(err, errWPSlow) {
-		return "", err
-	} else if err != nil {
-		return "", nil
-	}
-	out, err := s.wp(false, 10*time.Second, "config", "get", name, "--type=constant")
+	out, err := s.wp(false, 10*time.Second, "config", "get", name, "--type=constant", "--format=json")
 	if err != nil {
-		return "", err
+		if strings.Contains(err.Error(), "The constant '"+name+"' is not defined in the ") {
+			return "", nil
+		}
+		return "", fmt.Errorf("wp-config.php could not be read: %w", err)
 	}
-	folder := strings.TrimSpace(lastLines(out, 1))
-	if !filepath.IsAbs(folder) {
+	var folder string
+	if json.Unmarshal([]byte(lastLines(out, 1)), &folder) != nil {
+		return "", fmt.Errorf("wp-config.php sets %s in an unusual way", name)
+	}
+	if name == "UPLOADS" { // the only one that is relative to the site
+		if folder == "" {
+			return "", nil
+		}
 		folder = filepath.Join(s.path, folder)
 	}
 	rel, inside := strings.CutPrefix(filepath.Clean(folder), s.path+"/")
 	if !inside {
-		return "", fmt.Errorf("wp-config.php sets %s to a folder outside the site, so the copy would share it", name)
+		return "", fmt.Errorf("wp-config.php sets %s to a folder outside the site, or as a full path (write it with ABSPATH): the copy would share it", name)
 	}
 	return rel, nil
 }

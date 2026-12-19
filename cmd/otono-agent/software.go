@@ -432,12 +432,15 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	if live.config() != filepath.Join(source, "wp-config.php") {
 		return nil, errors.New("wp-config.php is in the folder above the site: move it into the site's folder first")
 	}
-	content, err := live.folderConstant("WP_CONTENT_DIR")
-	if err != nil {
-		return nil, err
-	}
-	if content == "" {
-		content = "wp-content"
+	content := "wp-content"
+	for _, name := range wpFolderConstants {
+		folder, err := live.folderConstant(name)
+		if err != nil {
+			return nil, err
+		}
+		if name == "WP_CONTENT_DIR" && folder != "" {
+			content = folder
+		}
 	}
 	if info, err := os.Lstat(target); err == nil && !info.IsDir() { // a link would put the copy elsewhere
 		return nil, errors.New("the folder of the copy is a link or a file")
@@ -460,6 +463,7 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	folder := strings.Trim(strings.TrimPrefix(target, targetRoot), "/")
 	stagingURL := strings.TrimSuffix(scheme+"://"+domain+"/"+folder, "/")
 	clone := live // the copy runs on the PHP of its own domain
+	clone.deadline = deadline
 	clone.path, clone.php = target, wpPHP(str(payload, "targetPhpVersion"), str(payload, "targetEngine"))
 	// On failure the copied files go too: they would point at the live database.
 	// The folder itself stays: it may be the document root of a domain.
@@ -505,7 +509,7 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	}
 	// A full path in wp-config.php still names the original's folder. Before the first command that
 	// starts WordPress: it would load the original's object-cache.php.
-	for _, name := range []string{"WP_CONTENT_DIR", "WP_PLUGIN_DIR", "WPMU_PLUGIN_DIR", "UPLOADS"} {
+	for _, name := range wpFolderConstants {
 		if _, err := clone.folderConstant(name); err != nil {
 			return fail(err)
 		}
