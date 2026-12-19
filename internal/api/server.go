@@ -5,10 +5,8 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"io/fs"
 	"net"
@@ -88,6 +86,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/i18n/{code}", s.getLocale)
 	mux.HandleFunc("PUT /api/me/contact", s.myContact)
 	mux.HandleFunc("GET /api/dashboard", s.dashboard)
+	mux.HandleFunc("GET /api/account/tokens", s.listAccountTokens)
+	mux.HandleFunc("POST /api/account/tokens", s.createAccountToken)
+	mux.HandleFunc("DELETE /api/account/tokens/{id}", s.revokeAccountToken)
+	mux.HandleFunc("GET /api/account/users", s.listAccountUsers)
+	mux.HandleFunc("POST /api/account/users", s.createAccountUser)
+	mux.HandleFunc("PATCH /api/account/users/{id}", s.updateAccountUser)
+	mux.HandleFunc("DELETE /api/account/users/{id}", s.deleteAccountUser)
+	mux.HandleFunc("POST /api/account/users/{id}/link", s.accountUserLink)
+	mux.HandleFunc("GET /api/auth/oidc/start", s.oidcStart)
+	mux.HandleFunc("GET /api/auth/oidc/callback", s.oidcCallback)
+	mux.HandleFunc("POST /api/auth/oidc/finish", s.oidcFinish)
+	mux.HandleFunc("GET /api/settings/oidc", s.oidcSettings)
+	mux.HandleFunc("PUT /api/settings/oidc", s.saveOIDCSettings)
+	mux.HandleFunc("GET /api/me/identities", s.listIdentities)
+	mux.HandleFunc("POST /api/me/identities", s.linkIdentity)
+	mux.HandleFunc("DELETE /api/me/identities/{id}", s.unlinkIdentity)
 
 	mux.HandleFunc("GET /api/accounts", s.listAccounts)
 	mux.HandleFunc("POST /api/accounts", s.createAccount)
@@ -699,7 +713,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:")
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/auth/login" && r.URL.Path != "/api/auth/sso" && r.URL.Path != "/api/auth/password-reset" && r.URL.Path != "/api/auth/password-reset/confirm" && r.URL.Path != "/api/health" && !(r.URL.Path == "/api/branding" && r.Method == http.MethodGet) && !((r.URL.Path == "/api/i18n" || strings.HasPrefix(r.URL.Path, "/api/i18n/")) && r.Method == http.MethodGet) {
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/auth/login" && r.URL.Path != "/api/auth/sso" && r.URL.Path != "/api/auth/password-reset" && r.URL.Path != "/api/auth/password-reset/confirm" && !strings.HasPrefix(r.URL.Path, "/api/auth/oidc/") && r.URL.Path != "/api/health" && !(r.URL.Path == "/api/branding" && r.Method == http.MethodGet) && !((r.URL.Path == "/api/i18n" || strings.HasPrefix(r.URL.Path, "/api/i18n/")) && r.Method == http.MethodGet) {
 			sess, err := s.sessionFromRequest(r)
 			if err != nil {
 				if tokUser, tokScopes, tokOK := s.tokenUser(r); tokOK {
@@ -710,6 +724,8 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 					ctx := context.WithValue(r.Context(), userKey, tokUser)
 					ctx = context.WithValue(ctx, scopesKey, tokScopes)
 					r = r.WithContext(ctx)
+				} else if tokUser, grant, tokOK := s.accountToken(r); tokOK {
+					r = withGrant(r, tokUser, grant)
 				} else {
 					writeError(w, http.StatusUnauthorized, "unauthorized", "Sign in required")
 					return
@@ -722,6 +738,16 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 				ctx := context.WithValue(r.Context(), userKey, sess.User)
 				ctx = context.WithValue(ctx, sessionKey, sess)
 				r = r.WithContext(ctx)
+				// An extra user of an account works on it as "account", within its grant (access.go).
+				if sess.User.Role == "subuser" {
+					grant, err := s.subuserGrant(sess.User.ID)
+					if err != nil {
+						writeError(w, http.StatusUnauthorized, "unauthorized", "Sign in required")
+						return
+					}
+					sess.User.Role = "account"
+					r = withGrant(r, sess.User, grant)
+				}
 			}
 			// The same rule for an admin session or admin API token that reaches the account port.
 			if u := currentUser(r); u != nil && u.Role == "admin" && s.onUserPort(r) {
@@ -736,6 +762,11 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			}
 			if s.passwordChangeRequired(r) {
 				writeError(w, http.StatusForbidden, "password_change_required", "You must change your password before continuing")
+				return
+			}
+			// Closed by default: an extra user or a token of an account reaches only the routes of
+			// its areas. Before the kept answers below, which must not go around it.
+			if !s.gateAccess(w, r, next) {
 				return
 			}
 			// Uploads (multipart) are left out: their bodies are large and not held in memory.
@@ -809,8 +840,9 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// tokenUser authenticates a Bearer API token: not revoked, not expired, owner active, and
-// the client inside the token's IP allowlist. It returns the owner and the token's scopes.
+// tokenUser authenticates an administrator's Bearer API token (an account user's: accountToken):
+// not revoked, not expired, owner active, and the client inside the token's IP allowlist. It
+// returns the owner and the token's scopes.
 func (s *Server) tokenUser(r *http.Request) (store.User, string, bool) {
 	header := r.Header.Get("Authorization")
 	if !strings.HasPrefix(header, "Bearer otono_") {
@@ -821,7 +853,7 @@ func (s *Server) tokenUser(r *http.Request) (store.User, string, bool) {
 	var lastLogin sql.NullTime
 	err := s.Store.DB.QueryRow(`SELECT u.id,u.username,u.email,u.role,u.status,u.created_at,u.last_login_at,t.scopes,t.ip_allowlist
 		FROM api_tokens t JOIN users u ON u.id=t.user_id
-		WHERE t.token_hash=? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>UTC_TIMESTAMP(3)) AND u.status='active'`,
+		WHERE t.token_hash=? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>UTC_TIMESTAMP(3)) AND u.status='active' AND t.account_id IS NULL`,
 		security.HashToken(strings.TrimPrefix(header, "Bearer "))).Scan(
 		&user.ID, &user.Username, &user.Email, &user.Role, &user.Status, &user.CreatedAt, &lastLogin, &scopes, &ipAllowlist)
 	if err != nil {
@@ -939,80 +971,20 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
 		return
 	}
-	if user.Role == "subuser" {
-		var active int
-		_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM subuser_accounts s JOIN accounts a ON a.id=s.account_id
-			WHERE s.user_id=? AND a.status='active'`, user.ID).Scan(&active)
-		if active == 0 {
-			time.Sleep(250 * time.Millisecond)
-			writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
-			return
-		}
-		// Only this answer says "account": the session keeps the stored role, subuser.
-		user.Role = "account"
-	} else if user.Role == "account" {
-		var active int
-		_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM accounts WHERE user_id=? AND status='active'", user.ID).Scan(&active)
-		if active == 0 {
-			time.Sleep(250 * time.Millisecond)
-			writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
-			return
-		}
-	}
-	var totpSecret string
-	var totpEnabled int
-	_ = s.Store.DB.QueryRow("SELECT secret,enabled FROM user_totp WHERE user_id=?", user.ID).Scan(&totpSecret, &totpEnabled)
-	if totpEnabled != 0 {
-		code := strings.TrimSpace(body.Code)
-		if code == "" {
-			writeError(w, http.StatusUnauthorized, "two_factor_required", "Authenticator code required")
-			return
-		}
-		// A secret that does not open (key file lost) fails like a wrong code: recovery codes still work.
-		plain, openErr := security.OpenTOTP(user.ID, totpSecret)
-		valid := openErr == nil && usedTOTP.accept(user.ID, plain, code, time.Now())
-		if !valid {
-			var raw []byte
-			_ = s.Store.DB.QueryRow("SELECT recovery_codes FROM user_totp WHERE user_id=?", user.ID).Scan(&raw)
-			var hashes []string
-			_ = json.Unmarshal(raw, &hashes)
-			// Recovery codes are stored as SHA-256 hashes. A used code is removed from the list.
-			sum := sha256.Sum256([]byte(strings.ToUpper(code)))
-			hash := hex.EncodeToString(sum[:])
-			remaining := []string{}
-			for _, candidate := range hashes {
-				if candidate == hash {
-					valid = true
-				} else {
-					remaining = append(remaining, candidate)
-				}
-			}
-			if !valid {
-				// Counted like a wrong password, so the 6-digit code cannot be brute-forced.
-				s.recordFailure(ip, body.Username, "panel")
-				time.Sleep(250 * time.Millisecond)
-				writeError(w, http.StatusUnauthorized, "invalid_code", "Invalid authenticator or recovery code")
-				return
-			}
-			encoded, _ := json.Marshal(remaining)
-			_, _ = s.Store.DB.Exec("UPDATE user_totp SET recovery_codes=? WHERE user_id=?", encoded, user.ID)
-		}
-	}
-	token := security.RandomToken(32)
-	csrf := security.RandomToken(24)
-	expires := time.Now().UTC().Add(s.Cfg.SessionDuration)
-	if _, err := s.Store.DB.Exec(`INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,client_ip) VALUES (?,?,?,?,?)`,
-		security.HashToken(token), user.ID, csrf, expires, clientIP(r)); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Could not create session")
+	// An account user or an extra user needs an active hosting account.
+	if (user.Role == "account" || user.Role == "subuser") && !s.resettable(user.ID, user.Role, user.Status) {
+		time.Sleep(250 * time.Millisecond)
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: s.sessionCookie(r), Value: token, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, Secure: s.Cfg.CookieSecure, Expires: expires,
-	})
-	_, _ = s.Store.DB.Exec("UPDATE users SET last_login_at=UTC_TIMESTAMP(3) WHERE id=?", user.ID)
-	_ = s.Store.Audit(user.ID, user.Username, "auth.login", "user", security.Itoa(user.ID), map[string]any{"ip": clientIP(r)})
-	writeJSON(w, http.StatusOK, map[string]any{"user": user, "csrf": csrf})
+	if !s.secondFactor(w, user, body.Code, ip) {
+		return
+	}
+	csrf, ok := s.startSession(w, r, user, "auth.login", nil)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.signedIn(user, csrf))
 }
 
 // sessionFrom returns the cookie session of the request, or nil for an API token.
@@ -1049,7 +1021,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Sign in required")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": sess.User, "csrf": sess.CSRF})
+	writeJSON(w, http.StatusOK, map[string]any{"user": sess.User, "csrf": sess.CSRF, "access": accessView(grantOf(r))})
 }
 
 // dashboard: GET /api/dashboard. Server-wide counts and the latest jobs.
