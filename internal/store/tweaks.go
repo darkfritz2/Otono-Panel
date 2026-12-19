@@ -41,7 +41,7 @@ func (t Tweak) storageKey() string {
 var Tweaks = []Tweak{
 	// Display
 	{Key: "ui.stats_inodes", Tab: "Display", Kind: "bool", Default: true, Label: "Show the file count (inodes) on the account home page", Help: "Counted when the page opens (cached for 10 minutes); with a package inode limit it shows the limit too.", Reader: "api.accountOverview"},
-	{Key: "ui.design", Tab: "Display", Kind: "enum", Default: "otono", Options: []string{"otono", "slate"}, Public: true, Label: "Panel design", Help: "otono: warm browns and cream (the original). slate: cool blue-grey. Applies to the admin, reseller and account panels and the login page; each has a light and a dark mode. An administrator can try the other design in their own browser with the design button in the top bar.", Reader: "web loadBrand"},
+	{Key: "ui.design", Tab: "Display", Kind: "enum", Default: "otono", Options: []string{"otono", "slate", "aurora", "smoked"}, Public: true, Label: "Panel design", Help: "otono: warm browns and cream (the original). slate: cool blue-grey. Both have a light and a dark mode. aurora and smoked: dark glass, over northern lights or over city lights at night. Applies to the admin, reseller and account panels and the login page. Every user can pick another one for themself with the design button in the top bar.", Reader: "web loadBrand"},
 	{Key: "panel.company", Setting: "panel.company", Tab: "Display", Kind: "string", Default: "Otono Hosting", Label: "Company name", Help: "Shown under the welcome line on the admin and reseller home pages.", Reader: "api.dashboard"},
 
 	// Domains and DNS

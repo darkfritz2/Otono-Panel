@@ -32,7 +32,7 @@ var publicRoutes = map[string]bool{
 // Each must still read the caller (currentUser or sessionFrom); adding a route here is a review decision.
 var selfRoutes = map[string]bool{
 	"GET /api/me": true, "GET /api/me/contact": true, "PUT /api/me/contact": true, "GET /api/me/language": true,
-	"PUT /api/me/language": true, "GET /api/2fa": true, "POST /api/2fa/setup": true, "POST /api/2fa/enable": true,
+	"GET /api/me/design": true, "PUT /api/me/design": true, "PUT /api/me/language": true, "GET /api/2fa": true, "POST /api/2fa/setup": true, "POST /api/2fa/enable": true,
 	"POST /api/2fa/disable": true, "POST /api/account/password": true, "GET /api/security/password-policy/me": true,
 	"GET /api/me/identities": true, "POST /api/me/identities": true, "DELETE /api/me/identities/{id}": true,
 }

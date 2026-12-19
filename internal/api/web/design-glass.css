@@ -1,0 +1,359 @@
+/* Glass: the third and fourth design, html[data-design="aurora"] and html[data-design="smoked"]. Both are dark
+   only (app.js setDesign sets data-theme="dark", so app.css's dark rules apply) and share this file, which loads
+   after app.css and design-slate.css.
+
+   Aurora: panes over northern lights; on a wide screen the menu is a bar at the bottom whose groups open upward
+   (app.js dockMenus). Smoked: the whole panel is one dark pane over the blurred lights of a city, with an amber
+   accent.
+
+   Readability: tables, dialogs, menus, fields and logs stay on solid colours (--panel, --panel-2). Only cards and
+   the frame are see-through, and the lights behind them are kept dark enough for text: contrast is computed on the
+   brightest spot of the picture (docs/SERVER_ADMIN.md, Panel design). The pictures are soft gradients, so a card
+   needs no backdrop-filter of its own: that filter is slow on many cards, and a fixed element inside one would be
+   placed against the card instead of the window. */
+html[data-design="aurora"] {
+  --bg: #0a2230;
+  --panel: #0d2c39;
+  --panel-2: #0a2531;
+  --line: #24505b;
+  --field-line: #64929a;
+  --ink: #ecfbf7;
+  --muted: #bcd8d6;
+  --teal: #7cf0c8;
+  --on-accent: #04231c;
+  --brand-2: #8ea2ff;
+  --glow: rgb(124 240 200/0.1);
+  --danger: #ff9b92;
+  --on-danger: #2b0704;
+  --warn: #ffd887;
+  --nav: #0b2733;
+  --nav-2: #123643;
+  --nav-ink: #dff3ef;
+  --nav-muted: #b3d0ce;
+  --nav-accent: var(--teal);
+  --ok-bg: #0e3f31;
+  --ok-ink: #8df0b8;
+  --warn-bg: #43350f;
+  --warn-ink: #ffd887;
+  --danger-bg: #4a1d1f;
+  --danger-ink: #ffb1a8;
+  --term-bg: #061720;
+  --term-fg: #dff3ef;
+  --radius: 20px;
+  --shadow: 0 18px 40px -26px rgb(0 8 16/0.8);
+  --glass: rgb(7 30 41/0.62);
+  --glass-strong: rgb(9 35 47/0.92);
+  --glass-edge: rgb(170 255 230/0.2);
+  --scene:
+    radial-gradient(60vw 30vh at 68% 8%, #0e5143, transparent 70%),
+    radial-gradient(70vw 26vh at 22% 22%, #0d5046, transparent 72%),
+    radial-gradient(46vw 34vh at 78% 44%, #40397c, transparent 72%),
+    radial-gradient(50vw 30vh at 44% 52%, #24457f, transparent 74%),
+    radial-gradient(60vw 40vh at 4% 92%, #0e4d56, transparent 70%), linear-gradient(#071825, #0b2c39 60%, #0d363c);
+}
+html[data-design="smoked"] {
+  --bg: #20242b;
+  --panel: #20232a;
+  --panel-2: #1a1d22;
+  --line: #3d4047;
+  --field-line: #827e7a;
+  --ink: #f6f1ea;
+  --muted: #cbc3ba;
+  --teal: #ffc46b;
+  --on-accent: #2c1a00;
+  --brand-2: #ff8f5c;
+  --glow: rgb(255 196 107/0.1);
+  --danger: #ff9d90;
+  --on-danger: #2b0704;
+  --warn: #ffd58c;
+  --nav: #191b20;
+  --nav-2: #24272d;
+  --nav-ink: #efe8df;
+  --nav-muted: #c2b9af;
+  --nav-accent: var(--teal);
+  --ok-bg: #1d3a27;
+  --ok-ink: #a9e2b4;
+  --warn-bg: #42330f;
+  --warn-ink: #ffd58c;
+  --danger-bg: #4a1f1c;
+  --danger-ink: #ffb3a8;
+  --term-bg: #101216;
+  --term-fg: #efe8df;
+  --radius: 14px;
+  --shadow: none;
+  --glass: rgb(255 255 255/0.045);
+  --glass-strong: rgb(27 29 35/0.92);
+  --glass-edge: rgb(255 255 255/0.14);
+  --scene:
+    radial-gradient(circle at 4vw 24vh, rgb(255 190 100/0.8) 0 30px, transparent 33px),
+    radial-gradient(circle at 15vw 8vh, rgb(255 120 80/0.65) 0 40px, transparent 43px),
+    radial-gradient(circle at 27vw 88vh, rgb(90 170 200/0.6) 0 52px, transparent 55px),
+    radial-gradient(circle at 37vw 52vh, rgb(255 170 80/0.65) 0 58px, transparent 61px),
+    radial-gradient(circle at 52vw 16vh, rgb(90 190 200/0.6) 0 38px, transparent 41px),
+    radial-gradient(circle at 63vw 70vh, rgb(255 90 80/0.6) 0 50px, transparent 53px),
+    radial-gradient(circle at 76vw 30vh, rgb(255 190 100/0.7) 0 54px, transparent 57px),
+    radial-gradient(circle at 88vw 92vh, rgb(255 200 120/0.65) 0 44px, transparent 47px),
+    radial-gradient(circle at 92vw 56vh, rgb(110 200 190/0.6) 0 34px, transparent 37px),
+    linear-gradient(#17202b, #2a2932 70%, #3a2c2b);
+}
+
+/* The picture, behind every page and the sign-in form. It stays while the page scrolls. */
+html:is([data-design="aurora"], [data-design="smoked"]) body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--scene), var(--bg);
+}
+/* Out of focus; the larger box keeps the blurred edge outside the window. */
+html[data-design="smoked"] body::before {
+  inset: -60px;
+  filter: blur(16px);
+}
+html:is([data-design="aurora"], [data-design="smoked"]) .login {
+  background: none;
+}
+
+/* Panes */
+html:is([data-design="aurora"], [data-design="smoked"]) :is(.card, .quick-action) {
+  background: var(--glass);
+  border-color: var(--glass-edge);
+}
+html[data-design="aurora"] :is(.card, .quick-action) {
+  box-shadow:
+    inset 0 1px rgb(200 255 240/0.14),
+    var(--shadow);
+}
+html:is([data-design="aurora"], [data-design="smoked"]) .login-card {
+  background: var(--glass-strong);
+  border-color: var(--glass-edge);
+}
+html:is([data-design="aurora"], [data-design="smoked"]) .quick-action:hover {
+  background: var(--accent-soft);
+  border-color: var(--teal);
+}
+html:is([data-design="aurora"], [data-design="smoked"]) .btn.ghost {
+  border-color: var(--glass-edge);
+}
+html:is([data-design="aurora"], [data-design="smoked"]) .icon-btn.ghost {
+  border-color: transparent;
+}
+html:is([data-design="aurora"], [data-design="smoked"]) :is(.page-head, .tabs) {
+  border-color: var(--glass-edge);
+}
+html:is([data-design="aurora"], [data-design="smoked"]) .section-title::after {
+  background: var(--glass-edge);
+}
+/* Both are dark only, so there is nothing to switch. */
+html:is([data-design="aurora"], [data-design="smoked"]) #theme {
+  display: none;
+}
+
+/* Top bar: the page scrolls under it, so it is the one pane that blurs. */
+html:is([data-design="aurora"], [data-design="smoked"]) .top {
+  background: color-mix(in srgb, var(--nav) 72%, transparent);
+  border-color: var(--glass-edge);
+  backdrop-filter: blur(18px) saturate(1.3);
+}
+html:is([data-design="aurora"], [data-design="smoked"]) .top::after {
+  content: none;
+}
+html:is([data-design="aurora"], [data-design="smoked"]) .sidebar {
+  background: var(--glass-strong);
+}
+html:is([data-design="aurora"], [data-design="smoked"]) .nav.active {
+  background: var(--teal);
+  color: var(--on-accent);
+  font-weight: 650;
+}
+html:is([data-design="aurora"], [data-design="smoked"]) .nav.active::before {
+  content: none;
+}
+html:is([data-design="aurora"], [data-design="smoked"]) .nav-solo.active .ico {
+  color: inherit;
+}
+
+/* Smoked, from 901px: one window with a margin around it. The blur is on an empty layer under the content, so
+   nothing inside it is placed against the window. */
+@media (min-width: 901px) {
+  html[data-design="smoked"] .shell {
+    position: relative;
+    margin: 18px;
+    min-height: calc(100vh - 36px);
+  }
+  html[data-design="smoked"] .shell::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 1px solid var(--glass-edge);
+    border-radius: 24px;
+    background: rgb(24 26 32/0.76);
+    box-shadow: 0 40px 80px -30px #000;
+    backdrop-filter: blur(26px) saturate(1.4);
+    pointer-events: none;
+  }
+  html[data-design="smoked"] .sidebar {
+    top: 18px;
+    height: calc(100vh - 36px);
+    background: rgb(0 0 0/0.24);
+    border-right: 1px solid var(--glass-edge);
+    border-radius: 24px 0 0 24px;
+  }
+  html[data-design="smoked"] .main {
+    position: relative;
+  }
+  html[data-design="smoked"] .top {
+    border-radius: 0 24px 0 0;
+  }
+}
+
+/* Below that there is no window, so the lights are dimmed behind the text. */
+@media (max-width: 900px) {
+  html[data-design="smoked"] body::before {
+    background: linear-gradient(rgb(24 26 32/0.76), rgb(24 26 32/0.76)), var(--scene);
+  }
+}
+
+/* Aurora, from 1100px: the menu is a bar at the bottom (app.js wideScreen has the same width). */
+@media (min-width: 1100px) {
+  html[data-design="aurora"] .shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  html[data-design="aurora"] .sidebar {
+    position: fixed;
+    inset: auto auto 16px 50%;
+    z-index: 30;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100vw - 32px);
+    height: auto;
+    overflow: visible;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding: 7px;
+    border: 1px solid var(--glass-edge);
+    border-radius: 24px;
+    box-shadow: 0 24px 60px -24px #000;
+  }
+  html[data-design="aurora"] .sidebar .brand {
+    display: none;
+  }
+  html[data-design="aurora"] .nav-groups {
+    flex-direction: row;
+    min-width: 0;
+  }
+  html[data-design="aurora"] .nav-group {
+    position: relative;
+    min-width: 0;
+    padding: 0;
+  }
+  html[data-design="aurora"] :is(.nav-group summary, .nav.nav-solo) {
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    min-height: 54px;
+    min-width: 56px;
+    padding: 6px 7px;
+    border-radius: 16px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--nav-ink);
+  }
+  html[data-design="aurora"] :is(.nav-group summary, .nav-solo) span {
+    max-width: 82px;
+    text-align: center;
+  }
+  html[data-design="aurora"] .nav-group summary::after {
+    content: none;
+  }
+  html[data-design="aurora"] :is(.nav-group summary, .nav-solo) .ico {
+    width: 20px;
+    height: 20px;
+  }
+  html[data-design="aurora"] .nav.nav-solo.active {
+    color: var(--on-accent);
+  }
+  html[data-design="aurora"] .nav-group[open] > summary {
+    background: rgb(255 255 255/0.1);
+  }
+  html[data-design="aurora"] .nav-group:has(.nav.active) > summary {
+    background: var(--teal);
+    color: var(--on-accent);
+  }
+  html[data-design="aurora"] .nav-group:has(.nav.active) > summary .ico {
+    color: inherit;
+  }
+  /* The menu of a group, above its button. */
+  html[data-design="aurora"] .dock-menu {
+    position: absolute;
+    bottom: calc(100% + 14px);
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: max-content;
+    min-width: 190px;
+    max-height: calc(100vh - 190px);
+    overflow: auto;
+    padding: 8px;
+    background: var(--panel);
+    border: 1px solid var(--glass-edge);
+    border-radius: 18px;
+    box-shadow: 0 24px 60px -20px #000;
+  }
+  html[data-design="aurora"] .dock-menu .nav {
+    min-height: 34px;
+    padding: 6px 12px;
+    border-radius: 11px;
+    font-size: 13px;
+  }
+  /* The outer groups open toward the middle, so their menu never leaves the screen. */
+  html[data-design="aurora"] .nav-groups > :nth-child(-n + 3) .dock-menu {
+    left: 0;
+    transform: none;
+  }
+  html[data-design="aurora"] .nav-groups > :nth-last-child(-n + 3) .dock-menu {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+  html[data-design="aurora"] .foot {
+    margin: 0;
+    padding: 0 6px 0 10px;
+    border: 0;
+    border-left: 1px solid var(--glass-edge);
+  }
+  html[data-design="aurora"] .foot .user > div:last-child {
+    display: none;
+  }
+  html[data-design="aurora"] .content {
+    padding-bottom: 130px;
+  }
+  html[data-design="aurora"] :is(.activity, .toast) {
+    bottom: 106px;
+  }
+}
+
+/* Solid panes for people who ask for less transparency, and where the browser cannot blur. */
+@media (prefers-reduced-transparency: reduce) {
+  html:is([data-design="aurora"], [data-design="smoked"]) {
+    --glass: var(--panel);
+    --glass-strong: var(--panel);
+    --scene: none;
+  }
+  html:is([data-design="aurora"], [data-design="smoked"]) .top {
+    background: var(--nav);
+    backdrop-filter: none;
+  }
+}
+@supports not (backdrop-filter: blur(1px)) {
+  html:is([data-design="aurora"], [data-design="smoked"]) .top {
+    background: var(--nav);
+  }
+  html[data-design="smoked"] .shell::before {
+    background: var(--bg);
+  }
+}

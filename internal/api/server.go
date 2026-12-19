@@ -82,6 +82,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sites/{id}/publish", s.sitePublish)
 	mux.HandleFunc("GET /api/me/language", s.myLanguage)
 	mux.HandleFunc("PUT /api/me/language", s.myLanguage)
+	mux.HandleFunc("GET /api/me/design", s.myDesign)
+	mux.HandleFunc("PUT /api/me/design", s.myDesign)
 	mux.HandleFunc("GET /api/i18n", s.listLocales)
 	mux.HandleFunc("GET /api/i18n/{code}", s.getLocale)
 	mux.HandleFunc("PUT /api/me/contact", s.myContact)

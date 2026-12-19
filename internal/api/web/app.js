@@ -681,6 +681,7 @@ function openPanel(data) {
 function renderLogin(message = '') {
   modalClose(); // a dialog of the page before would stay on top
   activity.reset();
+  applyDesign();
   const fill = tweak('security.login_autocomplete', true);
   app.innerHTML = `<div class="login"><form class="login-card" id="login" ${fill ? '' : 'autocomplete="off"'}><div class="brand" style="color:var(--ink)">${brandMark()}</div>
     <h1 class="login-brand">Sign in</h1><p class="login-sub">Otono Control Panel</p>
@@ -1222,8 +1223,13 @@ async function renderShell() {
   if (!state.user) return renderLogin();
   if (state.languageFor !== state.user.id) {
     state.languageFor = state.user.id;
-    await setLanguage((await api('/api/me/language').catch(() => ({}))).language);
+    const [language, design] = await Promise.all(
+      ['language', 'design'].map((key) => api('/api/me/' + key).catch(() => ({}))),
+    );
+    state.design = design.design;
+    await setLanguage(language.language);
   }
+  applyDesign();
   activity.kick(); // jobs already running when the page opens
   // An account loads its feature list once. If that fails, every item stays visible.
   if (state.user.role === 'account' && !state.accountFeatures) {
@@ -1248,9 +1254,9 @@ async function renderShell() {
   app.innerHTML = `<div class="shell"><aside class="sidebar" id="sidebar"><div class="brand">${brandMark()}</div><nav class="nav-groups" aria-label="Main">
     ${currentNav()
       .map(([id, label, items]) =>
-        items.length === 1 && id !== 'overview'
+        items.length === 1 && (id !== 'overview' || document.documentElement.dataset.design === 'aurora')
           ? `<a class="nav nav-solo" data-nav="${items[0][0]}" href="/${items[0][0]}">${svg(id)}<span>${esc(items[0][1])}</span></a>`
-          : `<details class="nav-group" data-group="${id}" ${collapsedGroups.has(id) ? '' : 'open'}><summary>${svg(id)}<span>${esc(label)}</span></summary>${items.map(([key, l]) => `<a class="nav" data-nav="${key}" href="/${key}">${esc(l)}</a>`).join('')}</details>`,
+          : `<details class="nav-group" data-group="${id}" ${collapsedGroups.has(id) ? '' : 'open'}><summary>${svg(id)}<span>${esc(label)}</span></summary><div class="dock-menu">${items.map(([key, l]) => `<a class="nav" data-nav="${key}" href="/${key}">${esc(l)}</a>`).join('')}</div></details>`,
       )
       .join('')}</nav>
     <div class="foot"><div class="user"><div class="avatar">${esc(state.user.username.slice(0, 2).toUpperCase())}</div><div><strong>${esc(state.user.username)}</strong><small>${roleLabel}</small></div></div><button class="btn ghost" id="logout">Sign out</button></div></aside>
@@ -1258,7 +1264,7 @@ async function renderShell() {
     <main class="main"><header class="top"><button class="btn ghost icon-btn menu-btn" id="menu" aria-label="Open menu">${svg('menu')}</button>
       <div class="crumbs" id="crumbs"></div>
       <div class="jump" id="jump-wrap"><label class="jump-box">${svg('search')}<input id="jump" type="search" placeholder="Find a tool or task…" autocomplete="off" aria-label="Find a tool or task" role="combobox" aria-expanded="false" aria-controls="jump-list"><kbd>Ctrl K</kbd></label><div class="jump-list" id="jump-list" role="listbox" hidden></div></div>
-      <div class="top-actions">${state.user.role === 'admin' ? `<button class="btn ghost icon-btn" id="design" aria-label="Switch design in this browser" title="Switch design (this browser only; the server default is under Tweak settings)">${svg('design')}</button>` : ''}<button class="btn ghost icon-btn" id="theme" aria-label="Toggle theme" title="Toggle theme">${svg('theme')}</button></div></header><section class="content" id="content"></section></main></div>`;
+      <div class="top-actions"><button class="btn ghost icon-btn" id="design" aria-label="Choose a design" title="Choose a design">${svg('design')}</button><button class="btn ghost icon-btn" id="theme" aria-label="Toggle theme" title="Toggle theme">${svg('theme')}</button></div></header><section class="content" id="content"></section></main></div>`;
   document.getElementById('logout').onclick = async () => {
     try {
       await api('/api/auth/logout', { method: 'POST' });
@@ -1271,19 +1277,15 @@ async function renderShell() {
     document.documentElement.dataset.theme = dark ? 'light' : 'dark';
     localStorage.setItem('otono-v3-theme', dark ? 'light' : 'dark');
   };
-  applyDesign();
-  const designBtn = document.getElementById('design');
-  if (designBtn)
-    designBtn.onclick = () => {
-      const next = DESIGNS[(DESIGNS.indexOf(document.documentElement.dataset.design) + 1) % DESIGNS.length];
-      // Back on the server default: drop the override so a later change of the default reaches this browser.
-      if (next === tweak('ui.design', 'otono')) localStorage.removeItem('otono-v3-design-own');
-      else localStorage.setItem('otono-v3-design-own', next);
-      applyDesign();
-      toast(`Design: ${next} (this browser)`);
-    };
+  document.getElementById('design').onclick = designModal;
+  dockMenus();
   app.querySelectorAll('.nav-group').forEach((d) =>
     d.addEventListener('toggle', () => {
+      if (docked()) {
+        // One menu at a time, and not remembered: it covers the page.
+        if (d.open) app.querySelectorAll('.nav-group[open]').forEach((o) => (o.open = o === d));
+        return;
+      }
       if (d.open) collapsedGroups.delete(d.dataset.group);
       else collapsedGroups.add(d.dataset.group);
       localStorage.setItem('otono-v3-nav-collapsed', JSON.stringify([...collapsedGroups]));
@@ -6922,23 +6924,80 @@ const savedTheme = localStorage.getItem('otono-v3-theme');
 if (savedTheme) document.documentElement.dataset.theme = savedTheme;
 
 // Designs: app.css is otono; design-<name>.css restyles the panel under html[data-design="<name>"].
-const DESIGNS = ['otono', 'slate'];
-// applyDesign: an administrator's own pick in this browser, else the server default (Tweak settings,
+// aurora and smoked share design-glass.css and are dark only.
+const DESIGNS = {
+  otono: ['Otono', 'Warm autumn colours, light or dark'],
+  slate: ['Slate', 'Cool blue-grey, light or dark'],
+  aurora: ['Aurora', 'Dark glass over northern lights, menu at the bottom'],
+  smoked: ['Smoked', 'One dark glass window over city lights'],
+};
+const knownDesign = (d) => Object.hasOwn(DESIGNS, d || '');
+function setDesign(design) {
+  const root = document.documentElement.dataset;
+  root.design = design;
+  // The light or dark choice is kept for the designs that have both.
+  root.theme = design === 'aurora' || design === 'smoked' ? 'dark' : localStorage.getItem('otono-v3-theme') || 'light';
+}
+// applyDesign: the user's own pick (saved with the user), else the server default (Tweak settings,
 // Display). Only listed names reach the attribute. The last one is cached so the next load paints it
-// before /api/branding answers, instead of flashing otono first.
+// before the server answers, instead of flashing otono first.
 function applyDesign() {
-  const own = state.user?.role === 'admin' ? localStorage.getItem('otono-v3-design-own') : null;
-  const design = [own, tweak('ui.design', 'otono')].find((d) => DESIGNS.includes(d)) || 'otono';
-  document.documentElement.dataset.design = design;
+  const design = [state.user && state.design, tweak('ui.design', 'otono')].find(knownDesign) || 'otono';
+  setDesign(design);
   localStorage.setItem('otono-v3-design', design);
 }
 const savedDesign = localStorage.getItem('otono-v3-design');
-if (DESIGNS.includes(savedDesign)) document.documentElement.dataset.design = savedDesign;
+if (knownDesign(savedDesign)) setDesign(savedDesign);
+
+// designModal: pick a design. It applies at once and is saved with the user, for every browser.
+function designModal() {
+  const server = tweak('ui.design', 'otono');
+  const option = (value, name, text, look) =>
+    `<label class="design-option"><input type="radio" name="design" value="${esc(value)}" ${(state.design || '') === value ? 'checked' : ''}><span class="design-look" data-look="${esc(look)}"></span><span><strong>${esc(name)}</strong><small>${esc(text)}</small></span></label>`;
+  openModal(
+    'Design',
+    'Only for you, in every browser you sign in with.',
+    `<div class="design-options" role="radiogroup" aria-label="Design">${Object.entries(DESIGNS)
+      .map(([id, [name, text]]) => option(id, name, text, id))
+      .join(
+        '',
+      )}${option('', 'Server default', `Follows the administrator's choice, now ${DESIGNS[server]?.[0] || 'Otono'}`, server)}</div>`,
+    async (v) => {
+      await api('/api/me/design', { method: 'PUT', body: JSON.stringify({ design: v.design || '' }) });
+      state.design = v.design || '';
+      modalClose();
+      renderShell();
+      toast('Design saved');
+    },
+  );
+}
+
+// Aurora's menu: on a wide screen the sidebar is a bar at the bottom, and each group opens as a menu
+// above it. On a narrow one it is the usual drawer.
+const wideScreen = matchMedia('(min-width: 1100px)');
+const docked = () => document.documentElement.dataset.design === 'aurora' && wideScreen.matches;
+const openDockMenu = () => (docked() ? app.querySelector('.nav-group[open]') : null);
+function dockMenus() {
+  app.querySelectorAll('.nav-group').forEach((d) => (d.open = !docked() && !collapsedGroups.has(d.dataset.group)));
+}
+wideScreen.addEventListener('change', () => {
+  if (document.documentElement.dataset.design === 'aurora') dockMenus();
+});
+addEventListener('click', (e) => {
+  const menu = openDockMenu();
+  if (menu && (!menu.contains(e.target) || e.target.closest('a'))) menu.open = false;
+});
+addEventListener('keydown', (e) => {
+  const menu = e.key === 'Escape' && openDockMenu();
+  if (!menu) return;
+  menu.open = false;
+  menu.querySelector('summary').focus();
+});
 addEventListener('popstate', routeChanged);
 
 // Tilt: number tiles, quick actions and the sign-in card lean toward the pointer (otono's 3D depth, app.css
 // "Depth"). The pointer position goes into CSS variables once per frame; CSS draws the tilt and the sheen.
-// Skipped for touch screens, reduced motion and slate, so those keep flat cards.
+// Otono only, and skipped for touch screens and reduced motion, so those keep flat cards.
 const TILT = '.kpi, .quick-action, .login-card';
 let tiltEl = null;
 let tiltFrame = 0;
@@ -6954,7 +7013,7 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
     (e) => {
       const el = e.target instanceof Element ? e.target.closest(TILT) : null;
       if (el !== tiltEl) tiltReset();
-      if (!el || reduce.matches || document.documentElement.dataset.design === 'slate') return;
+      if (!el || reduce.matches || document.documentElement.dataset.design !== 'otono') return;
       tiltEl = el;
       cancelAnimationFrame(tiltFrame);
       tiltFrame = requestAnimationFrame(() => {
@@ -7577,8 +7636,8 @@ function brandMark() {
 }
 
 // Default maple accent from app.css; the picker shows it when no colour is stored.
-// Slate's light accent comes from design-slate.css.
-const DEFAULT_ACCENTS = { otono: '#a8321e', slate: '#2f5bd3' };
+// Slate's light accent comes from design-slate.css, the last two from design-glass.css.
+const DEFAULT_ACCENTS = { otono: '#a8321e', slate: '#2f5bd3', aurora: '#7cf0c8', smoked: '#ffc46b' };
 const defaultAccent = () => DEFAULT_ACCENTS[document.documentElement.dataset.design] || DEFAULT_ACCENTS.otono;
 
 // termTheme: the terminal colours of the current design (xterm needs plain #rrggbb values, not CSS
@@ -7618,7 +7677,8 @@ async function loadBrand() {
     root.removeProperty('--on-accent');
   }
   document.title = state.brand.name || 'Otono Panel';
-  applyDesign();
+  // At start the user is not known yet: their cached design stays until the panel or the sign-in form shows.
+  if (state.user) applyDesign();
 }
 
 // ---- Admin: branding (/branding) -----------------------------------------------------------
@@ -7626,7 +7686,7 @@ async function renderBranding(content) {
   const b = await api('/api/branding');
   content.innerHTML = head(
     'Branding',
-    'Name, accent colour and logo shown on the login page and in the panel. The design (otono or slate) is under Tweak settings, Display.',
+    'Name, accent colour and logo shown on the login page and in the panel. The design of the server is under Tweak settings, Display; every user can pick their own in the top bar.',
   );
   content.innerHTML += `<div class="card"><form id="brand-form" style="max-width:480px">${field('name', 'Panel name (blank = Otono Panel)', b.name, 'text', false)}<div class="field"><label>Accent colour</label><input name="color" type="color" value="${esc(b.color || defaultAccent())}"></div><div class="field"><label>Logo (PNG, JPEG or WebP, under 70 KB)</label><input id="brand-logo" type="file" accept="image/png,image/jpeg,image/webp"></div><p class="small">${b.logo ? `<img src="${esc(b.logo)}" alt="Current logo" style="height:40px"> <label><input type="checkbox" id="brand-clear"> Remove logo</label>` : '<span class="muted">No logo.</span>'}</p><button class="btn primary">Save branding</button> <button type="button" class="btn" id="brand-reset">Reset to default</button></form></div>`;
   const save = async (body) => {

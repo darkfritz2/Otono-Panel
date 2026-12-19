@@ -36,6 +36,8 @@ var routeTable = map[string]string{
 		PUT /api/me/contact
 		GET /api/me/language
 		PUT /api/me/language
+		GET /api/me/design
+		PUT /api/me/design
 		GET /api/me/identities
 		POST /api/me/identities
 		DELETE /api/me/identities/{id}

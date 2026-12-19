@@ -1252,6 +1252,54 @@ pre {
   border-top: 1px solid var(--line);
 }
 
+/* Choose a design (app.js designModal): a small picture of each, in fixed colours. */
+.design-options {
+  display: grid;
+  gap: 8px;
+}
+.design-option {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.design-option:hover,
+.design-option:has(input:checked) {
+  border-color: var(--teal);
+}
+.design-option small {
+  display: block;
+  color: var(--muted);
+}
+.design-look {
+  flex: none;
+  width: 72px;
+  height: 46px;
+  border-radius: 8px;
+  border: 1px solid var(--field-line);
+}
+.design-look[data-look="otono"] {
+  background: linear-gradient(90deg, #2a150e 30%, #a8321e 30% 33%, #faf5ec 33%);
+}
+.design-look[data-look="slate"] {
+  background: linear-gradient(90deg, #ffffff 30%, #2f5bd3 30% 33%, #f3f5f8 33%);
+}
+.design-look[data-look="aurora"] {
+  background:
+    linear-gradient(#7cf0c8, #7cf0c8) 50% 88% / 60% 5px no-repeat,
+    linear-gradient(160deg, #071825, #177a64 45%, #40397c 75%, #0b2c39);
+}
+.design-look[data-look="smoked"] {
+  background:
+    linear-gradient(90deg, #ffc46b 4px, rgb(24 26 32/0.85) 4px) 50% 50% / 80% 70% no-repeat,
+    radial-gradient(circle at 12% 20%, #ffbe64 0 8px, transparent 9px),
+    radial-gradient(circle at 90% 82%, #5aaac8 0 9px, transparent 10px),
+    #2a2932;
+}
+
 /* Responsive */
 @media (max-width: 1200px) {
   .dash-split {
