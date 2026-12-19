@@ -135,6 +135,10 @@ func (w *Worker) jobAccountState(j *job) {
 			note = w.endPMA(people)
 		}
 	}
+	action := map[string]string{"account.suspend": "lock", "account.unsuspend": "unlock", "account.terminate": "forget"}[j.kind]
+	if text := w.databaseLocksNow(endpoint, j.payload.AccountID, action); text != "" {
+		note = strings.TrimPrefix(note+"; "+text, "; ")
+	}
 	_ = w.Store.Audit(0, "system", j.kind+".applied", "account", strconv.FormatInt(j.payload.AccountID, 10), result)
 	if keep.Quiet { // a step of a rename: the owner has nothing to do about it
 		j.finish("completed", note)

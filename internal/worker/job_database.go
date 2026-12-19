@@ -50,6 +50,7 @@ func (w *Worker) jobDatabaseCreate(j *job) {
 		return
 	}
 	_, _ = w.Store.DB.Exec("UPDATE account_databases SET status='active' WHERE id=?", j.payload.AccountID)
+	w.relockDatabases(nodeEndpoint, j.payload.AccountID)
 	j.done()
 }
 
@@ -122,6 +123,7 @@ func (w *Worker) jobDatabaseRemote(j *job) {
 		j.fail(err.Error())
 		return
 	}
+	w.relockDatabases(endpoint, j.payload.DatabaseID)
 	j.done()
 }
 
