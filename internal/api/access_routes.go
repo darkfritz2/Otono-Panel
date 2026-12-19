@@ -132,6 +132,8 @@ var routeTable = map[string]string{
 		PATCH /api/databases/{id}/remote
 		POST /api/databases/{id}/rename
 		POST /api/databases/{id}/repair
+		GET /api/databases/{id}/postgres
+		POST /api/databases/{id}/postgres
 		GET /api/databases/users
 		POST /api/databases/users
 		DELETE /api/databases/users/{name}
