@@ -147,9 +147,18 @@ export async function users(content, ui) {
     <p class="small muted">Nobody here can see or change this list, your password or your API tokens, or open another account. The audit log names the person for each change.</p>`;
 
   const saved = (text, r) => {
-    ui.toast(
-      r?.phpMyAdminOpen ? `${text}. phpMyAdmin could not be closed: if it was open, it ends within the hour.` : text,
-    );
+    ui.toast(text);
+    // A dialog, not the toast: somebody who was shut out may still be in the databases.
+    if (r?.phpMyAdminOpen) {
+      ui.openModal(
+        `${text}, but phpMyAdmin could not be closed`,
+        'If this person had phpMyAdmin open, they can still use it until it ends by itself, within the hour.',
+        '',
+        async () => {},
+        'OK',
+      );
+      document.getElementById('cancel').remove(); // nothing to cancel
+    }
     ui.renderPage();
   };
   const linkText = (r) =>
