@@ -60,6 +60,7 @@ export async function emailTools(content, ui, ctx) {
     slot(content, ui, 'Forward a whole domain', (el, again) => domainForward(el, ui, ctx, again)),
     slot(content, ui, 'Add from a CSV file', (el) => csvImport(el, ui, ctx)),
     slot(content, ui, 'Mail archive', (el, again) => archive(el, ui, ctx, again)),
+    slot(content, ui, 'Shared calendars', (el) => calendars(el, ui, ctx)),
     slot(content, ui, 'Repair mailboxes', (el) => repair(el, ui, ctx)),
   ]);
 }
@@ -422,4 +423,116 @@ async function repair(el, ui, ctx) {
     }
     now.textContent = `Done: ${todo.length} mailbox${todo.length === 1 ? '' : 'es'}.`;
   });
+}
+
+// ---- Shared calendars and address books ------------------------------------------------------
+async function calendars(el, ui, ctx) {
+  const { esc } = ui;
+  const boxes = ctx.mailboxes.filter((b) => b.status === 'active');
+  const intro =
+    '<p class="small muted">Show a calendar or address book of one mailbox in another mailbox of the same account. The other person finds it in their calendar app, next to their own, and needs no password of yours.</p>';
+  if (!boxes.length) {
+    el.innerHTML = card('Shared calendars', `${intro}<p class="small muted">No mailboxes.</p>`);
+    return;
+  }
+  el.innerHTML = card(
+    'Shared calendars',
+    `${intro}<div class="grid cols-3"><div class="field"><label for="ca-q">Find</label><input id="ca-q" placeholder="Type an address"></div><div class="field"><label for="ca-box">Calendars of</label><select id="ca-box">${options(esc, boxes, 'id', 'email')}</select></div></div><div id="ca-out"><p class="small muted">Loading…</p></div>`,
+  );
+  const accountOf = (b) => ctx.domains.find((d) => d.id === b.domainId)?.accountId;
+  const load = async () => {
+    const out = byId('ca-out');
+    const box = boxes.find((b) => String(b.id) === byId('ca-box').value);
+    let d;
+    try {
+      d = await ui.api(`/api/mail/mailboxes/${box.id}/calendars`);
+    } catch (e) {
+      out.innerHTML = `<p class="small">${esc(e.message)}</p>`;
+      return;
+    }
+    if (String(box.id) !== byId('ca-box').value) return; // another mailbox was chosen meanwhile
+    if (!d.on) {
+      out.innerHTML = `<p class="small"><span class="badge warn">Off</span> Sharing is not turned on in this server's calendar service. ${esc(d.reason || '')}</p>${!d.reason && ui.state.user.role === 'admin' ? '<button class="btn primary" id="ca-on">Turn on sharing</button> <span class="small muted">The calendar service restarts once, for some seconds.</span>' : d.reason ? '' : '<p class="small">Ask your administrator to turn it on.</p>'}`;
+      run(ui, 'ca-on', async () => {
+        await ui.api('/api/mail/calendar-sharing', { method: 'POST' });
+        ui.toast('Sharing is on');
+        await load();
+      });
+      return;
+    }
+    const put = async (body) => {
+      await ui.api(`/api/mail/mailboxes/${box.id}/calendars`, j('PUT', body));
+      ui.toast(body.access ? 'Shared' : 'No longer shared');
+      await load();
+    };
+    const kind = (c) => (c.contacts ? 'address book' : 'calendar');
+    const title = (s) => d.collections.find((c) => c.name === s.collection)?.title;
+    out.innerHTML =
+      table(
+        esc,
+        ['Name', 'Kind', ''],
+        d.collections,
+        (c) =>
+          `<tr><td>${esc(c.title)}</td><td class="small">${kind(c)}</td><td><button class="btn sm" data-ca-share="${esc(c.name)}">Share</button></td></tr>`,
+        'No calendars yet. They appear here once a calendar app has made one in this mailbox.',
+      ) +
+      (d.given.length
+        ? `<h3 style="margin-top:14px">Shared with others</h3>${table(
+            esc,
+            ['Name', 'With', 'May', ''],
+            d.given,
+            (s, i) =>
+              `<tr><td>${title(s) ? esc(title(s)) : '<span class="muted">deleted calendar</span>'}</td><td class="mono small">${esc(s.with)}</td><td class="small">${s.write ? 'read and change' : 'read only'}</td><td><button class="btn sm danger" data-ca-del="${i}">Stop sharing</button></td></tr>`,
+            '',
+          )}`
+        : '') +
+      (d.received.length
+        ? `<h3 style="margin-top:14px">Shared with this mailbox</h3>${table(
+            esc,
+            ['Name', 'May'],
+            d.received,
+            (s) =>
+              `<tr><td>${esc(s.title)}</td><td class="small">${s.write ? 'read and change' : 'read only'}</td></tr>`,
+            '',
+          )}`
+        : '');
+    const others = boxes.filter((b) => b.id !== box.id && accountOf(b) === accountOf(box));
+    out.querySelectorAll('[data-ca-share]').forEach((b) => {
+      b.onclick = () => {
+        if (!others.length) return ui.toast('This account has no other mailbox to share with');
+        return ui.openModal(
+          'Share',
+          title({ collection: b.dataset.caShare }),
+          ui.field(
+            'mailboxId',
+            'With',
+            others[0].id,
+            'text',
+            true,
+            others.map((o) => ({ value: o.id, label: o.email })),
+          ) +
+            ui.field('access', 'They may', 'read', 'text', true, [
+              { value: 'read', label: 'read only' },
+              { value: 'write', label: 'read and change' },
+            ]),
+          (v) => put({ collection: b.dataset.caShare, mailboxId: Number(v.mailboxId), access: v.access }),
+        );
+      };
+    });
+    out.querySelectorAll('[data-ca-del]').forEach((b) => {
+      const s = d.given[Number(b.dataset.caDel)];
+      const other = ctx.mailboxes.find((m) => m.email === s.with);
+      b.onclick = () =>
+        put({ collection: s.collection, mailboxId: other ? other.id : 0, access: '' }).catch((e) =>
+          ui.toast(e.message),
+        );
+    });
+  };
+  const pick = (v) => {
+    byId('ca-box').value = v;
+    load();
+  };
+  ui.selectSearch('ca-q', 'ca-box', pick);
+  byId('ca-box').onchange = load;
+  await load();
 }

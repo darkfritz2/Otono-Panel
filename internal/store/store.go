@@ -124,7 +124,7 @@ type FeatureList struct {
 // handler. They remain visible in the Feature Manager so the gap is explicit,
 // but effective feature maps always report them as disabled.
 var UnavailableFeatures = map[string]bool{
-	"spam_box": true, "calendar_delegation": true,
+	"spam_box":   true,
 	"api_shell":  true,
 	"api_tokens": true,
 	"sitejet":    true, "ai_assistant": true, "site_quality": true,
