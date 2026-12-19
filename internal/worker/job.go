@@ -128,6 +128,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 	"ssl.install":  (*Worker).jobSSLCertificate,
 	"ssl.issue":    (*Worker).jobSSLCertificate,
 
+	"web.pages": (*Worker).jobWebPages,
 	"web.stack": (*Worker).jobWebStack,
 
 	"webdisk.sync": (*Worker).jobWebDiskSync,

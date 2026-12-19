@@ -1344,7 +1344,7 @@ func olsToolsVhost() error {
 		// The hostname's Let's Encrypt check (certbot webroot /var/lib/otono-acme): Apache's
 		// catch-all on 8008 serves the folder, as behind NGINX; without it renewal fails here.
 		"context /.well-known/acme-challenge/ {\n  type                    proxy\n  handler                 otonotools-apache\n  addDefaultCharset       off\n}\n\n" +
-		"context exp:^/$ {\n  type                    redirect\n  externalRedirect        1\n  location                /webmail/\n  statusCode              302\n}\n"
+		olsToolsRoot(catchAllPageSet())
 	if err := os.MkdirAll(filepath.Dir(olsToolsConf), 0750); err != nil {
 		return err
 	}

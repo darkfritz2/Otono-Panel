@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"otonopanel/v3/internal/notify"
+	"otonopanel/v3/internal/webpages"
 )
 
 // jobAccountState suspends, unsuspends or terminates an account.
@@ -128,6 +129,13 @@ func (w *Worker) jobAccountState(j *job) {
 		j.done()
 		return
 	}
+	note := ""
+	if j.kind == "account.suspend" {
+		// Last: the account is suspended even when its sites cannot show the page.
+		if err := w.pushSuspendedPage("all", j.payload.AccountID, 0); err != nil {
+			note = "suspended; " + err.Error()
+		}
+	}
 	switch j.kind {
 	case "account.suspend":
 		notify.AccountOwner(w.Store.DB, "account_suspended", j.payload.AccountID, "Your hosting account "+domain+" was suspended", "The hosting account "+domain+" has been suspended. Contact your provider for details.")
@@ -139,7 +147,7 @@ func (w *Worker) jobAccountState(j *job) {
 	case "account.terminate":
 		notify.Admin(w.Store.DB, "account_terminated", "account "+username+" terminated", "Account "+username+" ("+domain+") was terminated.")
 	}
-	j.done()
+	j.finish("completed", note)
 }
 
 // addTerminateScope adds to the agent's payload the sites and zones that go with the account
@@ -369,6 +377,8 @@ func (w *Worker) jobAccountProvision(j *job) {
 	err := w.Store.DB.QueryRow(`SELECT a.username,a.domain,a.home_dir,a.feature_list_id,a.ip_address,n.endpoint,p.name,p.disk_mb,p.bandwidth_mb,p.max_inodes
 			FROM accounts a JOIN nodes n ON n.id=a.node_id JOIN packages p ON p.id=a.package_id WHERE a.id=?`, j.payload.AccountID).Scan(
 		&username, &domain, &home, &featureListID, &ipAddress, &endpoint, &packageName, &diskMB, &bandwidthMB, &inodes)
+	var resellerID int64
+	_ = w.Store.DB.QueryRow("SELECT COALESCE(reseller_id,0) FROM accounts WHERE id=?", j.payload.AccountID).Scan(&resellerID)
 	var entryProcesses int
 	_ = w.Store.DB.QueryRow("SELECT COALESCE(a.lim_entry_processes,p.entry_processes) FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?", j.payload.AccountID).Scan(&entryProcesses)
 	if err != nil {
@@ -382,6 +392,9 @@ func (w *Worker) jobAccountProvision(j *job) {
 		"username": username, "domain": domain, "homeDir": home, "package": packageName,
 		"featureListId": featureListID, "diskMb": diskMB, "bandwidthMb": bandwidthMB, "inodes": inodes,
 		"phpVersion": phpVersion, "ipAddress": ipAddress,
+	}
+	if page, ok, _ := w.Store.WebPageFor(resellerID, webpages.NewSite); ok {
+		agentPayload["newSitePage"] = page
 	}
 	if siteID > 0 {
 		agentPayload["site"] = map[string]any{"domain": siteDomain, "documentRoot": documentRoot, "phpVersion": phpVersion, "engine": siteEngine, "ipAddress": ipAddress, "entryProcesses": entryProcesses}

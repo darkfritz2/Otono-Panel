@@ -31,6 +31,8 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 			for i := len(undos) - 1; i >= 0; i-- {
 				undos[i]()
 			}
+		} else {
+			dropSuspendedPage(str(payload, "domain")) // the site is served again (standard_pages.go)
 		}
 	}()
 	domain := str(payload, "domain")

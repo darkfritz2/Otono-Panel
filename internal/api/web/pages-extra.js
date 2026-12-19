@@ -3390,5 +3390,6 @@ export const pages = {
   emailtools: emailTools,
   sitesettings: siteSettings,
   monitor: async (content, ui) => (await import('./monitor.js')).monitor(content, ui),
+  webpages: async (content, ui) => (await import('./web-pages.js')).webPages(content, ui),
   profile,
 };
