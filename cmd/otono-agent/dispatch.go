@@ -550,6 +550,9 @@ func dispatch(req request) (map[string]any, error) {
 		return mailRouting(req.Payload)
 	case "mail.cleanup":
 		return mailCleanup(req.Payload)
+	// Domain forward, archive, country filter, permission repair, shared calendars (docs/EMAIL_TOOLS.md).
+	case "mail.domainforward":
+		return mailDomainForward(req.Payload)
 	default:
 		return nil, fmt.Errorf("operation %q is not allowed", req.Op)
 	}

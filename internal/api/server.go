@@ -219,6 +219,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/ssh/keys", s.sshKeys)
 	mux.HandleFunc("GET /api/mail/catchall", s.mailCatchall)
 	mux.HandleFunc("PUT /api/mail/catchall", s.mailCatchall)
+	// docs/EMAIL_TOOLS.md
+	mux.HandleFunc("GET /api/mail/domain-forwards", s.mailDomainForwards)
+	mux.HandleFunc("PUT /api/mail/domains/{id}/forward", s.setMailDomainForward)
 	// Public mail client autoconfig (no session): reached via autoconfig./autodiscover.<domain>.
 	mux.HandleFunc("GET /mail/config-v1.1.xml", s.mailAutoconfig)
 	mux.HandleFunc("POST /autodiscover/autodiscover.xml", s.mailAutodiscover)

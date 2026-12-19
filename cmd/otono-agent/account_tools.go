@@ -319,6 +319,9 @@ func mailDomainDelete(payload map[string]any) (map[string]any, error) {
 	if err := dropDomain(); err != nil {
 		return nil, err
 	}
+	if err := forgetDomainForwards(domain); err != nil {
+		return nil, err
+	}
 	if _, err := refreshSuspendAliases(); err != nil { // the domain's identity lines go too
 		return nil, err
 	}

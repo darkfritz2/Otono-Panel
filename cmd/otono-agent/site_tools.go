@@ -404,12 +404,13 @@ func mailCatchall(payload map[string]any) (map[string]any, error) {
 	if dest != "" && !validMailAddress(dest) {
 		return nil, errors.New("invalid destination address")
 	}
-	if err := updateCatchall(func(targets map[string]string) {
+	if err := updateCatchall(func(st catchallState) error {
 		if dest == "" {
-			delete(targets, domain)
+			delete(st.targets, domain)
 		} else {
-			targets[domain] = dest
+			st.targets[domain] = dest
 		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -421,73 +422,56 @@ func mailCatchall(payload map[string]any) (map[string]any, error) {
 
 // catchallTargets reads the catch-all file: domain to destination, parked ones included.
 func catchallTargets() (map[string]string, error) {
-	targets := map[string]string{}
 	text, err := readMailMap(catchallPath)
 	if err != nil {
 		return nil, err
 	}
-	for _, line := range strings.Split(text, "\n") {
-		f := strings.Fields(line)
-		// "#@domain dest" is a catch-all parked while the domain's mail is routed elsewhere.
-		if len(f) == 2 && strings.HasPrefix(f[0], "#@") {
-			targets[f[0][2:]] = f[1]
-			continue
-		}
-		if len(f) == 2 && strings.HasPrefix(f[0], "@") {
-			targets[f[0][1:]] = f[1]
-		}
-	}
-	return targets, nil
+	return parseCatchall(text).targets, nil
 }
 
-// updateCatchall applies change to the catch-all targets and writes the file again with the
-// identity lines described at mailCatchall.
-func updateCatchall(change func(targets map[string]string)) error {
+// updateCatchall applies change to the catch-alls and domain forwards and writes the file again
+// with the lines made from them (catchallText, mail_domain_forward.go). With an error from
+// change, or when the change makes mail go round in a circle, nothing is written.
+func updateCatchall(change func(st catchallState) error) error {
 	mailMapMu.Lock()
 	defer mailMapMu.Unlock()
-	targets, err := catchallTargets()
+	old, err := readMailMap(catchallPath)
 	if err != nil {
 		return err
 	}
-	before := len(targets)
-	change(targets)
-	if before == 0 && len(targets) == 0 {
-		return nil
-	}
+	st := parseCatchall(old)
+	before := len(st.targets) + len(st.forwards)
 	// Without the mailboxes the catch-all would take the mail of every real mailbox.
 	boxes, err := readMailMap("/etc/postfix/otono-mailboxes")
 	if err != nil {
 		return err
 	}
-	lines := []string{}
-	for _, line := range strings.Split(boxes, "\n") {
-		f := strings.Fields(line)
-		if len(f) == 0 {
-			continue
-		}
-		if at := strings.LastIndex(f[0], "@"); at > 0 && targets[f[0][at+1:]] != "" && mailRoutingMode(f[0][at+1:]) == "local" {
-			lines = append(lines, f[0]+" "+f[0])
-		}
+	aliases, err := readMailMap("/etc/postfix/otono-aliases")
+	if err != nil {
+		return err
 	}
-	for domain, dest := range targets {
-		// A remote or backup domain's mail must reach its MX unchanged, not the catch-all.
-		if mailRoutingMode(domain) != "local" {
-			lines = append(lines, "#@"+domain+" "+dest)
-			continue
-		}
-		lines = append(lines, "@"+domain+" "+dest)
+	local := func(domain string) bool { return mailRoutingMode(domain) == "local" }
+	_, circlesBefore := catchallText(st, boxes, aliases, local)
+	if err := change(st); err != nil {
+		return err
 	}
-	sort.Strings(lines)
-	if err := writeMailFile(catchallPath, strings.Join(lines, "\n")+"\n"); err != nil {
+	if before == 0 && len(st.targets)+len(st.forwards) == 0 {
+		return nil
+	}
+	text, circles := catchallText(st, boxes, aliases, local)
+	if len(circles) > len(circlesBefore) {
+		return errors.New("this would send the mail round in a circle: " + strings.Join(circles, ", "))
+	}
+	if err := writeMailFile(catchallPath, text); err != nil {
 		return err
 	}
 	_, err = refreshSuspendAliases() // a suspended domain's new catch-all stays blocked
 	return err
 }
 
-// refreshCatchall re-derives the identity lines after mailboxes change.
+// refreshCatchall re-derives the lines after mailboxes, lists or forwarders change.
 func refreshCatchall() {
-	if err := updateCatchall(func(map[string]string) {}); err != nil {
+	if err := updateCatchall(func(catchallState) error { return nil }); err != nil {
 		log.Printf("catch-all: %v", err)
 	}
 }

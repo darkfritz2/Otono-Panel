@@ -1807,6 +1807,9 @@ async function emailTools(content, ui) {
     ui.toast('Deleted');
     ui.renderPage();
   });
+  await (
+    await import('./email-tools.js')
+  ).emailTools(content, ui, { accountId: scope.id, domains: doms, mailboxes: mbs });
 }
 
 // ---- Site settings: MIME types, handlers, compression, error pages, raw logs, starter page --

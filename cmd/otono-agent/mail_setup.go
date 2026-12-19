@@ -566,6 +566,7 @@ func mailForwarder(payload map[string]any) (map[string]any, error) {
 	if err := writeMailFile(path, strings.Join(lines, "\n")+"\n"); err != nil {
 		return nil, err
 	}
+	refreshCatchall() // a domain forwarded here gains or loses this address
 	if _, err := refreshSuspendAliases(); err != nil { // a new forwarder of a suspended domain stays blocked
 		return nil, err
 	}
