@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -284,24 +285,15 @@ func openDirNoFollow(home, dir string) (*os.File, error) {
 
 // ---- WordPress ----
 
-// wpRun runs wp-cli as the account user, without loading the site's plugins and themes.
-func wpRun(username, home, path string, timeout time.Duration, args ...string) (string, error) {
-	all := append([]string{"/usr/local/bin/wp", "--path=" + path, "--skip-plugins", "--skip-themes"}, args...)
-	return userRun(username, home, timeout, "", []string{"WP_CLI_CACHE_DIR=" + filepath.Join(home, ".wp-cli-cache")}, all...)
-}
-
 // wordpressManage is the "wordpress.manage" operation: status, update or a staging copy.
 func wordpressManage(payload map[string]any) (map[string]any, error) {
-	username, home, path, err := accountPath(payload, "path")
+	s, err := wpSiteOf(payload)
 	if err != nil {
 		return nil, err
 	}
-	if info, err := os.Lstat(filepath.Join(path, "wp-config.php")); err != nil || !info.Mode().IsRegular() {
-		return nil, errors.New("no WordPress installation in this folder")
-	}
 	action := str(payload, "action")
 	if action != "status" { // status only reads: it does not wait for, or block, a running job
-		unlock, err := lockAccount(username)
+		unlock, err := lockAccount(s.username)
 		if err != nil {
 			return nil, err
 		}
@@ -311,7 +303,7 @@ func wordpressManage(payload map[string]any) (map[string]any, error) {
 	case "status":
 		result := map[string]any{}
 		// 4 calls within otonod's 60 s write timeout.
-		if out, err := wpRun(username, home, path, 10*time.Second, "core", "version"); err == nil {
+		if out, err := s.wp(false, 10*time.Second, "core", "version"); err == nil {
 			result["version"] = strings.TrimSpace(out)
 		}
 		lists := map[string][]string{
@@ -320,7 +312,7 @@ func wordpressManage(payload map[string]any) (map[string]any, error) {
 			"themes":      {"theme", "list", "--format=json", "--fields=name,status,version,update,update_version"},
 		}
 		for key, args := range lists {
-			out, err := wpRun(username, home, path, 12*time.Second, args...)
+			out, err := s.wp(false, 12*time.Second, args...)
 			var value any = []any{}
 			if err == nil {
 				if start := strings.IndexAny(out, "[{"); start >= 0 {
@@ -336,7 +328,11 @@ func wordpressManage(payload map[string]any) (map[string]any, error) {
 		done := []string{}
 		steps := [][]string{}
 		if boolValue(payload, "core") {
-			steps = append(steps, []string{"core", "update"}, []string{"core", "update-db"})
+			updateDB := []string{"core", "update-db"}
+			if _, err := s.wp(false, 20*time.Second, "core", "is-installed", "--network"); err == nil {
+				updateDB = append(updateDB, "--network") // every site of a multisite
+			}
+			steps = append(steps, []string{"core", "update"}, updateDB)
 		}
 		if boolValue(payload, "plugins") {
 			steps = append(steps, []string{"plugin", "update", "--all"})
@@ -347,20 +343,21 @@ func wordpressManage(payload map[string]any) (map[string]any, error) {
 		if len(steps) == 0 {
 			return nil, errors.New("choose core, plugins or themes")
 		}
+		defer s.keepMaintenance()()
 		deadline := time.Now().Add(9 * time.Minute) // inside the panel's 10-minute agent deadline
 		for _, step := range steps {
 			left := min(time.Until(deadline), 3*time.Minute)
 			if left < 20*time.Second {
 				return nil, fmt.Errorf("out of time before wp %s %s (done: %s); start the update again", step[0], step[1], strings.Join(done, ", "))
 			}
-			if out, err := wpRun(username, home, path, left, step...); err != nil {
+			if out, err := s.wp(false, left, step...); err != nil {
 				return nil, fmt.Errorf("wp %s %s: %s (done before: %s)", step[0], step[1], lastLines(out, 3), strings.Join(done, ", "))
 			}
 			done = append(done, step[0]+" "+step[1])
 		}
 		return map[string]any{"updated": done}, nil
 	case "staging":
-		return wordpressStaging(payload, username, home, path)
+		return wordpressStaging(payload, s)
 	}
 	return nil, errors.New("action must be status, update or staging")
 }
@@ -381,10 +378,24 @@ foreach (['DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST'] as $key) {
 if (file_put_contents($file, $text) === false) { fwrite(STDERR, "wp-config.php is not writable\n"); exit(1); }
 `
 
+// wpRewriteScript points the WordPress rules of a copied .htaccess at the copy's folder; with the
+// old folder they would send every page address to the original site.
+const wpRewriteScript = `<?php
+list( , $file, $old, $new ) = $argv;
+$text = is_file( $file ) ? file_get_contents( $file ) : false;
+if ( $text === false ) { exit( 0 ); }
+$next = preg_replace_callback( '/# BEGIN WordPress.*?# END WordPress/s', function ( $block ) use ( $old, $new ) {
+	return str_replace( array( "RewriteBase $old\n", "RewriteRule . {$old}index.php" ), array( "RewriteBase $new\n", "RewriteRule . {$new}index.php" ), $block[0] );
+}, $text );
+if ( $next !== null && $next !== $text && file_put_contents( $file, $next ) === false ) { fwrite( STDERR, ".htaccess is not writable\n" ); exit( 1 ); }
+`
+
 // wordpressStaging copies a WordPress site (files and database) to another folder of the
-// main domain and points the copy at its own address. The copy is not indexed. All steps
-// fit in 9 minutes, inside the panel's 10-minute agent deadline.
-func wordpressStaging(payload map[string]any, username, home, source string) (map[string]any, error) {
+// account, below the document root (targetRoot) of one of its domains, and points the copy at
+// its own address. A staging copy is not indexed; a clone (payload clone) keeps the setting.
+// All steps fit in 9 minutes, inside the panel's 10-minute agent deadline.
+func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, error) {
+	username, home, source := live.username, live.home, live.path
 	deadline := time.Now().Add(9 * time.Minute)
 	budget := func(max time.Duration) time.Duration {
 		if left := time.Until(deadline); left < max {
@@ -400,36 +411,62 @@ func wordpressStaging(payload map[string]any, username, home, source string) (ma
 	if !domainRE.MatchString(domain) {
 		return nil, errors.New("invalid domain")
 	}
-	if !strings.HasPrefix(target, home+"/public_html/") {
-		return nil, errors.New("the staging folder must be inside public_html")
+	_, _, targetRoot, err := accountPath(payload, "targetRoot")
+	if err != nil {
+		return nil, err
+	}
+	if target != targetRoot && !strings.HasPrefix(target, targetRoot+"/") {
+		return nil, errors.New("the folder of the copy must be inside the folder of its domain")
 	}
 	if target == source || strings.HasPrefix(source, target+"/") {
 		return nil, errors.New("the staging folder cannot contain the site")
 	}
+	info, err := live.info(40*time.Second, false)
+	if err != nil {
+		return nil, err
+	}
+	if info.Multisite {
+		return nil, errWPMultisite
+	}
+	if live.config() != filepath.Join(source, "wp-config.php") {
+		return nil, errors.New("wp-config.php is in the folder above the site: move it into the site's folder first")
+	}
+	if info, err := os.Lstat(target); err == nil && !info.IsDir() { // a link would put the copy elsewhere
+		return nil, errors.New("the folder of the copy is a link or a file")
+	}
 	if err := emptyTarget(username, home, target); err != nil {
 		return nil, err
 	}
-	liveURL, err := wpRun(username, home, source, 30*time.Second, "option", "get", "siteurl")
-	if err != nil {
-		return nil, fmt.Errorf("site address: %s", lastLines(liveURL, 2))
-	}
-	liveURL = strings.TrimRight(strings.TrimSpace(lastLines(liveURL, 1)), "/")
-	if !strings.HasPrefix(liveURL, "http://") && !strings.HasPrefix(liveURL, "https://") {
+	liveURL := strings.TrimRight(info.SiteURL, "/")
+	// 300: wpInfo cuts a longer one, and the cut address would replace nothing.
+	if len(liveURL) >= 300 || !strings.HasPrefix(liveURL, "http://") && !strings.HasPrefix(liveURL, "https://") {
 		return nil, errors.New("the site address could not be read")
 	}
 	scheme := "http"
 	if strings.HasPrefix(liveURL, "https://") {
 		scheme = "https"
 	}
-	stagingURL := strings.TrimRight(siteURL(scheme, domain, home, target), "/")
+	if want := str(payload, "scheme"); want == "http" || want == "https" {
+		scheme = want
+	}
+	folder := strings.Trim(strings.TrimPrefix(target, targetRoot), "/")
+	stagingURL := strings.TrimSuffix(scheme+"://"+domain+"/"+folder, "/")
+	clone := live // the copy runs on the PHP of its own domain
+	clone.path, clone.php = target, wpPHP(str(payload, "targetPhpVersion"), str(payload, "targetEngine"))
 	// On failure the copied files go too: they would point at the live database.
-	cleanFiles := func() { _, _ = userRun(username, home, time.Minute, "", nil, "/usr/bin/rm", "-rf", "--", target) }
+	// The folder itself stays: it may be the document root of a domain.
+	cleanFiles := func() {
+		_, _ = userRun(username, home, time.Minute, "", nil, "/usr/bin/find", target, "-mindepth", "1", "-delete")
+	}
 
 	// Files: rsync as the user; a staging folder inside the site is left out of the copy.
-	args := []string{"/usr/bin/rsync", "-a"}
+	// object-cache.php keeps the options in Redis or Memcached under keys that the copy would share:
+	// its new address would become the live site's too. The cache plugin of the copy can make it again.
+	args := []string{"/usr/bin/rsync", "-a", "--exclude=/.maintenance", "--exclude=/otono-login-*.php", "--exclude=/wp-content/object-cache.php", "--exclude=/wp-content/cache/"}
 	if strings.HasPrefix(target, source+"/") {
 		args = append(args, "--exclude=/"+strings.TrimPrefix(target, source+"/")+"/")
 	}
+	jobStep(payload, "copying the files")
 	args = append(args, source+"/", target+"/")
 	if out, err := userRun(username, home, budget(5*time.Minute), "", nil, args...); err != nil {
 		cleanFiles()
@@ -442,25 +479,58 @@ func wordpressStaging(payload map[string]any, username, home, source string) (ma
 		return nil, err
 	}
 	fail := func(err error) (map[string]any, error) { dropAppDatabase(dbName); cleanFiles(); return nil, err }
+	// A link out of the copy (uploads kept elsewhere) would let the copy change the live site's files.
+	linksOut := `root=$(readlink -f -- "$1") || exit 1; find "$1" -type l -print0 | while IFS= read -r -d "" l; do case "$(readlink -m -- "$l")/" in "$root"/*) ;; *) echo "$l"; break ;; esac; done`
+	if out, err := userRun(username, home, budget(time.Minute), "", nil, "/bin/bash", "-c", linksOut, "bash", target); err != nil || strings.TrimSpace(out) != "" {
+		return fail(fmt.Errorf("the site has a link to a folder outside it, which the copy would share: %s", wpText(strings.TrimPrefix(lastLines(out, 1), target+"/"), 200)))
+	}
 	dbEnv := []string{"OTONO_DB_NAME=" + dbName, "OTONO_DB_USER=" + dbUser, "OTONO_DB_PASSWORD=" + dbPassword, "OTONO_DB_HOST=127.0.0.1"}
-	if out, err := userRun(username, home, 30*time.Second, wpDatabaseScript, dbEnv, "/usr/bin/php", "--", target); err != nil {
+	if out, err := userRun(username, home, 30*time.Second, wpDatabaseScript, dbEnv, clone.php, "--", target); err != nil {
 		return fail(fmt.Errorf("staging config: %s", lastLines(out, 2)))
 	}
 	// Database: exported with the live site's own credentials and loaded with the staging
 	// user's, as the account user, so the dump can only reach the new database.
-	copyDB := `set -o pipefail; /usr/local/bin/wp --path="$1" --skip-plugins --skip-themes db export - | MYSQL_PWD="$OTONO_DB_PASSWORD" /usr/bin/mysql -h 127.0.0.1 -u "$OTONO_DB_USER" "$OTONO_DB_NAME"`
-	if out, err := userRun(username, home, budget(3*time.Minute), "", append(dbEnv, "WP_CLI_CACHE_DIR="+filepath.Join(home, ".wp-cli-cache")), "/bin/bash", "-c", copyDB, "bash", source); err != nil {
+	jobStep(payload, "copying the database")
+	copyDB := `set -o pipefail; "$2" "$3" --path="$1" --skip-plugins --skip-themes db export - | MYSQL_PWD="$OTONO_DB_PASSWORD" /usr/bin/mysql -h 127.0.0.1 -u "$OTONO_DB_USER" "$OTONO_DB_NAME"`
+	if out, err := userRun(username, home, budget(3*time.Minute), "", append(dbEnv, "WP_CLI_CACHE_DIR="+filepath.Join(home, ".wp-cli-cache")), "/bin/bash", "-c", copyDB, "bash", source, live.php, wpBinary); err != nil {
 		return fail(fmt.Errorf("copy database: %s", lastLines(out, 3)))
+	}
+	// Addresses fixed in wp-config.php win over the database: they must name the copy before
+	// anything opens it. A debug log of the live site would otherwise get the copy's errors too.
+	for _, name := range []string{"WP_HOME", "WP_SITEURL"} {
+		if _, err := clone.wp(false, 10*time.Second, "config", "has", name, "--type=constant"); err == nil {
+			if _, err := clone.wp(false, 10*time.Second, "config", "set", name, stagingURL, "--type=constant"); err != nil {
+				return fail(fmt.Errorf("address in wp-config.php: %w", err))
+			}
+		}
+	}
+	if info.Debug {
+		if _, err := clone.wp(false, 10*time.Second, "config", "set", "WP_DEBUG", "false", "--raw", "--type=constant"); err != nil {
+			return fail(fmt.Errorf("debug mode of the copy: %w", err))
+		}
 	}
 	// The copy must really use the new database before anything is rewritten: a config that
 	// takes DB_NAME from elsewhere would point the search-replace at the live site.
-	if out, err := wpRun(username, home, target, 30*time.Second, "eval", "echo DB_NAME;"); err != nil || strings.TrimSpace(lastLines(out, 1)) != dbName {
+	if out, err := clone.wp(false, 30*time.Second, "eval", "echo DB_NAME;"); err != nil || strings.TrimSpace(lastLines(out, 1)) != dbName {
 		return fail(errors.New("the copy does not use its own database (wp-config.php sets the database in an unusual way); nothing was changed on the live site"))
 	}
-	if out, err := wpRun(username, home, target, budget(3*time.Minute), "search-replace", liveURL, stagingURL, "--all-tables-with-prefix", "--skip-columns=guid", "--quiet"); err != nil {
-		return fail(fmt.Errorf("address change: %s", lastLines(out, 2)))
+	jobStep(payload, "changing the addresses")
+	if _, err := clone.wp(false, budget(3*time.Minute), "search-replace", liveURL, stagingURL, "--all-tables-with-prefix", "--skip-columns=guid", "--quiet"); err != nil {
+		return fail(fmt.Errorf("address change: %w", err))
 	}
-	_, _ = wpRun(username, home, target, 30*time.Second, "option", "update", "blog_public", "0")
+	if err := clone.script(30*time.Second, map[string]any{"action": "moved", "url": stagingURL, "from": source}, &struct{}{}); err != nil {
+		return fail(fmt.Errorf("address change: %w", err))
+	}
+	liveFolder := "/"
+	if u, err := url.Parse(liveURL); err == nil {
+		liveFolder = strings.TrimSuffix(u.Path, "/") + "/"
+	}
+	if out, err := userRun(username, home, 15*time.Second, wpRewriteScript, nil, clone.php, "--", filepath.Join(target, ".htaccess"), liveFolder, strings.TrimSuffix("/"+folder, "/")+"/"); err != nil {
+		return fail(fmt.Errorf("rewrite rules: %s", lastLines(out, 2)))
+	}
+	if !boolValue(payload, "clone") {
+		_, _ = clone.wp(false, 30*time.Second, "option", "update", "blog_public", "0")
+	}
 	if err := webGroupTree(home, target); err != nil {
 		return fail(fmt.Errorf("staging permissions: %w", err))
 	}

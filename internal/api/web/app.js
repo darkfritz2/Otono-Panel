@@ -113,7 +113,8 @@ const activityLabels = {
   'web.stack': 'Web server switch',
   'wordpress.install': 'Install WordPress',
   'wordpress.update': 'Update WordPress',
-  'wordpress.staging': 'WordPress staging',
+  'wordpress.staging': 'Copy WordPress site',
+  'wordpress.extension': 'WordPress plugin or theme',
   'catalog.install': 'Install application',
   'migration.restore': 'Restore archive',
   'migration.transfer': 'Transfer from another server',
@@ -801,6 +802,11 @@ const NAV = {
         ['profile', 'Contact & language', 'server contact email notices language locale'],
         ['notifications', 'Notifications', 'alerts email contact'],
         ['branding', 'Branding', 'logo color name theme'],
+        [
+          'webpages',
+          'Standard pages',
+          'suspended page default page parked domain catch-all new site index html template',
+        ],
       ],
     ],
     [
@@ -895,6 +901,7 @@ const NAV = {
         ['phpstack', 'PHP stacks', 'remi openlitespeed lsphp install versions'],
         ['software', 'Extensions & modules', 'php extensions apache modules packages'],
         ['apps', 'Applications', 'node python wordpress installer'],
+        ['wordpress', 'WordPress', 'wp-admin login plugins themes updates staging clone maintenance'],
       ],
     ],
     [
@@ -961,6 +968,7 @@ const NAV = {
       [
         ['accounts', 'My accounts', 'create suspend terminate'],
         ['rpackages', 'Packages', 'plans limits'],
+        ['webpages', 'Standard pages', 'suspended page new site default page'],
       ],
     ],
     [
@@ -1004,6 +1012,7 @@ const NAV = {
         ['dnsttl', 'Change TTL', 'dns ttl lower before move site'],
         ['ssl', 'SSL/TLS', 'certificates https letsencrypt'],
         ['apps', 'Applications', 'node python wordpress installer'],
+        ['wordpress', 'WordPress', 'wp-admin login plugins themes updates staging clone maintenance'],
         ['git', 'Git deploy', 'repository'],
         ['cache', 'NGINX cache', 'purge'],
         ['stats', 'Statistics', 'awstats visitors'],
@@ -1114,6 +1123,7 @@ const accountNavGate = {
   cache: 'nginx_cache',
   git: 'app_manager',
   apps: 'app_manager',
+  wordpress: 'wordpress_installer',
   terminal: 'browser_terminal',
   webdisk: 'web_disk',
   leech: 'directory_privacy',
@@ -2654,6 +2664,7 @@ const fmMediaKind = (name) => {
   return Object.keys(fmMediaKinds).find((k) => fmMediaKinds[k].includes(ext)) || '';
 };
 async function renderFiles(content) {
+  const imageUI = await import('./web-pages.js');
   const isAccount = state.user.role === 'account';
   let accountId = 0;
   let accounts = null;
@@ -2691,7 +2702,7 @@ async function renderFiles(content) {
     isAccount
       ? 'Browse, edit and upload files under your hosting account. Click to select, Ctrl+click or Shift+click for more, right-click for actions.'
       : 'Browse, edit, upload and manage files under account homes.',
-    `<button class="btn" id="fm-new">New</button> <button class="btn primary" id="fm-upload">Upload</button> <button class="btn" id="fm-download">Download</button> <button class="btn" id="fm-compress">Compress</button> <button class="btn" id="fm-extract">Extract</button> <button class="btn danger" id="fm-delete">Delete</button>`,
+    `<button class="btn" id="fm-new">New</button> <button class="btn primary" id="fm-upload">Upload</button> <button class="btn" id="fm-download">Download</button> <button class="btn" id="fm-compress">Compress</button> <button class="btn" id="fm-extract">Extract</button> <button class="btn" id="fm-images">Pictures</button> <button class="btn danger" id="fm-delete">Delete</button>`,
   );
   const accountPicker = isAccount
     ? ''
@@ -2720,6 +2731,7 @@ async function renderFiles(content) {
     all.checked = items.length > 0 && sel.size === items.length;
     document.getElementById('fm-count').textContent = list.length ? `${list.length} selected` : '';
     for (const id of ['fm-download', 'fm-compress', 'fm-delete']) document.getElementById(id).disabled = !list.length;
+    document.getElementById('fm-images').disabled = !imageUI.canEditImages(list);
     document.getElementById('fm-extract').disabled = !(
       list.length === 1 &&
       list[0].type === 'file' &&
@@ -2828,6 +2840,7 @@ async function renderFiles(content) {
       ['rename', 'Rename', !!one],
       ['chmod', 'Change permissions', true],
       ['compress', 'Compress', true],
+      ['images', 'Picture tools', imageUI.canEditImages(list)],
       ['extract', 'Extract', one && one.type === 'file' && fmArchiveRE.test(one.name)],
       ['delete', 'Delete', true],
     ].filter((e) => e[2]);
@@ -3092,6 +3105,7 @@ async function renderFiles(content) {
         return;
       await each(list, (f) => post('delete', { path: f.path }), `Deleted ${list.length}`);
     },
+    images: (list) => imageUI.imageTools(list, post, extraUI()),
     compress: (list) =>
       openModal(
         `Compress ${list.length === 1 ? list[0].name : `${list.length} items`}`,
@@ -3179,6 +3193,7 @@ async function renderFiles(content) {
   document.getElementById('fm-download').onclick = () => sel.size && actions.download(chosen());
   document.getElementById('fm-compress').onclick = () => sel.size && actions.compress(chosen());
   document.getElementById('fm-extract').onclick = () => sel.size === 1 && actions.extract(chosen());
+  document.getElementById('fm-images').onclick = () => sel.size && actions.images(chosen());
   document.getElementById('fm-delete').onclick = () => sel.size && actions.delete(chosen());
   paint();
   content.querySelectorAll('[data-fm-chmod]').forEach(

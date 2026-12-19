@@ -32,6 +32,7 @@ const navArea = {
   dnsttl: 'dns',
   nettools: 'dns',
   apps: 'apps',
+  wordpress: 'apps',
   git: 'apps',
   mail: 'mail',
   mailtracking: 'mail',

@@ -114,20 +114,22 @@ func (w *Worker) jobWordPressManage(j *job) {
 	if j.kind == "wordpress.staging" {
 		sourceID = j.payload.SourceAppID
 	}
-	var root, domain, username, home, endpoint, dbName string
-	if err := w.Store.DB.QueryRow(`SELECT s.app_root,s.domain,a.username,a.home_dir,n.endpoint,s.db_name FROM app_services s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=a.node_id
-			WHERE s.id=? AND s.runtime='wordpress' AND a.status='active'`, sourceID).Scan(&root, &domain, &username, &home, &endpoint, &dbName); err != nil {
+	agentPayload, endpoint, folders, err := w.wordpressSource(sourceID)
+	if err != nil {
 		if j.kind == "wordpress.staging" {
 			_, _ = w.Store.DB.Exec("UPDATE app_services SET status='failed',last_error='source site not found' WHERE id=?", j.payload.AppID)
 		}
 		j.fail("WordPress site not found")
 		return
 	}
-	agentPayload := map[string]any{"username": username, "homeDir": home, "path": root, "domain": domain, "action": "update", "core": j.payload.Core, "plugins": j.payload.Plugins, "themes": j.payload.Themes}
 	if j.kind == "wordpress.staging" {
-		var target string
-		_ = w.Store.DB.QueryRow("SELECT app_root FROM app_services WHERE id=?", j.payload.AppID).Scan(&target)
-		agentPayload = map[string]any{"username": username, "homeDir": home, "path": root, "domain": domain, "action": "staging", "target": target, "sourceDb": dbName}
+		if !w.wordpressCopyTarget(agentPayload, folders, j.payload.AppID, j.payload.Mode == "clone") {
+			_, _ = w.Store.DB.Exec("UPDATE app_services SET status='failed',last_error='the domain of the copy is gone' WHERE id=?", j.payload.AppID)
+			j.fail("the domain of the copy is gone")
+			return
+		}
+	} else {
+		agentPayload["action"], agentPayload["core"], agentPayload["plugins"], agentPayload["themes"] = "update", j.payload.Core, j.payload.Plugins, j.payload.Themes
 	}
 	appID := j.payload.AppID
 	w.background(j.finish, func() {
@@ -143,8 +145,11 @@ func (w *Worker) jobWordPressManage(j *job) {
 			stagingURL, _ := result["url"].(string)
 			_, _ = w.Store.DB.Exec("UPDATE app_services SET status='active',last_error='',db_name=?,db_user=?,url=? WHERE id=?", stagingDB, stagingUser, stagingURL, appID)
 		} else if err != nil {
+			w.noteWordPress(appID, "update: "+err.Error())
 			j.fail(err.Error())
 			return
+		} else {
+			w.noteWordPress(appID, "")
 		}
 		j.done()
 	})

@@ -59,6 +59,7 @@ var routeTable = map[string]string{
 		POST /api/account/files/copy
 		POST /api/account/files/chmod
 		POST /api/account/files/archive
+		POST /api/account/files/images
 		POST /api/account/files/extract
 		GET /api/account/files/privacy
 		POST /api/account/files/privacy
@@ -110,6 +111,16 @@ var routeTable = map[string]string{
 		GET /api/account/apps/{id}/wordpress
 		POST /api/account/apps/{id}/wordpress/update
 		POST /api/account/apps/{id}/wordpress/staging
+		GET /api/account/wordpress/sites
+		POST /api/account/wordpress/sites
+		POST /api/account/wordpress/scan read
+		GET /api/account/wordpress/search
+		GET /api/account/wordpress/sites/{id}
+		DELETE /api/account/wordpress/sites/{id}
+		POST /api/account/wordpress/sites/{id}/action
+		POST /api/account/wordpress/sites/{id}/login session
+		POST /api/account/wordpress/sites/{id}/extensions
+		POST /api/account/wordpress/sites/{id}/clone
 		GET /api/account/software/{kind}
 		POST /api/account/software/{kind}`,
 	"databases": `

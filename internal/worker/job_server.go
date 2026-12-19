@@ -190,6 +190,8 @@ func (w *Worker) jobWebStack(j *job) {
 			// Sites changed while the job built its list (or refused as nginx afterwards)
 			// get the new stack too.
 			_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',CONCAT('{"siteId":',s.id,'}') FROM sites s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=s.node_id WHERE n.is_local=1 AND a.status='active' AND s.status NOT IN ('suspended','terminated')`)
+			// Sites that show the suspended page: the switch leaves suspended sites out.
+			_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('web.pages','queued','{"mode":"existing"}')`)
 			_ = w.Store.Audit(0, "system", "web.stack.applied", "server", "", map[string]any{"stack": j.payload.Stack, "sites": len(sites), "movedToApache": len(moved), "notes": task["notes"]})
 			j.done()
 			return

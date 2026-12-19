@@ -86,6 +86,12 @@ func dispatch(req request) (map[string]any, error) {
 		return appControl(req.Payload)
 	case "wordpress.manage":
 		return wordpressManage(req.Payload)
+	case "wordpress.site":
+		return wordpressSite(req.Payload)
+	case "wordpress.scan":
+		return wordpressScan(req.Payload)
+	case "wordpress.cli":
+		return wordpressCLI(req.Payload)
 	case "catalog.install":
 		return catalogInstall(req.Payload)
 	case "software.modules":
@@ -287,6 +293,10 @@ func dispatch(req request) (map[string]any, error) {
 		return monitorAction(req.Payload)
 	case "account.ip":
 		return accountIP(req.Payload)
+	case "web.pages":
+		serverToolMu.Lock()
+		defer serverToolMu.Unlock()
+		return webPages(req.Payload)
 	case "site.remove":
 		domain := strings.ToLower(str(req.Payload, "domain"))
 		if !domainRE.MatchString(domain) {
@@ -385,6 +395,8 @@ func dispatch(req request) (map[string]any, error) {
 		return fileChmod(req.Payload)
 	case "file.archive":
 		return fileArchive(req.Payload)
+	case "file.images":
+		return fileImages(req.Payload)
 	case "file.extract":
 		return fileExtract(req.Payload)
 	case "account.measure":
