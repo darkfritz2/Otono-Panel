@@ -61,8 +61,8 @@ var (
 // Postfix's local(8) runs this binary as the account user for a pipe forwarder. Dispatched
 // in init, not main: init functions run in file name order, so this exits before
 // webstack.go's init reads /etc/httpd, which postfix_local_t may not search (an AVC per message).
-// Rule: no init in a file that sorts before mail_pipe.go may touch files (file_archive.go's
-// returns unless its own argv), and no package-level var initializer may do file I/O: those
+// Rule: no init in a file that sorts before mail_pipe.go may touch files (file_archive.go's and
+// file_images.go's return unless their own argv), and no package-level var initializer may do file I/O: those
 // run before every init. TestPipeHelperRunsFirst checks both.
 func init() {
 	if len(os.Args) == 3 && os.Args[1] == "mail-pipe" {

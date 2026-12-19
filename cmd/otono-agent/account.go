@@ -95,6 +95,7 @@ func cleanupSite(domain, username string) {
 	}
 	_ = reloadNginx()
 	_ = exec.Command("systemctl", "reload", httpdUnit()).Run()
+	dropSuspendedPage(domain)
 	if usernameRE.MatchString(username) {
 		removeSitePools(username+"-"+safe, "")
 	}
@@ -184,7 +185,11 @@ func accountCreate(payload map[string]any) (map[string]any, error) {
 	// O_EXCL: an existing file or link (the user's own index, or a link a copied site
 	// brought) is left alone; root neither writes through nor chmods a link's target.
 	if f, err := os.OpenFile(index, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644); err == nil {
-		_, _ = f.WriteString("<!doctype html><html><head><title>" + domain + "</title></head><body><h1>" + domain + "</h1><p>Hosted by Otono Panel v3.</p></body></html>\n")
+		page := newSitePage(payload["newSitePage"], domain) // the administrator's or reseller's own
+		if page == "" {
+			page = "<!doctype html><html><head><title>" + domain + "</title></head><body><h1>" + domain + "</h1><p>Hosted by Otono Panel v3.</p></body></html>\n"
+		}
+		_, _ = f.WriteString(page)
 		_ = f.Chmod(0644)
 		_ = f.Close()
 	}

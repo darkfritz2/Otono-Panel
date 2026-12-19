@@ -59,6 +59,7 @@ var routeTable = map[string]string{
 		POST /api/account/files/copy
 		POST /api/account/files/chmod
 		POST /api/account/files/archive
+		POST /api/account/files/images
 		POST /api/account/files/extract
 		GET /api/account/files/privacy
 		POST /api/account/files/privacy

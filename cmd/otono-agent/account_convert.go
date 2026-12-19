@@ -16,7 +16,6 @@ package main
 //     source user: nothing is deleted.
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"otonopanel/v3/internal/webpages"
 
 	"otonopanel/v3/internal/layout"
 )
@@ -128,7 +129,7 @@ func accountConvertCopy(payload map[string]any) (map[string]any, error) {
 	if kind == "web" && toAbs == filepath.Join(to.home, "public_html") {
 		// The new account's placeholder page would shadow the site's index.php.
 		index := filepath.Join(toAbs, "index.html")
-		if raw, err := userRead(to.user, index); err == nil && len(raw) < 1024 && bytes.Contains(raw, []byte("<p>Hosted by Otono Panel v3.</p>")) {
+		if raw, err := userRead(to.user, index); err == nil && webpages.IsNewSite(raw) {
 			_, _ = userRun(to.user, to.home, 30*time.Second, "", nil, "rm", "-f", "--", index)
 		}
 	}

@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"otonopanel/v3/internal/webpages"
 )
 
 // migrationInspect lists a cpmove archive: the cPanel user name and the components it holds.
@@ -621,7 +623,7 @@ func relabelHomeMail(username, home string) string {
 // removePlaceholder deletes the page account.provision puts in a new public_html, as the user.
 func removePlaceholder(username, home string) {
 	page := filepath.Join(home, "public_html", "index.html")
-	if _, err := userRun(username, home, time.Minute, "", nil, "grep", "-qF", "<p>Hosted by Otono Panel v3.</p>", "--", page); err == nil {
+	if raw, err := userRead(username, page); err == nil && webpages.IsNewSite(raw) {
 		_, _ = userRun(username, home, time.Minute, "", nil, "rm", "-f", "--", page)
 	}
 }

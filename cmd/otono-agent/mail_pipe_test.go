@@ -118,7 +118,7 @@ func TestPipeHelperRunsFirst(t *testing.T) {
 		t.Skip("run from the package folder (go test, or the test binary in cmd/otono-agent)")
 	}
 	// Inits allowed before mail_pipe.go: each returns at once unless its own argv.
-	earlyOK := map[string]bool{"file_archive.go": true}
+	earlyOK := map[string]bool{"file_archive.go": true, "file_images.go": true}
 	fileIO := map[string]bool{"os.ReadFile": true, "os.Open": true, "os.OpenFile": true, "os.Stat": true, "os.Lstat": true,
 		"os.ReadDir": true, "os.Create": true, "os.WriteFile": true, "os.MkdirAll": true, "exec.Command": true, "fileExists": true}
 	fset := token.NewFileSet()
