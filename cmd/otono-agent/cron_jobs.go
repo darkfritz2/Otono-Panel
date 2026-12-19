@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,6 +19,12 @@ var cronSpecials = map[string]bool{"@reboot": true, "@yearly": true, "@annually"
 func cronPath(username string) (string, error) {
 	if !usernameRE.MatchString(username) {
 		return "", errors.New("invalid username")
+	}
+	// Never root's or a service's crontab: a line there is a command of that user.
+	if account, err := user.Lookup(username); err == nil {
+		if uid, err := strconv.Atoi(account.Uid); err != nil || uid < 1000 {
+			return "", errors.New("not a panel account")
+		}
 	}
 	return filepath.Join("/var/spool/cron", username), nil
 }
@@ -84,7 +91,10 @@ func cronAdd(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, _ := os.ReadFile(path)
+	raw, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err // not written back as one line: the file holds the other jobs
+	}
 	content := strings.TrimRight(string(raw), "\n")
 	if content != "" {
 		content += "\n"
@@ -186,5 +196,3 @@ func lookupUser(username string) (localUser, error) {
 	gid, _ := strconv.Atoi(strings.TrimSpace(string(out)))
 	return localUser{uid: uid, gid: gid}, nil
 }
-
-var _ = fmt.Sprint

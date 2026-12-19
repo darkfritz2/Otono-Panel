@@ -5,9 +5,7 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"time"
 )
 
 // listBackupDestinations returns the destinations. Secrets are never sent back: only
@@ -121,6 +119,3 @@ func (s *Server) testBackupDestination(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.Store.DB.Exec("UPDATE backup_destinations SET last_test=UTC_TIMESTAMP(3),last_result=? WHERE id=?", "test passed", id)
 	writeJSON(w, 200, map[string]any{"ok": true, "result": res, "name": name})
 }
-
-var _ = fmt.Sprintf
-var _ = time.Now

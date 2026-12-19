@@ -7,8 +7,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"log"
-	"net"
 	"os"
+	"time"
 )
 
 // startAgentTLS serves agent requests on OTONO_AGENT_TLS_ADDR (default 0.0.0.0:7443).
@@ -55,10 +55,9 @@ func startAgentTLS() {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
+			time.Sleep(100 * time.Millisecond) // out of file descriptors: do not spin
 			continue
 		}
 		go handle(conn)
 	}
 }
-
-var _ net.Conn

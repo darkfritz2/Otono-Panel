@@ -261,7 +261,7 @@ func Running() []string {
 // due is true when check has not started within its interval on some node.
 func due(db *sql.DB, check string) bool {
 	var last sql.NullTime
-	_ = db.QueryRow("SELECT MIN(started_at) FROM detection_runs WHERE check_name=?", check).Scan(&last)
+	_ = db.QueryRow("SELECT MIN(r.started_at) FROM detection_runs r JOIN nodes n ON n.id=r.node_id WHERE r.check_name=?", check).Scan(&last)
 	return !last.Valid || time.Since(last.Time) >= Checks[check]-30*time.Second
 }
 

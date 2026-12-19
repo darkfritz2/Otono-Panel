@@ -4,7 +4,6 @@ package api
 // .htaccess rules through the agent, so neither works on OpenLiteSpeed.
 
 import (
-	"fmt"
 	"net/http"
 	"net/netip"
 )
@@ -231,5 +230,3 @@ func (s *Server) accountIPBlocks(w http.ResponseWriter, r *http.Request) {
 		s.deleteIPBlock(w, r, accountID)
 	}
 }
-
-var _ = fmt.Sprint

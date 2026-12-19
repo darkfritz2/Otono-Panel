@@ -116,20 +116,26 @@ cp -a "${ROOT}/." /opt/otono-v3/
 chown -R otono:otono /opt/otono-v3
 if [[ $USE_RELEASE -eq 1 ]]; then
   log "installing signed release binaries"
-  bash "${ROOT}/deploy/release-verify.sh" "${RELEASE_DIR:-$RELEASE_URL}" /tmp/otono-release-bin
+  # A new root-only folder, never a fixed name in /tmp: on a second run a local user could
+  # have made that folder first and put a binary of their own in it.
+  STAGE=$(mktemp -d /root/otono-install.XXXXXX)
+  bash "${ROOT}/deploy/release-verify.sh" "${RELEASE_DIR:-$RELEASE_URL}" "$STAGE"
   for bin in otonod otono-agent otono-mailfilter; do
-    [[ -f "/tmp/otono-release-bin/${bin}" ]] || continue # otono-mailfilter is optional in a bundle
-    install -m 0755 "/tmp/otono-release-bin/${bin}" "/usr/local/bin/${bin}"
+    [[ -f "${STAGE}/${bin}" ]] || continue # otono-mailfilter is optional in a bundle
+    install -m 0755 "${STAGE}/${bin}" "/usr/local/bin/${bin}"
   done
-  rm -rf /tmp/otono-release-bin
+  rm -rf "$STAGE"
 else
   log "building from source"
   cd /opt/otono-v3
   export GOTOOLCHAIN=auto
+  # Built by user otono in a new folder only it can enter (see the release branch above).
+  STAGE=$(sudo -u otono mktemp -d /tmp/otono-build.XXXXXX)
   for bin in otonod otono-agent otono-mailfilter; do
-    sudo -u otono env GOTOOLCHAIN=auto GOCACHE=/tmp/otono-gocache GOMODCACHE=/tmp/otono-gomod go build -o "/tmp/${bin}" "./cmd/${bin}"
-    install -m 0755 "/tmp/${bin}" "/usr/local/bin/${bin}"
+    sudo -u otono env GOTOOLCHAIN=auto GOCACHE="${STAGE}/gocache" GOMODCACHE="${STAGE}/gomod" go build -o "${STAGE}/${bin}" "./cmd/${bin}"
+    install -m 0755 "${STAGE}/${bin}" "/usr/local/bin/${bin}"
   done
+  chmod -R u+w "$STAGE" && rm -rf "$STAGE" # the module cache is read-only
 fi
 
 # `otono api ...`: the command line is otonod itself (cmd/otonod/cli.go).

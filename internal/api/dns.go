@@ -5,13 +5,11 @@ package api
 
 import (
 	"crypto/rand"
-	"database/sql"
 	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/netip"
 	"regexp"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -482,9 +480,6 @@ func (s *Server) exportDNSZone(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"domain": domain, "serial": serial, "zoneFile": text.String()})
 }
-
-var _ = sql.ErrNoRows
-var _ = strconv.Itoa
 
 // dnsContentHelp says what a record type's value must look like.
 func dnsContentHelp(typ string) string {

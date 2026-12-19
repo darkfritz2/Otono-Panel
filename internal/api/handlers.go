@@ -1936,5 +1936,3 @@ func isSafeName(value string) bool {
 	}
 	return true
 }
-
-var _ = sql.ErrNoRows

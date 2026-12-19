@@ -412,7 +412,13 @@ func applyRedirectSite(domain, redirectTo, listenHost string) (map[string]any, e
 	if strings.HasPrefix(listenHost, "[") {
 		wild = "[::]:"
 	}
-	config := fmt.Sprintf("server {\n    listen %s80;\n    server_name %s;\n    return 301 %s;\n}\n", wild, domain, redirectTo)
+	listen := fmt.Sprintf("listen %s80;", wild)
+	// With a certificate the redirect answers on 443 too; without, https would show the
+	// catch-all with the hostname's certificate.
+	if crt, key := filepath.Join("/etc/otono/ssl", domain+".crt"), filepath.Join("/etc/otono/ssl", domain+".key"); fileExists(crt) && fileExists(key) {
+		listen += fmt.Sprintf("\n    listen %s443 ssl;\n    ssl_certificate %s;\n    ssl_certificate_key %s;", wild, crt, key)
+	}
+	config := fmt.Sprintf("server {\n    %s\n    server_name %s;\n    return 301 %s;\n}\n", listen, domain, redirectTo)
 	configPath := filepath.Join("/etc/nginx/conf.d", "otono-"+strings.ReplaceAll(domain, ".", "_")+".conf")
 	previous, readErr := os.ReadFile(configPath)
 	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {

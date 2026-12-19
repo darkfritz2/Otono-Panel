@@ -265,6 +265,7 @@ func main() {
 		for {
 			conn, err := filterListener.Accept()
 			if err != nil {
+				time.Sleep(100 * time.Millisecond) // out of file descriptors: do not spin
 				continue
 			}
 			go handleFilter(conn)
@@ -308,6 +309,7 @@ func main() {
 		conn, err := listener.Accept()
 		if err != nil {
 			log.Printf("accept: %v", err)
+			time.Sleep(100 * time.Millisecond) // out of file descriptors: do not spin
 			continue
 		}
 		go handle(conn)

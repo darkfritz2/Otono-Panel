@@ -303,5 +303,3 @@ func parseKB(value string) int64 {
 	parsed, _ := strconv.ParseInt(value, 10, 64)
 	return parsed
 }
-
-var _ = fmt.Sprint

@@ -20,14 +20,10 @@ go build ./cmd/otono-mailfilter
 go build ./cmd/otono-release
 
 echo "== javascript =="
-node --check internal/api/web/app.js
-node --check internal/api/web/pages-extra.js
-node --check internal/api/web/wordpress.js
+for f in internal/api/web/*.js; do node --check "$f"; done
 
 echo "== shell =="
-bash -n deploy/install.sh
-bash -n deploy/agent-tls-init.sh
-bash -n deploy/release-verify.sh
+for f in deploy/*.sh; do bash -n "$f"; done
 
 echo "== release key =="
 # The installer's verifier carries its own copy of the key; it must match the binaries'.

@@ -25,7 +25,7 @@ Implemented:
   suspend, unsuspend, terminate, notes, unsuspend protection
 - Go agent over a root-owned Unix socket, allowlisted operations
 - Account provisioning through the agent: `useradd`, home tree, quotas, index page
-- Apache default backend, NGINX TLS/reverse proxy front, engine selection,
+- Apache serves the sites by default; NGINX in front, LiteSpeed Enterprise and OpenLiteSpeed are selectable web stacks, engine selection,
   Several PHP versions, per-site PHP-FPM pools, php.ini and extension management
 - PHP-FPM pool per account, `open_basedir`, Unix socket
 - MariaDB/MySQL and optional PostgreSQL (`OTONO_POSTGRES=1`) create/delete/password, remote grants,
@@ -73,8 +73,8 @@ Security review remediation: [docs/SECURITY_REMEDIATION.md](docs/SECURITY_REMEDI
 
 Not fully validated in this build: real cPanel transfer, public ACME issuance,
 CSF on a host with CSF installed, live OLS/LSWS, and external S3/Drive/WebDAV/
-Rsync destinations. MailScanner is a hook, not a bundled daemon. The installer
-is preflight-validated but was not executed over a fresh host in this session.
+Rsync destinations. MailScanner is installed by the agent when an
+administrator turns it on; it is not bundled.
 
 ## Install
 

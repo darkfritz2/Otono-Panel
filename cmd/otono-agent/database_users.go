@@ -156,7 +156,7 @@ func (s *dbServer) userHosts(user string) ([]string, error) {
 // (username, name, privileges: an empty list takes every right on that database away).
 func databaseUser(payload map[string]any) (map[string]any, error) {
 	user, password := str(payload, "username"), str(payload, "password")
-	if !databaseIdent(user) {
+	if !databaseIdent(user) || systemDBUsers[user] { // never root's or a service's password
 		return nil, errors.New("invalid database username")
 	}
 	switch str(payload, "action") {

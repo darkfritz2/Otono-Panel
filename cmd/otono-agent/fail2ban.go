@@ -155,7 +155,7 @@ func fail2banConfig(ignoreIP string, ssh []int) (string, error) {
 	ignore := "127.0.0.1/8 ::1"
 	if ignoreIP != "" {
 		ip, err := netip.ParseAddr(ignoreIP)
-		if err != nil {
+		if err != nil || ip.Zone() != "" { // a zone may hold any text, line breaks too
 			return "", errors.New("invalid IP address to ignore")
 		}
 		ignore += " " + ip.Unmap().String()

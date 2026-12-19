@@ -64,7 +64,7 @@ var webStackSwitching atomic.Bool
 
 // webStackOps change web server configs.
 var webStackOps = map[string]bool{"account.provision": true, "site.apply": true, "site.remove": true, "ssl.install": true, "ssl.issue": true, "ssl.hostname": true, "ssl.selfsigned": true, "account.ip": true,
-	"account.terminate": true, "account.terminate.keephome": true, "account.suspend": true, "account.unsuspend": true, "webdisk.sync": true, "web.pages": true, "backup.restore": true, "mail.domain": true, "mail.mailbox": true}
+	"account.terminate": true, "account.terminate.keephome": true, "account.suspend": true, "account.unsuspend": true, "webdisk.sync": true, "web.pages": true, "backup.restore": true, "mail.domain": true, "mail.mailbox": true, "nginx.settings": true}
 
 // stackTask is the state of the running or last switch, shown by the status action.
 var stackTask struct {
@@ -154,7 +154,9 @@ func renderApacheBase(stack string) error {
 	}
 	stackConfMu.Lock()
 	defer stackConfMu.Unlock()
-	return os.WriteFile(apacheStackConf, []byte(apacheStackConfig(stack)), 0644)
+	// Whole or not at all: a config test running beside this must never read the file empty.
+	_, err = writeFileIfChanged(apacheStackConf, []byte(apacheStackConfig(stack)), 0644)
+	return err
 }
 
 // stackConfMu serializes writes of 00-otono-stack.conf.

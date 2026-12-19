@@ -71,6 +71,11 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 		if kind == "alias" {
 			parentID = mainSiteID
 		}
+		// As the API does for a new domain: no name under another customer's domain.
+		if other, err := w.Store.DomainBelongsToOther(accountID, domain); err != nil || other {
+			notImported = append(notImported, "domain "+domain+" (belongs to another account)")
+			continue
+		}
 		res, err := w.Store.DB.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status,site_type,parent_id,redirect_to) VALUES (?,?,?,?,?,?,?,'pending',?,?,'')`,
 			accountID, nodeID, domain, kind, root, php, engine, kind, parentID)
 		if err != nil {
@@ -100,7 +105,11 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 			continue
 		}
 		id, _ := res.LastInsertId()
-		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('ssl.install','queued',JSON_OBJECT('certificateId',?,'certificate',?,'privateKey',?))`, id, str(cert, "certificate"), str(cert, "privateKey"))
+		if _, err := w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('ssl.install','queued',JSON_OBJECT('certificateId',?,'certificate',?,'privateKey',?))`, id, str(cert, "certificate"), str(cert, "privateKey")); err != nil {
+			// A pending row without its job would keep the domain from ever getting a certificate.
+			_, _ = w.Store.DB.Exec("DELETE FROM certificates WHERE id=?", id)
+			notImported = append(notImported, "certificate "+domain)
+		}
 	}
 	// Mail domains for every domain now (ensureMailDomains would wait for the sites to be
 	// active), so the mailboxes and forwarders below have their domain.

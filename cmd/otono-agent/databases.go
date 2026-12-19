@@ -70,6 +70,11 @@ func databaseCreate(payload map[string]any) (map[string]any, error) {
 	if !databaseIdent(name) || !databaseIdent(username) {
 		return nil, errors.New("invalid database or username")
 	}
+	// Never a system or panel schema, never a system login: the statements below give every
+	// right on the database and set the user's password.
+	if !detectDBAllowed(name) || systemDBUsers[username] {
+		return nil, errors.New("reserved database or username")
+	}
 	if len(password) < 12 || strings.ContainsAny(password, "\r\n'\\") {
 		return nil, errors.New("invalid database password")
 	}

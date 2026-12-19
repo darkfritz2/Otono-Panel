@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 # Install app hosting prerequisites on AlmaLinux 10.
+# WP-CLI is not installed here: the agent downloads a pinned release and checks its SHA-256
+# (cmd/otono-agent/wordpress.go) the first time WordPress is used.
 set -euo pipefail
 dnf install -y nodejs python3
-if [ ! -x /usr/local/bin/wp ]; then
-  curl -fsSL -o /usr/local/bin/wp https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
-  chmod 0755 /usr/local/bin/wp
-fi
-/usr/local/bin/wp --info | head -3
-echo "app hosting ready: node $(node --version), $(python3 --version), wp-cli installed"
+echo "app hosting ready: node $(node --version), $(python3 --version)"

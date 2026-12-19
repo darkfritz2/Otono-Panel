@@ -5,11 +5,12 @@ package main
 // from another server: treat its content as untrusted. Path checks: migration_archives.go.
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -172,7 +173,8 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 		if entry == "" {
 			continue
 		}
-		if strings.HasPrefix(entry, "/") || strings.Contains(entry, "..") {
+		// A path part "..", not two dots inside a name (photo..jpg).
+		if strings.HasPrefix(entry, "/") || slices.Contains(strings.Split(entry, "/"), "..") {
 			return nil, errors.New("unsafe archive entry")
 		}
 	}
@@ -371,16 +373,35 @@ func restoreArchiveHome(username, home, source string, copyHome func() error) er
 			return fmt.Errorf("home: %w", err)
 		}
 	} else if info, err := os.Stat(filepath.Join(source, "homedir")); err == nil && info.IsDir() {
-		if out, err := exec.Command("rsync", "-a", filepath.Join(source, "homedir")+"/", home+"/").CombinedOutput(); err != nil {
-			return fmt.Errorf("home: %s", strings.TrimSpace(string(out)))
+		// Unpacked as the user, never written as root: on a restore over a live account the
+		// user could swap a folder for a link and have root write outside the home.
+		pack := exec.Command("tar", "-C", filepath.Join(source, "homedir"), "-cf", "-", ".")
+		files, err := pack.StdoutPipe()
+		if err != nil {
+			return err
 		}
-		// The home keeps its mode: rsync gave it the archive's (0700 when the archive has no
+		var packErr, unpackErr bytes.Buffer
+		pack.Stderr = &packErr
+		if err := pack.Start(); err != nil {
+			return err
+		}
+		err = userRunIO(username, home, 6*time.Hour, nil, files, io.Discard, &unpackErr, "tar", "-xpf", "-", "-C", home)
+		_, _ = io.Copy(io.Discard, files) // let tar end when the unpacking stopped early
+		if werr := pack.Wait(); err == nil && werr != nil {
+			return fmt.Errorf("home: %s", strings.TrimSpace(packErr.String()))
+		}
+		if err != nil {
+			return fmt.Errorf("home: %s", lastLines(unpackErr.String(), 2))
+		}
+		// The home keeps its mode: tar gave it the archive's (0700 when the archive has no
 		// entry for the folder), and the web server could not enter it (403).
 		if err := os.Chmod(home, homeInfo.Mode().Perm()); err != nil {
 			return err
 		}
 	}
-	if out, err := exec.Command("chown", "-R", username+":"+username, home).CombinedOutput(); err != nil {
+	// Only the folder itself: what is in it was written as the user, and a recursive chown as
+	// root would follow a link the user plants.
+	if out, err := exec.Command("chown", "-h", username+":"+username, home).CombinedOutput(); err != nil {
 		return fmt.Errorf("chown home: %s", strings.TrimSpace(string(out)))
 	}
 	// cPanel gives public_html to group nobody at 0750; here the web server reaches it as
@@ -565,30 +586,38 @@ func importArchiveZones(source, domain string) (zoneRecords map[string]any, skip
 	return zoneRecords, skipped, nil
 }
 
-// importArchiveCertificate installs the main domain's certificate and key.
+// importArchiveCertificate installs the main domain's certificate and key. The pair comes from
+// an archive nobody checked: a broken, mismatched or half pair in /etc/otono/ssl would stop
+// the web server for every site, so only a pair that loads is installed, and never over a
+// better one the server has.
 func importArchiveCertificate(source, domain string) error {
-	for _, ext := range []string{".crt", ".key"} {
-		sourceFile := filepath.Join(source, "ssl", domain+ext)
-		if _, err := os.Stat(sourceFile); err == nil {
-			if err := os.MkdirAll("/etc/otono/ssl", 0700); err != nil {
-				return err
-			}
-			target := filepath.Join("/etc/otono/ssl", domain+ext)
-			if out, err := exec.Command("cp", "-a", sourceFile, target).CombinedOutput(); err != nil {
-				return fmt.Errorf("ssl copy: %s", strings.TrimSpace(string(out)))
-			}
-			mode := os.FileMode(0644)
-			if ext == ".key" {
-				mode = 0600
-			}
-			if err := os.Chmod(target, mode); err != nil {
-				return err
-			}
-			if out, err := exec.Command("chown", "root:otono", target).CombinedOutput(); err != nil {
-				return fmt.Errorf("ssl ownership: %s", strings.TrimSpace(string(out)))
-			}
-			_ = exec.Command("chcon", "-t", "cert_t", target).Run()
+	crt, key := filepath.Join(source, "ssl", domain+".crt"), filepath.Join(source, "ssl", domain+".key")
+	live := [2]string{filepath.Join("/etc/otono/ssl", domain+".crt"), filepath.Join("/etc/otono/ssl", domain+".key")}
+	if !domainRE.MatchString(domain) || rewriteCertPair(crt, key) != nil || keepLiveCert(live, [2]string{crt, key}) {
+		return nil
+	}
+	if err := os.MkdirAll("/etc/otono/ssl", 0700); err != nil {
+		return err
+	}
+	sslFilesMu.Lock()
+	defer sslFilesMu.Unlock()
+	for n, sourceFile := range []string{key, crt} { // the key first: a certificate without its key stops the web server
+		raw, err := os.ReadFile(sourceFile)
+		if err != nil {
+			return err
 		}
+		mode := os.FileMode(0644)
+		if n == 0 {
+			mode = 0600
+		}
+		target := live[1-n]
+		if err := writeFileAtomic(target, raw, mode); err != nil {
+			return err
+		}
+		if out, err := exec.Command("chown", "root:otono", target).CombinedOutput(); err != nil {
+			return fmt.Errorf("ssl ownership: %s", strings.TrimSpace(string(out)))
+		}
+		_ = exec.Command("chcon", "-t", "cert_t", target).Run()
 	}
 	return nil
 }
@@ -647,8 +676,6 @@ func randomAgentPassword() string {
 	}
 	return hex.EncodeToString(buf)
 }
-
-var _ = json.Marshal
 
 // cpmoveEntriesSafe makes an extracted cpmove tree safe for root to copy by path. Links
 // outside cpmove-*/homedir/ and special files inside it are removed and named in dropped; any

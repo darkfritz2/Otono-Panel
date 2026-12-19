@@ -90,6 +90,8 @@ func QueueIssues(db *sql.DB) (int, string, error) {
 		jobPayload, _ := json.Marshal(map[string]any{"certificateId": certID, "email": issueEmail, "staging": staging != 0, "challenge": challenge})
 		_, err = db.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('ssl.issue','queued',?)`, jobPayload)
 		if err != nil {
+			// A pending row without its job would keep every later scan from this domain.
+			_, _ = db.Exec("DELETE FROM certificates WHERE id=?", certID)
 			message += s.domain + ": " + err.Error() + "; "
 			continue
 		}

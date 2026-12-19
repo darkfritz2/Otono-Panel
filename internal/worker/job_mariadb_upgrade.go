@@ -29,7 +29,8 @@ func (w *Worker) jobMariadbUpgrade(j *job) {
 	// before that, the jobs go on.
 	go func() {
 		time.Sleep(time.Minute)
-		for !w.updateSettled() {
+		// As Start does: an agent that never settles must not stop the queue for good.
+		for deadline := time.Now().Add(45 * time.Minute); !w.updateSettled() && time.Now().Before(deadline); {
 			time.Sleep(10 * time.Second)
 		}
 		updateHandedOff.Store(false)

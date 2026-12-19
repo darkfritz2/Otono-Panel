@@ -175,9 +175,10 @@ func (w *Worker) Start(ctx context.Context) {
 	}()
 }
 
-// jobTimeout is how long a job may stay running before reapStuck fails it. Agent calls end
-// after 10 minutes at most, so only a lost goroutine or a handler that never calls finish
-// gets this old. account.move is left to pollMoves.
+// jobTimeout is how long a job may stay running before reapStuck fails it. Most agent calls
+// end after 10 minutes; the long ones (agent.longOps) may take 6 hours each.
+// shortcut: a job of several long calls (account.convert) can be failed while it still runs,
+// raise this when such a job is seen to pass 6 hours. account.move is left to pollMoves.
 const jobTimeout = 6 * time.Hour
 
 // reapStuck fails jobs that have been running longer than jobTimeout, so they stop

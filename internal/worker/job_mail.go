@@ -457,6 +457,12 @@ func (w *Worker) mailAuth(mailDomainID int64) error {
 	return nil
 }
 
+// ensureMailDomains makes every domain of an active account (accountID 0: of every active
+// account) a mail domain, as cPanel does: the account can create mailboxes on any of its
+// domains without a separate step. New rows get a mail.domain job, which also adds DKIM,
+// SPF and DMARC (mail.auth). Routing starts as "local"; Email Routing changes it for a
+// domain whose mail is hosted elsewhere. Deleting a domain keeps its mail domain and
+// mailboxes: mail is never deleted as a side effect.
 func (w *Worker) ensureMailDomains(accountID int64) {
 	if _, err := w.Store.DB.Exec(`INSERT IGNORE INTO mail_domains(account_id,domain,status)
 		SELECT s.account_id,s.domain,'pending' FROM sites s JOIN accounts a ON a.id=s.account_id

@@ -754,10 +754,6 @@ func (s *Server) favicon(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1a110d"/><circle cx="32" cy="32" r="15" fill="none" stroke="#ff9147" stroke-width="8"/></svg>`))
 }
 
-// middleware sets the security headers and authenticates /api/ requests: a cookie session
-// first, then a Bearer API token. A session must send its CSRF token on unsafe methods. A
-// token has no CSRF token; it needs the scope of the path instead. Public paths: sign-in,
-// SSO, password reset, health, and GET of branding and i18n. Roles are not checked here.
 // apiV1 serves every /api/... route also as /api/v1/..., the versioned address for
 // integrations (WHMCS, scripts, the otono CLI). It rewrites the path before anything else
 // runs, so authentication, scopes and CSRF see exactly the unversioned route. A future
@@ -775,6 +771,10 @@ func apiV1(next http.Handler) http.Handler {
 	})
 }
 
+// middleware sets the security headers and authenticates /api/ requests: a cookie session
+// first, then a Bearer API token. A session must send its CSRF token on unsafe methods. A
+// token has no CSRF token; it needs the scope of the path instead. Public paths: sign-in,
+// SSO, password reset, health, and GET of branding and i18n. Roles are not checked here.
 func (s *Server) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")

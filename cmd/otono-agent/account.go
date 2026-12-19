@@ -257,11 +257,22 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 	}
 	if active {
 		_ = exec.Command("usermod", "-U", username).Run()
+		for _, unit := range accountAppUnits(username) { // stopped by the suspend
+			_, _ = runFor(60*time.Second, "systemctl", "start", unit)
+		}
 		if err := startWebdisk(username); err != nil {
 			log.Printf("unsuspend %s: %v", username, err)
 		}
 	} else {
 		_ = exec.Command("usermod", "-L", username).Run()
+		// What already runs as the user would go on, and could open the home again: its apps
+		// and every process end here, as for a move or a terminate.
+		for _, unit := range accountAppUnits(username) {
+			_, _ = runFor(60*time.Second, "systemctl", "stop", unit)
+		}
+		if _, uid, err := panelUser(username); err == nil {
+			_ = exec.Command("pkill", "-KILL", "-u", strconv.Itoa(uid)).Run()
+		}
 	}
 	status := "suspended"
 	result := map[string]any{"username": username}

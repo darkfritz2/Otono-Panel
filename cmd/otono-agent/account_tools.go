@@ -61,6 +61,11 @@ func accountDir(payload map[string]any, rel string) (home, abs string, uid, gid 
 	if home, err = cleanManagedHome(str(payload, "homeDir")); err != nil {
 		return
 	}
+	// The home must be this user's: a stale payload must not run one account's command in
+	// another's folder, or root's in any.
+	if err = panelUserHome(username, home); err != nil {
+		return "", "", -1, -1, err
+	}
 	rel = strings.Trim(strings.TrimSpace(rel), "/")
 	if strings.Contains(rel, "..") || strings.ContainsAny(rel, "\r\n\x00") {
 		return "", "", -1, -1, errors.New("invalid path")

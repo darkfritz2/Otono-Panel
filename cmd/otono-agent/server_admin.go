@@ -268,7 +268,7 @@ func networkResolvers(payload map[string]any) (map[string]any, error) {
 	resolvers := []string{}
 	for _, value := range raw {
 		addr, err := netip.ParseAddr(strings.TrimSpace(fmt.Sprint(value)))
-		if err != nil {
+		if err != nil || addr.Zone() != "" { // a zone may hold any text, line breaks too
 			return nil, errors.New("invalid resolver address")
 		}
 		resolvers = append(resolvers, addr.String())
@@ -292,8 +292,11 @@ func networkResolvers(payload map[string]any) (map[string]any, error) {
 	}
 	name := temp.Name()
 	_ = temp.Chmod(0644)
-	_, _ = temp.WriteString(content)
-	temp.Close()
+	_, werr := temp.WriteString(content)
+	if cerr := temp.Close(); werr != nil || cerr != nil {
+		_ = os.Remove(name) // a full disk: keep the resolv.conf the server has
+		return nil, errors.Join(werr, cerr)
+	}
 	if err := os.Rename(name, "/etc/resolv.conf"); err != nil {
 		_ = os.Remove(name)
 		return nil, err
@@ -401,8 +404,6 @@ func networkIP(payload map[string]any) (map[string]any, error) {
 	}
 	return map[string]any{"address": cidr, "ip": addr.String(), "interface": iface, "action": action}, nil
 }
-
-var _ = filepath.Separator
 
 // driftFacts is the op drift.facts: what this node has, for the panel to compare with its
 // database (worker drift.check). Read-only: names only, nothing is changed.

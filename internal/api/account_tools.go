@@ -3,7 +3,6 @@ package api
 // Small tools: local mail sending, the one-command account terminal and mail to all users.
 
 import (
-	"fmt"
 	"mime"
 	"net/http"
 	"os/exec"
@@ -116,5 +115,3 @@ func (s *Server) emailAllUsers(w http.ResponseWriter, r *http.Request) {
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "server.email_all", "server", "all", map[string]any{"sent": sent, "recipients": len(recipients), "subject": body.Subject})
 	writeJSON(w, 200, map[string]any{"sent": sent, "recipients": len(recipients)})
 }
-
-var _ = fmt.Sprintf

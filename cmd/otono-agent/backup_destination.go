@@ -119,9 +119,13 @@ func obscurePassword(value string) string {
 	if value == "" {
 		return ""
 	}
-	out, err := exec.Command("rclone", "obscure", value).Output()
+	// On stdin: an argument is readable by every local user in the process list, and a
+	// password that starts with "-" would be read as an option.
+	cmd := exec.Command("rclone", "obscure", "-")
+	cmd.Stdin = strings.NewReader(value)
+	out, err := cmd.Output()
 	if err != nil {
-		return value
+		return "" // never the plain password in the config: rclone could not read it anyway
 	}
 	return strings.TrimSpace(string(out))
 }

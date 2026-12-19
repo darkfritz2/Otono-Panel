@@ -33,6 +33,10 @@ func (w *Worker) releaseHomeBackups() {
 		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status IN ('queued','running') AND ((j.type IN ('account.terminate','account.suspend','account.unsuspend') AND JSON_VALUE(j.payload,'$.accountId')=a.id)
 			OR (j.type='backup.create' AND JSON_VALUE(j.payload,'$.thenTerminate.accountId')=a.id)))`)
 	_, _ = w.Store.DB.Exec(`UPDATE backups b SET b.status='completed', b.error='restore interrupted; start it again' WHERE b.status='restoring' AND NOT ` + active)
+	// A certificate whose job was cut off: AutoSSL and a manual issue both skip a domain with a
+	// pending row, so it would never renew. The minute: the row is made just before its job.
+	_, _ = w.Store.DB.Exec(`UPDATE certificates c SET c.status='failed', c.error='interrupted; issue it again', c.finished_at=UTC_TIMESTAMP(3) WHERE c.status='pending' AND c.created_at < UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE
+		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.type IN ('ssl.issue','ssl.install') AND j.status IN ('queued','running') AND JSON_VALUE(j.payload,'$.certificateId')=c.id)`)
 }
 
 // panelUploadKeep is how many panel backups each destination keeps, as many as the
@@ -644,12 +648,6 @@ func (w *Worker) databasesWithUsers(accountID int64) (names, users []any, err er
 	return names, users, more.Err()
 }
 
-// ensureMailDomains makes every domain of an active account (accountID 0: of every active
-// account) a mail domain, as cPanel does: the account can create mailboxes on any of its
-// domains without a separate step. New rows get a mail.domain job, which also adds DKIM,
-// SPF and DMARC (mail.auth). Routing starts as "local"; Email Routing changes it for a
-// domain whose mail is hosted elsewhere. Deleting a domain keeps its mail domain and
-// mailboxes: mail is never deleted as a side effect.
 // accountDatabases lists an account's databases, app databases included (as backup.create).
 func (w *Worker) accountDatabases(accountID int64) ([]any, error) {
 	rows, err := w.Store.DB.Query("SELECT name FROM account_databases WHERE account_id=? AND status='active' UNION SELECT db_name FROM app_services WHERE account_id=? AND db_name<>''", accountID, accountID)

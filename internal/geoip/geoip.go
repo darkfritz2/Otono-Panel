@@ -117,5 +117,3 @@ func Validate(path string) error {
 	}
 	return nil
 }
-
-var _ = time.Second

@@ -604,5 +604,3 @@ func (s *Server) deleteResellerIP(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.Store.DB.Exec("DELETE FROM reseller_ips WHERE id=?", id)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
-
-var _ = sql.ErrNoRows

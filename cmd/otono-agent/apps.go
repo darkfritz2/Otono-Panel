@@ -128,7 +128,8 @@ func appDeploy(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	// A login shell: the app gets the environment of the user's profile.
-	execLine := "/bin/sh -lc " + shellQuote(command)
+	// systemd reads % and $ in ExecStart itself: doubled, they reach the shell as written.
+	execLine := "/bin/sh -lc " + strings.NewReplacer("%", "%%", "$", "$$").Replace(shellQuote(command))
 	// On a domain the web server brings the visitors: the port stays closed (app_site.go).
 	onDomain := str(payload, "domain") != ""
 	host := ""

@@ -4,7 +4,6 @@ package api
 // the one path to the agent's file operations; the agent confines them to the home.
 
 import (
-	"database/sql"
 	"net/http"
 	"strconv"
 	"strings"
@@ -246,5 +245,3 @@ func (s *Server) fileExtract(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, result)
 }
-
-var _ = sql.ErrNoRows

@@ -366,7 +366,17 @@ func Open(cfg config.Config) (*Store, error) {
 	if cfg.DSN == "" {
 		return nil, fmt.Errorf("OTONO_DB_DSN is required")
 	}
-	db, err := sql.Open("mysql", cfg.DSN)
+	// Every session in UTC: columns filled by DEFAULT CURRENT_TIMESTAMP are compared with
+	// UTC_TIMESTAMP() and read as UTC, which is wrong on a server set to another time zone.
+	dsn, err := mysql.ParseDSN(cfg.DSN)
+	if err != nil {
+		return nil, fmt.Errorf("OTONO_DB_DSN: %w", err)
+	}
+	if dsn.Params == nil {
+		dsn.Params = map[string]string{}
+	}
+	dsn.Params["time_zone"] = "'+00:00'"
+	db, err := sql.Open("mysql", dsn.FormatDSN())
 	if err != nil {
 		return nil, err
 	}

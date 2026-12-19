@@ -57,7 +57,7 @@ func main() {
 	// client=, helo=, rdns=, sasl=: the client facts Postfix itself knows (master.cf), so the
 	// agent does not read them from a Received header a sender could shape.
 	client := map[string]any{}
-	for _, arg := range os.Args[3:] {
+	for _, arg := range os.Args[min(3, len(os.Args)):] {
 		if key, value, ok := strings.Cut(arg, "="); ok {
 			switch key {
 			case "client":

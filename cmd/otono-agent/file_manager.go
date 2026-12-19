@@ -40,7 +40,7 @@ func fileOwner(username string) (int, int) {
 func fileSafe(payload map[string]any) (string, string, int, int, error) {
 	username := str(payload, "username")
 	home, err := cleanManagedHome(str(payload, "homeDir"))
-	if !usernameRE.MatchString(username) || err != nil {
+	if !usernameRE.MatchString(username) || err != nil || panelUserHome(username, home) != nil { // the home is this user's
 		return "", "", -1, -1, errors.New("invalid account")
 	}
 	rel := strings.TrimSpace(str(payload, "path"))

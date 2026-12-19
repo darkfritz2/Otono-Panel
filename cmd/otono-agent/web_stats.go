@@ -177,5 +177,3 @@ func topCounts(values map[string]int, limit int) []map[string]any {
 	}
 	return items
 }
-
-var _ = strconv.Itoa
