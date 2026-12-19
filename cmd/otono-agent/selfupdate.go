@@ -639,7 +639,12 @@ func panelBackupNow(payload map[string]any) (map[string]any, error) {
 		return fail(err)
 	}
 	// /etc/otono is root's (0750 root:otono): no tenant can place a link in it.
-	if out, err := exec.Command("tar", "-czf", filepath.Join(dir, "config.tar.gz"), "-C", "/", "etc/otono").CombinedOutput(); err != nil {
+	// The DKIM private keys too: with new keys every customer would have to change DNS.
+	args := []string{"-czf", filepath.Join(dir, "config.tar.gz"), "-C", "/", "etc/otono"}
+	if fileExists("/etc/opendkim/keys") {
+		args = append(args, "etc/opendkim/keys")
+	}
+	if out, err := exec.Command("tar", args...).CombinedOutput(); err != nil {
 		return fail(fmt.Errorf("config: %s", lastLines(strings.TrimSpace(string(out)), 2)))
 	}
 	manifest, _ := json.MarshalIndent(map[string]any{"format": "otono-panel-backup", "version": selfupdate.Version, "created": stamp, "files": []string{"panel.sql", "config.tar.gz"}}, "", "  ")

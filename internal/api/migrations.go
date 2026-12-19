@@ -321,7 +321,8 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id, _ := res.LastInsertId()
-	payload, _ := json.Marshal(map[string]any{"migrationId": id})
+	// existing: the account has its panel records already (worker restoreArchive).
+	payload, _ := json.Marshal(map[string]any{"migrationId": id, "existing": true})
 	_, _ = s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)", payload)
 	writeJSON(w, 202, map[string]any{"id": id, "accountId": body.AccountID, "status": "queued"})
 }

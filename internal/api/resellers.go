@@ -215,7 +215,7 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	// Its own zone here would answer for the name instead of the owner's. No account has the
 	// id -1 (0 would own the zones kept after a terminate).
-	if taken, err := s.domainBelongsToOther(-1, body.Domain); err != nil {
+	if taken, err := s.Store.DomainBelongsToOther(-1, body.Domain); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	} else if taken {

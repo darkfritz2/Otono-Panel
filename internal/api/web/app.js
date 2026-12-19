@@ -348,7 +348,7 @@ async function restoreUploadedArchive(archivePath) {
       if (
         v.target &&
         !confirm(
-          `Restore over ${ex.domain}?\n\nFiles in the backup replace the same files in its home (other files stay). Databases in the backup replace the account's databases of the same name. This cannot be undone.`,
+          `Restore over ${ex.domain}?\n\nFiles in the backup replace the same files in its home (other files stay). Databases in the backup replace the account's databases of the same name, and its cron jobs and certificates are replaced too. This cannot be undone.`,
         )
       )
         throw new Error('Not restored'); // keeps the dialog open

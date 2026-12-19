@@ -37,6 +37,11 @@ func (s *Server) backupDownload(w http.ResponseWriter, r *http.Request, accountI
 		return
 	}
 	components := strings.TrimSpace(r.URL.Query().Get("components"))
+	// An account's download is built from the snapshot: the portable archive also holds
+	// panel.json with the password hashes of every mailbox, for a rebuild by the administrator.
+	if accountID > 0 && components == "" && strings.HasPrefix(snapshot, "/var/backups/otono/snapshots/") {
+		components = "homedir,mysql,mail,ssl,dns,cron,logs"
+	}
 	// Archives made before mysql-data was left out (before backup.archiveCleanSince, set
 	// by the worker) may hold every database on the server. For such a backup whose
 	// snapshot has a mysql-data folder, an account gets a tar built from the snapshot

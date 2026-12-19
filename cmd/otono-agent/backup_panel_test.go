@@ -46,7 +46,7 @@ func TestFilterRestoreGrants(t *testing.T) {
 	exists := func(u string) (bool, error) { return u == "taken", nil }
 	kept, users, skipped := filterRestoreGrants(grantsScript(script), map[string]bool{"zz_a": true, "zz_c": true}, exists)
 	want := "GRANT USAGE ON *.* TO `zz_a`@`localhost` IDENTIFIED BY PASSWORD '*AA';\n" +
-		"GRANT ALL PRIVILEGES ON `zz_a`.* TO `zz_a`@`localhost`;\n" +
+		"GRANT ALL PRIVILEGES ON `zz\\_a`.* TO `zz_a`@`localhost`;\n" + // "_" alone is a wildcard
 		"GRANT ALL PRIVILEGES ON `zz\\_c`.* TO `zz_c`@`localhost`;\nFLUSH PRIVILEGES;\n"
 	if kept != want {
 		t.Fatalf("kept:\n%s\nwant:\n%s", kept, want)

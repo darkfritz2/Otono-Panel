@@ -112,6 +112,7 @@ func (w *Worker) Start(ctx context.Context) {
 		}
 	}
 	w.releaseHomeBackups()
+	_, _ = w.Store.DB.Exec(`UPDATE migrations SET status='failed',message='interrupted by a panel restart; start it again',finished_at=UTC_TIMESTAMP(3) WHERE status IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status='queued' AND JSON_VALUE(j.payload,'$.migrationId')=migrations.id)`)
 	// Rows from older builds still hold passwords and keys (finish removes them now).
 	_, _ = w.Store.DB.Exec(`UPDATE jobs SET payload=JSON_REMOVE(payload,'$.password','$.passwordHash','$.privateKey','$.key','$.token','$.adminPassword') WHERE status IN ('completed','failed') AND JSON_VALID(payload) AND (JSON_EXISTS(payload,'$.password') OR JSON_EXISTS(payload,'$.passwordHash') OR JSON_EXISTS(payload,'$.privateKey') OR JSON_EXISTS(payload,'$.key') OR JSON_EXISTS(payload,'$.token') OR JSON_EXISTS(payload,'$.adminPassword'))`)
 	_, _ = w.Store.DB.Exec(`UPDATE app_services SET status='failed', last_error='interrupted by a panel restart' WHERE status='queued' AND id IN (SELECT CAST(JSON_VALUE(payload,'$.appId') AS UNSIGNED) FROM jobs WHERE status='failed' AND type IN ('wordpress.install','wordpress.staging','catalog.install') AND error LIKE 'interrupted by a panel restart%')`)
@@ -637,6 +638,8 @@ func (w *Worker) processOne() error {
 		Enabled        bool           `json:"enabled"`
 		UploadID       int64          `json:"uploadId"`
 		MigrationID    int64          `json:"migrationId"`
+		Existing       bool           `json:"existing"`
+		Rebuild        bool           `json:"rebuild"`
 		DeploymentID   int64          `json:"deploymentId"`
 		Challenge      string         `json:"challenge"`
 		Version        string         `json:"version"`
@@ -747,6 +750,48 @@ func (w *Worker) processOne() error {
 			return nil
 		}
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET progress=25,message='extracting archive' WHERE id=?", payload.MigrationID)
+		failMigration := func(message string) {
+			_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, payload.MigrationID)
+			finish("failed", message)
+		}
+		info, err := w.Agent.Call(endpoint, "migration.inspect", map[string]any{"archivePath": archive, "username": username})
+		if err != nil {
+			failMigration(err.Error())
+			return nil
+		}
+		if exists, known := info["userExists"].(bool); known && !exists {
+			// A rebuilt server: the panel database came back from its backup, the account's Linux
+			// user, home and web server files did not. Set them up, then run this restore again.
+			if payload.Rebuild {
+				failMigration("the account's Linux user is still missing after it was set up again")
+				return nil
+			}
+			_, _ = w.Store.DB.Exec("UPDATE migrations SET message='setting the account up on this server again' WHERE id=?", payload.MigrationID)
+			if _, err := w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('account.provision','queued',?)`, fmt.Sprintf(`{"accountId":%d,"rebuild":true,"migrationId":%d}`, accountID, payload.MigrationID)); err != nil {
+				failMigration(err.Error())
+				return nil
+			}
+			finish("completed", "")
+			return nil
+		}
+		if own, _ := info["snapshot"].(bool); own {
+			notes, err := w.restoreArchive(accountID, username, home, archive, endpoint, payload.Existing)
+			if err != nil {
+				failMigration(err.Error())
+				return nil
+			}
+			message := "restore completed"
+			if len(notes) > 0 {
+				message += "; not restored: " + strings.Join(notes, "; ")
+				if r := []rune(message); len(r) > 900 {
+					message = string(r[:900]) + " (audit log)"
+				}
+			}
+			_ = w.Store.Audit(0, "system", "account.restored", "migration", strconv.FormatInt(payload.MigrationID, 10), map[string]any{"account": username, "notRestored": notes})
+			_, _ = w.Store.DB.Exec("UPDATE migrations SET status='completed',progress=100,message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, payload.MigrationID)
+			finish("completed", "")
+			return nil
+		}
 		// A restore over an account replaces the databases it owns (agent migration.go).
 		owned, _ := w.accountDatabases(accountID)
 		result, err := w.Agent.Call(endpoint, "migration.restore", map[string]any{"archivePath": archive, "username": username, "homeDir": home, "domain": domain, "domains": w.accountDomains(accountID), "ownedDatabases": owned})
@@ -2435,11 +2480,23 @@ func (w *Worker) processOne() error {
 		if err == nil {
 			_, err = w.Agent.Call(endpoint, "account.provision", agentPayload)
 		}
+		if err != nil && payload.Rebuild {
+			// The account keeps its status, so the restore can be started again.
+			_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", "setting the account up again: "+err.Error(), payload.MigrationID)
+			finish("failed", err.Error())
+			return nil
+		}
 		if err != nil {
 			_, _ = w.Store.DB.Exec("UPDATE accounts SET status='failed', provision_error=? WHERE id=?", err.Error(), payload.AccountID)
 			_, _ = w.Store.DB.Exec("UPDATE sites SET status='failed' WHERE account_id=?", payload.AccountID)
 			_, _ = w.Store.DB.Exec("UPDATE dns_zones SET status='failed' WHERE account_id=?", payload.AccountID)
 			finish("failed", err.Error())
+			return nil
+		}
+		if payload.Rebuild {
+			// Not a new account: no welcome mail. The restore sets its limits and shell.
+			_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)`, fmt.Sprintf(`{"migrationId":%d,"existing":true,"rebuild":true}`, payload.MigrationID))
+			finish("completed", "")
 			return nil
 		}
 		_, _ = w.Store.DB.Exec("UPDATE accounts SET status='active', provision_error='', provisioned_at=UTC_TIMESTAMP(3) WHERE id=?", payload.AccountID)
@@ -3130,26 +3187,74 @@ func (w *Worker) accountDatabases(accountID int64) ([]any, error) {
 // mailboxes, forwarders and DNS records. What could not come back is named in the audit
 // log (account.restored) and the server log.
 func (w *Worker) restoreTerminatedAccount(jobID, accountID int64, username, home, path, endpoint string, backupID int64, finish func(string, string)) {
+	notes, err := w.restoreSnapshot(accountID, username, home, path, endpoint, false)
+	if err != nil {
+		finish("failed", err.Error())
+		return
+	}
+	_ = w.Store.Audit(0, "system", "account.restored", "backup", strconv.FormatInt(backupID, 10), map[string]any{"account": username, "notRestored": notes})
+	log.Printf("backup.restore job %d: account %s built again from backup %d; not restored: %s", jobID, username, backupID, strings.Join(notes, "; "))
+	finish("completed", "")
+}
+
+// restoreSnapshot does the work of restoreTerminatedAccount and of a restore from an
+// uploaded archive (restoreArchive). existing: the account had its panel records before
+// (a restore over it, or a rebuilt server): they win, and what this server lacks of them
+// is made again (reapplyAccount).
+func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoint string, existing bool) ([]string, error) {
 	var status, domain string
 	_ = w.Store.DB.QueryRow("SELECT status,domain FROM accounts WHERE id=?", accountID).Scan(&status, &domain)
 	if status != "active" {
-		finish("failed", "account is not active ("+status+"): nothing was restored")
-		return
+		return nil, errors.New("account is not active (" + status + "): nothing was restored")
 	}
-	info, err := w.Agent.Call(endpoint, "backup.panel", map[string]any{"username": username, "path": path})
+	owned, err := w.accountDatabases(accountID)
 	if err != nil {
-		finish("failed", "read backup: "+err.Error())
-		return
+		return nil, err
+	}
+	emails, err := w.column("SELECT b.email FROM mailboxes b JOIN mail_domains m ON m.id=b.domain_id WHERE m.account_id=?", accountID)
+	if err != nil {
+		return nil, err
+	}
+	logins, err := w.column("SELECT username FROM ftp_accounts WHERE account_id=?", accountID)
+	if err != nil {
+		return nil, err
+	}
+	info, err := w.Agent.Call(endpoint, "backup.panel", map[string]any{"username": username, "path": folder, "mailboxes": emails, "ftp": logins})
+	if err != nil {
+		return nil, errors.New("read backup: " + err.Error())
 	}
 	panel, _ := info["panel"].(map[string]any)
 	notes := []string{}
+	imported := strings.HasPrefix(path.Base(folder), "import-") // an uploaded archive: names in it are not trusted
+	if existing {
+		// Before the files: they bring authorized_keys back, and a user made again on a rebuilt
+		// server has the normal shell until this runs. Harmless when nothing is missing.
+		if err := w.applyResources(accountID, false); err != nil {
+			notes = append(notes, "limits ("+err.Error()+")")
+		}
+		var mode string
+		if err := w.Store.DB.QueryRow("SELECT shell_mode FROM accounts WHERE id=?", accountID).Scan(&mode); err != nil {
+			return nil, err
+		}
+		if mode == "jailed" || mode == "disabled" {
+			if _, err := w.Agent.Call(endpoint, "account.shell", map[string]any{"username": username, "homeDir": home, "mode": mode}); err != nil {
+				return nil, errors.New("set the account's shell, nothing was restored: " + err.Error())
+			}
+		}
+	}
 	dbs := []any{}
 	for _, raw := range anyList(info["databases"]) {
 		db := fmt.Sprint(raw)
 		var used int
-		_ = w.Store.DB.QueryRow("SELECT (SELECT COUNT(*) FROM account_databases WHERE name=?)+(SELECT COUNT(*) FROM app_services WHERE db_name=?)", db, db).Scan(&used)
+		if err := w.Store.DB.QueryRow("SELECT (SELECT COUNT(*) FROM account_databases WHERE name=? AND account_id<>?)+(SELECT COUNT(*) FROM app_services WHERE db_name=? AND account_id<>?)", db, accountID, db, accountID).Scan(&used); err != nil {
+			return nil, err
+		}
 		if used > 0 {
 			notes = append(notes, "database "+db+" (another account has it)")
+			continue
+		}
+		if imported && db != username && !strings.HasPrefix(db, username+"_") && !slices.Contains(owned, raw) {
+			notes = append(notes, "database "+db+" (not a name of this account)")
 			continue
 		}
 		dbs = append(dbs, db)
@@ -3160,19 +3265,37 @@ func (w *Worker) restoreTerminatedAccount(jobID, accountID int64, username, home
 	for _, raw := range anyList(panel["sites"]) {
 		site, _ := raw.(map[string]any)
 		d, _ := site["domain"].(string)
-		var taken int
+		var own, taken int
+		_ = w.Store.DB.QueryRow("SELECT COUNT(*) FROM sites WHERE domain=? AND account_id=?", d, accountID).Scan(&own)
+		if own > 0 {
+			continue // the panel has it already
+		}
+		if existing {
+			notes = append(notes, "domain "+d+" (removed from the account since: add it again)")
+			continue
+		}
+		if root, _ := site["documentRoot"].(string); imported && (!restoreDomainRE.MatchString(d) || root != path.Clean(root) || !strings.HasPrefix(root, home+"/")) {
+			notes = append(notes, fmt.Sprintf("domain %q (its name or folder is not valid here)", d))
+			continue
+		}
 		_ = w.Store.DB.QueryRow("SELECT (SELECT COUNT(*) FROM sites WHERE domain=?)+(SELECT COUNT(*) FROM mail_domains WHERE domain=? AND account_id<>?)+(SELECT COUNT(*) FROM dns_zones WHERE domain=? AND account_id<>?)", d, d, accountID, d, accountID).Scan(&taken)
+		if other, err := w.Store.DomainBelongsToOther(accountID, d); err != nil {
+			return nil, err
+		} else if imported && other {
+			taken++ // x.victim.com
+		}
 		if d == "" || taken > 0 {
 			notes = append(notes, "domain "+d+" (another account has it)")
 			continue
 		}
 		sites = append(sites, site)
 	}
-	notes = append(notes, w.importCPanelParts(endpoint, accountID, domain, map[string]any{"sites": sites, "mainPhpVersion": panel["mainPhpVersion"]})...)
-	result, err := w.Agent.Call(endpoint, "backup.restore", map[string]any{"username": username, "homeDir": home, "path": path, "databases": dbs, "domains": w.accountDomains(accountID), "recreate": true})
+	if !existing {
+		notes = append(notes, w.importCPanelParts(endpoint, accountID, domain, map[string]any{"sites": sites, "mainPhpVersion": panel["mainPhpVersion"]})...)
+	}
+	result, err := w.Agent.Call(endpoint, "backup.restore", map[string]any{"username": username, "homeDir": home, "path": folder, "databases": dbs, "ownedDatabases": owned, "domains": w.accountDomains(accountID), "recreate": true})
 	if err != nil {
-		finish("failed", err.Error())
-		return
+		return nil, err
 	}
 	users, _ := result["databaseUsers"].(map[string]any)
 	for _, raw := range anyList(result["databases"]) {
@@ -3193,7 +3316,17 @@ func (w *Worker) restoreTerminatedAccount(jobID, accountID int64, username, home
 		}
 	}
 	for _, item := range anyList(result["skipped"]) {
-		notes = append(notes, fmt.Sprint(item))
+		note := fmt.Sprint(item)
+		if existing && strings.HasPrefix(note, "database user ") && strings.HasSuffix(note, " (exists already)") {
+			continue // its own user, with the password it has now
+		}
+		notes = append(notes, note)
+	}
+	if warning, _ := result["warning"].(string); warning != "" {
+		notes = append(notes, warning)
+	}
+	if existing {
+		return append(notes, w.reapplyAccount(accountID, endpoint, username, home, panel, anyList(info["missingMailboxes"]), anyList(info["missingFtp"]))...), nil
 	}
 	// A backup made before panel.json has no mailbox list: the maildirs the restore put back
 	// name them, with a new password (the owner sets one).
@@ -3232,10 +3365,110 @@ func (w *Worker) restoreTerminatedAccount(jobID, accountID int64, username, home
 	} else {
 		notes = append(notes, "FTP accounts (this backup has no FTP list: add them again)")
 	}
-	_ = w.Store.Audit(0, "system", "account.restored", "backup", strconv.FormatInt(backupID, 10), map[string]any{"account": username, "notRestored": notes})
-	log.Printf("backup.restore job %d: account %s built again from backup %d; not restored: %s", jobID, username, backupID, strings.Join(notes, "; "))
-	finish("completed", "")
+	// The certificates came back after the sites were made: write the sites again with them.
+	if _, err := w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',JSON_OBJECT('siteId',id) FROM sites WHERE account_id=? AND status='active'", accountID); err != nil {
+		notes = append(notes, "sites ("+err.Error()+")")
+	}
+	return notes, nil
 }
+
+// restoreArchive restores an uploaded archive this panel made (agent backup_adopt.go).
+func (w *Worker) restoreArchive(accountID int64, username, home, archive, endpoint string, existing bool) ([]string, error) {
+	adopted, err := w.Agent.Call(endpoint, "backup.adopt", map[string]any{"username": username, "archivePath": archive})
+	if err != nil {
+		return nil, err
+	}
+	folder, _ := adopted["path"].(string)
+	// A copy for this restore only. One that a crash leaves goes with the next restore.
+	defer func() { _, _ = w.Agent.Call(endpoint, "backup.prune", map[string]any{"paths": []any{folder}}) }()
+	notes := []string{}
+	for _, item := range anyList(adopted["skipped"]) {
+		notes = append(notes, fmt.Sprint(item))
+	}
+	more, err := w.restoreSnapshot(accountID, username, home, folder, endpoint, existing)
+	return append(notes, more...), err
+}
+
+// reapplyAccount writes the account's panel records to the server again after a restore
+// into an existing account: its zones and sites (the restore put the backup's certificates
+// in place), mail domains and forwarders, and the mailboxes and FTP logins the server
+// lacks, with the passwords the backup has. Everything here may run twice.
+// shortcut: mailing lists, catch-all addresses, Web Disk logins, apps and protected folders'
+// logins outside the home are not written again; add them here when a rebuild needs them
+// (docs/BACKUPS.md names them).
+func (w *Worker) reapplyAccount(accountID int64, endpoint, username, home string, panel map[string]any, missingMail, missingFTP []any) []string {
+	notes := []string{}
+	queue := func(jobType, query string, args ...any) {
+		if _, err := w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) SELECT '"+jobType+"','queued',"+query, args...); err != nil {
+			notes = append(notes, jobType+" ("+err.Error()+")")
+		}
+	}
+	hashes := func(list, key string) map[string]string {
+		out := map[string]string{}
+		for _, raw := range anyList(panel[list]) {
+			m, _ := raw.(map[string]any)
+			name, _ := m[key].(string)
+			hash, _ := m["passwordHash"].(string)
+			out[name] = hash
+		}
+		return out
+	}
+	queue("mail.domain", "JSON_OBJECT('mailDomainId',id) FROM mail_domains WHERE account_id=?", accountID)
+	mailHash := hashes("mailboxes", "email")
+	for _, raw := range missingMail {
+		email := fmt.Sprint(raw)
+		field, value := "passwordHash", mailHash[email]
+		if value == "" {
+			field, value = "password", "Imp!"+security.RandomToken(16)
+			notes = append(notes, "mailbox "+email+" (new password: set one)")
+		}
+		queue("mail.mailbox", "JSON_OBJECT('mailboxId',id,'"+field+"',?) FROM mailboxes WHERE email=?", value, email)
+		var id int64
+		if w.Store.DB.QueryRow("SELECT id FROM mailboxes WHERE email=?", email).Scan(&id) == nil {
+			_ = w.Store.QueueSieve(id) // its filters and autoresponder
+		}
+	}
+	queue("mail.forwarder", "JSON_OBJECT('forwarderId',f.id) FROM mail_forwarders f JOIN mail_domains m ON m.id=f.domain_id WHERE m.account_id=?", accountID)
+	ftpHash := hashes("ftp", "username")
+	for _, raw := range missingFTP {
+		name := fmt.Sprint(raw)
+		var dir string
+		if err := w.Store.DB.QueryRow("SELECT home_dir FROM ftp_accounts WHERE account_id=? AND username=?", accountID, name).Scan(&dir); err != nil {
+			notes = append(notes, "FTP "+name+" ("+err.Error()+")")
+			continue
+		}
+		hash := ftpHash[name]
+		if _, err := w.Agent.Call(endpoint, "ftp.create", map[string]any{"username": name, "homeDir": dir, "systemUser": username, "accountHome": home, "password": security.RandomToken(18), "passwordHash": hash}); err != nil {
+			notes = append(notes, "FTP "+name+" ("+err.Error()+")")
+		} else if hash == "" {
+			notes = append(notes, "FTP "+name+" (new password: set one)")
+		}
+	}
+	queue("dns.apply", "JSON_OBJECT('zoneId',id) FROM dns_zones WHERE account_id=?", accountID)
+	queue("site.apply", "JSON_OBJECT('siteId',id) FROM sites WHERE account_id=? AND status='active'", accountID)
+	return notes
+}
+
+// column reads one text column.
+func (w *Worker) column(query string, args ...any) ([]any, error) {
+	rows, err := w.Store.DB.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []any{}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// restoreDomainRE is a site name an uploaded archive may bring (the agent checks again).
+var restoreDomainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // restoreFTPLogins makes a backup's FTP logins again, with their old passwords when the
 // backup has the hash. A login is the account's own name or login@<its domain> (as the API
@@ -3307,7 +3540,7 @@ func (w *Worker) replaceZoneRecords(zoneID int64, records []any) error {
 		ttl, _ := m["ttl"].(float64)
 		priority, _ := m["priority"].(float64)
 		name, typ = strings.ToLower(strings.TrimSpace(name)), strings.ToUpper(strings.TrimSpace(typ))
-		if !restoreDNSNameRE.MatchString(name) || !restoreDNSTypes[typ] || content == "" || strings.ContainsAny(content, "\r\n") || ttl < 1 || ttl > 604800 || priority < 0 || priority > 65535 {
+		if !restoreDNSNameRE.MatchString(name) || !restoreDNSTypes[typ] || content == "" || strings.ContainsAny(content, "\r\n") || ttl < 1 || ttl > 604800 || priority < 0 || priority > 65535 || !store.DNSContentOK(typ, content) {
 			return fmt.Errorf("record %q %s is not valid", name, typ)
 		}
 		list = append(list, rec{name, typ, content, int(ttl), int(priority)})
@@ -3380,8 +3613,8 @@ func (w *Worker) backupPanelRecords(accountID int64) map[string]any {
 		}
 		rows.Close()
 	}
-	var home, mainPHP string
-	_ = w.Store.DB.QueryRow("SELECT a.home_dir,COALESCE((SELECT s.php_version FROM sites s WHERE s.account_id=a.id AND s.type='main' ORDER BY s.id LIMIT 1),'') FROM accounts a WHERE a.id=?", accountID).Scan(&home, &mainPHP)
+	var home, domain, mainPHP string
+	_ = w.Store.DB.QueryRow("SELECT a.home_dir,a.domain,COALESCE((SELECT s.php_version FROM sites s WHERE s.account_id=a.id AND s.type='main' ORDER BY s.id LIMIT 1),'') FROM accounts a WHERE a.id=?", accountID).Scan(&home, &domain, &mainPHP)
 	ftp := []any{}
 	if rows, err := w.Store.DB.Query("SELECT username,home_dir FROM ftp_accounts WHERE account_id=? AND status='active' ORDER BY id", accountID); err == nil {
 		for rows.Next() {
@@ -3392,7 +3625,7 @@ func (w *Worker) backupPanelRecords(accountID int64) map[string]any {
 		}
 		rows.Close()
 	}
-	return map[string]any{"version": 1, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "ftp": ftp}
+	return map[string]any{"version": 1, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "ftp": ftp}
 }
 
 // accountDomains lists the account's site, mail and DNS zone domains.

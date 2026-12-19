@@ -310,6 +310,8 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 		"generator": "otonopanel/v3", "components": []string{"homedir", "mysql", "mail", "ssl", "dns", "cron", "logs"},
 		"counts": counts,
 	}
+	panel, _ := payload["panel"].(map[string]any)
+	manifest["domain"] = domainOrEmpty(str(panel, "domain"))
 	if ref != nil {
 		manifest["engine"], manifest["resticSnapshot"] = "restic", ref.Snapshot
 	}
@@ -323,7 +325,6 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 		"sslDomains": sslDomains, "dnsDomains": dnsDomains, "created": created,
 	}, "", "  ")
 	_ = os.WriteFile(filepath.Join(snapshot, "metadata.json"), meta, 0644)
-	panel, _ := payload["panel"].(map[string]any)
 	if err := writeBackupPanel(snapshot, panel); err != nil {
 		return nil, fmt.Errorf("write panel.json: %w", err)
 	}
@@ -439,7 +440,7 @@ func createPortableArchive(snapshot, username, home, databaseMode string, compre
 			}
 		}
 	}
-	for _, name := range []string{"mysql.sql", "homedir_paths", "mysql_host_notes.json", "nobodyfiles", "metadata.json", "manifest.json"} {
+	for _, name := range []string{"mysql.sql", "homedir_paths", "mysql_host_notes.json", "nobodyfiles", "metadata.json", "manifest.json", "panel.json"} {
 		source := filepath.Join(snapshot, name)
 		if _, err := os.Stat(source); err == nil {
 			if out, err := exec.Command("cp", "-a", source, filepath.Join(cpmove, name)).CombinedOutput(); err != nil {
@@ -737,7 +738,7 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 	var skippedDatabases, skippedUsers, createdUsers []string
 	createdDBs := map[string]bool{}
 	if recreate {
-		created, skippedDBs := createRestoreDatabases(homeBackupDatabases(payload))
+		created, skippedDBs := createRestoreDatabases(homeBackupDatabases(payload), stringList(payload["ownedDatabases"]))
 		skippedDatabases = skippedDBs
 		list := make([]any, 0, len(created))
 		for _, db := range created {
@@ -745,12 +746,15 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 			createdDBs[db] = true
 		}
 		payload["databases"] = list
+		// It would hide a site that has no index.html; a backup that has the page brings it.
+		removePlaceholder(username, home)
 	}
 	jobStep(payload, "restoring files and databases")
 	filesResult, err := backupAccountRestore(payload)
 	if err != nil {
 		return nil, err
 	}
+	labelProblem := relabelHomeMail(str(payload, "username"), str(payload, "homeDir"))
 	owned := map[string]bool{}
 	if list, ok := payload["domains"].([]any); ok {
 		for _, raw := range list {
@@ -814,6 +818,9 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 	}
 	// Parts of domains the account no longer owns are named in the result, not restored.
 	var skipped []string
+	if labelProblem != "" {
+		skipped = append(skipped, labelProblem)
+	}
 	mailRoot := filepath.Join(parts, "mail")
 	if entries, err := os.ReadDir(mailRoot); err == nil {
 		if err := os.MkdirAll("/var/vmail", 0770); err != nil {
@@ -844,12 +851,27 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 		if err := os.MkdirAll("/etc/otono/ssl", 0700); err != nil {
 			return nil, err
 		}
+		// Decided before the first copy: after it the live pair no longer matches.
+		keep := map[string]bool{}
+		for _, entry := range entries {
+			if base := strings.TrimSuffix(entry.Name(), ".crt"); base != entry.Name() && owned[base] {
+				live, old := filepath.Join("/etc/otono/ssl", base), filepath.Join(sslRoot, base)
+				keep[base] = keepLiveCert([2]string{live + ".crt", live + ".key"}, [2]string{old + ".crt", old + ".key"})
+			}
+		}
 		for _, entry := range entries {
 			if entry.IsDir() {
 				continue
 			}
-			if !owned[strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(entry.Name(), ".key"), ".crt"), ".pem")] {
+			base := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(entry.Name(), ".key"), ".crt"), ".pem")
+			if !owned[base] {
 				skipped = append(skipped, "ssl "+entry.Name())
+				continue
+			}
+			if keep[base] {
+				if strings.HasSuffix(entry.Name(), ".crt") {
+					skipped = append(skipped, "certificate of "+base+" (the one in use is newer)")
+				}
 				continue
 			}
 			source := filepath.Join(sslRoot, entry.Name())

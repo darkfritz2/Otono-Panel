@@ -700,6 +700,8 @@ func dispatch(req request) (map[string]any, error) {
 		return backupRestore(req.Payload)
 	case "backup.browse":
 		return backupBrowse(req.Payload)
+	case "backup.adopt":
+		return backupAdopt(req.Payload)
 	case "backup.panel":
 		return backupPanel(req.Payload)
 	case "backup.partial":
@@ -3917,6 +3919,10 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 		if keep, _ := payload["keepZone"].(bool); !keep {
 			cleanupDNS(domain)
 		}
+	}
+	// userdel leaves the crontab: the next account of this name would run its jobs.
+	if err := os.Remove(filepath.Join("/var/spool/cron", username)); err != nil && !os.IsNotExist(err) {
+		log.Printf("terminate %s: crontab: %v", username, err)
 	}
 	dropped := mailSuspendForget(username) // its domains may be reused; mail kept while suspended goes
 	forgetSuspendAliases()

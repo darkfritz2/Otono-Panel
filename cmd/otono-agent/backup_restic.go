@@ -536,7 +536,7 @@ func writeResticTarFile(path, snapshot, username string, ref *resticRef, prefix 
 	return err
 }
 
-var resticSnapshotFiles = []string{"mysql.sql", "homedir_paths", "mysql_host_notes.json", "nobodyfiles", "metadata.json", "manifest.json"}
+var resticSnapshotFiles = []string{"mysql.sql", "homedir_paths", "mysql_host_notes.json", "nobodyfiles", "metadata.json", "manifest.json", "panel.json"}
 
 // createPortableArchiveRestic is createPortableArchive for a restic-engine snapshot: the
 // same cpmove layout, the home streamed from the repository.

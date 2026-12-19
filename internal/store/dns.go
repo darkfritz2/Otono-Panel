@@ -49,3 +49,22 @@ func DNSContentOK(typ, content string) bool {
 	}
 	return false
 }
+
+// DomainBelongsToOther: domain sits under (or above) no account's domain but this one's.
+// Otherwise x.victim.com would be served, and its mail kept here, for whoever adds it.
+func (s *Store) DomainBelongsToOther(accountID int64, domain string) (bool, error) {
+	for parent := domain; strings.Contains(parent, "."); {
+		var other, own int
+		err := s.DB.QueryRow(`SELECT COALESCE(SUM(account_id<>?),0),COALESCE(SUM(account_id=?),0) FROM
+			(SELECT id AS account_id,domain FROM accounts UNION SELECT account_id,domain FROM sites UNION SELECT COALESCE(account_id,0),domain FROM dns_zones) d WHERE d.domain=?`,
+			accountID, accountID, parent).Scan(&other, &own)
+		if err != nil || own > 0 { // the closest owner decides
+			return false, err
+		}
+		if other > 0 {
+			return true, nil
+		}
+		_, parent, _ = strings.Cut(parent, ".")
+	}
+	return false, nil
+}

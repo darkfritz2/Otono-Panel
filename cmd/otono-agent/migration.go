@@ -25,7 +25,7 @@ func migrationInspect(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	if account, domain, ok := otonoBackupAccount(archive); ok {
-		return map[string]any{"username": account, "domain": domain, "format": "otono", "components": map[string]bool{"homedir": true, "mysql": true}}, nil
+		return map[string]any{"username": account, "domain": domain, "format": "otono", "userExists": linuxUserExists(account), "components": map[string]bool{"homedir": true, "mysql": true}}, nil
 	}
 	// GNU tar detects gzip by itself, so .tar and .tar.gz both work.
 	listing, err := exec.Command("tar", "-tf", archive).Output()
@@ -85,7 +85,21 @@ func migrationInspect(payload map[string]any) (map[string]any, error) {
 	if !domainRE.MatchString(domain) {
 		domain = ""
 	}
-	return map[string]any{"username": root, "domain": domain, "format": "cpanel", "components": components}, nil
+	// The account the archive goes into ("username" when the caller names it): a rebuilt
+	// server has its panel record but no Linux user yet.
+	target := str(payload, "username")
+	if target == "" {
+		target = root
+	}
+	exists := usernameRE.MatchString(target) && linuxUserExists(target)
+	// The panel's own portable archive: same folder name, its manifest inside. Its databases
+	// carry the account's name, so it has the rules of format "otono".
+	if components["manifest.json"] {
+		if own, ok := otonoSnapshotArchive(archive, root); ok {
+			return map[string]any{"username": root, "domain": own, "format": "otono", "snapshot": true, "userExists": exists, "components": components}, nil
+		}
+	}
+	return map[string]any{"username": root, "domain": domain, "format": "cpanel", "userExists": exists, "components": components}, nil
 }
 
 // migrationRestore unpacks a cpmove archive and restores its home, databases, mail, DNS
@@ -97,6 +111,10 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	domain := strings.ToLower(str(payload, "domain"))
 	if !usernameRE.MatchString(username) || homeErr != nil {
 		return nil, errors.New("invalid account")
+	}
+	// Before anything is written: without the user, root would leave its own files in /home.
+	if !linuxUserExists(username) {
+		return nil, errors.New("the account's Linux user does not exist on this server")
 	}
 	archive, err := migrationArchivePath(archive)
 	if err != nil {
@@ -182,9 +200,18 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	if err := os.MkdirAll(home, 0755); err != nil {
 		return nil, err
 	}
+	homeInfo, err := os.Lstat(home)
+	if err != nil {
+		return nil, err
+	}
 	if info, err := os.Stat(filepath.Join(source, "homedir")); err == nil && info.IsDir() {
 		if out, err := exec.Command("rsync", "-a", filepath.Join(source, "homedir")+"/", home+"/").CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("home: %s", strings.TrimSpace(string(out)))
+		}
+		// The home keeps its mode: rsync gave it the archive's (0700 when the archive has no
+		// entry for the folder), and the web server could not enter it (403).
+		if err := os.Chmod(home, homeInfo.Mode().Perm()); err != nil {
+			return nil, err
 		}
 	}
 	if out, err := exec.Command("chown", "-R", username+":"+username, home).CombinedOutput(); err != nil {
@@ -197,25 +224,14 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	if info, err := os.Lstat(filepath.Join(home, "public_html")); err == nil && info.IsDir() {
 		_, _ = userRun(username, home, time.Minute, "", nil, "chmod", "o+rx", "--", filepath.Join(home, "public_html"))
 	}
-	labelProblem := ""
 	// The new account's placeholder page (account.provision) would hide a site whose own
 	// public_html has no index.html (a framework routed by .htaccess): it goes, as the user.
 	if info, err := os.Lstat(filepath.Join(source, "homedir", "public_html")); err == nil && info.IsDir() {
 		if _, err := os.Lstat(filepath.Join(source, "homedir", "public_html", "index.html")); os.IsNotExist(err) {
-			placeholder := filepath.Join(home, "public_html", "index.html")
-			if _, err := userRun(username, home, time.Minute, "", nil, "grep", "-qF", "<p>Hosted by Otono Panel v3.</p>", "--", placeholder); err == nil {
-				_, _ = userRun(username, home, time.Minute, "", nil, "rm", "-f", "--", placeholder)
-			}
+			removePlaceholder(username, home)
 		}
 	}
-	if info, err := os.Lstat(filepath.Join(home, "mail")); err == nil && info.IsDir() {
-		ensureMailHomeLabel()
-		// Full path: userRun's PATH has no /usr/sbin. A failure is reported, not hidden: with
-		// the wrong label Dovecot cannot read the imported mail.
-		if out, err := userRun(username, home, 10*time.Minute, "", nil, "/usr/sbin/restorecon", "-R", filepath.Join(home, "mail")); err != nil {
-			labelProblem = "the mail folder label (restorecon: " + lastLines(out, 1) + "); run restorecon -R ~/mail as the user"
-		}
-	}
+	labelProblem := relabelHomeMail(username, home)
 	databases := []string{}
 	databaseUsers := map[string]string{}
 	skippedDatabases := []string{}
@@ -459,6 +475,28 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 		"sites": sites, "mainPhpVersion": mainPHP, "phpDirectivesMoved": phpMoved, "certificates": certificates, "mailboxes": mailboxes, "forwarders": forwarders, "ftpLogins": ftpLogins, "oldHome": oldFTPHome, "autoresponders": autoresponders, "catchall": catchall, "contactEmail": cpContactEmail(source, username), "dnsRecords": zoneRecords, "serverIP": cpServerIP(source, username), "skipped": skipped}, nil
 }
 
+// relabelHomeMail gives ~/mail, unpacked by the user's own tar, the label Dovecot may read.
+// It returns what went wrong, for the list of what was not restored.
+func relabelHomeMail(username, home string) string {
+	if info, err := os.Lstat(filepath.Join(home, "mail")); err != nil || !info.IsDir() {
+		return ""
+	}
+	ensureMailHomeLabel()
+	// Full path: userRun's PATH has no /usr/sbin.
+	if out, err := userRun(username, home, 10*time.Minute, "", nil, "/usr/sbin/restorecon", "-R", filepath.Join(home, "mail")); err != nil {
+		return "the mail folder label (restorecon: " + lastLines(out, 1) + "); run restorecon -R ~/mail as the user"
+	}
+	return ""
+}
+
+// removePlaceholder deletes the page account.provision puts in a new public_html, as the user.
+func removePlaceholder(username, home string) {
+	page := filepath.Join(home, "public_html", "index.html")
+	if _, err := userRun(username, home, time.Minute, "", nil, "grep", "-qF", "<p>Hosted by Otono Panel v3.</p>", "--", page); err == nil {
+		_, _ = userRun(username, home, time.Minute, "", nil, "rm", "-f", "--", page)
+	}
+}
+
 // randomAgentPassword returns 36 random hex characters.
 func randomAgentPassword() string {
 	buf := make([]byte, 18)
@@ -471,8 +509,8 @@ func randomAgentPassword() string {
 var _ = json.Marshal
 
 // cpmoveEntriesSafe makes an extracted cpmove tree safe for root to copy by path. Links
-// outside cpmove-*/homedir/ are removed and named in dropped; a special file, or an account
-// folder or homedir that is itself a link, refuses the archive.
+// outside cpmove-*/homedir/ and special files inside it are removed and named in dropped; any
+// other special file, or an account folder or homedir that is itself a link, refuses the archive.
 func cpmoveEntriesSafe(staging string) (dropped []string, err error) {
 	const maxNamed = 20
 	count := 0
@@ -486,6 +524,13 @@ func cpmoveEntriesSafe(staging string) (dropped []string, err error) {
 		}
 		rel, _ := filepath.Rel(staging, path)
 		parts := strings.Split(filepath.ToSlash(rel), "/")
+		// A FIFO or socket in a home (an app's) is dropped, not a reason to lose the backup.
+		if mode&os.ModeSymlink == 0 && len(parts) > 2 && parts[1] == "homedir" {
+			if count++; count <= maxNamed {
+				dropped = append(dropped, fmt.Sprintf("%q is not a file: not imported", strings.Join(parts[1:], "/")))
+			}
+			return os.Remove(path)
+		}
 		if mode&os.ModeSymlink == 0 || len(parts) < 2 || len(parts) == 2 && parts[1] == "homedir" {
 			return fmt.Errorf("unsafe archive entry: %s", rel)
 		}

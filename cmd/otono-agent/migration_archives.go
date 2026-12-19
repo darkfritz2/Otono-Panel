@@ -168,31 +168,38 @@ func migrationArchives(map[string]any) (map[string]any, error) {
 	return map[string]any{"items": items, "problems": problems, "folders": migrationDirs}, nil
 }
 
+// openTarStream opens a tar or tar.gz archive as the plain tar stream; done closes it.
+func openTarStream(path string) (r io.Reader, done func(), err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	magic := make([]byte, 2)
+	if _, err = io.ReadFull(f, magic); err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
+		var gz *gzip.Reader
+		if gz, err = gzip.NewReader(f); err == nil {
+			return gz, func() { _ = gz.Close(); _ = f.Close() }, nil
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	return f, func() { _ = f.Close() }, nil
+}
+
 // archiveMember reads the top-level member name of a tar or tar.gz archive, up to max bytes.
 // Only a regular file counts; ok is false when there is none. scan > 0 stops the search
 // after that many bytes of the unpacked archive (a lookup must not unpack 50 GB as root).
 func archiveMember(path, name string, max, scan int64) (string, bool) {
-	f, err := os.Open(path)
+	r, done, err := openTarStream(path)
 	if err != nil {
 		return "", false
 	}
-	defer f.Close()
-	var r io.Reader = f
-	magic := make([]byte, 2)
-	if _, err := io.ReadFull(f, magic); err != nil {
-		return "", false
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return "", false
-	}
-	if magic[0] == 0x1f && magic[1] == 0x8b {
-		gz, err := gzip.NewReader(f)
-		if err != nil {
-			return "", false
-		}
-		defer gz.Close()
-		r = gz
-	}
+	defer done()
 	if scan > 0 {
 		r = io.LimitReader(r, scan)
 	}

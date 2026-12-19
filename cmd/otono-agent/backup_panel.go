@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -178,15 +179,33 @@ func backupPanel(payload map[string]any) (map[string]any, error) {
 			return nil, fmt.Errorf("invalid panel.json: %w", err)
 		}
 	}
-	return map[string]any{"panel": panel, "databases": backupDumpNames(username, path)}, nil
+	// Which of the account's mailboxes and FTP logins this server lacks (all of them after a
+	// rebuild): the worker makes those again and leaves the others' passwords alone.
+	missingMail, missingFTP := []string{}, []string{}
+	for _, email := range stringList(payload["mailboxes"]) {
+		if validMailAddress(email) && mailUserLine(email) == "" {
+			missingMail = append(missingMail, email)
+		}
+	}
+	for _, name := range stringList(payload["ftp"]) {
+		if ftpHash(name) == "" {
+			missingFTP = append(missingFTP, name)
+		}
+	}
+	return map[string]any{"panel": panel, "databases": backupDumpNames(username, path), "missingMailboxes": missingMail, "missingFtp": missingFTP}, nil
 }
 
 // createRestoreDatabases makes the databases a recreate restore imports into. A name that
 // exists already is left alone and named: a database of another account is never written.
-func createRestoreDatabases(names []string) (created, skipped []string) {
+// owned are the account's own databases (a restore over it): the dump replaces them.
+func createRestoreDatabases(names, owned []string) (created, skipped []string) {
 	for _, db := range names {
-		if !databaseIdent(db) {
+		if !databaseIdent(db) || cpmoveSystemSchemas[db] {
 			skipped = append(skipped, db)
+			continue
+		}
+		if slices.Contains(owned, db) && databaseExists(db) {
+			created = append(created, db)
 			continue
 		}
 		cmd := exec.Command("mysql", "-uroot")
@@ -211,6 +230,12 @@ func mysqlUserExists(user string) (bool, error) {
 	}
 	return strings.TrimSpace(string(out)) != "0", nil
 }
+
+// restoreGrantRE is the whole of a statement a restore may run as root: one account and at
+// most its password. A second account in the list ("TO a, root@localhost IDENTIFIED BY")
+// would change that one, and an uploaded archive can be edited.
+var restoreGrantRE = regexp.MustCompile("^GRANT [A-Z ,]+ ON (\\*\\.\\*|`[^`]+`\\.\\*) TO (`[^`]+`@`[^`]+`|'[^'\\\\]+'@'[^'\\\\]+')" +
+	`( IDENTIFIED BY PASSWORD '\*?[0-9A-Fa-f]*'| IDENTIFIED VIA [a-z0-9_]+( USING '[^'\\]*')?)?( REQUIRE (SSL|X509|NONE))?( WITH [A-Z0-9_ ]+)?;?$`)
 
 // filterRestoreGrants keeps, from a backup's grants script, what a recreate restore may
 // run as root:
@@ -246,6 +271,10 @@ func filterRestoreGrants(script string, dbs map[string]bool, userExists func(str
 		if user == "" {
 			continue
 		}
+		if !restoreGrantRE.MatchString(stmt) {
+			skip("a database right of " + user + " (a form the restore does not take)")
+			continue
+		}
 		// Asked once per user, before anything runs: the script's own first GRANT creates
 		// the user.
 		if _, asked := existing[user]; !asked {
@@ -261,7 +290,10 @@ func filterRestoreGrants(script string, dbs map[string]bool, userExists func(str
 		case target == "*" && strings.HasPrefix(strings.ToUpper(stmt), "GRANT USAGE ON *.* TO "):
 			usage = append(usage, grant{user, stmt})
 		case target != "" && target != "*" && dbs[target]:
-			rights = append(rights, grant{user, stmt})
+			// Written again with "_" escaped: a plain "_" is a wildcard there and would open
+			// databases of other accounts with a name of the same length.
+			on, to := strings.Index(strings.ToUpper(stmt), " ON "), strings.Index(strings.ToUpper(stmt), " TO ")
+			rights = append(rights, grant{user, stmt[:on+4] + grantDB(target) + stmt[to:]})
 			hasRight[user] = true
 		case target != "" && target != "*":
 			skip("rights of " + user + " on " + target + " (database not restored)")
