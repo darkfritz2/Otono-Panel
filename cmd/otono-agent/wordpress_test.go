@@ -281,6 +281,7 @@ if ( 'config' === $args[0] ) {
 	$text = file_get_contents( $config );
 	$line = '/define\( *\'' . $args[2] . '\'.*\);\n/';
 	if ( 'has' === $args[1] ) { exit( preg_match( $line, $text ) ? 0 : 1 ); }
+	if ( 'get' === $args[1] ) { require $config; echo "noise\n", constant( $args[2] ), "\n"; exit( 0 ); }
 	$value = in_array( '--raw', $flags, true ) ? $args[3] : var_export( $args[3], true );
 	$text  = preg_replace( $line, '', $text );
 	$text  = str_replace( "<?php\n", "<?php\ndefine( '{$args[2]}', $value );\n", $text );
@@ -290,7 +291,7 @@ if ( 'config' === $args[0] ) {
 if ( 'db' === $args[0] ) { exit( 0 ); } // an empty dump
 echo "Notice: noise of the site\n";
 require $config;
-define( 'WP_CONTENT_DIR', ABSPATH . 'wp-content' );
+defined( 'WP_CONTENT_DIR' ) || define( 'WP_CONTENT_DIR', ABSPATH . 'wp-content' );
 function is_multisite() { global $state; return $state['multisite']; }
 function get_userdata( $id ) { global $state; foreach ( $state['users'] as $u ) { if ( $u['ID'] === $id ) { return (object) $u; } } return false; }
 function get_users( $query ) { global $state; return array_map( function ( $u ) { return (object) $u; }, array_values( array_filter( $state['users'], function ( $u ) { return in_array( 'administrator', $u['roles'], true ); } ) ) ); }
@@ -540,6 +541,19 @@ func TestWordPressSite(t *testing.T) {
 			t.Errorf("a link out of the site: %v", err)
 		}
 		must(os.Remove(site + "/uploads"))
+		original := read("wp-config.php")
+		for _, set := range []string{
+			`'WP_CONTENT_DIR', ABSPATH . '../zz-bare'`,               // outside
+			`'WP_CONTENT_DIR', ABSPATH . 'wp-content/../../zz-bare'`, // outside, written to look inside
+			`'WP_CONTENT_DIR', '` + site + `/wp-content'`,            // inside, but the original's
+			`'UPLOADS', '../zz-bare'`,
+		} {
+			must(os.WriteFile(site+"/wp-config.php", []byte(strings.Replace(original, "<?php\n", "<?php\ndefine( "+set+" );\n", 1)), 0644))
+			if _, err := wordpressManage(manage); err == nil || !strings.Contains(err.Error(), "to a folder outside the site") {
+				t.Errorf("%s: %v", set, err)
+			}
+		}
+		must(os.WriteFile(site+"/wp-config.php", []byte(original), 0644))
 		if left, _ := os.ReadDir(copyDir); len(left) > 0 || !fileExists(home+"/public_html/zz-bare/wp-includes/version.php") {
 			t.Errorf("after a refused copy: %v", left)
 		}
@@ -549,6 +563,12 @@ func TestWordPressSite(t *testing.T) {
 	})
 	t.Run("clone", func(t *testing.T) {
 		copyDir := filepath.Join(home, "public_html/zz-copy")
+		// A content folder of another name, and uploads that lead back to the original.
+		original := read("wp-config.php")
+		before = strings.Replace(original, "<?php\n", "<?php\ndefine( 'WP_CONTENT_DIR', ABSPATH . 'content' );\n", 1)
+		must(os.WriteFile(site+"/wp-config.php", []byte(before), 0644))
+		must(os.Rename(site+"/wp-content", site+"/content"))
+		must(os.WriteFile(site+"/state.json", []byte(strings.Replace(read("state.json"), `"options":{`, `"options":{"upload_path":"..\/zz-site\/up",`, 1)), 0644))
 		result, err := wordpressManage(manage)
 		if err != nil {
 			t.Fatal(err)
@@ -564,8 +584,11 @@ func TestWordPressSite(t *testing.T) {
 				t.Errorf("wp-config.php of the copy: %q should be there: %v", want, there)
 			}
 		}
-		if fileExists(copyDir + "/wp-content/object-cache.php") {
+		if fileExists(copyDir+"/content/object-cache.php") || !fileExists(site+"/content/object-cache.php") {
 			t.Error("the copy would share the live site's object cache")
+		}
+		if raw, _ := os.ReadFile(copyDir + "/state.json"); !strings.Contains(string(raw), `"upload_path":""`) {
+			t.Error("uploads of the copy would go to the original")
 		}
 		rules, _ := os.ReadFile(copyDir + "/.htaccess")
 		if !strings.Contains(string(rules), "RewriteBase /\n") || !strings.Contains(string(rules), "RewriteRule . /index.php") {
