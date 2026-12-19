@@ -94,6 +94,7 @@ func (w *Worker) jobAccountState(j *job) {
 			return
 		}
 	}
+	people, peopleErr := w.accountPeople(j.payload.AccountID)
 	result, err := w.Agent.Call(endpoint, op, agentPayload)
 	if err != nil {
 		restore := j.payload.PreviousStatus
@@ -104,6 +105,7 @@ func (w *Worker) jobAccountState(j *job) {
 			// A failed or timed-out terminate may have removed part of the account (or still be
 			// running on the agent): never mark it active again. Terminate can be retried from failed.
 			restore = "failed"
+			_ = w.endPMA(people)
 		}
 		_, _ = w.Store.DB.Exec("UPDATE accounts SET status=? WHERE id=?", restore, j.payload.AccountID)
 		j.fail(err.Error())
@@ -124,16 +126,28 @@ func (w *Worker) jobAccountState(j *job) {
 		}
 		w.removeTerminatedRecords(endpoint, j.payload.AccountID, username, domain, keep.KeepDNS, result)
 	}
+	note := ""
+	if j.kind != "account.unsuspend" {
+		// After the new status: a phpMyAdmin that opens now is refused (api mayKeepPMA).
+		if peopleErr != nil {
+			note = "phpMyAdmin may stay open for an hour: " + peopleErr.Error()
+		} else {
+			note = w.endPMA(people)
+		}
+	}
+	action := map[string]string{"account.suspend": "lock", "account.unsuspend": "unlock", "account.terminate": "forget"}[j.kind]
+	if text := w.databaseLocksNow(endpoint, j.payload.AccountID, action); text != "" {
+		note = strings.TrimPrefix(note+"; "+text, "; ")
+	}
 	_ = w.Store.Audit(0, "system", j.kind+".applied", "account", strconv.FormatInt(j.payload.AccountID, 10), result)
 	if keep.Quiet { // a step of a rename: the owner has nothing to do about it
-		j.done()
+		j.finish("completed", note)
 		return
 	}
-	note := ""
 	if j.kind == "account.suspend" {
 		// Last: the account is suspended even when its sites cannot show the page.
 		if err := w.pushSuspendedPage("all", j.payload.AccountID, 0); err != nil {
-			note = "suspended; " + err.Error()
+			note = strings.TrimPrefix(note+"; ", "; ") + "suspended; " + err.Error()
 		}
 	}
 	switch j.kind {

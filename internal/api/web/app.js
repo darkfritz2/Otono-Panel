@@ -14,7 +14,7 @@
 // accounts are not trusted, and they choose many of these strings: domains, file names, mail
 // addresses, log lines.
 
-import { askCode, navAllowed, signInMessages } from './account-access.js';
+import { askCode, lacksFiles, linkedLogins, navAllowed, signInMessages } from './account-access.js';
 import { setLanguage } from './i18n.js';
 
 const app = document.getElementById('app');
@@ -5708,13 +5708,17 @@ async function renderAccountPage(route, content) {
     return;
   }
   if (route === 'security') {
+    const logins = await linkedLogins({ api, esc });
     content.innerHTML = head('Password', 'Change the password for your panel account.');
-    content.innerHTML += `<div class="card"><form id="password-form" style="max-width:420px"><div class="field"><label>Current password</label><input name="current" type="password" required></div><div class="field"><label>New password</label><input name="password" type="password" required></div><button class="btn primary">Update password</button></form></div>`;
+    content.innerHTML += `<div class="card"><form id="password-form" style="max-width:420px"><div class="field"><label>Current password</label><input name="current" type="password" required></div><div class="field"><label>New password</label><input name="password" type="password" required></div>${logins}<button class="btn primary">Update password</button></form></div>`;
     document.getElementById('password-form').onsubmit = async (event) => {
       event.preventDefault();
       const values = Object.fromEntries(new FormData(event.target).entries());
       try {
-        await api('/api/account/password', { method: 'POST', body: JSON.stringify(values) });
+        await api('/api/account/password', {
+          method: 'POST',
+          body: JSON.stringify({ ...values, keepLogins: !!values.keepLogins }),
+        });
         toast('Password changed; sign in again');
         state.user = null;
         renderLogin('Password changed. Sign in again.');
@@ -6093,7 +6097,9 @@ async function renderDomains(content) {
               parents.map((d) => ({ value: d.domain, label: d.domain })),
             )
           : '') +
-        field('path', 'Folder (optional; empty: a new folder in public_html)', '', 'text', false) +
+        (lacksFiles(state.access)
+          ? ''
+          : field('path', 'Folder (optional; empty: a new folder in public_html)', '', 'text', false)) +
         field('redirectTo', 'Send visitors to (http:// or https://)', '', 'url', true),
       async (v) => {
         // Only the fields of the chosen type go to the API.
@@ -6339,6 +6345,10 @@ async function renderCache(content) {
   content.innerHTML = head('NGINX Cache', 'Cache the Apache origin response for all sites in this account.');
   content.innerHTML += `<div class="card"><label class="switch"><input type="checkbox" role="switch" id="cache-enabled" ${data.enabled ? 'checked' : ''}><span></span> NGINX page cache <span class="muted small" id="cache-state">${data.enabled ? 'on' : 'off'}</span></label>${field('cache-ttl', 'Cache TTL seconds', data.ttl || 600, 'number')}<button class="btn primary" id="save-cache">Save TTL</button> <button class="btn" id="purge-cache" ${data.enabled ? '' : 'disabled'}>Clear cache</button><p class="small muted">The switch applies at once to every site on this account. The NGINX front caches 200/301/302 responses; direct NGINX-only sites are not affected. Clear cache empties the cache of all sites on this account.</p></div>`;
   const sw = document.getElementById('cache-enabled');
+  if (!data.enabled && lacksFiles(state.access)) {
+    sw.disabled = true;
+    sw.closest('.switch').title = 'Only the account owner, or somebody with access to the files, can turn this on';
+  }
   const ttl = () => Number(content.querySelector('[name="cache-ttl"]').value);
   const save = async (enabled) => {
     const r = await api('/api/account/cache', { method: 'PATCH', body: JSON.stringify({ enabled, ttl: ttl() }) });
@@ -7051,8 +7061,12 @@ async function renderAccountPHP(content) {
     ]
       .map(([v, l]) => `<option value="${v}" ${(ps.settings?.[k] || '') === v ? 'selected' : ''}>${l}</option>`)
       .join('')}</select></div>`;
+  // Without access to the files the folders stay as they are.
+  const psLocked = lacksFiles(state.access)
+    ? 'readonly title="Only somebody with access to the files can change this"'
+    : '';
   const psText = (k, label, hint) =>
-    `<div class="field"><label>${esc(label)}</label><input name="ps-${esc(k)}" value="${esc(ps.settings?.[k] || '')}" placeholder="${esc(hint)}"></div>`;
+    `<div class="field"><label>${esc(label)}</label><input name="ps-${esc(k)}" value="${esc(ps.settings?.[k] || '')}" placeholder="${esc(hint)}" ${k.startsWith('mail.') ? '' : psLocked}></div>`;
   const home = ps.home || '/home/you';
   const fpm = ps.handler === 'fpm';
   // Every installed extension, ticked as this site runs it; "server: on/off" is the default.
@@ -7071,7 +7085,7 @@ async function renderAccountPHP(content) {
     : `<div class="card" style="margin-top:14px"><h2>PHP options & extensions</h2>
     ${
       fpm
-        ? `<p class="small muted">Set in this site's PHP pool. Paths must be inside ${esc(home)}; separate several with a colon.</p><div class="grid cols-2">${onOff('allow_url_fopen')}${onOff('file_uploads')}
+        ? `<p class="small muted">Set in this site's PHP pool. Paths must be inside ${esc(home)}; separate several with a colon. Keep sessions outside public_html.</p><div class="grid cols-2">${onOff('allow_url_fopen')}${onOff('file_uploads')}
     ${psText('include_path', 'include_path', `.:${home}/lib`)}${psText('open_basedir', 'open_basedir (added to the document root and ~/tmp)', `${home}/private`)}
     ${psText('session.save_path', 'session.save_path (default ~/tmp)', `${home}/sessions`)}${psText('mail.force_extra_parameters', 'mail.force_extra_parameters', `-f you@${(ps.domains || [])[0] || 'example.com'}`)}</div>`
         : '<p class="small muted">PHP options are available for Apache and NGINX sites; this site runs on LiteSpeed. Use the php.ini overrides above.</p>'
@@ -7247,6 +7261,9 @@ async function renderSiteTools(content) {
         ['list', 'Show filename and description'],
         ['names', 'Show filename only'],
       ]
+        .filter(
+          ([v]) => !lacksFiles(state.access) || v === 'default' || v === 'none' || (idx.settings || {}).mode === v,
+        )
         .map(([v, l]) => `<option value="${v}" ${(idx.settings || {}).mode === v ? 'selected' : ''}>${l}</option>`)
         .join('')}</select></div><button class="btn primary" id="idx-save">Save</button></div>
     <div class="card"><h2>MIME types</h2>${disabled(mime)}<div class="field"><label>One per line: type extensions</label><textarea id="mime-types" rows="5" class="mono" placeholder="application/wasm wasm">${esc(types.map((t) => `${t.type} ${t.extensions.replace(/\./g, '')}`).join('\n'))}</textarea></div><button class="btn primary" id="mime-save">Save</button></div>
@@ -7356,6 +7373,7 @@ async function renderForcedPassword() {
     <p class="small muted">${esc(message)}</p>
     <div class="field"><label>Current password</label><input name="current" type="password" autocomplete="current-password" required autofocus></div>
     <div class="field"><label>New password</label><input name="password" type="password" autocomplete="new-password" required></div>
+    ${state.brand?.oidc?.enabled ? '<p class="small muted">External logins linked to this user are removed. Link yours again afterwards.</p>' : ''}
     <button class="btn primary" style="width:100%">Change password</button>
     <button type="button" class="btn ghost" id="forced-logout" style="width:100%;margin-top:8px">Sign out</button></form></div>`;
   document.getElementById('forced-logout').onclick = async () => {

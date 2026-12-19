@@ -106,7 +106,15 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 			fail(err.Error())
 			return
 		}
-		_, _ = s.Store.DB.Exec("DELETE i FROM user_identities i JOIN accounts a ON a.user_id=i.user_id WHERE a.id=?", accountID) // as dropIdentities
+		// As a password reset: whoever is signed in with the old password, or linked a login, is out.
+		var ownerID int64
+		if err := s.Store.DB.QueryRow("SELECT user_id FROM accounts WHERE id=?", accountID).Scan(&ownerID); err != nil {
+			fail("the password was changed, but open sessions could not be ended")
+			return
+		}
+		s.endSessions(ownerID)
+		s.spendResets(ownerID)
+		s.dropIdentities(ownerID)
 		writeJSON(w, 200, map[string]any{"result": "success", "accountid": accountID})
 	case "changepackage":
 		if accountID == 0 {

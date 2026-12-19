@@ -1311,6 +1311,12 @@ func (s *Server) phpMyAdminSSO(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 502, "agent_error", err.Error())
 		return
 	}
+	// Disabled, or the area taken away, while the agent made the sign-on: pma.sso.end came too early.
+	if !s.mayKeepPMA(r) {
+		s.endPMA(currentUser(r).ID)
+		areaDenied(w, "You cannot open phpMyAdmin any more")
+		return
+	}
 	token, _ := result["token"].(string)
 	host := r.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
