@@ -1583,6 +1583,14 @@ func (s *Server) retryJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "not_retryable", "This job cannot be retried here; start it again from its own page")
 		return
 	}
+	if jobType == "account.package" {
+		accountLimitsMu.Lock()
+		defer accountLimitsMu.Unlock()
+		if denied := s.retryPackageDenied(id); denied != nil {
+			denied.write(w)
+			return
+		}
+	}
 	res, err := s.Store.DB.Exec(`UPDATE jobs j SET j.status='queued', j.error=NULL, j.started_at=NULL, j.finished_at=NULL WHERE j.id=? AND j.status='failed'
 		AND NOT EXISTS (SELECT 1 FROM (SELECT type,payload FROM jobs WHERE status IN ('queued','running')) o WHERE o.type=j.type AND JSON_EQUALS(o.payload,j.payload))`, id)
 	if err != nil {
