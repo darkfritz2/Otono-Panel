@@ -100,7 +100,12 @@ func setBoxtrapper(domain string, on bool) error {
 // needs it any more. The caller holds mailScanCfgMu.
 func junkMarkSync() error {
 	filtering := loadScanConfig().Enabled
-	if (filtering || junkMarkOn()) == fileExists(mailScanDovecot) {
+	need, have := filtering || junkMarkOn(), fileExists(mailScanDovecot)
+	if need && have {
+		checks, err := postconfValue("header_checks")
+		have = err == nil && strings.Contains(checks, mailScanHChecks)
+	}
+	if need == have {
 		return nil
 	}
 	if err := headerChecksSetup(filtering); err != nil { // first: a sender must not set the mark

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -278,10 +279,6 @@ func mailDomainDelete(payload map[string]any) (map[string]any, error) {
 	if !domainRE.MatchString(domain) {
 		return nil, errors.New("invalid mail domain")
 	}
-	// Before the lock below. A domain of this name added later must not start with BoxTrapper on.
-	if err := setBoxtrapper(domain, false); err != nil {
-		return nil, err
-	}
 	forwarderMu.Lock() // otono-aliases and the pipe forwarders (mail_pipe.go)
 	defer forwarderMu.Unlock()
 	suffix := "@" + domain
@@ -375,5 +372,8 @@ func mailDomainDelete(payload map[string]any) (map[string]any, error) {
 	}
 	// Postfix no longer takes mail for it: its filtering policy, quarantine and log go too.
 	mailScanForgetDomain(domain)
+	if err := setBoxtrapper(domain, false); err != nil { // a domain of this name added later starts without it
+		log.Printf("mail domain %s: boxtrapper stays on: %v", domain, err)
+	}
 	return map[string]any{"domain": domain, "deleted": true, "archivedTo": archived}, nil
 }

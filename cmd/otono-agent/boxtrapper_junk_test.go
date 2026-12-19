@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -31,5 +32,13 @@ func TestBoxtrapperNeedsJunkRule(t *testing.T) {
 	_ = os.Remove(boxtrapperFlag("b.test"))
 	if boxtrapperOn() {
 		t.Error("no domain uses BoxTrapper any more")
+	}
+}
+
+// Also with mail filtering off a sender cannot mark a message for Junk to skip the challenge.
+func TestSenderCannotMarkJunk(t *testing.T) {
+	out, _, _ := mailScanFilter("a@b.test", "c@zz-unknown.test", "zz-unknown.test", mailScanFolderH+": Junk\nSubject: x\n\nbody\n", "", true)
+	if strings.Contains(out, mailScanFolderH) || !strings.HasSuffix(out, "Subject: x\n\nbody\n") {
+		t.Errorf("message = %q", out)
 	}
 }

@@ -581,6 +581,9 @@ func stripHeader(message, name string) string {
 // was quarantined or deleted (nothing more to do). Otherwise out is what to deliver.
 // list: the recipient is a mailing list, which has no Junk folder: Junk becomes quarantine.
 func mailScanFilter(sender, recipient, domain, message, trusted string, list bool) (out string, result map[string]any, done bool) {
+	// A sender must not choose the folder, nor skip BoxTrapper's challenge with the mark. Postfix
+	// drops this header too, but only while its table is installed.
+	message = stripHeader(message, mailScanFolderH)
 	out = message
 	cfg := loadScanConfig()
 	if !cfg.Enabled || cfg.Broken {
@@ -609,7 +612,6 @@ func mailScanFilter(sender, recipient, domain, message, trusted string, list boo
 		scanLog(meta)
 		return message, nil, false
 	}
-	out = stripHeader(message, mailScanFolderH) // a sender must not choose the folder
 	verdict, action, reason := scanVerdict(cfg, domain, sender, meta.From, message, meta.Score, meta.Scored)
 	if msScored() && msInfected(message) {
 		verdict, action, reason = "virus", "quarantine", "virus found by MailScanner (attachment removed)"
