@@ -75,6 +75,8 @@ func (w *Worker) jobSiteDelete(j *job) {
 	var accountID int64
 	_ = w.Store.DB.QueryRow("SELECT account_id FROM sites WHERE id=?", j.payload.SiteID).Scan(&accountID)
 	_, _ = w.Store.DB.Exec("DELETE FROM sites WHERE id=?", j.payload.SiteID)
+	// The agent removed the keys of its certificate requests with the site.
+	_, _ = w.Store.DB.Exec("DELETE FROM certificate_requests WHERE account_id=? AND domain=?", accountID, domain)
 	// Its domain may be a mail.force_extra_parameters address of a sibling site.
 	if accountID > 0 {
 		w.Store.QueuePHPSiteApply(accountID)

@@ -3391,6 +3391,8 @@ export const pages = {
   sitesettings: siteSettings,
   monitor: async (content, ui) => (await import('./monitor.js')).monitor(content, ui),
   wordpress: async (content, ui) => (await import('./wordpress.js')).wordpress(content, ui),
+  dnstemplate: async (content, ui) => (await import('./dns-certs.js')).dnsTemplate(content, ui),
+  dnsttl: async (content, ui) => (await import('./dns-certs.js')).dnsTTL(content, ui),
   profile,
   users: async (content, ui) => (await import('./account-access.js')).users(content, ui),
   apitokens: async (content, ui) => (await import('./account-access.js')).apiTokens(content, ui),

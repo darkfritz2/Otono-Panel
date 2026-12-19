@@ -150,6 +150,8 @@ var routeTable = map[string]string{
 		DELETE /api/dns/zones/{id}/ddns
 		GET /api/dns/zones/{id}/export
 		POST /api/dns/zones/{id}/import
+		GET /api/dns/ttl
+		POST /api/dns/ttl
 		POST /api/tools/dns read
 		POST /api/tools/traceroute read`,
 	"mail": `
@@ -228,6 +230,10 @@ var routeTable = map[string]string{
 		GET /api/certificates
 		POST /api/certificates/issue
 		POST /api/certificates/import
+		GET /api/certificates/requests
+		POST /api/certificates/requests
+		POST /api/certificates/requests/{id}/install
+		DELETE /api/certificates/requests/{id}
 		GET /api/account/cache
 		PATCH /api/account/cache
 		POST /api/account/cache/purge

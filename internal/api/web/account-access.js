@@ -28,6 +28,7 @@ const navArea = {
   sitetools: 'websites',
   sitesettings: 'websites',
   dns: 'dns',
+  dnsttl: 'dns',
   nettools: 'dns',
   apps: 'apps',
   wordpress: 'apps',
