@@ -108,6 +108,9 @@ func TestImunifyLists(t *testing.T) {
 	}
 
 	// integration.conf: the documented names, and every script is there and can run.
+	if imunifyStackErr(p, "openlitespeed") == nil || imunifyStackErr(p, "nginx_apache") != nil || imunifyStackErr(imunifyTestPaths(t), "lsws") != nil {
+		t.Error("wrong web stacks refused")
+	}
 	raw, _ := os.ReadFile(p.conf)
 	section, got := "", map[string]string{}
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -247,6 +250,8 @@ func TestImunifyPage(t *testing.T) {
 	const port = "38471"
 	write(p.httpd, "ServerRoot /etc/httpd\nInclude conf.modules.d/*.conf\nUser apache\nGroup apache\nServerName zz.test\nPidFile "+dir+"/httpd.pid\nErrorLog "+dir+"/error.log\nMutex file:"+dir+"\nTypesConfig /etc/mime.types\n"+
 		"Listen 127.0.0.1:"+port+"\nDocumentRoot "+filepath.Dir(p.ui)+"\n<Directory />\n    Require all denied\n</Directory>\n<Directory "+filepath.Dir(p.ui)+">\n    Require all granted\n</Directory>\n"+
+		// The distribution's php.conf sends every PHP file to the shared pool; ours must win.
+		"<FilesMatch \\.(php|phar)$>\n    SetHandler \"proxy:unix:"+dir+"/shared.sock|fcgi://localhost\"\n</FilesMatch>\n"+
 		proxyHTTPSEnv+strings.ReplaceAll(imunifyHTTPD(p), imunifySocket, socket))
 	write(p.ui+"/index.html", "the page")
 	write(p.ui+"/a.php", "<?php echo posix_geteuid(), function_exists('proc_open') ? ' proc_open' : '';")

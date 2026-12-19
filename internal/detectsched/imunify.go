@@ -103,10 +103,19 @@ func SyncImunify(db *sql.DB, nodeID int64, endpoint string) error {
 		return err
 	}
 	imunifyActive.Store(nodeID, out.Active)
+	imunifyFailed.Delete(nodeID)
 	return nil
 }
 
-var imunifyBusy sync.Map
+// imunifyFailed: node id to why its last sync failed. Its scans may rest on an old state.
+var imunifyFailed, imunifyBusy sync.Map
+
+// ImunifySyncError is why the last lists did not reach the node, or "".
+func ImunifySyncError(nodeID int64) string {
+	text, _ := imunifyFailed.Load(nodeID)
+	s, _ := text.(string)
+	return s
+}
 
 // imunifyTick syncs the connected nodes every five minutes, and at once when a node's state is
 // not known yet.
@@ -122,6 +131,7 @@ func imunifyTick(db *sql.DB, now time.Time) {
 		go func() {
 			defer imunifyBusy.Delete(n.id)
 			if err := SyncImunify(db, n.id, n.endpoint); err != nil {
+				imunifyFailed.Store(n.id, err.Error())
 				log.Printf("imunify: lists of node %d: %v", n.id, err)
 			}
 		}()

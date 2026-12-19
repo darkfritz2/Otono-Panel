@@ -112,6 +112,14 @@ func imunifyPool() string {
 const imunifyPAM = "# Otono Panel: nobody signs in to the Imunify page with a password; the panel opens it.\n" +
 	"auth     required pam_deny.so\naccount  required pam_deny.so\npassword required pam_deny.so\nsession  required pam_deny.so\n"
 
+// imunifyStackErr refuses a web stack that would serve the page without its rules for Apache.
+func imunifyStackErr(p imunifyPaths, stack string) error {
+	if fileExists(p.own) && stack != "apache" && stack != "nginx_apache" {
+		return errors.New("remove the Imunify connection first (Malware scanner, Imunify)")
+	}
+	return nil
+}
+
 // imunifyTool is the installed product ("imunify360", "imunifyav" or "") and its command.
 func imunifyTool(p imunifyPaths) (product, command string) {
 	// Imunify360 first: it contains the other one.

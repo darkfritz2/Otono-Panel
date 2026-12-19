@@ -736,6 +736,9 @@ func webStack(payload map[string]any) (map[string]any, error) {
 	if !webStacks[target] {
 		return nil, errors.New("unknown web stack")
 	}
+	if err := imunifyStackErr(imunify, target); err != nil { // imunify.go
+		return nil, err
+	}
 	var sites []map[string]any
 	for _, raw := range anySlice(payload["sites"]) {
 		site, ok := raw.(map[string]any)

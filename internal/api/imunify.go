@@ -37,7 +37,7 @@ func (s *Server) imunifyCard(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 	items := []map[string]any{}
 	for _, n := range list {
-		item := map[string]any{"id": n.id, "name": n.name}
+		item := map[string]any{"id": n.id, "name": n.name, "syncError": detectsched.ImunifySyncError(n.id)}
 		if state, err := s.Agent.Call(n.endpoint, "imunify.status", map[string]any{}); err != nil {
 			item["error"] = err.Error()
 		} else {
@@ -153,6 +153,10 @@ func (s *Server) customerImunify(accountID int64) string {
 func (s *Server) accountImunifyOpen(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := s.requireAccountFeature(w, r, "malware_scanner")
 	if !ok {
+		return
+	}
+	if currentUser(r).Role != "account" { // a reseller would pass with a customer's account
+		writeError(w, 403, "forbidden", "Only the customer can open this page")
 		return
 	}
 	endpoint := s.customerImunify(accountID)
