@@ -56,7 +56,7 @@ func (s *Server) createMigrationTransfer(w http.ResponseWriter, r *http.Request)
 	}
 	var body struct {
 		Host, Port, CpanelUser, Password, Token, CertSHA256 string
-		UseExisting                                         bool
+		UseExisting, Insecure                               bool
 	}
 	if !decode(w, r, &body) {
 		return
@@ -80,9 +80,9 @@ func (s *Server) createMigrationTransfer(w http.ResponseWriter, r *http.Request)
 	}
 	id, _ := res.LastInsertId()
 	// The password and token stay in the job only until it ends (finish removes them).
-	payload, _ := json.Marshal(map[string]any{"migrationId": id, "host": body.Host, "port": body.Port, "cpanelUser": body.CpanelUser, "password": body.Password, "token": body.Token, "certSha256": body.CertSHA256, "useExisting": fmt.Sprint(body.UseExisting)})
+	payload, _ := json.Marshal(map[string]any{"migrationId": id, "host": body.Host, "port": body.Port, "cpanelUser": body.CpanelUser, "password": body.Password, "token": body.Token, "certSha256": body.CertSHA256, "insecure": body.Insecure, "useExisting": fmt.Sprint(body.UseExisting)})
 	_, _ = s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.transfer','queued',?)", payload)
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.transfer", "migration", security.Itoa(id), map[string]any{"host": body.Host, "cpanelUser": body.CpanelUser, "certSha256": body.CertSHA256})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.transfer", "migration", security.Itoa(id), map[string]any{"host": body.Host, "cpanelUser": body.CpanelUser, "certSha256": body.CertSHA256, "insecure": body.Insecure})
 	writeJSON(w, 202, map[string]any{"id": id})
 }
 
@@ -293,7 +293,19 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		migrationID, _ := migRes.LastInsertId()
-		payload, _ := json.Marshal(map[string]any{"migrationId": migrationID})
+		job := map[string]any{"migrationId": migrationID}
+		if remote, _ := r.Context().Value(remoteSourceKey{}).(map[string]any); remote != nil {
+			sealed, err := security.SealTOTP(migrationID, fmt.Sprint(remote["password"]))
+			if err != nil {
+				writeError(w, 500, "internal_error", "The login could not be encrypted")
+				return
+			}
+			// Beside remote, not in it: where the end of a job removes it (worker finish).
+			job["password"] = sealed
+			job["accountId"] = accountID // the account's other jobs wait for the copy (worker JobAccountSQL)
+			job["remote"] = map[string]any{"host": remote["host"], "sshPort": remote["sshPort"], "cpanelUser": remote["cpanelUser"], "insecure": remote["insecure"]}
+		}
+		payload, _ := json.Marshal(job)
 		if _, err := tx.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)`, payload); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return

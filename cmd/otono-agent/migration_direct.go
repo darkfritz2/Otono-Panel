@@ -1,0 +1,329 @@
+package main
+
+// Copying a cPanel account straight from its server over SSH, as root: nothing is backed up
+// there first, so neither server needs room for a second copy. The transfer (migration_transfer.go)
+// streams the account's settings here (pkgacct --stdout-archive, without home and database
+// contents); once the panel has made the account, the restore (migration.go) pipes the home into tar,
+// which runs as the account's user, and each database into MariaDB. The old server is not trusted:
+// nothing it sends is written by root outside a staging folder.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// settingsArchiveSuffix marks an archive without home and databases: it is of use only to the
+// restore that follows, and never listed for Restore archive.
+const settingsArchiveSuffix = ".settings.tar.gz"
+
+var (
+	directHomeRE    = regexp.MustCompile(`^/[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+	directKnownHost = "/var/lib/otono-agent/migration_known_hosts"
+	directAskpass   = "/var/lib/otono-agent/migration-askpass"
+)
+
+type directSource struct {
+	host, port, password, account string
+	insecure                      bool
+}
+
+// newDirectSource reads host, sshPort, password (of root), cpanelUser and insecure.
+func newDirectSource(payload map[string]any) (*directSource, error) {
+	s := &directSource{host: str(payload, "host"), port: str(payload, "sshPort"), password: str(payload, "password"), account: strings.ToLower(str(payload, "cpanelUser"))}
+	s.insecure, _ = payload["insecure"].(bool)
+	if s.port == "" {
+		s.port = "22"
+	}
+	if !transferHostRE.MatchString(s.host) || !transferPortRE.MatchString(s.port) || !cpmoveRootRE.MatchString("cpmove-"+s.account) {
+		return nil, errors.New("host, SSH port or cPanel user is not valid")
+	}
+	if s.password == "" || strings.ContainsAny(s.password, "\r\n\x00") {
+		return nil, errors.New("the root password of the cPanel server is required")
+	}
+	// ssh takes a password only from a terminal or from this program; the password itself is in
+	// the environment of the ssh process (readable by root only), never in a file or argument.
+	const script = "#!/bin/sh\nprintf '%s\\n' \"$OTONO_SSH_PASSWORD\"\n"
+	if now, _ := os.ReadFile(directAskpass); string(now) != script {
+		// By rename: another transfer may be running it.
+		part := directAskpass + "." + randomAgentPassword()[:12]
+		if err := os.WriteFile(part, []byte(script), 0700); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(part, directAskpass); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func (s *directSource) options() []string {
+	hosts, check := directKnownHost, "accept-new"
+	if s.insecure {
+		hosts, check = "/dev/null", "no"
+	}
+	options := []string{"-F", "/dev/null", "-p", s.port}
+	for _, o := range []string{"StrictHostKeyChecking=" + check, "UserKnownHostsFile=" + hosts, "PubkeyAuthentication=no", "PreferredAuthentications=password,keyboard-interactive",
+		"NumberOfPasswordPrompts=1", "ConnectTimeout=20", "ServerAliveInterval=30", "ServerAliveCountMax=6", "ClearAllForwardings=yes", "LogLevel=ERROR"} {
+		options = append(options, "-o", o)
+	}
+	return options
+}
+
+// run runs one command on the cPanel server. script holds only values this file has checked.
+func (s *directSource) run(ctx context.Context, out io.Writer, script string, sshArgs ...string) error {
+	args := append(s.options(), sshArgs...)
+	cmd := exec.CommandContext(ctx, "ssh", append(args, "root@"+s.host, "--", script)...)
+	cmd.Env = append(os.Environ(), "SSH_ASKPASS="+directAskpass, "SSH_ASKPASS_REQUIRE=force", "OTONO_SSH_PASSWORD="+s.password)
+	cmd.WaitDelay = 5 * time.Second
+	var problems bytes.Buffer
+	kept := &keptError{w: out}
+	cmd.Stdout, cmd.Stderr = kept, &problems
+	err := cmd.Run()
+	if kept.err != nil {
+		return kept.err
+	}
+	return s.explain(err, problems.String())
+}
+
+// explain turns ssh's own failures into what to do about them.
+func (s *directSource) explain(err error, stderr string) error {
+	switch {
+	case err == nil:
+		return nil
+	case strings.Contains(stderr, "root@"+s.host+": Permission denied"):
+		return errors.New("the cPanel server refused root's password over SSH (wrong password, or root may not sign in with one): allow it there, or use a WHM API token, which makes a full backup on that server first")
+	case strings.Contains(stderr, "Host key verification failed"):
+		return errors.New("the SSH key of " + s.host + " is not the one it had at the last transfer. If that server was reinstalled, tick Accept an untrusted certificate")
+	case strings.Contains(stderr, "ssh: connect to host"):
+		return errors.New("no SSH connection to " + s.host + " port " + s.port + ": check the SSH port and that server's firewall, or use a WHM API token, which makes a full backup on that server first")
+	}
+	if text := lastLines(stderr, 1); text != "" {
+		return errors.New("cPanel server: " + text)
+	}
+	return err
+}
+
+// directSizes is what a direct copy brings: the home folder and the databases.
+type directSizes struct {
+	home                 string
+	homeBytes, databases int64
+}
+
+// measure asks for the home folder, its size without cPanel's own backups in it, and the
+// size of the databases.
+func (s *directSource) measure() (directSizes, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	var out bytes.Buffer
+	err := s.run(ctx, &out, `h=$(getent passwd `+s.account+` | cut -d: -f6); echo "$h"; du -sxb --exclude='backup-*_`+s.account+`.tar.gz' -- "$h" | cut -f1; uapi --output=json --user=`+s.account+` Mysql list_databases`)
+	if err != nil {
+		return directSizes{}, err
+	}
+	return parseDirectSizes(out.String())
+}
+
+func parseDirectSizes(text string) (directSizes, error) {
+	var sizes directSizes
+	lines := strings.SplitN(text, "\n", 3)
+	if len(lines) < 3 || !directHomeRE.MatchString(lines[0]) || strings.Contains(lines[0], "..") || strings.Count(lines[0], "/") < 2 {
+		return sizes, errors.New("the cPanel server did not name the account's home folder")
+	}
+	sizes.home = strings.TrimRight(lines[0], "/")
+	var err error
+	if sizes.homeBytes, err = strconv.ParseInt(strings.TrimSpace(lines[1]), 10, 64); err != nil || sizes.homeBytes < 0 {
+		return sizes, errors.New("the cPanel server did not give the size of the home folder")
+	}
+	var reply struct {
+		Result struct {
+			Status json.Number
+			Data   []struct {
+				DiskUsage json.Number `json:"disk_usage"`
+			}
+		}
+	}
+	// An account or server without MySQL answers with an error: no databases to make room for.
+	if json.Unmarshal([]byte(lines[2]), &reply) == nil {
+		for _, db := range reply.Result.Data {
+			if n, err := db.DiskUsage.Float64(); err == nil && n > 0 {
+				sizes.databases += int64(n)
+			}
+		}
+	}
+	return sizes, nil
+}
+
+func (d directSizes) fits() error {
+	return diskFits([]diskNeed{{"/home", d.homeBytes}, {"/var/lib/mysql", d.databases}})
+}
+
+// fetchSettings streams the account's settings into target. pkgacct writes no archive there.
+func (s *directSource) fetchSettings(target string) error {
+	sizes, err := s.measure()
+	if err != nil {
+		return err
+	}
+	if err := sizes.fits(); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	if err := s.run(ctx, &cappedWriter{w: out, max: directSettingsMax}, "/usr/local/cpanel/scripts/pkgacct --skiphomedir --skiplogs --skipbwdata --dbbackup=name --stdout-archive "+s.account); err != nil {
+		_ = os.Remove(target)
+		return err
+	}
+	return nil
+}
+
+// directSettingsMax bounds what is taken before the account exists: normally a few KB.
+const directSettingsMax = 1 << 30
+
+// pipe runs script on the cPanel server and feeds its output to into. Output cut off reaches
+// into as an error, never as its end. counter sees every byte.
+func (s *directSource) pipe(ctx context.Context, counter io.Writer, script string, into func(io.Reader) error, sshArgs ...string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	reader, writer := io.Pipe()
+	sent := make(chan error, 1)
+	go func() {
+		err := s.run(ctx, io.MultiWriter(writer, counter), script, sshArgs...)
+		sent <- err
+		_ = writer.CloseWithError(err)
+	}()
+	err := into(reader)
+	if err == nil {
+		_, err = io.Copy(io.Discard, reader) // tar stops reading at the end mark, before the last zeros
+	}
+	select {
+	case sendErr := <-sent: // the server's side ended first: its reason says more than "unexpected end"
+		if sendErr != nil {
+			return sendErr
+		}
+	default:
+		_ = reader.CloseWithError(errors.New("the receiving side stopped"))
+		cancel()
+		<-sent
+	}
+	return err
+}
+
+// keptError remembers why out refused data: ssh's exit status hides it.
+type keptError struct {
+	w   io.Writer
+	err error
+}
+
+func (k *keptError) Write(p []byte) (int, error) {
+	n, err := k.w.Write(p)
+	if err != nil {
+		k.err = err
+	}
+	return n, err
+}
+
+// fetchParts brings the few files of the home that the import reads (mailbox passwords,
+// autoresponders, whether public_html has its own start page) into the unpacked archive, and
+// an empty dump for each database, which importDatabase fills from the server.
+func (s *directSource) fetchParts(source, home string) error {
+	dir := filepath.Join(source, "homedir")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	counter := &cappedWriter{w: io.Discard, max: directSettingsMax}
+	script := "cd " + home + " || exit 2; ls -d etc .autorespond public_html/index.html 2>/dev/null | tar -cf - -T -"
+	if err := s.pipe(ctx, counter, script, func(r io.Reader) error {
+		cmd := exec.CommandContext(ctx, "tar", "--no-same-owner", "-xf", "-", "-C", dir)
+		cmd.Stdin, cmd.WaitDelay = r, 5*time.Second
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return errors.New("unpack: " + strings.TrimSpace(lastLines(string(out), 1)+" "+err.Error()))
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(filepath.Join(source, "mysql"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, entry := range entries {
+		if db, ok := strings.CutSuffix(entry.Name(), ".create"); ok {
+			if err := os.WriteFile(filepath.Join(source, "mysql", db+".sql"), nil, 0600); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// copyHome copies the home straight into the new account's, written by the account's own user:
+// whatever names or links the old server sends, they reach no further than that user does.
+func (s *directSource) copyHome(payload map[string]any, sizes directSizes, username, home string) error {
+	const limit = 5 * time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	jobStep(payload, "copying the files")
+	counter := &stepWriter{payload: payload, label: "copying the files", total: sizes.homeBytes, from: 30, to: 60}
+	// tar ends with 1 when a file changed or vanished while it was read: the site is live.
+	script := "cd " + sizes.home + " || exit 2; tar --warning=no-file-changed --warning=no-file-removed --warning=no-file-ignored --one-file-system --exclude='./backup-*_" + s.account + ".tar.gz' -cf - . ; [ $? -le 1 ]"
+	return s.pipe(ctx, counter, script, func(r io.Reader) error {
+		problems := &cappedBuffer{limit: 1 << 16}
+		// The folders the panel made keep their own modes and labels.
+		err := userRunIO(username, home, limit, nil, r, io.Discard, problems, "tar", "-xpf", "-", "--no-overwrite-dir", "-C", home)
+		if err != nil {
+			return errors.New("writing the files as " + username + ": " + strings.TrimSpace(lastLines(problems.String(), 2)+" "+err.Error()))
+		}
+		return nil
+	})
+}
+
+// importDatabase pipes one database from the cPanel server into the local one of that name.
+func (s *directSource) importDatabase(payload map[string]any, db string) error {
+	if !databaseIdent(db) {
+		return errors.New("invalid database name")
+	}
+	jobStep(payload, "copying the database %s", db)
+	jobPercent(payload, 65)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Hour)
+	defer cancel()
+	counter := &stepWriter{payload: payload, label: "copying the database " + db}
+	return s.pipe(ctx, counter, "mysqldump --single-transaction --quick --routines --triggers --events --hex-blob --no-tablespaces --default-character-set=utf8mb4 "+db,
+		func(r io.Reader) error { return importSQL(db, db, newSQLLineCheck(r)) }, "-C")
+}
+
+// stepWriter counts a stream into the job's log: a line per 100 MB, and the percentage between
+// from and to when the total is known.
+type stepWriter struct {
+	payload            map[string]any
+	label              string
+	total, done, shown int64
+	from, to           int64
+}
+
+func (w *stepWriter) Write(p []byte) (int, error) {
+	if w.done += int64(len(p)); w.done-w.shown >= 100<<20 {
+		w.shown = w.done
+		if w.total > 0 {
+			jobStep(w.payload, "%s: %d of %d MB", w.label, min(w.done, w.total)>>20, w.total>>20) // tar adds its own headers
+			jobPercent(w.payload, int(w.from+(w.to-w.from)*min(w.done, w.total)/w.total))
+		} else {
+			jobStep(w.payload, "%s: %d MB", w.label, w.done>>20)
+		}
+	}
+	return len(p), nil
+}

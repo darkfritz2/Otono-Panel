@@ -13,7 +13,7 @@ import (
 func TestWHMListAndToken(t *testing.T) {
 	var calls []string
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "whm root:SECRET" {
+		if user, pass, _ := r.BasicAuth(); r.Header.Get("Authorization") != "whm root:SECRET" && (user != "root" || pass != "PA:SS") {
 			w.WriteHeader(403)
 			return
 		}
@@ -51,11 +51,29 @@ func TestWHMListAndToken(t *testing.T) {
 	if got := strings.Join(calls, "|"); !strings.HasSuffix(got, "shop revoke|/json-api/uapi_cpanel shop create_full_access|/json-api/uapi_cpanel shop revoke") {
 		t.Errorf("calls: %s", got)
 	}
+	delete(payload, "token")
+	payload["password"] = "PA:SS"
+	if list, err := migrationAccounts(payload); err != nil || len(list["items"].([]map[string]any)) != 1 {
+		t.Errorf("with the password: %v, %v", list, err)
+	}
+	delete(payload, "password")
+	if _, err := migrationAccounts(payload); err == nil {
+		t.Error("no password and no token must fail")
+	}
 	payload["token"] = "wrong"
 	if _, err := migrationAccounts(payload); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Errorf("wrong token: %v", err)
 	}
-	payload["certSha256"] = strings.Repeat("0", 64)
+	payload["token"] = "SECRET"
+	delete(payload, "certSha256")
+	if _, err := migrationAccounts(payload); err == nil || !strings.Contains(err.Error(), "not trusted") {
+		t.Errorf("an untrusted certificate must fail: %v", err)
+	}
+	payload["insecure"] = true
+	if _, err := migrationAccounts(payload); err != nil {
+		t.Errorf("accepted untrusted certificate: %v", err)
+	}
+	payload["certSha256"] = strings.Repeat("0", 64) // a fingerprint is checked all the same
 	if _, err := migrationAccounts(payload); err == nil {
 		t.Error("a wrong fingerprint must fail")
 	}

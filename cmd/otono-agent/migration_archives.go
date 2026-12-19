@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -141,7 +142,7 @@ func migrationArchives(map[string]any) (map[string]any, error) {
 				}
 				continue
 			}
-			if !strings.HasSuffix(name, ".tar.gz") && !strings.HasSuffix(name, ".tgz") && !strings.HasSuffix(name, ".tar") {
+			if strings.HasSuffix(name, settingsArchiveSuffix) || !strings.HasSuffix(name, ".tar.gz") && !strings.HasSuffix(name, ".tgz") && !strings.HasSuffix(name, ".tar") {
 				continue
 			}
 			path, err := migrationArchivePath(filepath.Join(dir, name))
@@ -318,4 +319,70 @@ func migrationUploadChunk(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{"size": offset + int64(len(raw))}, nil
+}
+
+// archiveNeeds adds up what a restore of an archive writes: everything unpacked into the
+// staging folder, then the home and the database dumps once more in their own places.
+func archiveNeeds(path string) (total, home, databases int64, err error) {
+	r, done, err := openTarStream(path)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer done()
+	tr := tar.NewReader(r)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return total, home, databases, nil
+		}
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if hdr.Size < 0 || hdr.Size > 1<<50 || total > 1<<50 { // a made-up size must not overflow the sum
+			return 0, 0, 0, errors.New("archive entry with an impossible size")
+		}
+		total += hdr.Size
+		switch name := "/" + strings.TrimPrefix(hdr.Name, "./"); {
+		case strings.Contains(name, "/homedir/"):
+			home += hdr.Size
+		case strings.Contains(name, "/mysql/"):
+			databases += hdr.Size
+		}
+	}
+}
+
+// archiveFits refuses a restore that would fill a disk, which would stop every site and
+// database of the server.
+func archiveFits(path, staging, homes string) error {
+	total, home, databases, err := archiveNeeds(path)
+	if err != nil {
+		return errors.New("archive is unreadable")
+	}
+	return diskFits([]diskNeed{{staging, total}, {homes, home}, {"/var/lib/mysql", databases}})
+}
+
+type diskNeed struct {
+	dir  string
+	size int64
+}
+
+// diskFits fails when the parts do not fit on their file systems with 1 GB left on each.
+func diskFits(parts []diskNeed) error {
+	need := map[uint64]int64{}
+	for _, part := range parts {
+		var st syscall.Stat_t
+		var fs syscall.Statfs_t
+		if syscall.Stat(part.dir, &st) != nil || syscall.Statfs(part.dir, &fs) != nil {
+			continue
+		}
+		dev := uint64(st.Dev)
+		need[dev] += part.size
+		if free := int64(fs.Bavail) * int64(fs.Bsize); need[dev]+1<<30 > free {
+			return fmt.Errorf("not enough disk space: the account needs %d MB in %s, and 1 GB must stay free; %d MB is free", need[dev]>>20, part.dir, free>>20)
+		}
+	}
+	return nil
 }

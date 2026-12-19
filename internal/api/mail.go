@@ -7,10 +7,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"otonopanel/v3/internal/security"
 )
+
+// mailboxLocalRE is the agent's rule for mailbox names (cmd/otono-agent/main.go).
+var mailboxLocalRE = regexp.MustCompile(`^[a-z0-9_]+(-+[a-z0-9_]+)*(\.[a-z0-9_]+(-+[a-z0-9_]+)*)*$`)
 
 // listMailDomains returns mail domains: all for an admin, own for an account.
 func (s *Server) listMailDomains(w http.ResponseWriter, r *http.Request) {
@@ -146,8 +150,12 @@ func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request) {
 		generated = security.RandomToken(18)
 		body.Password = generated
 	}
-	if body.LocalPart == "" || strings.ContainsAny(body.LocalPart, "@/ \r\n") || len(body.Password) < 8 || len(body.Password) > 256 {
-		writeError(w, 400, "validation_failed", "Local part and a password of 8 to 256 characters are required")
+	if len(body.LocalPart) > 64 || !mailboxLocalRE.MatchString(body.LocalPart) {
+		writeError(w, 400, "validation_failed", "A mailbox name has up to 64 letters, digits, dots, dashes and underscores, and no dot or dash at either end")
+		return
+	}
+	if len(body.Password) < 8 || len(body.Password) > 256 {
+		writeError(w, 400, "validation_failed", "A password of 8 to 256 characters is required")
 		return
 	}
 	var domain string

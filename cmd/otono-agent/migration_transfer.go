@@ -29,6 +29,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -48,7 +49,9 @@ type transferState struct {
 	Error       string `json:"error,omitempty"`
 	ArchivePath string `json:"archivePath,omitempty"`
 	Source      string `json:"source,omitempty"`
+	Direct      bool   `json:"direct"` // ArchivePath holds the settings only; the restore copies the rest
 	BytesDone   int64  `json:"bytesDone"`
+	BytesTotal  int64  `json:"bytesTotal"` // -1 when the server does not say
 }
 
 var transfers = struct {
@@ -88,6 +91,31 @@ func migrationTransfer(payload map[string]any) (map[string]any, error) {
 		transfers.Unlock()
 		return map[string]any{"phase": state.Phase}, nil
 	}
+	fresh := str(payload, "useExisting") != "true"
+	// With root's password the account is copied straight over SSH (migration_direct.go).
+	if str(payload, "whmUser") == "root" && str(payload, "password") != "" && str(payload, "token") == "" && fresh {
+		s, err := newDirectSource(payload)
+		if err != nil {
+			transfers.Unlock()
+			return nil, err
+		}
+		transfers.m[id] = &transferState{Phase: "reading the account's settings"}
+		transfers.Unlock()
+		go func() {
+			target := filepath.Join(migrationDirs[1], s.account+"-"+time.Now().UTC().Format("20060102T150405Z")+settingsArchiveSuffix)
+			err := os.MkdirAll(migrationDirs[1], 0700)
+			if err == nil {
+				err = s.fetchSettings(target)
+			}
+			setTransfer(id, func(t *transferState) {
+				t.Done, t.Direct, t.ArchivePath = true, true, target
+				if err != nil {
+					t.Error = err.Error()
+				}
+			})
+		}()
+		return map[string]any{"phase": "reading the account's settings"}, nil
+	}
 	// With a WHM login the account's own token is made when the transfer begins.
 	var whm *whmClient
 	var err error
@@ -104,7 +132,6 @@ func migrationTransfer(payload map[string]any) (map[string]any, error) {
 	}
 	transfers.m[id] = &transferState{Phase: "connecting"}
 	transfers.Unlock()
-	fresh := str(payload, "useExisting") != "true"
 	go func() {
 		var archive, source string
 		var err error
@@ -156,7 +183,7 @@ func newUAPIClient(payload map[string]any) (*uapiClient, string, error) {
 	} else {
 		c.auth = "Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+password))
 	}
-	tlsConfig, err := transferTLS(str(payload, "certSha256"))
+	tlsConfig, err := transferTLS(payload)
 	if err != nil {
 		return nil, "", err
 	}
@@ -170,7 +197,13 @@ func newUAPIClient(payload map[string]any) (*uapiClient, string, error) {
 // transferTLS checks the server before the login is sent: against the system's certificate
 // authorities, or, for a server with a self-signed certificate (common on cPanel) or one
 // reached by IP address, against the SHA-256 fingerprint the administrator gave.
-func transferTLS(fingerprint string) (*tls.Config, error) {
+//
+// insecure takes any certificate: the administrator ticked it for this server. A fingerprint wins.
+func transferTLS(payload map[string]any) (*tls.Config, error) {
+	fingerprint := str(payload, "certSha256")
+	if insecure, _ := payload["insecure"].(bool); insecure && fingerprint == "" {
+		return &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}, nil
+	}
 	if fingerprint == "" {
 		return &tls.Config{MinVersion: tls.VersionTLS12}, nil
 	}
@@ -198,7 +231,7 @@ func transferTLSError(err error) error {
 	if !errors.As(err, &bad) || len(bad.UnverifiedCertificates) == 0 {
 		return err
 	}
-	return fmt.Errorf("the server's certificate is not trusted (%v); the login was not sent. Its SHA-256 fingerprint is %X: compare it with the certificate on that server, then start the transfer again with the fingerprint",
+	return fmt.Errorf("the server's certificate is not trusted (%v); the login was not sent. Its SHA-256 fingerprint is %X: compare it with the certificate on that server, then start the transfer again with the fingerprint, or with Accept an untrusted certificate",
 		bad.Err, sha256.Sum256(bad.UnverifiedCertificates[0].Raw))
 }
 
@@ -314,6 +347,9 @@ func runTransfer(id string, c *uapiClient, username string, fresh bool) (string,
 				}
 				if name != file || b.size != size {
 					file, size, stableSince = name, b.size, time.Now()
+					setTransfer(id, func(s *transferState) { // cPanel names no total
+						s.Phase = fmt.Sprintf("backing up on the cPanel server: %d MB so far", size>>20)
+					})
 				}
 			}
 			if file != "" && size > 0 && time.Since(stableSince) >= 2*time.Minute {
@@ -345,12 +381,17 @@ func runTransfer(id string, c *uapiClient, username string, fresh bool) (string,
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", "", err
 	}
+	var fs syscall.Statfs_t
+	if syscall.Statfs(dir, &fs) == nil && int64(fs.Bavail)*int64(fs.Bsize) < resp.ContentLength+1<<30 {
+		return "", "", fmt.Errorf("not enough disk space in %s for the %d MB backup (1 GB must stay free)", dir, resp.ContentLength>>20)
+	}
 	target := filepath.Join(dir, username+"-"+time.Now().UTC().Format("20060102T150405Z")+".tar.gz")
 	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return "", "", err
 	}
 	defer out.Close()
+	setTransfer(id, func(s *transferState) { s.BytesTotal = resp.ContentLength })
 	counter := &countWriter{id: id}
 	if _, err := io.Copy(io.MultiWriter(out, counter), resp.Body); err != nil {
 		_ = os.Remove(target)

@@ -1,10 +1,11 @@
 package main
 
-// Many accounts at once from a cPanel server: the WHM API (port 2087) with an API token of root or
-// a reseller lists them, and gives each transfer a cPanel token of its own account for a day. The
+// Many accounts at once from a cPanel server: the WHM API (port 2087) with the password or an API
+// token of root or a reseller lists them, and gives each transfer a cPanel token of its own account for a day. The
 // transfer is then the same as for one account (migration_transfer.go).
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,14 +33,19 @@ func newWHMClient(payload map[string]any) (*whmClient, error) {
 	if !transferHostRE.MatchString(host) || !transferPortRE.MatchString(port) || !whmUserRE.MatchString(username) {
 		return nil, errors.New("host, port or WHM user is not valid")
 	}
-	if token == "" || strings.ContainsAny(token, "\r\n") {
-		return nil, errors.New("a WHM API token is required")
+	password := str(payload, "password")
+	if (token == "" && password == "") || strings.ContainsAny(token+password, "\r\n") {
+		return nil, errors.New("the WHM password or an API token is required")
 	}
-	tlsConfig, err := transferTLS(str(payload, "certSha256"))
+	auth := "whm " + username + ":" + token
+	if token == "" {
+		auth = "Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+password))
+	}
+	tlsConfig, err := transferTLS(payload)
 	if err != nil {
 		return nil, err
 	}
-	return &whmClient{base: "https://" + host + ":" + port, auth: "whm " + username + ":" + token, http: &http.Client{
+	return &whmClient{base: "https://" + host + ":" + port, auth: auth, http: &http.Client{
 		Timeout:       2 * time.Minute,
 		Transport:     &http.Transport{TLSClientConfig: tlsConfig},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -60,7 +66,7 @@ func (c *whmClient) call(function string, args url.Values, out any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return errors.New("the WHM server refused the login (check the user, the API token and its privileges)")
+		return errors.New("the WHM server refused the login (check the user and the password or API token; a password does not work for a user with two-factor authentication, and a token needs the list-accts and cpanel-api privileges)")
 	}
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("WHM API %s: HTTP %d", function, resp.StatusCode)

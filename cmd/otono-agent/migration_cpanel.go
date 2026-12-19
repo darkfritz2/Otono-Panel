@@ -232,6 +232,18 @@ func cpContactEmail(source, username string) string {
 	return ""
 }
 
+// cpMainDomain returns the account's main domain from the text of cp/<user> (DNS=), or "".
+func cpMainDomain(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "DNS="); ok {
+			if value = strings.ToLower(strings.TrimSpace(value)); domainRE.MatchString(value) {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
 // cpServerIP returns the old server's IPv4 address for the account from cp/<user> (IP=), or
 // "". Zone records with this address are the ones that move here; any other address is the
 // customer's own and is imported as it is.
@@ -448,7 +460,7 @@ func cpMailboxes(source string, domains []string) (boxes []map[string]any, skipp
 			if local == "" {
 				continue
 			}
-			if !cpLocalRE.MatchString(local) || !usernameRE.MatchString(local+"x") {
+			if len(local) > 64 || !mailboxLocalRE.MatchString(local) {
 				skipped = append(skipped, "mailbox "+local+"@"+domain+" (invalid name)")
 				continue
 			}

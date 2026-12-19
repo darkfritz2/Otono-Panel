@@ -53,8 +53,11 @@ var (
 	// a name before its package is installed would get into every home.
 	reservedAccountNames = map[string]bool{"backups": true, "nginx": true, "apache": true, "nobody": true, "lswrkr": true}
 	// Mail local part: dot-atom subset, no spaces or Postfix map metacharacters.
-	mailLocalRE = regexp.MustCompile(`^[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*$`)
-	domainRE    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+	// A mailbox name is also a folder name and a Dovecot login: no "+" (Postfix reads what follows as
+	// an extension), no "%" (a Dovecot variable), no "-" or "." at either end.
+	mailboxLocalRE = regexp.MustCompile(`^[a-z0-9_]+(-+[a-z0-9_]+)*(\.[a-z0-9_]+(-+[a-z0-9_]+)*)*$`)
+	mailLocalRE    = regexp.MustCompile(`^[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*$`)
+	domainRE       = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 	// ftpVirtualRE matches extra FTP logins of the form login@domain.
 	ftpVirtualRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 )

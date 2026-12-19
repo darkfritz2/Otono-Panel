@@ -418,8 +418,7 @@ func mailMailbox(payload map[string]any) (map[string]any, error) {
 	email := strings.ToLower(str(payload, "email"))
 	password := str(payload, "password")
 	parts := strings.SplitN(email, "@", 2)
-	// The local part follows the username pattern, but may be one character shorter (hence the "x").
-	if len(parts) != 2 || !usernameRE.MatchString(parts[0]+"x") || !domainRE.MatchString(parts[1]) {
+	if len(parts) != 2 || len(parts[0]) > 64 || !mailboxLocalRE.MatchString(parts[0]) || !domainRE.MatchString(parts[1]) {
 		return nil, errors.New("invalid mailbox address")
 	}
 	local, domain := parts[0], parts[1]

@@ -72,9 +72,19 @@ func migrationInspect(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	// The main domain prefills the new account's domain; the folder name is the one listed.
+	// cp/<user> comes before the databases and the home; userdata/main comes after them, so in a
+	// large archive it can lie beyond what archiveMember scans.
 	domain := ""
 	for _, line := range strings.Split(string(listing), "\n") {
 		line = strings.TrimPrefix(strings.TrimSpace(line), "./")
+		if strings.HasSuffix(line, "/cp/"+root) && strings.Count(line, "/") == 2 {
+			if text, ok := archiveMember(archive, line, 1<<20, 1<<30); ok {
+				domain = cpMainDomain(text)
+			}
+			if domain != "" {
+				break
+			}
+		}
 		if strings.HasSuffix(line, "/userdata/main") && strings.Count(line, "/") == 2 {
 			if text, ok := archiveMember(archive, line, 1<<20, 1<<30); ok {
 				domain = strings.ToLower(cpYAMLValue(text, "main_domain"))
@@ -112,12 +122,38 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	if !usernameRE.MatchString(username) || homeErr != nil {
 		return nil, errors.New("invalid account")
 	}
+	// The account is copied from its cPanel server: the archive holds only its settings.
+	var direct *directSource
+	var sizes directSizes
+	if remote, ok := payload["remote"].(map[string]any); ok {
+		if !strings.HasSuffix(archive, settingsArchiveSuffix) {
+			return nil, errors.New("not the settings of a direct copy")
+		}
+		var err error
+		if direct, err = newDirectSource(remote); err != nil {
+			return nil, err
+		}
+	} else if strings.HasSuffix(archive, settingsArchiveSuffix) {
+		return nil, errors.New("this archive holds settings only; transfer the account again")
+	}
 	// Before anything is written: without the user, root would leave its own files in /home.
 	if !linuxUserExists(username) {
 		return nil, errors.New("the account's Linux user does not exist on this server")
 	}
 	archive, err := migrationArchivePath(archive)
 	if err != nil {
+		return nil, err
+	}
+	if direct != nil {
+		defer os.Remove(archive) // of no use to another restore
+		if sizes, err = direct.measure(); err != nil {
+			return nil, err
+		}
+		if err := sizes.fits(); err != nil {
+			return nil, err
+		}
+	}
+	if err := archiveFits(archive, "/var/lib/otono-agent", filepath.Dir(home)); err != nil {
 		return nil, err
 	}
 	staging, err := os.MkdirTemp("/var/lib/otono-agent", "migration-")
@@ -178,11 +214,27 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := restoreArchiveHome(username, home, source); err != nil {
+	importDump := importSQLFile
+	if direct != nil {
+		if err := direct.fetchParts(source, sizes.home); err != nil {
+			return nil, err
+		}
+		dropped, err := cpmoveEntriesSafe(staging) // the fetched files are as untrusted as the archive
+		if err != nil {
+			return nil, err
+		}
+		droppedLinks = append(droppedLinks, dropped...)
+		importDump = func(db, _ string) error { return direct.importDatabase(payload, db) }
+	}
+	var copyHome func() error
+	if direct != nil {
+		copyHome = func() error { return direct.copyHome(payload, sizes, username, home) }
+	}
+	if err := restoreArchiveHome(username, home, source, copyHome); err != nil {
 		return nil, err
 	}
 	labelProblem := relabelHomeMail(username, home)
-	dumps, err := importArchiveDatabases(source, otonoAccount, stringList(payload["ownedDatabases"]))
+	dumps, err := importArchiveDatabases(source, otonoAccount, stringList(payload["ownedDatabases"]), importDump)
 	if err != nil {
 		return nil, err
 	}
@@ -294,8 +346,9 @@ func archiveAccountFolder(staging string) (string, error) {
 	return source, nil
 }
 
-// restoreArchiveHome copies the archive's home into the account's and gives it to the user.
-func restoreArchiveHome(username, home, source string) error {
+// restoreArchiveHome copies the archive's home into the account's and gives it to the user;
+// copyHome, when set, brings the home from elsewhere instead.
+func restoreArchiveHome(username, home, source string, copyHome func() error) error {
 	if err := os.MkdirAll(home, 0755); err != nil {
 		return err
 	}
@@ -303,7 +356,11 @@ func restoreArchiveHome(username, home, source string) error {
 	if err != nil {
 		return err
 	}
-	if info, err := os.Stat(filepath.Join(source, "homedir")); err == nil && info.IsDir() {
+	if copyHome != nil {
+		if err := copyHome(); err != nil {
+			return fmt.Errorf("home: %w", err)
+		}
+	} else if info, err := os.Stat(filepath.Join(source, "homedir")); err == nil && info.IsDir() {
 		if out, err := exec.Command("rsync", "-a", filepath.Join(source, "homedir")+"/", home+"/").CombinedOutput(); err != nil {
 			return fmt.Errorf("home: %s", strings.TrimSpace(string(out)))
 		}
@@ -338,7 +395,7 @@ type archiveDatabases struct{ created, replaced, skipped []string }
 
 // importArchiveDatabases imports the archive's dumps: new databases are created, the account's
 // own are replaced, any other existing one is skipped. otonoAccount is set for our own backups.
-func importArchiveDatabases(source, otonoAccount string, ownedDatabases []string) (archiveDatabases, error) {
+func importArchiveDatabases(source, otonoAccount string, ownedDatabases []string, importDump func(db, path string) error) (archiveDatabases, error) {
 	result := archiveDatabases{created: []string{}, replaced: []string{}, skipped: []string{}}
 	// Databases the target account owns already (a restore over it): their dumps replace
 	// them. Any other database that exists may be another account's and is skipped.
@@ -358,6 +415,7 @@ func importArchiveDatabases(source, otonoAccount string, ownedDatabases []string
 		}
 		db := strings.TrimSuffix(entry.Name(), ".sql")
 		if !databaseIdent(db) {
+			result.skipped = append(result.skipped, db+" (name not supported here)")
 			continue
 		}
 		// Never a system schema or a database that exists already (it may be another
@@ -375,7 +433,7 @@ func importArchiveDatabases(source, otonoAccount string, ownedDatabases []string
 			// reported and the rest goes on.
 			err := exec.Command("mysql", "-uroot", "-e", "CREATE DATABASE IF NOT EXISTS `"+db+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci").Run()
 			if err == nil {
-				err = importSQLFile(db, sqlPath)
+				err = importDump(db, sqlPath)
 			}
 			if err != nil {
 				result.skipped = append(result.skipped, db+" (import failed: "+lastLines(err.Error(), 1)+")")
@@ -388,11 +446,15 @@ func importArchiveDatabases(source, otonoAccount string, ownedDatabases []string
 			result.skipped = append(result.skipped, db)
 			continue
 		}
-		if out, err := exec.Command("mysql", "-uroot", "-e", "CREATE DATABASE IF NOT EXISTS `"+db+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci").CombinedOutput(); err != nil {
+		if out, err := exec.Command("mysql", "-uroot", "-e", "CREATE DATABASE `"+db+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci").CombinedOutput(); err != nil {
 			return result, fmt.Errorf("create database %s: %s", db, strings.TrimSpace(string(out)))
 		}
-		if err := importSQLFile(db, sqlPath); err != nil {
-			return result, err
+		if err := importDump(db, sqlPath); err != nil {
+			// Made just above and half filled: it would block the next try as "exists already".
+			// The rest of the account goes on, and the message names the database.
+			_ = exec.Command("mysql", "-uroot", "-e", "DROP DATABASE IF EXISTS `"+db+"`").Run()
+			result.skipped = append(result.skipped, db+" (import failed: "+lastLines(err.Error(), 1)+")")
+			continue
 		}
 		result.created = append(result.created, db)
 	}
@@ -533,6 +595,10 @@ func importArchiveCrontab(source, username string) error {
 		}
 		if err := os.Chmod(target, 0600); err != nil {
 			return err
+		}
+		// cp -a kept the staging folder's label, and crond refuses a table with that one.
+		if out, err := exec.Command("restorecon", target).CombinedOutput(); err != nil {
+			return fmt.Errorf("cron label: %s", strings.TrimSpace(string(out)))
 		}
 	}
 	return nil

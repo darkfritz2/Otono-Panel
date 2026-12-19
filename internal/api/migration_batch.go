@@ -1,6 +1,6 @@
 package api
 
-// Many accounts at once from a cPanel server: list them with a WHM API token, choose, and each one
+// Many accounts at once from a cPanel server: list them with the WHM password or an API token, choose, and each one
 // is transferred and restored into a new account (administrators).
 
 import (
@@ -10,23 +10,31 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/store"
 )
 
-type whmLogin struct{ Host, WhmUser, Token, CertSHA256 string }
+type whmLogin struct {
+	Host, WhmUser, Password, Token, CertSHA256 string
+	SSHPort                                    string // for a direct copy; empty is 22
+	Insecure                                   bool   // take any certificate and SSH key
+}
 
 func (l *whmLogin) clean() string {
 	l.Host, l.WhmUser = strings.TrimSpace(l.Host), strings.ToLower(strings.TrimSpace(l.WhmUser))
-	l.Token = strings.TrimSpace(l.Token)
+	l.Token, l.SSHPort = strings.TrimSpace(l.Token), strings.TrimSpace(l.SSHPort)
 	l.CertSHA256 = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(l.CertSHA256), ":", ""))
 	if l.WhmUser == "" {
 		l.WhmUser = "root"
 	}
-	if l.Host == "" || l.Token == "" {
-		return "The server and a WHM API token are required"
+	if l.Host == "" || (l.Password == "" && l.Token == "") {
+		return "The server and the WHM password or an API token are required"
+	}
+	if port, err := strconv.Atoi(l.SSHPort); l.SSHPort != "" && (err != nil || port < 1 || port > 65535) {
+		return "The SSH port must be a number from 1 to 65535"
 	}
 	if l.CertSHA256 != "" && !certSHA256RE.MatchString(l.CertSHA256) {
 		return "The certificate fingerprint must be a SHA-256 fingerprint (64 hex digits)"
@@ -34,8 +42,8 @@ func (l *whmLogin) clean() string {
 	return ""
 }
 
-// migrationAccounts: POST /api/migrations/accounts {host, whmUser, token, certSha256}. The token is
-// not stored. exists marks accounts this panel cannot take because the name or domain is here.
+// migrationAccounts: POST /api/migrations/accounts {host, whmUser, password or token, certSha256}.
+// The login is not stored. exists marks accounts this panel cannot take because the name or domain is here.
 func (s *Server) migrationAccounts(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -50,7 +58,7 @@ func (s *Server) migrationAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	var endpoint string
 	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
-	result, err := s.Agent.Call(endpoint, "migration.accounts", map[string]any{"host": body.Host, "whmUser": body.WhmUser, "token": body.Token, "certSha256": body.CertSHA256})
+	result, err := s.Agent.Call(endpoint, "migration.accounts", map[string]any{"host": body.Host, "whmUser": body.WhmUser, "password": body.Password, "token": body.Token, "certSha256": body.CertSHA256, "insecure": body.Insecure})
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return
@@ -130,15 +138,16 @@ func (s *Server) createMigrationBatch(w http.ResponseWriter, r *http.Request) {
 			if body.UseExisting {
 				use = "true"
 			}
-			// The token stays in a job only until that job ends (worker finish) or is cancelled, and
+			// The login stays in a job only until that job ends (worker finish) or is cancelled, and
 			// sealed with the server's key: hundreds can wait for hours and are in database dumps.
 			token, sealErr := security.SealTOTP(id, body.Token)
-			if sealErr != nil {
-				writeError(w, 500, "internal_error", sealErr.Error())
+			password, sealErr2 := security.SealTOTP(id, body.Password)
+			if sealErr != nil || sealErr2 != nil {
+				writeError(w, 500, "internal_error", "The login could not be encrypted")
 				return
 			}
-			payload, _ := json.Marshal(map[string]any{"migrationId": id, "host": body.Host, "cpanelUser": user, "whmUser": body.WhmUser, "token": token,
-				"certSha256": body.CertSHA256, "useExisting": use, "restoreAs": currentUser(r).ID, "packageId": body.PackageID})
+			payload, _ := json.Marshal(map[string]any{"migrationId": id, "host": body.Host, "cpanelUser": user, "whmUser": body.WhmUser, "password": password, "token": token,
+				"sshPort": body.SSHPort, "certSha256": body.CertSHA256, "insecure": body.Insecure, "useExisting": use, "restoreAs": currentUser(r).ID, "packageId": body.PackageID})
 			_, err = tx.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.transfer','queued',?)", payload)
 		}
 		if err != nil {
@@ -150,7 +159,7 @@ func (s *Server) createMigrationBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.batch", "migration", body.Host, map[string]any{"accounts": body.Accounts, "packageId": body.PackageID, "ip": clientIP(r)})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.batch", "migration", body.Host, map[string]any{"accounts": body.Accounts, "packageId": body.PackageID, "insecure": body.Insecure, "ip": clientIP(r)})
 	writeJSON(w, 202, map[string]any{"queued": len(body.Accounts)})
 }
 
@@ -174,6 +183,9 @@ func (s *Server) cancelMigrations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"cancelled": n})
 }
 
+// remoteSourceKey carries remote from RestoreTransferred to createMigrationRestore: never from a request.
+type remoteSourceKey struct{}
+
 // answer keeps what a handler writes.
 type answer struct {
 	header http.Header
@@ -187,13 +199,14 @@ func (a *answer) Write(b []byte) (int, error) { return a.body.Write(b) }
 
 // RestoreTransferred makes a new account from a downloaded archive, by the same handler and with
 // the same checks as Restore archive, in the name of the administrator who chose the accounts.
-func (s *Server) RestoreTransferred(adminID int64, archive string, packageID int64) (int64, error) {
+// remote is the cPanel server's SSH login when the archive holds the settings only.
+func (s *Server) RestoreTransferred(adminID int64, archive string, packageID int64, remote map[string]any) (int64, error) {
 	user := store.User{ID: adminID}
 	if err := s.Store.DB.QueryRow("SELECT username,role,status FROM users WHERE id=? AND role='admin' AND status='active'", adminID).Scan(&user.Username, &user.Role, &user.Status); err != nil {
 		return 0, errors.New("the administrator who started the transfer is gone")
 	}
 	raw, _ := json.Marshal(map[string]any{"archivePath": archive, "packageId": packageID})
-	r, err := http.NewRequestWithContext(context.WithValue(context.Background(), userKey, user), "POST", "/api/migrations/restore", bytes.NewReader(raw))
+	r, err := http.NewRequestWithContext(context.WithValue(context.WithValue(context.Background(), userKey, user), remoteSourceKey{}, remote), "POST", "/api/migrations/restore", bytes.NewReader(raw))
 	if err != nil {
 		return 0, err
 	}

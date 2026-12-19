@@ -6,10 +6,12 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // validateSQLFile rejects dump lines that start with a mysql client command (shell escape, source, system).
@@ -19,32 +21,65 @@ func validateSQLFile(path string) error {
 		return err
 	}
 	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	lineNo := 0
-	for scanner.Scan() {
-		lineNo++
-		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "\\!") || strings.HasPrefix(line, "\\.") {
-			return fmt.Errorf("SQL shell escape rejected at line %d", lineNo)
+	_, err = io.Copy(io.Discard, newSQLLineCheck(file))
+	return err
+}
+
+// sqlLineCheck passes a dump through and fails at a line that starts with a client command.
+type sqlLineCheck struct {
+	r       *bufio.Reader
+	rest    []byte
+	line    int
+	midLine bool
+}
+
+func newSQLLineCheck(r io.Reader) *sqlLineCheck {
+	return &sqlLineCheck{r: bufio.NewReaderSize(r, 1<<20)}
+}
+
+func (c *sqlLineCheck) Read(p []byte) (int, error) {
+	if len(c.rest) == 0 {
+		chunk, err := c.r.ReadSlice('\n') // a longer line comes in pieces
+		if len(chunk) == 0 {
+			return 0, err
 		}
-		lower := strings.ToLower(line)
-		if strings.HasPrefix(lower, "source ") || strings.HasPrefix(lower, "system ") {
-			return fmt.Errorf("SQL client command rejected at line %d", lineNo)
+		if !c.midLine {
+			c.line++
+			start := strings.ToLower(strings.TrimSpace(string(chunk[:min(len(chunk), 4096)])))
+			if strings.HasPrefix(start, "\\!") || strings.HasPrefix(start, "\\.") {
+				return 0, fmt.Errorf("SQL shell escape rejected at line %d", c.line)
+			}
+			if strings.HasPrefix(start, "source ") || strings.HasPrefix(start, "system ") {
+				return 0, fmt.Errorf("SQL client command rejected at line %d", c.line)
+			}
 		}
+		c.midLine = chunk[len(chunk)-1] != '\n'
+		c.rest = chunk
 	}
-	return scanner.Err()
+	n := copy(p, c.rest)
+	c.rest = c.rest[n:]
+	return n, nil
 }
 
 // importSQLFile imports a dump using a temporary database user that only has
 // privileges on the target database. The mysql client therefore cannot read
 // arbitrary files or run as MariaDB root.
 func importSQLFile(database, path string) error {
-	if !databaseIdent(database) {
-		return errors.New("invalid database name")
-	}
 	if err := validateSQLFile(path); err != nil {
 		return err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return importSQL(database, filepath.Base(path), file)
+}
+
+// importSQL is importSQLFile for a dump that is being read; name is for messages.
+func importSQL(database, name string, dump io.Reader) error {
+	if !databaseIdent(database) {
+		return errors.New("invalid database name")
 	}
 	user := "otono_imp_" + randomAgentPassword()[:12]
 	password := randomAgentPassword()
@@ -69,19 +104,14 @@ func importSQLFile(database, path string) error {
 	if err := os.WriteFile(defaultsPath, []byte("[client]\nuser="+user+"\npassword="+password+"\n"), 0600); err != nil {
 		return err
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
 	// --binary-mode turns off client commands such as \! (shell) anywhere in the dump; the
 	// line-start check above misses them in the middle of a line. --sandbox refuses the
 	// rest (source, system), and --local-infile=0 stops LOAD DATA LOCAL INFILE from reading
 	// root's files (this client runs as root) into the user's table.
 	cmd := exec.Command("mysql", "--defaults-extra-file="+defaultsPath, "--binary-mode", "--sandbox", "--local-infile=0", database)
-	cmd.Stdin = file
+	cmd.Stdin, cmd.WaitDelay = dump, 5*time.Second
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("import %s: %s", filepath.Base(path), strings.TrimSpace(string(out)))
+		return fmt.Errorf("import %s: %s", name, strings.TrimSpace(string(out)+" "+err.Error()))
 	}
 	return nil
 }

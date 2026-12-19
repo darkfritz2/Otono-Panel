@@ -3348,11 +3348,14 @@ async function renderPHPStack(content) {
   );
 }
 
-// chooseMigrationAccounts: the second step of Many accounts.
+// chooseMigrationAccounts: the second step of a cPanel transfer through port 2087.
 function chooseMigrationAccounts(login, accounts, packages) {
   openModal(
     `Accounts on ${login.host}`,
-    'Each chosen account is backed up there, downloaded, and restored into a new account here, two at a time. Both servers need free disk space for the archives. Owners get a new panel password: set one under Accounts.',
+    (login.whmUser === 'root' && login.password && !login.token
+      ? 'The files and databases of each chosen account are copied straight into a new account here over SSH. Nothing is backed up on the old server first.'
+      : 'Each chosen account is backed up in its home on the old server, downloaded, and restored into a new account here. Both servers need free disk space for that. Sign in as root with the password, without a token, to copy directly instead.') +
+      ' Owners get a new panel password: set one under Accounts.',
     `<div class="field"><label>Search</label><input id="mig-q" placeholder="User or domain"></div><label class="small"><input type="checkbox" id="mig-all"> All shown</label>
       <div class="table-wrap" style="max-height:320px;overflow:auto"><table><thead><tr><th></th><th>User</th><th>Domain</th><th>Disk</th><th>Plan</th></tr></thead><tbody>${
         accounts
@@ -3399,6 +3402,14 @@ function chooseMigrationAccounts(login, accounts, packages) {
     });
 }
 
+const migrationRows = (items) =>
+  items
+    .map(
+      (j) =>
+        `<tr><td>${esc(j.kind)}</td><td class="small">${esc(j.sourceHost || '—')} ${esc(j.sourceAccount || '')}</td><td>${esc(j.domain || j.username)}</td><td>${badge(j.status)}</td><td>${j.progress}%</td><td class="small">${esc(j.message)}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td></tr>`,
+    )
+    .join('') || '<tr><td colspan="7" class="muted">No migrations.</td></tr>';
+
 // ---- Admin: transfers and migration (/migrations) ------------------------------------------
 async function renderMigrations(content) {
   const [jobs, accounts, packages, nodes] = await Promise.all([
@@ -3410,9 +3421,20 @@ async function renderMigrations(content) {
   content.innerHTML = head(
     'Migration',
     'Move an account from a cPanel server, or restore an account archive copied to /home/backups.',
-    `<button class="btn primary" id="mig-transfer">cPanel transfer</button> <button class="btn" id="mig-many">Many accounts</button> ${jobs.items.some((j) => j.kind === 'transfer' && j.status === 'queued') ? '<button class="btn" id="mig-cancel">Cancel waiting transfers</button>' : ''} <button class="btn" id="mig-restore">Restore archive</button>`,
+    `<button class="btn primary" id="mig-transfer">cPanel transfer</button> ${jobs.items.some((j) => j.kind === 'transfer' && j.status === 'queued') ? '<button class="btn" id="mig-cancel">Cancel waiting transfers</button>' : ''} <button class="btn" id="mig-restore">Restore archive</button>`,
   );
-  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Kind</th><th>Source</th><th>Account</th><th>Status</th><th>Progress</th><th>Message</th><th>Created</th></tr></thead><tbody>${jobs.items.map((j) => `<tr><td>${esc(j.kind)}</td><td class="small">${esc(j.sourceHost || '—')} ${esc(j.sourceAccount || '')}</td><td>${esc(j.domain || j.username)}</td><td>${badge(j.status)}</td><td>${j.progress}%</td><td class="small">${esc(j.message)}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No migrations.</td></tr>'}</tbody></table></div>`;
+  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Kind</th><th>Source</th><th>Account</th><th>Status</th><th>Progress</th><th>Message</th><th>Created</th></tr></thead><tbody id="mig-rows">${migrationRows(jobs.items)}</tbody></table></div>`;
+  // Live while something runs, until the page is left.
+  const follow = async (items) => {
+    const body = document.getElementById('mig-rows');
+    if (!body || !items.some((j) => j.status === 'queued' || j.status === 'running')) return;
+    await new Promise((done) => setTimeout(done, 5000));
+    if (!body.isConnected) return;
+    const next = await api('/api/migrations').catch(() => ({ items })); // a short break in the connection
+    body.innerHTML = migrationRows(next.items);
+    follow(next.items);
+  };
+  follow(jobs.items);
   const cancel = document.getElementById('mig-cancel');
   if (cancel)
     cancel.onclick = async () => {
@@ -3421,47 +3443,62 @@ async function renderMigrations(content) {
       toast(`${r.cancelled} cancelled`);
       renderPage();
     };
-  document.getElementById('mig-many').onclick = () =>
-    openModal(
-      'Many accounts from a cPanel server',
-      'An API token of root, or of a reseller for their own accounts (WHM: Manage API Tokens), lists the accounts. The token needs the list-accts and cpanel-api privileges.',
-      field('host', 'cPanel server (host name or IP)') +
-        field('whmUser', 'WHM user', 'root') +
-        field('token', 'WHM API token', '', 'password') +
-        field('certSha256', 'Certificate SHA-256 fingerprint (only for a self-signed certificate)', '', 'text', false),
-      async (login) => {
-        const found = await api('/api/migrations/accounts', { method: 'POST', body: JSON.stringify(login) });
-        setTimeout(() => chooseMigrationAccounts(login, found.items || [], packages.items), 0);
-      },
-    );
-  document.getElementById('mig-transfer').onclick = () =>
+  // One window for both ways in: port 2087 (WHM) lists the server's accounts to choose from, port
+  // 2083 (cPanel) transfers the one account that signs in.
+  document.getElementById('mig-transfer').onclick = () => {
     openModal(
       'cPanel transfer',
-      'Signs in to the account on the cPanel server, makes a full backup there and downloads it. Then restore it with Restore archive.',
+      '',
       field('host', 'cPanel server (host name or IP)') +
-        field('port', 'Port', '2083', 'number') +
-        field('cpanelUser', 'Account user name on the cPanel server') +
-        field('password', 'Account password', '', 'password', false) +
+        field('port', 'Port', '2087', 'text', true, [
+          { value: '2087', label: '2087: WHM, choose from the list of accounts' },
+          { value: '2083', label: '2083: cPanel, one account' },
+        ]) +
+        field('user', 'WHM user', 'root') +
+        field('password', 'Password', '', 'password', false) +
         field('token', 'Or an API token instead of the password', '', 'password', false) +
-        field('certSha256', 'Certificate SHA-256 fingerprint (only for a self-signed certificate)', '', 'text', false) +
-        '<label class="small"><input type="checkbox" name="useExisting"> Use the newest backup already in the account\'s home instead of making a new one</label>',
+        `<div data-port="2087">${field('sshPort', 'SSH port (root with the password: files and databases are copied directly)', '22', 'number', false)}</div>` +
+        '<label class="small"><input type="checkbox" name="insecure"> Accept an untrusted certificate (self-signed, expired or for another name). Someone between the two servers could then read the password.</label>' +
+        field('certSha256', 'Or only this certificate: its SHA-256 fingerprint', '', 'text', false) +
+        '<div data-port="2083"><label class="small"><input type="checkbox" name="useExisting"> Use the newest backup already in the account\'s home instead of making a new one</label></div>',
       async (v) => {
+        const login = {
+          host: v.host,
+          password: v.password,
+          token: v.token,
+          certSha256: v.certSha256,
+          insecure: Boolean(v.insecure),
+        };
+        if (v.port === '2087') {
+          Object.assign(login, { whmUser: v.user, sshPort: v.sshPort });
+          const found = await api('/api/migrations/accounts', { method: 'POST', body: JSON.stringify(login) });
+          setTimeout(() => chooseMigrationAccounts(login, found.items || [], packages.items), 0);
+          return;
+        }
         await api('/api/migrations/transfer', {
           method: 'POST',
-          body: JSON.stringify({
-            host: v.host,
-            port: String(v.port),
-            cpanelUser: v.cpanelUser,
-            password: v.password,
-            token: v.token,
-            certSha256: v.certSha256,
-            useExisting: Boolean(v.useExisting),
-          }),
+          body: JSON.stringify({ ...login, port: v.port, cpanelUser: v.user, useExisting: Boolean(v.useExisting) }),
         });
         toast('Transfer queued');
         renderPage();
       },
     );
+    const form = document.getElementById('modal-form');
+    const port = form.elements.port;
+    const user = form.elements.user;
+    port.onchange = () => {
+      const whm = port.value === '2087';
+      modalEl.querySelector('.sub').textContent = whm
+        ? 'Sign in to WHM as root, or as a reseller for their own accounts, then choose the accounts. With two-factor authentication only a token works; it needs the list-accts and cpanel-api privileges.'
+        : 'Signs in to the account, makes a full backup there and downloads it. Then restore it with Restore archive.';
+      user.previousElementSibling.textContent = whm ? 'WHM user' : 'Account user name on the cPanel server';
+      if (whm && !user.value) user.value = 'root';
+      if (!whm && user.value === 'root') user.value = '';
+      form.querySelector('button[type=submit]').textContent = whm ? 'Show accounts' : 'Transfer';
+      form.querySelectorAll('[data-port]').forEach((part) => (part.hidden = part.dataset.port !== port.value));
+    };
+    port.onchange();
+  };
   document.getElementById('mig-restore').onclick = async () => {
     const found = await api('/api/migrations/archives');
     const archives = found.items || [];

@@ -32,21 +32,25 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 	// The remote backup and the download can take hours, longer than one agent call:
 	// the agent runs it in the background and this loop asks for its state.
 	w.background(j.finish, func() {
-		// The token of a list of accounts is sealed (api createMigrationBatch).
-		if sealed, _ := raw["token"].(string); sealed != "" {
-			token, err := security.OpenTOTP(migrationID, sealed)
+		// The login of a list of accounts is sealed (api createMigrationBatch).
+		for _, key := range []string{"password", "token"} {
+			sealed, _ := raw[key].(string)
+			if j.payload.RestoreAs == 0 { // a single transfer: as the administrator typed it
+				break
+			}
+			opened, err := security.OpenTOTP(migrationID, sealed)
 			if err != nil {
 				fail(err.Error())
 				return
 			}
-			raw["token"] = token
+			raw[key] = opened
 		}
 		if _, err := w.Agent.Call(endpoint, "migration.transfer", raw); err != nil {
 			fail(err.Error())
 			return
 		}
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=10,message='connecting' WHERE id=?", migrationID)
-		deadline := time.Now().Add(4 * time.Hour)
+		deadline, shown := time.Now().Add(4*time.Hour), ""
 		for time.Now().Before(deadline) {
 			time.Sleep(15 * time.Second)
 			state, err := w.Agent.Call(endpoint, "migration.transfer", map[string]any{"action": "status", "migrationId": migrationID})
@@ -63,13 +67,24 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 				archive, _ := state["archivePath"].(string)
 				message := "archive downloaded; restore it from Restore archive"
 				if j.payload.RestoreAs > 0 && w.RestoreNew != nil { // one of a list: the account is made too
-					restore, err := w.RestoreNew(j.payload.RestoreAs, archive, j.payload.PackageID)
+					var remote map[string]any
+					if direct, _ := state["direct"].(bool); direct {
+						remote = raw
+					}
+					restore, err := w.RestoreNew(j.payload.RestoreAs, archive, j.payload.PackageID, remote)
+					if err != nil && remote != nil {
+						fail(err.Error())
+						return
+					}
 					if err != nil {
 						_, _ = w.Store.DB.Exec("UPDATE migrations SET archive_path=? WHERE id=?", archive, migrationID)
 						fail("downloaded, but not restored: " + err.Error() + ". Restore it from Restore archive")
 						return
 					}
 					message = fmt.Sprintf("archive downloaded; the restore is migration %d", restore)
+					if remote != nil {
+						message = fmt.Sprintf("account created; its files and databases are copied by migration %d", restore)
+					}
 				}
 				_, _ = w.Store.DB.Exec("UPDATE migrations SET status='completed',progress=100,message=?,archive_path=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, archive, migrationID)
 				j.done()
@@ -77,10 +92,22 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 			}
 			progress := 20
 			if strings.HasPrefix(phase, "downloading") {
-				progress = 60
-				if mb, ok := state["bytesDone"].(float64); ok {
+				progress = 50
+				mb, _ := state["bytesDone"].(float64)
+				if total, _ := state["bytesTotal"].(float64); total > 0 {
+					progress += int(45 * min(mb/total, 1))
+					phase += fmt.Sprintf(" (%.0f of %.0f MB)", mb/1024/1024, total/1024/1024)
+				} else {
 					phase += fmt.Sprintf(" (%.0f MB)", mb/1024/1024)
 				}
+			}
+			// The Activity panel reads the job's log and progress; the log has room for 500 lines, so
+			// a line is added per step and percent, not per MB.
+			step, _, _ := strings.Cut(phase, ":")
+			step, _, _ = strings.Cut(step, " (")
+			if step = fmt.Sprint(progress, step); step != shown {
+				shown = step
+				j.log.agentLines([]string{time.Now().Format("15:04:05") + " " + phase}, progress)
 			}
 			_, _ = w.Store.DB.Exec("UPDATE migrations SET progress=?,message=? WHERE id=?", progress, phase, migrationID)
 		}
@@ -88,8 +115,40 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 	})
 }
 
-// jobMigrationRestore unpacks an archive (cPanel's or our own) into an account.
+// jobMigrationRestore brings an archive (cPanel's or our own) into an account. A direct copy from
+// the cPanel server can take hours, so it runs beside the queue.
 func (w *Worker) jobMigrationRestore(j *job) {
+	var raw struct {
+		Password string
+		Remote   map[string]any
+	}
+	_ = json.Unmarshal(j.raw, &raw)
+	if raw.Remote == nil {
+		w.migrationRestore(j, nil)
+		return
+	}
+	w.background(j.finish, func() {
+		password, err := security.OpenTOTP(j.payload.MigrationID, raw.Password)
+		if err != nil {
+			_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), j.payload.MigrationID)
+			j.fail(err.Error())
+			return
+		}
+		raw.Remote["password"] = password
+		// The agent's steps are the migration's message too: the Migration page shows that.
+		toLog := w.Agent.Progress
+		w.Agent.Progress = func(lines []string, percent int) {
+			toLog(lines, percent)
+			if len(lines) > 0 {
+				_, step, _ := strings.Cut(lines[len(lines)-1], " ")
+				_, _ = w.Store.DB.Exec("UPDATE migrations SET message=?,progress=GREATEST(progress,?) WHERE id=? AND status='running'", step, percent, j.payload.MigrationID)
+			}
+		}
+		w.migrationRestore(j, raw.Remote)
+	})
+}
+
+func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 	var archive, username, home, domain, endpoint, accountStatus string
 	var accountID int64
 	if err := w.Store.DB.QueryRow(`SELECT m.archive_path,a.username,a.home_dir,a.domain,n.endpoint,a.status,a.id FROM migrations m JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id WHERE m.id=?`, j.payload.MigrationID).Scan(&archive, &username, &home, &domain, &endpoint, &accountStatus, &accountID); err != nil {
@@ -105,7 +164,7 @@ func (w *Worker) jobMigrationRestore(j *job) {
 		j.fail(message)
 		return
 	}
-	_, _ = w.Store.DB.Exec("UPDATE migrations SET progress=25,message='extracting archive' WHERE id=?", j.payload.MigrationID)
+	_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=25,message='extracting archive' WHERE id=?", j.payload.MigrationID)
 	failMigration := func(message string) {
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, j.payload.MigrationID)
 		j.fail(message)
@@ -150,8 +209,15 @@ func (w *Worker) jobMigrationRestore(j *job) {
 	}
 	// A restore over an account replaces the databases it owns (agent migration.go).
 	owned, _ := w.accountDatabases(accountID)
-	result, err := w.Agent.Call(endpoint, "migration.restore", map[string]any{"archivePath": archive, "username": username, "homeDir": home, "domain": domain, "domains": w.accountDomains(accountID), "ownedDatabases": owned})
+	request := map[string]any{"archivePath": archive, "username": username, "homeDir": home, "domain": domain, "domains": w.accountDomains(accountID), "ownedDatabases": owned}
+	if remote != nil {
+		request["remote"] = remote
+	}
+	result, err := w.Agent.Call(endpoint, "migration.restore", request)
 	if err != nil {
+		if remote != nil {
+			err = fmt.Errorf("%w. Terminate the account here before you transfer it again", err)
+		}
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), j.payload.MigrationID)
 		j.fail(err.Error())
 		return
@@ -199,14 +265,14 @@ func (w *Worker) jobMigrationRestore(j *job) {
 		for _, item := range skipped {
 			names = append(names, fmt.Sprint(item))
 		}
-		message += "; skipped (exist already or system schema): " + strings.Join(names, ", ")
+		message += "; databases not imported (they exist here already unless it says why): " + strings.Join(names, ", ")
 	}
 	if notImported := w.importCPanelParts(endpoint, accountID, domain, result); len(notImported) > 0 {
 		message += "; not imported: " + strings.Join(notImported, "; ")
 		_ = w.Store.Audit(0, "system", "migration.not_imported", "migration", strconv.FormatInt(j.payload.MigrationID, 10), map[string]any{"items": notImported})
 	}
-	if len(message) > 1000 {
-		message = message[:990] + " (audit log)"
+	if r := []rune(message); len(r) > 1000 { // the column's size: a longer one is refused, and the status with it
+		message = string(r[:980]) + " (audit log)"
 	}
 	_, _ = w.Store.DB.Exec("UPDATE migrations SET status='completed',progress=100,message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, j.payload.MigrationID)
 	// Imported mail lands in /var/vmail; it moves into the account home like all mail.
