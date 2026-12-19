@@ -41,11 +41,16 @@ func (w *Worker) jobDatabaseCreate(j *job) {
 	password, _ = rawPayload["password"].(string)
 	var hosts []string
 	_ = json.Unmarshal(remote, &hosts)
-	if _, err := w.Agent.Call(nodeEndpoint, "database.create", map[string]any{"name": name, "username": username, "password": password, "engine": engine, "charset": charset, "remoteHosts": hosts}); err != nil {
+	create := map[string]any{"name": name, "username": username, "password": password, "engine": engine, "charset": charset, "remoteHosts": hosts}
+	if server, ok := rawPayload["serverId"]; ok {
+		create["serverId"] = server
+	}
+	if _, err := w.Agent.Call(nodeEndpoint, "database.create", create); err != nil {
 		j.fail(err.Error())
 		return
 	}
 	_, _ = w.Store.DB.Exec("UPDATE account_databases SET status='active' WHERE id=?", j.payload.AccountID)
+	w.relockDatabases(nodeEndpoint, j.payload.AccountID)
 	j.done()
 }
 
@@ -118,6 +123,7 @@ func (w *Worker) jobDatabaseRemote(j *job) {
 		j.fail(err.Error())
 		return
 	}
+	w.relockDatabases(endpoint, j.payload.DatabaseID)
 	j.done()
 }
 

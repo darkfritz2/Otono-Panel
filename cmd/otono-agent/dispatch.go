@@ -20,6 +20,9 @@ func dispatch(req request) (map[string]any, error) {
 		return jobProgressOp(req.Payload)
 	}
 	jobOf(req.Payload) // a job's call: its progress log exists from here on
+	if mariadbUpgradeBlocks[req.Op] && mariadbUpgrading() {
+		return nil, errors.New("MariaDB is being upgraded: try again when that is over")
+	}
 	// These operations write web server config: they wait while a stack switch holds the write lock.
 	if webStackOps[req.Op] {
 		webStackMu.RLock()
@@ -213,6 +216,8 @@ func dispatch(req request) (map[string]any, error) {
 		return fpmGlobal(req.Payload)
 	case "account.suspend":
 		return accountState(req.Payload, false)
+	case "account.dblock":
+		return databaseLock(req.Payload)
 	case "account.unsuspend":
 		return accountState(req.Payload, true)
 	// The second name for a terminate that keeps the home: an agent too old to know keepHome
@@ -330,6 +335,20 @@ func dispatch(req request) (map[string]any, error) {
 		return databaseRename(req.Payload)
 	case "database.repair":
 		return databaseRepair(req.Payload)
+	case "postgres.query": // postgres_query.go
+		return postgresQuery(req.Payload)
+	case "postgres.release":
+		return postgresRelease(req.Payload)
+	case "mariadb.upgrade.info": // mariadb_upgrade.go
+		return mariadbUpgradeInfo(req.Payload)
+	case "mariadb.upgrade":
+		return mariadbUpgradeStart(req.Payload)
+	case "mariadb.upgrade.clean":
+		return mariadbUpgradeClean()
+	case "dbserver.test":
+		return dbServerTest(req.Payload)
+	case "dbserver.sync":
+		return dbServerSync(req.Payload)
 	case "database.remote-service":
 		return databaseRemoteService(req.Payload)
 	case "mail.import":
@@ -480,6 +499,8 @@ func dispatch(req request) (map[string]any, error) {
 		return result, err
 	case "pma.sso":
 		return pmaSSO(req.Payload)
+	case "pma.sso.end":
+		return pmaSSOEnd(req.Payload)
 	case "ftp.create":
 		return ftpCreate(req.Payload)
 	case "ftp.delete":
@@ -584,6 +605,17 @@ func dispatch(req request) (map[string]any, error) {
 		return mailRouting(req.Payload)
 	case "mail.cleanup":
 		return mailCleanup(req.Payload)
+	// Domain forward, archive, country filter, permission repair, shared calendars (docs/EMAIL_TOOLS.md).
+	case "mail.domainforward":
+		return mailDomainForward(req.Payload)
+	case "mail.country":
+		return mailCountry(req.Payload)
+	case "calendar.share":
+		return calendarShare(req.Payload)
+	case "mail.repair":
+		return mailRepair(req.Payload)
+	case "mail.archive":
+		return mailArchiveOp(req.Payload)
 	default:
 		return nil, fmt.Errorf("operation %q is not allowed", req.Op)
 	}

@@ -113,11 +113,12 @@ func acmeEndpoints(raw []byte) (map[string]bool, error) {
 // line any user could read it in /proc. The caller removes the file with the returned function.
 func eabConfig(kid, hmac string) (args []string, remove func(), err error) {
 	remove = func() {}
-	if kid == "" && hmac == "" {
+	// Half a pair was ignored before authorities had their own table: one saved then must keep working.
+	if kid == "" || hmac == "" {
 		return nil, remove, nil
 	}
 	if !eabRE.MatchString(kid) || !eabRE.MatchString(hmac) {
-		return nil, remove, errors.New("invalid EAB credentials")
+		return nil, remove, errors.New("its EAB key ID or HMAC key has characters that are not allowed, enter them again")
 	}
 	f, err := os.CreateTemp("", "otono-eab-*.ini") // 0600
 	if err != nil {

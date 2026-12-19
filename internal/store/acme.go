@@ -5,6 +5,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"otonopanel/v3/internal/security"
 )
@@ -19,11 +20,13 @@ func (s *Store) ACMEAuthority(id int64) (a ACMEAuthority, err error) {
 	}
 	if err = s.DB.QueryRow("SELECT directory,eab_kid,eab_hmac FROM acme_authorities WHERE id=?", id).Scan(&a.Directory, &a.EABKid, &a.EABHmac); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			err = errors.New("the certificate authority of this certificate is no longer set up")
+			err = errors.New("the certificate authority of this certificate cannot be used: it is no longer set up")
 		}
 		return a, err
 	}
-	a.EABHmac, err = security.OpenTOTP(id, a.EABHmac)
+	if a.EABHmac, err = security.OpenTOTP(id, a.EABHmac); err != nil {
+		err = fmt.Errorf("the certificate authority %s cannot be used: its HMAC key cannot be read, enter it again (%w)", a.Directory, err)
+	}
 	return a, err
 }
 

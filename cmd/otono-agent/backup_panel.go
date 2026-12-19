@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -208,27 +207,13 @@ func createRestoreDatabases(names, owned []string) (created, skipped []string) {
 			created = append(created, db)
 			continue
 		}
-		cmd := exec.Command("mysql", "-uroot")
-		cmd.Stdin = strings.NewReader(fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci", db))
-		if err := cmd.Run(); err != nil {
+		if err := createEmptyDatabase(db); err != nil {
 			skipped = append(skipped, db)
 			continue
 		}
 		created = append(created, db)
 	}
 	return created, skipped
-}
-
-// mysqlUserExists reports whether a MariaDB user of this name exists on any host.
-func mysqlUserExists(user string) (bool, error) {
-	if !databaseIdent(user) {
-		return false, errors.New("invalid user")
-	}
-	out, err := exec.Command("mysql", "-uroot", "-N", "-B", "-e", fmt.Sprintf("SELECT COUNT(*) FROM mysql.user WHERE User='%s'", user)).Output()
-	if err != nil {
-		return false, err
-	}
-	return strings.TrimSpace(string(out)) != "0", nil
 }
 
 // restoreGrantRE is the whole of a statement a restore may run as root: one account and at
@@ -246,7 +231,7 @@ var restoreGrantRE = regexp.MustCompile("^GRANT [A-Z ,]+ ON (\\*\\.\\*|`[^`]+`\\
 //   - USAGE ON *.* (it carries the password), only for a user that keeps a database right.
 //
 // One statement per line; a line it cannot read, or with a second statement, is dropped.
-// userExists is mysqlUserExists (a stub in tests).
+// userExists is dbUserAnywhere (a stub in tests).
 func filterRestoreGrants(script string, dbs map[string]bool, userExists func(string) (bool, error)) (kept string, users, skipped []string) {
 	type grant struct{ user, stmt string }
 	var usage, rights []grant
@@ -379,9 +364,13 @@ func databaseUsersOf(dbs []string) map[string]any {
 		if !databaseIdent(db) {
 			continue
 		}
-		out, err := exec.Command("mysql", "-uroot", "-N", "-B", "-e", fmt.Sprintf("SELECT User FROM mysql.db WHERE Db IN ('%s','%s') ORDER BY User LIMIT 1", db, strings.ReplaceAll(db, "_", `\\_`))).Output()
-		if user := strings.TrimSpace(string(out)); err == nil && databaseIdent(user) {
-			users[db] = user
+		s, err := serverOf(db)
+		if err != nil {
+			continue
+		}
+		rows, err := s.query("", fmt.Sprintf("SELECT User FROM mysql.db WHERE Db IN ('%s','%s') ORDER BY User LIMIT 1;", db, strings.ReplaceAll(db, "_", `\\_`)))
+		if err == nil && len(rows) == 1 && databaseIdent(rows[0][0]) {
+			users[db] = rows[0][0]
 		}
 	}
 	return users

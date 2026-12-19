@@ -537,6 +537,24 @@ func (w *Worker) convertAddon(jobID int64, raw []byte, step func(string, ...any)
 		plan = *p.Plan
 		step("records already moved: finishing")
 	}
+	// Domains are forwarded and calendars shared within one account only: a forward left behind
+	// would give one customer's mail to the other. Here, right after the records moved, so it
+	// does not last until a failed later step is repaired; a retry repeats it.
+	if res, err := w.Agent.Call(src.endpoint, "mail.domainforward", map[string]any{"split": plan.Domains}); err != nil {
+		fail(fmt.Errorf("end the domain forwards between the two accounts: %w", err))
+		return
+	} else if list, _ := res["dropped"].([]any); len(list) > 0 {
+		step("domain forwards between the two accounts ended: %v", list)
+	}
+	if err := w.convertReleasePostgres(src.endpoint, dst.username, p); err != nil {
+		fail(fmt.Errorf("take the moved PostgreSQL databases away from %s: %w", src.username, err))
+		return
+	}
+	if res, err := w.Agent.Call(src.endpoint, "calendar.share", map[string]any{"action": "split", "domains": plan.Domains}); err != nil {
+		step("shared calendars between the two accounts could not be ended: %v", err)
+	} else if n, _ := res["dropped"].(float64); n > 0 {
+		step("%d calendar share(s) between the two accounts ended", int(n))
+	}
 	// Mail: the lines switch to the new home, then what changed in the source since the first
 	// copy follows (new messages, read or flagged ones, new folders). The switch time comes
 	// from the node's clock (it is compared with its file times) and is kept for a retry: a
@@ -759,6 +777,30 @@ func (w *Worker) convertCheckDatabases(endpoint string, ids []int64) error {
 		return fmt.Errorf("not on the server any more: %s; nothing was switched", strings.Join(names, ", "))
 	}
 	return nil
+}
+
+// convertReleasePostgres ends the source account's access to the moved PostgreSQL databases: its
+// query role (agent postgres_query.go) is a member of their owners. A retry repeats it.
+func (w *Worker) convertReleasePostgres(endpoint, username string, p convertPayload) error {
+	list := []map[string]any{}
+	for _, id := range p.Databases {
+		var name, owner, engine string
+		err := w.Store.DB.QueryRow("SELECT name,username,engine FROM account_databases WHERE id=? AND account_id=?", id, p.NewAccountID).Scan(&name, &owner, &engine)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue // deleted in the new account before a retry
+		}
+		if err != nil {
+			return err
+		}
+		if engine == "postgres" {
+			list = append(list, map[string]any{"name": name, "username": owner})
+		}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	_, err := w.Agent.Call(endpoint, "postgres.release", map[string]any{"username": username, "databases": list})
+	return err
 }
 
 // convertVenvs points the Python virtual environments in moved Python apps at their new

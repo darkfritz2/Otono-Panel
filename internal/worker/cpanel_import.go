@@ -208,7 +208,7 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 	// then gets cPanel's contact address.
 	if contact := str(result, "contactEmail"); contact != "" {
 		_, _ = w.Store.DB.Exec(`UPDATE users u JOIN accounts a ON a.user_id=u.id SET u.email=? WHERE a.id=? AND u.email LIKE '%@migration.invalid'
-			AND NOT EXISTS (SELECT 1 FROM (SELECT id FROM users WHERE email=?) taken)`, contact, accountID, contact)
+			AND NOT EXISTS (SELECT 1 FROM (SELECT id FROM users WHERE email=? AND email_scope=0) taken)`, contact, accountID, contact)
 	}
 	// DNS: the zone files' records (agent cpanel_zone.go) join the account's zones.
 	if zones, ok := result["dnsRecords"].(map[string]any); ok {

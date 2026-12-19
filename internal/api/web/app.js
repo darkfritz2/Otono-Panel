@@ -14,7 +14,7 @@
 // accounts are not trusted, and they choose many of these strings: domains, file names, mail
 // addresses, log lines.
 
-import { askCode, navAllowed, signInMessages } from './account-access.js';
+import { askCode, lacksFiles, linkedLogins, navAllowed, signInMessages } from './account-access.js';
 import { setLanguage } from './i18n.js';
 
 const app = document.getElementById('app');
@@ -882,7 +882,11 @@ const NAV = {
         ],
         ['mailtracking', 'Delivery tracking', 'track delivery logs'],
         ['mailinglists', 'Mailing lists', 'list members'],
-        ['emailtools', 'Email tools', 'routing mx cleanup old mail gpg encryption keys'],
+        [
+          'emailtools',
+          'Email tools',
+          'routing mx cleanup old mail gpg encryption keys domain forward csv import archive repair permissions shared calendar country',
+        ],
       ],
     ],
     [
@@ -890,6 +894,8 @@ const NAV = {
       'Databases',
       [
         ['databases', 'Databases', 'mysql mariadb postgresql phpmyadmin remote sql'],
+        ['dbservers', 'Database servers', 'mysql mariadb remote server upgrade version'],
+        ['postgres', 'PostgreSQL', 'postgres tables query sql'],
         ['mariadb', 'MariaDB tuning', 'my.cnf innodb configuration sql'],
       ],
     ],
@@ -1031,10 +1037,21 @@ const NAV = {
         ['mailtracking', 'Delivery tracking', 'track delivery'],
         ['mailfilter', 'Mail filtering', 'spam quarantine held mail allow block list digest'],
         ['mailinglists', 'Mailing lists', 'list members'],
-        ['emailtools', 'Email tools', 'routing cleanup gpg encryption'],
+        [
+          'emailtools',
+          'Email tools',
+          'routing cleanup gpg encryption domain forward csv import archive repair permissions shared calendar',
+        ],
       ],
     ],
-    ['databases', 'Databases', [['databases', 'Databases', 'mysql mariadb phpmyadmin']]],
+    [
+      'databases',
+      'Databases',
+      [
+        ['databases', 'Databases', 'mysql mariadb phpmyadmin'],
+        ['postgres', 'PostgreSQL', 'postgres tables query sql'],
+      ],
+    ],
     [
       'files',
       'Files',
@@ -1107,6 +1124,7 @@ const accountFeatureKey = {
   diskusage: 'disk_usage',
   logs: 'metrics',
   ssh: 'ssh_access',
+  postgres: 'databases',
 };
 
 // Feature key that decides whether an account sees each sidebar item. Only a feature set to false
@@ -3864,9 +3882,9 @@ async function renderDatabases(content) {
   content.innerHTML = head(
     'Databases',
     'MariaDB/MySQL and PostgreSQL databases, remote grants.',
-    `${isAdmin() ? '<button class="btn" id="remote-mysql">Remote MySQL</button> ' : ''}<button class="btn primary" id="add-db">Create database</button> ${pma.installed ? '<button class="btn" id="pma-sso">phpMyAdmin</button>' : ''}`,
+    `${isAdmin() ? '<button class="btn" id="remote-mysql">Remote MySQL</button> ' : ''}<button class="btn primary" id="add-db">Create database</button> ${pma.installed ? (data.servers.length ? data.servers : [{ id: 0, host: 'localhost' }]).map((s) => `<button class="btn" data-pma="${esc(s.id)}">phpMyAdmin${data.servers.length > 1 ? `: ${esc(s.name || s.host)}` : ''}</button>`).join(' ') : ''}`,
   );
-  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Database</th><th>User</th><th>Account</th><th>Engine</th><th>Charset</th><th>Size</th><th>Remote</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((d) => `<tr><td class="mono">${esc(d.name)}</td><td class="mono">${esc(d.username)}</td><td>${esc(d.account)}</td><td>${esc(d.engine)}</td><td>${esc(d.charset || 'utf8mb4')}</td><td>${stats.sizes?.[d.name] !== undefined ? stats.sizes[d.name] + ' MB' : '—'}</td><td class="small">${esc((d.remoteHosts || []).join(', ') || 'local')}</td><td>${badge(d.status)}</td><td><button class="btn sm" data-db-pass="${d.id}">Password</button> <button class="btn sm" data-db-remote="${d.id}">Remote</button> ${d.status === 'active' ? `<button class="btn sm" data-db-rename="${d.id}">Rename</button>` : ''} ${d.status === 'active' && d.engine !== 'postgres' ? `<button class="btn sm" data-db-repair="${d.id}">Check</button>` : ''} <button class="btn sm danger" data-delete-db="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="9" class="muted">No databases.</td></tr>'}</tbody></table></div><div id="db-users" style="margin-top:20px"></div>`;
+  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Database</th><th>User</th><th>Account</th><th>Engine</th><th>Host for your app</th><th>Charset</th><th>Size</th><th>Remote</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((d) => `<tr><td class="mono">${esc(d.name)}</td><td class="mono">${esc(d.username)}</td><td>${esc(d.account)}</td><td>${esc(d.engine)}</td><td class="mono small">${esc(d.host)}${d.tls ? '<div class="muted">with TLS</div>' : ''}</td><td>${esc(d.charset || 'utf8mb4')}</td><td>${stats.sizes?.[d.name] !== undefined ? stats.sizes[d.name] + ' MB' : '—'}</td><td class="small">${esc((d.remoteHosts || []).join(', ') || 'local')}</td><td>${badge(d.status)}</td><td><button class="btn sm" data-db-pass="${d.id}">Password</button> <button class="btn sm" data-db-remote="${d.id}">Remote</button> ${d.status === 'active' ? `<button class="btn sm" data-db-rename="${d.id}">Rename</button>` : ''} ${d.status === 'active' && d.engine !== 'postgres' ? `<button class="btn sm" data-db-repair="${d.id}">Check</button>` : ''} <button class="btn sm danger" data-delete-db="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="10" class="muted">No databases.</td></tr>'}</tbody></table></div><div id="db-users" style="margin-top:20px"></div>`;
   databaseUsersCard(document.getElementById('db-users'), isAdmin() ? accounts.items : []);
   if (isAdmin())
     document.getElementById('remote-mysql').onclick = async () => {
@@ -3887,12 +3905,13 @@ async function renderDatabases(content) {
     };
   // phpMyAdmin single sign-on: the tab opens at once (a popup blocker allows it during the
   // click) and is sent to the one-time URL once the panel has made it.
-  const pmaButton = document.getElementById('pma-sso');
-  if (pmaButton)
+  content.querySelectorAll('[data-pma]').forEach((pmaButton) => {
     pmaButton.onclick = async () => {
       const tab = window.open('about:blank', '_blank');
       try {
-        const { url } = await api('/api/databases/phpmyadmin/sso', { method: 'POST' });
+        const { url } = await api(`/api/databases/phpmyadmin/sso?server=${encodeURIComponent(pmaButton.dataset.pma)}`, {
+          method: 'POST',
+        });
         if (tab) {
           tab.opener = null;
           tab.location = url;
@@ -3902,6 +3921,7 @@ async function renderDatabases(content) {
         toast(error.message);
       }
     };
+  });
   document.getElementById('add-db').onclick = () =>
     openModal(
       'Create database',
@@ -3924,6 +3944,16 @@ async function renderDatabases(content) {
           { value: 'utf8', label: 'utf8' },
           { value: 'latin1', label: 'latin1' },
         ]) +
+        (isAdmin() && data.servers.length > 1
+          ? field(
+              'serverId',
+              'Server (MariaDB)',
+              data.servers.find((s) => s.default)?.id ?? 0,
+              'text',
+              true,
+              data.servers.map((s) => ({ value: s.id, label: s.name || "The panel's own server" })),
+            )
+          : '') +
         field('remoteHosts', 'Remote hosts (comma separated)', '', 'text', false),
       async (v) => {
         const r = await api('/api/databases', {
@@ -3931,6 +3961,7 @@ async function renderDatabases(content) {
           body: JSON.stringify({
             ...v,
             accountId: Number(v.accountId),
+            serverId: v.serverId === undefined || v.engine === 'postgres' ? undefined : Number(v.serverId),
             remoteHosts: v.remoteHosts
               .split(',')
               .map((x) => x.trim())
@@ -4948,7 +4979,7 @@ async function renderCertificates(content) {
             { value: 'http-01', label: 'HTTP-01' },
             { value: 'dns-01', label: 'DNS-01 (local BIND)' },
           ],
-        )}${field('auto-ca', 'Certificate authority', auto.authorityId, 'text', true, caOptions)}<p class="small muted">Add others under Certificate authorities. The staging option applies to Let’s Encrypt only.</p><button class="btn primary" id="save-autossl">Save SSL settings</button><p class="small muted" style="margin-top:10px">active ${auto.active} · pending ${auto.pending} · expiring ${auto.expiring}<br>last run: ${auto.lastRun && auto.lastRun !== '0001-01-01T00:00:00Z' ? new Date(auto.lastRun).toLocaleString() : 'never'}<br>${esc(auto.lastResult || '')}</p></div>`
+        )}${field('auto-ca', 'Certificate authority', auto.authorityId, 'text', true, auto.legacyDirectory ? [{ value: -1, label: `The one set before (${auto.legacyDirectory})` }, ...caOptions] : caOptions)}${auto.legacyDirectory ? '<p class="small">AutoSSL still uses the authority you set before. It could not be moved to the list of certificate authorities yet; the panel tries again at its next start. Saving keeps it, unless you choose another one here.</p>' : ''}<p class="small muted">Add others under Certificate authorities. The staging option applies to Let’s Encrypt only.</p><button class="btn primary" id="save-autossl">Save SSL settings</button><p class="small muted" style="margin-top:10px">active ${auto.active} · pending ${auto.pending} · expiring ${auto.expiring}<br>last run: ${auto.lastRun && auto.lastRun !== '0001-01-01T00:00:00Z' ? new Date(auto.lastRun).toLocaleString() : 'never'}<br>${esc(auto.lastResult || '')}</p></div>`
       : ''
   }
     <div class="card"><h2>Certificate inventory</h2><p class="small muted">Every domain and subdomain, with its certificate. Issue picks them all; a domain must point to this server first.</p><div class="table-wrap"><table><thead><tr><th>Domain</th><th>Status</th><th>Expires</th><th></th></tr></thead><tbody>${
@@ -5663,13 +5694,17 @@ async function renderAccountPage(route, content) {
     return;
   }
   if (route === 'security') {
+    const logins = await linkedLogins({ api, esc });
     content.innerHTML = head('Password', 'Change the password for your panel account.');
-    content.innerHTML += `<div class="card"><form id="password-form" style="max-width:420px"><div class="field"><label>Current password</label><input name="current" type="password" required></div><div class="field"><label>New password</label><input name="password" type="password" required></div><button class="btn primary">Update password</button></form></div>`;
+    content.innerHTML += `<div class="card"><form id="password-form" style="max-width:420px"><div class="field"><label>Current password</label><input name="current" type="password" required></div><div class="field"><label>New password</label><input name="password" type="password" required></div>${logins}<button class="btn primary">Update password</button></form></div>`;
     document.getElementById('password-form').onsubmit = async (event) => {
       event.preventDefault();
       const values = Object.fromEntries(new FormData(event.target).entries());
       try {
-        await api('/api/account/password', { method: 'POST', body: JSON.stringify(values) });
+        await api('/api/account/password', {
+          method: 'POST',
+          body: JSON.stringify({ ...values, keepLogins: !!values.keepLogins }),
+        });
         toast('Password changed; sign in again');
         state.user = null;
         renderLogin('Password changed. Sign in again.');
@@ -6048,7 +6083,9 @@ async function renderDomains(content) {
               parents.map((d) => ({ value: d.domain, label: d.domain })),
             )
           : '') +
-        field('path', 'Folder (optional; empty: a new folder in public_html)', '', 'text', false) +
+        (lacksFiles(state.access)
+          ? ''
+          : field('path', 'Folder (optional; empty: a new folder in public_html)', '', 'text', false)) +
         field('redirectTo', 'Send visitors to (http:// or https://)', '', 'url', true),
       async (v) => {
         // Only the fields of the chosen type go to the API.
@@ -6294,6 +6331,10 @@ async function renderCache(content) {
   content.innerHTML = head('NGINX Cache', 'Cache the Apache origin response for all sites in this account.');
   content.innerHTML += `<div class="card"><label class="switch"><input type="checkbox" role="switch" id="cache-enabled" ${data.enabled ? 'checked' : ''}><span></span> NGINX page cache <span class="muted small" id="cache-state">${data.enabled ? 'on' : 'off'}</span></label>${field('cache-ttl', 'Cache TTL seconds', data.ttl || 600, 'number')}<button class="btn primary" id="save-cache">Save TTL</button> <button class="btn" id="purge-cache" ${data.enabled ? '' : 'disabled'}>Clear cache</button><p class="small muted">The switch applies at once to every site on this account. The NGINX front caches 200/301/302 responses; direct NGINX-only sites are not affected. Clear cache empties the cache of all sites on this account.</p></div>`;
   const sw = document.getElementById('cache-enabled');
+  if (!data.enabled && lacksFiles(state.access)) {
+    sw.disabled = true;
+    sw.closest('.switch').title = 'Only the account owner, or somebody with access to the files, can turn this on';
+  }
   const ttl = () => Number(content.querySelector('[name="cache-ttl"]').value);
   const save = async (enabled) => {
     const r = await api('/api/account/cache', { method: 'PATCH', body: JSON.stringify({ enabled, ttl: ttl() }) });
@@ -7006,8 +7047,12 @@ async function renderAccountPHP(content) {
     ]
       .map(([v, l]) => `<option value="${v}" ${(ps.settings?.[k] || '') === v ? 'selected' : ''}>${l}</option>`)
       .join('')}</select></div>`;
+  // Without access to the files the folders stay as they are.
+  const psLocked = lacksFiles(state.access)
+    ? 'readonly title="Only somebody with access to the files can change this"'
+    : '';
   const psText = (k, label, hint) =>
-    `<div class="field"><label>${esc(label)}</label><input name="ps-${esc(k)}" value="${esc(ps.settings?.[k] || '')}" placeholder="${esc(hint)}"></div>`;
+    `<div class="field"><label>${esc(label)}</label><input name="ps-${esc(k)}" value="${esc(ps.settings?.[k] || '')}" placeholder="${esc(hint)}" ${k.startsWith('mail.') ? '' : psLocked}></div>`;
   const home = ps.home || '/home/you';
   const fpm = ps.handler === 'fpm';
   // Every installed extension, ticked as this site runs it; "server: on/off" is the default.
@@ -7026,7 +7071,7 @@ async function renderAccountPHP(content) {
     : `<div class="card" style="margin-top:14px"><h2>PHP options & extensions</h2>
     ${
       fpm
-        ? `<p class="small muted">Set in this site's PHP pool. Paths must be inside ${esc(home)}; separate several with a colon.</p><div class="grid cols-2">${onOff('allow_url_fopen')}${onOff('file_uploads')}
+        ? `<p class="small muted">Set in this site's PHP pool. Paths must be inside ${esc(home)}; separate several with a colon. Keep sessions outside public_html.</p><div class="grid cols-2">${onOff('allow_url_fopen')}${onOff('file_uploads')}
     ${psText('include_path', 'include_path', `.:${home}/lib`)}${psText('open_basedir', 'open_basedir (added to the document root and ~/tmp)', `${home}/private`)}
     ${psText('session.save_path', 'session.save_path (default ~/tmp)', `${home}/sessions`)}${psText('mail.force_extra_parameters', 'mail.force_extra_parameters', `-f you@${(ps.domains || [])[0] || 'example.com'}`)}</div>`
         : '<p class="small muted">PHP options are available for Apache and NGINX sites; this site runs on LiteSpeed. Use the php.ini overrides above.</p>'
@@ -7202,6 +7247,9 @@ async function renderSiteTools(content) {
         ['list', 'Show filename and description'],
         ['names', 'Show filename only'],
       ]
+        .filter(
+          ([v]) => !lacksFiles(state.access) || v === 'default' || v === 'none' || (idx.settings || {}).mode === v,
+        )
         .map(([v, l]) => `<option value="${v}" ${(idx.settings || {}).mode === v ? 'selected' : ''}>${l}</option>`)
         .join('')}</select></div><button class="btn primary" id="idx-save">Save</button></div>
     <div class="card"><h2>MIME types</h2>${disabled(mime)}<div class="field"><label>One per line: type extensions</label><textarea id="mime-types" rows="5" class="mono" placeholder="application/wasm wasm">${esc(types.map((t) => `${t.type} ${t.extensions.replace(/\./g, '')}`).join('\n'))}</textarea></div><button class="btn primary" id="mime-save">Save</button></div>
@@ -7311,6 +7359,7 @@ async function renderForcedPassword() {
     <p class="small muted">${esc(message)}</p>
     <div class="field"><label>Current password</label><input name="current" type="password" autocomplete="current-password" required autofocus></div>
     <div class="field"><label>New password</label><input name="password" type="password" autocomplete="new-password" required></div>
+    ${state.brand?.oidc?.enabled ? '<p class="small muted">External logins linked to this user are removed. Link yours again afterwards.</p>' : ''}
     <button class="btn primary" style="width:100%">Change password</button>
     <button type="button" class="btn ghost" id="forced-logout" style="width:100%;margin-top:8px">Sign out</button></form></div>`;
   document.getElementById('forced-logout').onclick = async () => {

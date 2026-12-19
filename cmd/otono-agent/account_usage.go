@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -48,20 +49,18 @@ func accountMeasure(payload map[string]any) (map[string]any, error) {
 			diskKB += kb
 		}
 	}
-	names := []string{}
-	for _, db := range stringList(payload["databases"]) {
-		if !dbIdentRE.MatchString(db) {
-			return nil, errors.New("invalid database name")
-		}
-		names = append(names, "'"+db+"'")
+	groups, err := groupByServer(stringList(payload["databases"]))
+	if err != nil {
+		return nil, err
 	}
-	if len(names) > 0 {
-		out, err := outFor(2*time.Minute, "mysql", "-uroot", "-N", "-B", "-e",
-			"SELECT CAST(COALESCE(SUM(data_length+index_length),0)/1024 AS UNSIGNED) FROM information_schema.TABLES WHERE table_schema IN ("+strings.Join(names, ",")+")")
+	for _, g := range groups {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		out, err := g.server.scriptCtx(ctx, "", "SELECT CAST(COALESCE(SUM(data_length+index_length),0)/1024 AS UNSIGNED) FROM information_schema.TABLES WHERE table_schema IN ("+g.list()+");")
+		cancel()
 		if err != nil {
 			return nil, errors.New("cannot measure the databases")
 		}
-		kb, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+		kb, err := strconv.ParseInt(out, 10, 64)
 		if err != nil {
 			return nil, errors.New("cannot measure the databases")
 		}

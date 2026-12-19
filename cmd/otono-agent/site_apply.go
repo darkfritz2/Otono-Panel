@@ -629,8 +629,13 @@ func nginxCache(payload map[string]any, engine, safe string) (prelude, directive
 	_ = os.Chmod("/var/cache/nginx", 0750)
 	_ = exec.Command("chown", "-R", "nginx:nginx", "/var/cache/nginx/otono").Run()
 	prelude = fmt.Sprintf("proxy_cache_path %s levels=1:2 keys_zone=%s:20m inactive=60m max_size=1g;\n", cachePath, cacheZone)
-	directives = fmt.Sprintf("        proxy_cache %s;\n        proxy_cache_key \"$scheme$request_method$host$request_uri\";\n        proxy_cache_valid 200 301 302 %ds;\n        proxy_cache_bypass $http_cache_control;\n        add_header X-Otono-Cache $upstream_cache_status;\n", cacheZone, cacheTTL)
-	return prelude, directives
+	return prelude, nginxCacheLines(cacheZone, cacheTTL)
+}
+
+// nginxCacheLines: the cache lines inside a location. $http_authorization: a page behind a folder
+// password is never stored, or the next visitor would get it without the password.
+func nginxCacheLines(cacheZone string, cacheTTL int) string {
+	return fmt.Sprintf("        proxy_cache %s;\n        proxy_cache_key \"$scheme$request_method$host$request_uri\";\n        proxy_cache_valid 200 301 302 %ds;\n        proxy_cache_bypass $http_cache_control $http_authorization;\n        proxy_no_cache $http_authorization;\n        add_header X-Otono-Cache $upstream_cache_status;\n", cacheZone, cacheTTL)
 }
 
 // apacheSiteVhost renders the Apache vhost of a site; LiteSpeed Enterprise reads it too.

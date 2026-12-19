@@ -142,8 +142,8 @@ func suspendAliasText(domains map[string]string, aliases, catchall string) strin
 		}
 	}
 	for _, line := range strings.Split(catchall, "\n") {
-		if f := strings.Fields(line); len(f) == 2 && strings.HasPrefix(f[0], "@") {
-			add(f[0]) // the catch-all; its identity lines for mailboxes need nothing
+		if f := strings.Fields(line); len(f) == 2 && f[0] != f[1] && !strings.HasPrefix(f[0], "#") {
+			add(f[0]) // the catch-all and a domain forward's lines; identity lines for mailboxes need nothing
 		}
 	}
 	sort.Strings(lines)
@@ -381,6 +381,8 @@ func flushSuspendSpool(user string) (int, error) {
 				left++
 				continue
 			}
+		} else {
+			mailArchiveCopy(nil, m.Sender, m.Recipient, m.body()) // a resubmitted one passes the filter
 		}
 		_ = os.Remove(path)
 	}
@@ -437,14 +439,10 @@ func aliasExpands(recipient string) bool {
 			return false
 		}
 	}
-	targets, _ := catchallTargets()
-	_, ok := targets[rcpt[at+1:]]
-	if ok {
-		// A parked catch-all ("#@d", domain routed elsewhere) rewrites nothing.
-		raw, _ := os.ReadFile(catchallPath)
-		ok = strings.Contains("\n"+string(raw), "\n@"+rcpt[at+1:]+" ")
-	}
-	return ok
+	// A parked catch-all ("#@d", domain routed elsewhere) matches neither line and rewrites nothing.
+	raw, _ := os.ReadFile(catchallPath)
+	text := "\n" + string(raw)
+	return strings.Contains(text, "\n"+rcpt+" ") || strings.Contains(text, "\n@"+rcpt[at+1:]+" ")
 }
 
 // headerBlock is the message's header section.

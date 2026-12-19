@@ -434,9 +434,14 @@ func cleanBackupRel(p string) bool {
 }
 
 // accountPassword: POST /api/account/password. Any signed-in user changes the own password,
-// with the current one. It ends every session of the user and all open reset links.
+// with the current one. It ends every session of the user and all open reset links, and removes the
+// linked external logins unless keepLogins is true: whoever changes a password wants others out, and
+// a login that somebody else linked would still open the panel.
 func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Current, Password string }
+	var body struct {
+		Current, Password string
+		KeepLogins        bool
+	}
 	if !decode(w, r, &body) {
 		return
 	}
@@ -462,11 +467,15 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	_, _ = s.Store.DB.Exec("UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?", newHash, currentUser(r).ID)
+	if _, err := s.Store.DB.Exec("UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?", newHash, currentUser(r).ID); err != nil {
+		writeError(w, 500, "internal_error", "The password could not be changed")
+		return
+	}
 	s.endSessions(currentUser(r).ID)
 	s.spendResets(currentUser(r).ID)
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account.password", "user", security.Itoa(currentUser(r).ID), nil)
-	notify.User(s.Store.DB, "password_changed", currentUser(r).ID, "Your Otono Panel password was changed", "The password for panel user "+currentUser(r).Username+" was changed from "+clientIP(r)+". If this was not you, contact your provider now.")
+	logins := s.loginsAfterPassword(currentUser(r).ID, body.KeepLogins)
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account.password", "user", security.Itoa(currentUser(r).ID), map[string]any{"keepLogins": body.KeepLogins})
+	notify.User(s.Store.DB, "password_changed", currentUser(r).ID, "Your Otono Panel password was changed", "The password for panel user "+currentUser(r).Username+" was changed from "+clientIP(r)+". If this was not you, contact your provider now."+logins+s.accessLeft(currentUser(r).ID))
 	writeJSON(w, 200, map[string]any{"ok": true, "reauthenticate": true})
 }
 

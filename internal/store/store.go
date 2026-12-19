@@ -124,7 +124,7 @@ type FeatureList struct {
 // handler. They remain visible in the Feature Manager so the gap is explicit,
 // but effective feature maps always report them as disabled.
 var UnavailableFeatures = map[string]bool{
-	"spam_box": true, "calendar_delegation": true,
+	"spam_box":  true,
 	"api_shell": true,
 	"sitejet":   true, "ai_assistant": true, "site_quality": true,
 	"ftp_settings": true,
@@ -268,6 +268,9 @@ type Database struct {
 	Account     string   `json:"account"`
 	Charset     string   `json:"charset"`
 	RemoteHosts []string `json:"remoteHosts"`
+	ServerID    int64    `json:"serverId"` // 0: the panel's own server
+	Host        string   `json:"host"`     // what an app puts in its settings
+	TLS         bool     `json:"tls"`
 }
 
 type Reseller struct {
@@ -589,7 +592,7 @@ func (s *Store) Audit(actorID int64, actorName, action, targetType, targetID str
 // (4 hours, the usual hosting default; also the column default since migration 067).
 const DefaultDNSTTL = 14400
 
-var RetryableJobs = map[string]bool{"site.apply": true, "dns.apply": true, "mail.domain": true, "mail.auth": true, "mail.senderips": true, "account.package": true, "account.convert": true, "account.rename": true, "web.pages": true}
+var RetryableJobs = map[string]bool{"site.apply": true, "dns.apply": true, "mail.domain": true, "mail.auth": true, "mail.senderips": true, "account.package": true, "account.convert": true, "account.rename": true, "account.dblock": true, "web.pages": true}
 
 // NameOfDatabaseUser is the account name, present or former, that a database user's name starts
 // with; the agent drops only users named after the account it is told.

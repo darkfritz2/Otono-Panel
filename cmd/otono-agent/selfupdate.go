@@ -114,7 +114,7 @@ func panelDBName() (string, error) {
 
 // panelUpdateStatus returns the running version and the state of the last update.
 func panelUpdateStatus(map[string]any) (map[string]any, error) {
-	result := map[string]any{"version": selfupdate.Version}
+	result := map[string]any{"version": selfupdate.Version, "mariadbUpgrading": mariadbUpgrading()}
 	if st, ok := readUpdateStatus(); ok {
 		result["status"] = st
 	}
@@ -325,7 +325,7 @@ func dumpPanelDB(dir string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute) // otonod is down meanwhile
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "mysqldump", "--single-transaction", "--routines", "--events", "--add-drop-database", "--databases", db)
+	cmd := exec.CommandContext(ctx, "mariadb-dump", "--single-transaction", "--routines", "--events", "--add-drop-database", "--databases", db)
 	cmd.Stdout = out
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -559,7 +559,7 @@ func updateApply(stage, backup, from, to string) {
 		dbNote = "; the database was not touched"
 	} else if dump, err := os.Open(filepath.Join(backup, "panel.sql")); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-		cmd := exec.CommandContext(ctx, "mysql")
+		cmd := exec.CommandContext(ctx, "mariadb")
 		cmd.Stdin = dump
 		out, err := cmd.CombinedOutput()
 		cancel()

@@ -177,12 +177,14 @@ func (s *Server) passwordResetConfirm(w http.ResponseWriter, r *http.Request) {
 	s.endSessions(id)
 	s.dropIdentities(id)
 	_ = s.Store.Audit(id, username, "auth.password_reset.completed", "user", security.Itoa(id), map[string]any{"ip": ip})
-	notify.User(s.Store.DB, "password_changed", id, "Your panel password was reset", "The password for panel user "+username+" was reset with a one-time link from "+ip+". If this was not you, contact your provider now.")
+	notify.User(s.Store.DB, "password_changed", id, "Your panel password was reset", "The password for panel user "+username+" was reset with a one-time link from "+ip+". If this was not you, contact your provider now."+s.accessLeft(id))
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// endSessions signs a user out everywhere, with the account panels their sessions opened.
-func (s *Server) endSessions(userID int64) {
+// endSessions signs a user out everywhere, with the account panels their sessions opened and phpMyAdmin.
+// False: phpMyAdmin may still be open (endPMA).
+func (s *Server) endSessions(userID int64) bool {
 	_, _ = s.Store.DB.Exec("DELETE FROM sessions WHERE parent_hash IN (SELECT token_hash FROM (SELECT token_hash FROM sessions WHERE user_id=?) p)", userID)
 	_, _ = s.Store.DB.Exec("DELETE FROM sessions WHERE user_id=?", userID)
+	return s.endPMA(userID)
 }

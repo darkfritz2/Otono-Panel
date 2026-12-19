@@ -52,10 +52,16 @@ func TestEABConfig(t *testing.T) {
 	if fileExists(args[1]) {
 		t.Error("the file stays")
 	}
-	if args, _, err := eabConfig("", ""); err != nil || args != nil {
-		t.Error(args, err)
+	for _, none := range [][2]string{{"", ""}, {"a", ""}, {"", "b"}} {
+		if args, _, err := eabConfig(none[0], none[1]); err != nil || args != nil {
+			t.Error(none, args, err)
+		}
 	}
-	for _, bad := range [][2]string{{"a", ""}, {"", "b"}, {"a\nserver = x", "b"}, {"a", "b c"}} {
+	// The worker recognizes "cannot be used" (certificateError).
+	if _, _, err := acmeServerArgsFor(map[string]any{"server": "https://127.0.0.1:9000/directory"}, false, ""); err == nil || !strings.Contains(err.Error(), "the certificate authority https://127.0.0.1:9000/directory cannot be used: ") {
+		t.Error(err)
+	}
+	for _, bad := range [][2]string{{"a\nserver = x", "b"}, {"a", "b c"}} {
 		if _, _, err := eabConfig(bad[0], bad[1]); err == nil {
 			t.Errorf("accepted %q", bad)
 		}

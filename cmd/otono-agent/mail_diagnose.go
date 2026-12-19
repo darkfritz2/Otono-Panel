@@ -668,7 +668,7 @@ func diagCreate(payload map[string]any) (map[string]any, error) {
 	if !domainRE.MatchString(domain) || !hostedLocally(domain) || mailRoutingMode(domain) != "local" {
 		return nil, errors.New("choose a mail domain that this server receives")
 	}
-	if targets, _ := catchallTargets(); targets[domain] != "" {
+	if text, _ := readMailMap(catchallPath); strings.Contains("\n"+text, "\n@"+domain+" ") {
 		return nil, errors.New("this domain has a catch-all address, which would take the test message: choose another domain")
 	}
 	diagMu.Lock()

@@ -339,7 +339,10 @@ async function osUpdatesCard(box, ui) {
 // and, as its own page under Email, the mail server settings. One function renders both
 // (section 'server' or 'mail') because the cards share their handlers.
 const serverConfig = (content, ui) => serverConfigPage(content, ui, 'server');
-const mailServerSettings = (content, ui) => serverConfigPage(content, ui, 'mail');
+const mailServerSettings = async (content, ui) => {
+  await serverConfigPage(content, ui, 'mail');
+  await (await import('./email-tools.js')).mailServerTools(content, ui);
+};
 async function serverConfigPage(content, ui, section) {
   const { esc } = ui;
   const mail = section === 'mail';
@@ -1807,6 +1810,9 @@ async function emailTools(content, ui) {
     ui.toast('Deleted');
     ui.renderPage();
   });
+  await (
+    await import('./email-tools.js')
+  ).emailTools(content, ui, { accountId: scope.id, domains: doms, mailboxes: mbs });
 }
 
 // ---- Site settings: MIME types, handlers, compression, error pages, raw logs, starter page --
@@ -3395,6 +3401,8 @@ export const pages = {
   webpages: async (content, ui) => (await import('./web-pages.js')).webPages(content, ui),
   dnstemplate: async (content, ui) => (await import('./dns-certs.js')).dnsTemplate(content, ui),
   dnsttl: async (content, ui) => (await import('./dns-certs.js')).dnsTTL(content, ui),
+  dbservers: async (content, ui) => (await import('./databases.js')).databaseServers(content, ui),
+  postgres: async (content, ui) => (await import('./databases.js')).postgres(content, ui),
   profile,
   users: async (content, ui) => (await import('./account-access.js')).users(content, ui),
   apitokens: async (content, ui) => (await import('./account-access.js')).apiTokens(content, ui),

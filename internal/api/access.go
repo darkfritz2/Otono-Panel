@@ -31,9 +31,9 @@ type accessArea struct {
 
 var accessAreas = []accessArea{
 	{Key: "mail", Label: "Email", Help: "Mailboxes, forwarders, filters, mailing lists and spam settings. Can open and read every mailbox."},
-	{Key: "databases", Label: "Databases", Help: "Databases, their users and phpMyAdmin. Can change everything a site stores, its own logins too."},
+	{Key: "databases", Label: "Databases", Help: "Databases, their users and phpMyAdmin. Can change everything a site stores. With WordPress and similar programs that is enough to sign in as the site's administrator and run code: give it only to people you trust with the whole account."},
 	{Key: "dns", Label: "DNS", Help: "DNS records. Can send the visitors and the mail of a domain elsewhere."},
-	{Key: "websites", Label: "Domains and websites", Help: "Domains, certificates, PHP settings, cache, error pages and site protection."},
+	{Key: "websites", Label: "Domains and websites", Help: "Domains, certificates, PHP settings, error pages and site protection. Can send visitors elsewhere, show own pages with scripts on a site, and delete a site's settings."},
 	{Key: "stats", Label: "Statistics", Help: "Visitors, resource use, disk use and error logs."},
 	{Key: "files", Label: "Files", Help: "File manager, FTP accounts, Web Disk and protected folders.", Full: true},
 	{Key: "backups", Label: "Backups", Help: "Make, download and restore backups of everything.", Full: true},
@@ -63,7 +63,7 @@ var areaFeatures = map[string]string{
 	"databases": "databases",
 	"dns":       "advanced_zone_editor zone_editor network_tools",
 	"mail": "mail_accounts spamassassin boxtrapper email_archiving email_routing forwarders greylisting default_address " +
-		"mailing_lists email_encryption",
+		"mailing_lists email_encryption calendar_delegation",
 	"websites": "ip_blocker ssl_certificates autossl addon_domains alias_domains subdomains redirects modsecurity_waf " +
 		"malware_scanner php_selectors nginx_cache hotlink_protection error_pages indexes mime_types optimize_website",
 	"stats": "metrics disk_usage awstats analog_stats bandwidth raw_access",
@@ -122,8 +122,7 @@ var programTypeRE = regexp.MustCompile(`(?i)php|x-httpd|lsapi|cgi`)
 // extension to a program: LiteSpeed runs a type such as application/x-httpd-php, and an error page
 // holds whatever its author writes. settings is the decoded request. True: refused and answered.
 func refuseProgramTypes(w http.ResponseWriter, r *http.Request, settings any) bool {
-	g := grantOf(r)
-	if g == nil || g.full() {
+	if !lacksFiles(r) {
 		return false
 	}
 	if raw, err := json.Marshal(settings); err == nil && !programTypeRE.Match(raw) {
@@ -283,7 +282,8 @@ func (s *Server) accountOwner(w http.ResponseWriter, r *http.Request, feature st
 
 // mailboxExposed reports whether someone else could read a one-time link sent to email: the address
 // is on a domain of the user's own account, and another user or a token of that account can reach
-// its mail, DNS or files. A password link sent there would hand over the login. Errors count as yes.
+// its mail, DNS or files, or its databases (through them a site can be made to run code, which reads
+// every mailbox). A password link sent there would hand over the login. Errors count as yes.
 func (s *Server) mailboxExposed(userID int64, email string) bool {
 	_, domain, _ := strings.Cut(strings.ToLower(email), "@")
 	rows, err := s.Store.DB.Query(`SELECT COALESCE(s.permissions,'[]'),a.id FROM accounts a JOIN subuser_accounts s ON s.account_id=a.id JOIN users u ON u.id=s.user_id
@@ -304,7 +304,7 @@ func (s *Server) mailboxExposed(userID int64, email string) bool {
 			return true
 		}
 		for _, key := range strings.Split(strings.Join(areas, ","), ",") {
-			if a, _ := areaByKey(key); a.Full || key == "mail" || key == "dns" {
+			if a, _ := areaByKey(key); a.Full || key == "mail" || key == "dns" || key == "databases" {
 				accounts[id] = true
 			}
 		}

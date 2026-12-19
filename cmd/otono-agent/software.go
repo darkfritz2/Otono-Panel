@@ -202,28 +202,48 @@ func createAppDatabase(username, prefix string) (string, string, string, error) 
 		return "", "", "", err
 	}
 	// The database first, on its own: when the name exists already, nothing is dropped.
-	create := exec.Command("mysql", "-uroot")
-	create.Stdin = strings.NewReader(fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;", name))
-	if out, err := create.CombinedOutput(); err != nil {
-		return "", "", "", fmt.Errorf("database: %s", strings.TrimSpace(string(out)))
+	s, err := defaultDBServer()
+	if err == nil {
+		err = createDatabaseOn(s, name)
 	}
-	grant := exec.Command("mysql", "-uroot")
-	grant.Stdin = strings.NewReader(fmt.Sprintf("CREATE USER '%s'@'localhost' IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON %s TO '%s'@'localhost';", name, password, grantDB(name), name))
-	if out, err := grant.CombinedOutput(); err != nil {
+	if err != nil {
+		return "", "", "", fmt.Errorf("database: %w", err)
+	}
+	err = claimDatabase(s, name, name)
+	if err == nil {
+		account := "'" + name + "'@'" + s.userHost() + "'"
+		_, err = s.script("", fmt.Sprintf("CREATE USER %s IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON %s TO %s;", account, password, grantDB(name), account))
+	}
+	if err != nil {
 		dropAppDatabase(name)
-		return "", "", "", fmt.Errorf("database user: %s", strings.TrimSpace(string(out)))
+		return "", "", "", fmt.Errorf("database user: %w", err)
 	}
 	return name, name, password, nil
 }
 
 // dropAppDatabase undoes createAppDatabase after a failed install.
 func dropAppDatabase(name string) {
-	if !dbIdentRE.MatchString(name) {
-		return
+	if dbIdentRE.MatchString(name) {
+		dropNewDatabase(name, name)
 	}
-	drop := exec.Command("mysql", "-uroot")
-	drop.Stdin = strings.NewReader(fmt.Sprintf("DROP DATABASE IF EXISTS `%s`; DROP USER IF EXISTS '%s'@'localhost';", name, name))
-	_ = drop.Run()
+}
+
+// wpDatabaseTLS makes WordPress talk TLS to its database server, or stop when its database is
+// local again. WordPress has no setting for a CA certificate: with a CA of its own the connection
+// is encrypted, but the server's certificate is not checked.
+func wpDatabaseTLS(s *dbServer, wp func(args ...string) error) error {
+	args := []string{"config", "delete", "MYSQL_CLIENT_FLAGS", "--type=constant"}
+	if s != nil && s.TLS {
+		flags := "MYSQLI_CLIENT_SSL"
+		if s.CA {
+			flags += " | MYSQLI_CLIENT_SSL_DONT_VERIFY_SERVER_CERT"
+		}
+		args = []string{"config", "set", "MYSQL_CLIENT_FLAGS", flags, "--raw", "--type=constant"}
+	}
+	if err := wp(args...); err != nil && args[1] == "set" { // nothing to delete is fine
+		return fmt.Errorf("wp config: %w", err)
+	}
+	return nil
 }
 
 // emptyTarget creates dir as the user, and refuses one that already has files.
@@ -494,15 +514,36 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	if out, err := userRun(username, home, budget(time.Minute), "", nil, "/bin/bash", "-c", linksOut, "bash", target); err != nil || strings.TrimSpace(out) != "" {
 		return fail(fmt.Errorf("the site has a link to a folder outside it, which the copy would share: %s", wpText(strings.TrimPrefix(lastLines(out, 1), target+"/"), 200)))
 	}
-	dbEnv := []string{"OTONO_DB_NAME=" + dbName, "OTONO_DB_USER=" + dbUser, "OTONO_DB_PASSWORD=" + dbPassword, "OTONO_DB_HOST=127.0.0.1"}
+	newServer, err := serverOf(dbName)
+	if err != nil {
+		return fail(err)
+	}
+	liveDB, err := live.wp(false, 30*time.Second, "config", "get", "DB_NAME")
+	if err != nil {
+		return fail(fmt.Errorf("site database: %w", err))
+	}
+	liveServer, err := serverOf(strings.TrimSpace(lastLines(liveDB, 1)))
+	if err != nil {
+		return fail(err)
+	}
+	dbEnv := []string{"OTONO_DB_NAME=" + dbName, "OTONO_DB_USER=" + dbUser, "OTONO_DB_PASSWORD=" + dbPassword, "OTONO_DB_HOST=" + newServer.appHost()}
 	if out, err := userRun(username, home, 30*time.Second, wpDatabaseScript, dbEnv, clone.php, "--", target); err != nil {
 		return fail(fmt.Errorf("staging config: %s", lastLines(out, 2)))
+	}
+	if newServer != nil || liveServer != nil { // both local: flags of the customer's own stay
+		if err := wpDatabaseTLS(newServer, func(args ...string) error {
+			_, err := clone.wp(false, 30*time.Second, args...)
+			return err
+		}); err != nil {
+			return fail(err)
+		}
 	}
 	// Database: exported with the live site's own credentials and loaded with the staging
 	// user's, as the account user, so the dump can only reach the new database.
 	jobStep(payload, "copying the database")
-	copyDB := `set -o pipefail; "$2" "$3" --path="$1" --skip-plugins --skip-themes db export - | MYSQL_PWD="$OTONO_DB_PASSWORD" /usr/bin/mysql -h 127.0.0.1 -u "$OTONO_DB_USER" "$OTONO_DB_NAME"`
-	if out, err := userRun(username, home, budget(3*time.Minute), "", append(dbEnv, "WP_CLI_CACHE_DIR="+filepath.Join(home, ".wp-cli-cache")), "/bin/bash", "-c", copyDB, "bash", source, live.php, wpBinary); err != nil {
+	copyDB := `set -o pipefail; path=$1; tls=$2; php=$3; wp=$4; shift 4; "$php" "$wp" --path="$path" --skip-plugins --skip-themes db export - $tls | MYSQL_PWD="$OTONO_DB_PASSWORD" /usr/bin/mariadb --no-defaults "$@" -u "$OTONO_DB_USER" "$OTONO_DB_NAME"`
+	copyArgs := append([]string{"/bin/bash", "-c", copyDB, "bash", source, strings.Join(liveServer.tlsArgs(), " "), live.php, wpBinary}, newServer.appArgs()...)
+	if out, err := userRun(username, home, budget(3*time.Minute), "", append(dbEnv, "WP_CLI_CACHE_DIR="+filepath.Join(home, ".wp-cli-cache")), copyArgs...); err != nil {
 		return fail(fmt.Errorf("copy database: %s", lastLines(out, 3)))
 	}
 	// Addresses fixed in wp-config.php win over the database: they must name the copy before
@@ -660,7 +701,14 @@ func catalogInstall(payload map[string]any) (map[string]any, error) {
 		}
 		// The web installer needs these: a 0600 file in the home, written as the user.
 		file := filepath.Join(home, "otono-"+appName+"-database.txt")
-		text := fmt.Sprintf("Database: %s\nUser: %s\nPassword: %s\nHost: 127.0.0.1\n", dbName, dbUser, dbPassword)
+		s, err := serverOf(dbName)
+		if err != nil {
+			return nil, err
+		}
+		text := fmt.Sprintf("Database: %s\nUser: %s\nPassword: %s\nHost: %s\n", dbName, dbUser, dbPassword, s.appHost())
+		if s != nil && s.TLS {
+			text += "Encryption: TLS, CA certificate " + s.caFile() + "\n"
+		}
 		if out, err := userRun(username, home, 30*time.Second, text, nil, "/bin/sh", "-c", `umask 077 && cat > "$1"`, "sh", file); err != nil {
 			dropAppDatabase(dbName)
 			return nil, fmt.Errorf("credentials file: %s", strings.TrimSpace(out))

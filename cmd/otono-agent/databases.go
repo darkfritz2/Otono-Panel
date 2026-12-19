@@ -76,18 +76,35 @@ func databaseCreate(payload map[string]any) (map[string]any, error) {
 	if charset != "utf8mb4" && charset != "utf8" && charset != "latin1" {
 		return nil, errors.New("unsupported charset")
 	}
-	hosts := append([]string{"localhost"}, databaseRemoteHosts(payload)...)
 	if engine == "postgres" || engine == "postgresql" {
-		for _, statement := range []string{
-			fmt.Sprintf("CREATE ROLE \"%s\" LOGIN PASSWORD '%s'", username, password),
-			fmt.Sprintf("CREATE DATABASE \"%s\" OWNER \"%s\"", name, username),
-		} {
-			if out, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", "-c", statement).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("postgresql: %s", strings.TrimSpace(string(out)))
-			}
+		if !pgName(name) || !pgName(username) {
+			return nil, errors.New("invalid database or username")
+		}
+		if err := pgRun(fmt.Sprintf(`CREATE ROLE "%s" LOGIN PASSWORD '%s';`, username, password)); err != nil {
+			return nil, err
+		}
+		if err := pgRun(fmt.Sprintf(`CREATE DATABASE "%s" OWNER "%s";`, name, username)); err != nil {
+			_ = pgRun(fmt.Sprintf(`DROP ROLE "%s";`, username)) // made just above; databaseDelete drops only the owner of a database
+			return nil, err
+		}
+		// Otherwise every role may connect, the query page's account roles too (postgres_query.go).
+		if err := pgRun(fmt.Sprintf(`REVOKE CONNECT ON DATABASE "%s" FROM PUBLIC;`, name)); err != nil {
+			return nil, err
 		}
 		return map[string]any{"name": name, "username": username, "engine": "postgres", "created": true}, nil
 	}
+	reg, err := readDBRegistry()
+	if err != nil {
+		return nil, err
+	}
+	s, err := reg.server(intValue(payload, "serverId", reg.Default))
+	if err != nil {
+		return nil, err
+	}
+	if err := claimDatabase(s, name, username); err != nil {
+		return nil, err
+	}
+	hosts := append([]string{s.userHost()}, databaseRemoteHosts(payload)...)
 	var statements []string
 	statements = append(statements, fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET %s COLLATE %s_unicode_ci;", name, charset, charset))
 	for _, host := range hosts {
@@ -98,8 +115,8 @@ func databaseCreate(payload map[string]any) (map[string]any, error) {
 			fmt.Sprintf("GRANT ALL PRIVILEGES ON %s TO '%s'@'%s';", grantDB(name), username, host))
 	}
 	statements = append(statements, "FLUSH PRIVILEGES;")
-	if out, err := exec.Command("mysql", "-uroot", "-e", strings.Join(statements, " ")).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("mysql: %s", strings.TrimSpace(string(out)))
+	if _, err := s.script("", strings.Join(statements, "\n")); err != nil {
+		return nil, err
 	}
 	return map[string]any{"name": name, "username": username, "engine": "mariadb", "charset": charset, "remoteHosts": hosts, "created": true}, nil
 }
@@ -109,27 +126,50 @@ func databaseDelete(payload map[string]any) (map[string]any, error) {
 	name := str(payload, "name")
 	username := str(payload, "username")
 	engine := str(payload, "engine")
-	if !databaseIdent(name) || !databaseIdent(username) {
+	if !detectDBAllowed(name) || !databaseIdent(username) {
 		return nil, errors.New("invalid database or username")
 	}
 	if engine == "postgres" || engine == "postgresql" {
-		for _, statement := range []string{
-			fmt.Sprintf("DROP DATABASE IF EXISTS \"%s\"", name),
-			fmt.Sprintf("DROP ROLE IF EXISTS \"%s\"", username),
-		} {
-			if out, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", "-c", statement).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("postgresql: %s", strings.TrimSpace(string(out)))
+		// A database that was never made (the name of its role was taken) has no role to drop
+		// either: the role of that name is somebody else's.
+		there, err := pgOwnedBy(name, username)
+		if err != nil {
+			return nil, err
+		}
+		if there {
+			if err := pgRun(fmt.Sprintf("DROP DATABASE \"%s\";\nDROP ROLE \"%s\";", name, username)); err != nil {
+				return nil, err
 			}
 		}
 		return map[string]any{"name": name, "engine": "postgres", "deleted": true}, nil
 	}
-	hosts := append([]string{"localhost"}, databaseRemoteHosts(payload)...)
+	s, err := serverOf(name)
+	if err != nil {
+		return nil, err
+	}
+	hosts := append([]string{s.userHost()}, databaseRemoteHosts(payload)...)
 	var statements []string
 	// A user with grants on other databases too (a cPanel import, migration_cpanel.go) stays
 	// for them; its grants here go with the database. mysql.db keeps "_" escaped as "\_".
 	escaped := strings.ReplaceAll(name, "_", `\\_`)
-	others, err := exec.Command("mysql", "-uroot", "-N", "-e", fmt.Sprintf("SELECT COUNT(*) FROM mysql.db WHERE User='%s' AND Db NOT IN ('%s','%s')", username, name, escaped)).Output()
-	shared := err == nil && strings.TrimSpace(string(others)) != "0"
+	servers, err := userServers(username)
+	if err != nil {
+		return nil, err
+	}
+	shared, kept := false, false // still needed on this server, and on any
+	for _, at := range servers {
+		others, err := at.count(fmt.Sprintf("SELECT COUNT(*) FROM mysql.db WHERE User='%s' AND Db NOT IN ('%s','%s');", username, name, escaped))
+		if err != nil {
+			return nil, err
+		}
+		shared = shared || others > 0 && at.id() == s.id()
+		kept = kept || others > 0
+	}
+	if ours, err := dbUserRecorded(s, username); err != nil {
+		return nil, err
+	} else if !ours {
+		shared = true // somebody else's user of this name on that server: it stays
+	}
 	for _, host := range hosts {
 		if !shared {
 			statements = append(statements, fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s';", username, host))
@@ -137,7 +177,7 @@ func databaseDelete(payload map[string]any) (map[string]any, error) {
 	}
 	// MariaDB keeps the rights of the other users on a dropped database: a later one of the same
 	// name would open to them.
-	if grants, err := dbGrants([]string{name}); err == nil && grantsSafe(grants) == nil {
+	if grants, err := s.grants([]string{name}); err == nil && grantsSafe(grants) == nil {
 		for _, g := range grants {
 			if shared || g.user != username {
 				statements = append(statements, revokeSQL(g))
@@ -145,11 +185,19 @@ func databaseDelete(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	statements = append(statements, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;", name), "FLUSH PRIVILEGES;")
-	if out, err := exec.Command("mysql", "-uroot", "-e", strings.Join(statements, " ")).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("mysql: %s", strings.TrimSpace(string(out)))
+	if _, err := s.script("", strings.Join(statements, "\n")); err != nil {
+		return nil, err
+	}
+	if !shared {
+		if err := rememberDBUser(s, username, false); err != nil {
+			return nil, err
+		}
+	}
+	if err := forgetDatabase(name); err != nil {
+		return nil, err
 	}
 	result := map[string]any{"name": name, "engine": "mariadb", "deleted": true}
-	if shared {
+	if kept {
 		result["userKept"] = username // the panel lists it as a further user from now on
 	}
 	return result, nil
@@ -165,20 +213,21 @@ func databasePassword(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("invalid database password request")
 	}
 	if engine == "postgres" || engine == "postgresql" {
-		sql := fmt.Sprintf("ALTER ROLE \"%s\" WITH PASSWORD '%s';", username, password)
-		if out, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", "-c", sql).CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("postgresql: %s", strings.TrimSpace(string(out)))
+		there, err := pgOwnedBy(name, username)
+		if err != nil {
+			return nil, err
+		}
+		if !there {
+			return nil, errors.New("the database does not exist")
+		}
+		if err := pgRun(fmt.Sprintf(`ALTER ROLE "%s" WITH PASSWORD '%s';`, username, password)); err != nil {
+			return nil, err
 		}
 		return map[string]any{"passwordChanged": true}, nil
 	}
-	hosts := append([]string{"localhost"}, databaseRemoteHosts(payload)...)
-	var statements []string
-	for _, host := range hosts {
-		statements = append(statements, fmt.Sprintf("ALTER USER '%s'@'%s' IDENTIFIED BY '%s';", username, host, password))
-	}
-	statements = append(statements, "FLUSH PRIVILEGES;")
-	if out, err := exec.Command("mysql", "-uroot", "-e", strings.Join(statements, " ")).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("mysql: %s", strings.TrimSpace(string(out)))
+	// On every server and for every host it has: the customer has one user with one password.
+	if err := setDBUserPassword(username, password); err != nil {
+		return nil, err
 	}
 	return map[string]any{"passwordChanged": true}, nil
 }
@@ -197,9 +246,13 @@ func databaseRemote(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("invalid database request")
 	}
 	hosts := databaseRemoteHosts(payload)
+	s, err := serverOf(name)
+	if err != nil {
+		return nil, err
+	}
 	// The new hosts get the rights the user has here, on every database: they may be fewer than all.
 	var names []string
-	rows, err := dbQuery("mysql", fmt.Sprintf("SELECT DISTINCT REPLACE(Db,'\\\\','') FROM mysql.db WHERE User='%s' AND Host='localhost';", username))
+	rows, err := s.query("mysql", fmt.Sprintf("SELECT DISTINCT REPLACE(Db,'\\\\','') FROM mysql.db WHERE User='%s' AND Host='%s';", username, s.userHost()))
 	if err != nil {
 		return nil, err
 	}
@@ -208,23 +261,24 @@ func databaseRemote(payload map[string]any) (map[string]any, error) {
 			names = append(names, r[0])
 		}
 	}
-	grants, err := dbGrants(names)
+	grants, err := s.grants(names)
 	if err != nil {
 		return nil, err
 	}
 	var statements []string
-	if out, err := exec.Command("mysql", "-uroot", "-N", "-e", fmt.Sprintf("SELECT Host FROM mysql.user WHERE User='%s' AND Host<>'localhost'", username)).CombinedOutput(); err == nil {
-		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			host := strings.TrimSpace(line)
-			if host != "" {
-				statements = append(statements, fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s';", username, host))
-			}
+	old, err := s.userHosts(username)
+	if err != nil {
+		return nil, err
+	}
+	for _, host := range old {
+		if host != s.userHost() {
+			statements = append(statements, fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s';", username, host))
 		}
 	}
-	for _, host := range append([]string{"localhost"}, hosts...) {
+	for _, host := range append([]string{s.userHost()}, hosts...) {
 		statements = append(statements, fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s';", username, host, password))
 		for _, g := range grants {
-			if g.user != username || g.host != "localhost" || host == "localhost" {
+			if g.user != username || g.host != s.userHost() || host == s.userHost() {
 				continue
 			}
 			list, err := privilegeList(g.privileges)
@@ -235,8 +289,8 @@ func databaseRemote(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	statements = append(statements, "FLUSH PRIVILEGES;")
-	if out, err := exec.Command("mysql", "-uroot", "-e", strings.Join(statements, " ")).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("mysql: %s", strings.TrimSpace(string(out)))
+	if _, err := s.script("", strings.Join(statements, "\n")); err != nil {
+		return nil, err
 	}
 	return map[string]any{"remoteHosts": hosts}, nil
 }
@@ -264,7 +318,7 @@ func databaseRemoteService(payload map[string]any) (map[string]any, error) {
 	return map[string]any{"enabled": enabled}, nil
 }
 
-// databaseStats returns the size in MB of each named database.
+// databaseStats returns the size in MB of each named database, and the servers that do not answer.
 func databaseStats(payload map[string]any) (map[string]any, error) {
 	raw, _ := json.Marshal(payload["databases"])
 	var databases []map[string]any
@@ -280,28 +334,30 @@ func databaseStats(payload map[string]any) (map[string]any, error) {
 			continue
 		}
 		if engine == "postgres" || engine == "postgresql" {
-			if out, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-tAc", fmt.Sprintf("SELECT pg_database_size('%s')", name)).Output(); err == nil {
+			if out, err := pgAdmin(fmt.Sprintf("SELECT pg_database_size('%s');", name)); err == nil {
 				var bytes int64
-				fmt.Sscan(strings.TrimSpace(string(out)), &bytes)
+				fmt.Sscan(out, &bytes)
 				sizes[name] = float64(bytes) / 1024 / 1024
 			}
 		} else {
-			mysqlNames = append(mysqlNames, "'"+name+"'")
+			mysqlNames = append(mysqlNames, name)
 		}
 	}
-	if len(mysqlNames) > 0 {
-		query := fmt.Sprintf("SELECT table_schema, ROUND(SUM(data_length+index_length)/1024/1024,2) FROM information_schema.tables WHERE table_schema IN (%s) GROUP BY table_schema", strings.Join(mysqlNames, ","))
-		if out, err := exec.Command("mysql", "-uroot", "-N", "-e", query).Output(); err == nil {
-			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				parts := strings.SplitN(line, "\t", 2)
-				if len(parts) != 2 {
-					continue
-				}
-				var size float64
-				fmt.Sscan(parts[1], &size)
-				sizes[parts[0]] = size
-			}
+	groups, err := groupByServer(mysqlNames)
+	if err != nil {
+		return nil, err
+	}
+	problems := []string{}
+	for _, g := range groups {
+		rows, err := g.server.query("", "SELECT table_schema, ROUND(SUM(data_length+index_length)/1024/1024,2) FROM information_schema.tables WHERE table_schema IN ("+g.list()+") GROUP BY table_schema;")
+		if err != nil {
+			problems = append(problems, err.Error())
+		}
+		for _, r := range rows {
+			var size float64
+			fmt.Sscan(r[1], &size)
+			sizes[r[0]] = size
 		}
 	}
-	return map[string]any{"sizes": sizes}, nil
+	return map[string]any{"sizes": sizes, "problems": problems}, nil
 }

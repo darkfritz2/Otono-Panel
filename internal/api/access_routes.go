@@ -130,6 +130,8 @@ var routeTable = map[string]string{
 		DELETE /api/databases/{id}
 		POST /api/databases/{id}/password
 		PATCH /api/databases/{id}/remote
+		GET /api/databases/{id}/postgres
+		POST /api/databases/{id}/postgres
 		POST /api/databases/{id}/rename
 		POST /api/databases/{id}/repair
 		GET /api/databases/users
@@ -157,6 +159,15 @@ var routeTable = map[string]string{
 		POST /api/tools/dns read
 		POST /api/tools/traceroute read`,
 	"mail": `
+		GET /api/mail/domain-forwards
+		PUT /api/mail/domains/{id}/forward
+		POST /api/mail/import/{kind}
+		GET /api/mail/archives
+		PUT /api/mail/domains/{id}/archive
+		GET /api/mail/mailboxes/{id}/repair
+		POST /api/mail/mailboxes/{id}/repair
+		GET /api/mail/mailboxes/{id}/calendars
+		PUT /api/mail/mailboxes/{id}/calendars
 		GET /api/mail/catchall
 		PUT /api/mail/catchall
 		GET /api/mail/lists

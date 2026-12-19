@@ -14,7 +14,9 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"path"
 	"sort"
+	"strings"
 
 	"otonopanel/v3/internal/phprt"
 	"otonopanel/v3/internal/security"
@@ -95,6 +97,15 @@ func (s *Server) phpSiteSettings(w http.ResponseWriter, r *http.Request) {
 			if v == "" {
 				delete(body.Settings, k) // empty = back to the server default
 			}
+		}
+		if lacksFiles(r) && changesPHPPaths(settings, body.Settings) {
+			areaDenied(w, "Your access does not include the folders that PHP uses (include_path, open_basedir, session.save_path): ask the account owner")
+			return
+		}
+		// Session files are named after their session IDs: never where a visitor may list them.
+		if p := strings.TrimSpace(body.Settings["session.save_path"]); p != "" && s.publicFolder(accountID, home, path.Clean(p)) {
+			writeError(w, 400, "validation_failed", "session.save_path must be outside public_html and every other site folder: visitors could read the session IDs there")
+			return
 		}
 		if len(body.On)+len(body.Off) > 400 {
 			writeError(w, 400, "validation_failed", "Too many extensions")

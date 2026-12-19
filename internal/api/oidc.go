@@ -405,16 +405,7 @@ func (s *Server) linkIdentity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "wrong_address", "Open the panel at "+s.oidcBase(r)+" to link a login")
 		return
 	}
-	// Wrong passwords count like failed sign-ins: a stolen session cannot try them all.
-	ip := clientIP(r)
-	if s.loginBlocked(ip, user.Username) != "" {
-		writeError(w, 429, "rate_limited", "Too many wrong passwords; try again later")
-		return
-	}
-	var hash string
-	if err := s.Store.DB.QueryRow("SELECT password_hash FROM users WHERE id=?", user.ID).Scan(&hash); err != nil || !security.VerifyPassword(body.Password, hash) {
-		s.recordFailure(ip, user.Username, "panel")
-		writeError(w, 400, "invalid_password", "Password is incorrect")
+	if !s.confirmPassword(w, r, user, body.Password) {
 		return
 	}
 	address, err := s.oidcBegin(w, r, c, user.ID, sess.TokenHash)

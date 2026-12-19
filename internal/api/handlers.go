@@ -935,7 +935,13 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.Store.DB.Query(`SELECT d.id,d.account_id,d.engine,d.name,d.username,d.status,d.charset,d.remote_hosts,a.domain FROM account_databases d JOIN accounts a ON a.id=d.account_id
+	servers, err := s.databaseServerAddresses()
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	rows, err := s.Store.DB.Query(`SELECT d.id,d.account_id,d.engine,d.name,d.username,d.status,d.charset,d.remote_hosts,a.domain,
+		COALESCE((SELECT l.server_id FROM database_locations l WHERE l.name=d.name),0) FROM account_databases d JOIN accounts a ON a.id=d.account_id
 		WHERE (?=0 OR d.account_id=?) ORDER BY d.name`, scope, scope)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
@@ -946,12 +952,24 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var d store.Database
 		var remote []byte
-		if rows.Scan(&d.ID, &d.AccountID, &d.Engine, &d.Name, &d.Username, &d.Status, &d.Charset, &remote, &d.Account) == nil {
+		if rows.Scan(&d.ID, &d.AccountID, &d.Engine, &d.Name, &d.Username, &d.Status, &d.Charset, &remote, &d.Account, &d.ServerID) == nil {
 			_ = json.Unmarshal(remote, &d.RemoteHosts)
+			d.Host = "localhost"
+			if at, ok := servers[d.ServerID]; ok {
+				d.Host, d.TLS = at.Host, at.TLS
+				if at.Port != 3306 {
+					d.Host += ":" + strconv.Itoa(at.Port)
+				}
+			}
 			items = append(items, d)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "postgres": postgresInstalled()})
+	used, err := s.databaseServersOf(scope, servers)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "postgres": postgresInstalled(), "servers": used})
 }
 
 // postgresInstalled reports whether the PostgreSQL server is on this host; the installer
@@ -973,6 +991,7 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		AccountID             int64
 		Name, Engine, Charset string
 		RemoteHosts           []string
+		ServerID              *int64
 	}
 	if !decode(w, r, &body) {
 		return
@@ -1031,6 +1050,11 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", "A database user of this name exists")
 		return
 	}
+	server, err := s.newDatabaseServer(body.ServerID, scope == 0, body.Engine)
+	if err != nil {
+		writeError(w, 400, "validation_failed", err.Error())
+		return
+	}
 	password := security.RandomToken(18)
 	remote, _ := json.Marshal(body.RemoteHosts)
 	res, err := s.Store.DB.Exec(`INSERT INTO account_databases(account_id,engine,name,username,status,charset,remote_hosts) VALUES (?,?,?,?,'pending',?,?)`, body.AccountID, body.Engine, name, name, body.Charset, remote)
@@ -1043,7 +1067,7 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
-	jobPayload, _ := json.Marshal(map[string]any{"accountId": id, "password": password, "engine": body.Engine, "remoteHosts": body.RemoteHosts, "charset": body.Charset})
+	jobPayload, _ := json.Marshal(map[string]any{"accountId": id, "password": password, "engine": body.Engine, "remoteHosts": body.RemoteHosts, "charset": body.Charset, "serverId": server})
 	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('database.create','queued',?)`, jobPayload)
 	writeJSON(w, 201, map[string]any{"id": id, "name": name, "username": name, "password": password, "engine": body.Engine})
 }
@@ -1133,16 +1157,9 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 
 // databasePassword: POST /api/databases/{id}/password. Sets a new generated password.
 func (s *Server) databasePassword(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.accountScope(w, r, "databases")
+	// Active only: a database that could not be made may have the name of somebody else's user.
+	id, _, _, _, _, ok := s.ownDatabase(w, r)
 	if !ok {
-		return
-	}
-	id, ok := parseID(r)
-	if !ok {
-		writeError(w, 400, "invalid_id", "Invalid database")
-		return
-	}
-	if !s.ownedRow(w, scope, ownerDatabase, id) {
 		return
 	}
 	password := security.RandomToken(18)
@@ -1153,16 +1170,8 @@ func (s *Server) databasePassword(w http.ResponseWriter, r *http.Request) {
 // databaseRemote: PATCH /api/databases/{id}/remote. Sets the remote hosts. The grants are
 // made again, so the answer carries a new password.
 func (s *Server) databaseRemote(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.accountScope(w, r, "databases")
+	id, _, _, _, _, ok := s.ownDatabase(w, r)
 	if !ok {
-		return
-	}
-	id, ok := parseID(r)
-	if !ok {
-		writeError(w, 400, "invalid_id", "Invalid database")
-		return
-	}
-	if !s.ownedRow(w, scope, ownerDatabase, id) {
 		return
 	}
 	var body struct {
@@ -1283,6 +1292,15 @@ func (s *Server) phpMyAdminSSO(w http.ResponseWriter, r *http.Request) {
 		}
 		payload["databases"] = dbs
 	}
+	dbs, _ := payload["databases"].([]string)
+	server, there, err := s.databaseSignOnServer(r.URL.Query().Get("server"), dbs)
+	if err != nil || scope != 0 && len(there) == 0 {
+		writeError(w, 400, "validation_failed", "None of your databases is on this server")
+		return
+	}
+	if payload["serverId"] = server; scope != 0 {
+		payload["databases"] = there
+	}
 	endpoint, err := s.localEndpoint()
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
@@ -1291,6 +1309,12 @@ func (s *Server) phpMyAdminSSO(w http.ResponseWriter, r *http.Request) {
 	result, err := s.Agent.Call(endpoint, "pma.sso", payload)
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
+		return
+	}
+	// Disabled, or the area taken away, while the agent made the sign-on: pma.sso.end came too early.
+	if !s.mayKeepPMA(r) {
+		s.endPMA(currentUser(r).ID)
+		areaDenied(w, "You cannot open phpMyAdmin any more")
 		return
 	}
 	token, _ := result["token"].(string)

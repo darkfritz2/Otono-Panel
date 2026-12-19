@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -360,22 +359,28 @@ func cpDatabaseUsers(source, username string, created []string) (primary map[str
 			skipped = append(skipped, "database user "+name+" (not of this account)")
 			continue
 		}
-		if databaseUserExists(name) {
+		if there, err := dbUserAnywhere(name); err != nil || there { // "exists" when it cannot tell
 			skipped = append(skipped, "database user "+name+" (exists already)")
 			continue
 		}
-		statements := []string{fmt.Sprintf("CREATE USER '%s'@'localhost' IDENTIFIED BY PASSWORD '%s';", name, u.hash)}
-		for _, db := range dbs {
-			// "_" is a wildcard in a GRANT's database name: escaped, it names this database only.
-			statements = append(statements, fmt.Sprintf("GRANT %s ON `%s`.* TO '%s'@'localhost';", u.grants[db], strings.ReplaceAll(db, "_", `\_`), name))
+		groups, err := groupByServer(dbs)
+		for _, g := range groups {
+			if err != nil {
+				break
+			}
+			account := "'" + name + "'@'" + g.server.userHost() + "'"
+			statements := []string{fmt.Sprintf("CREATE USER %s IDENTIFIED BY PASSWORD '%s';", account, u.hash)}
+			for _, db := range g.names {
+				// "_" is a wildcard in a GRANT's database name: escaped, it names this database only.
+				statements = append(statements, fmt.Sprintf("GRANT %s ON `%s`.* TO %s;", u.grants[db], strings.ReplaceAll(db, "_", `\_`), account))
+			}
+			if err = rememberDBUser(g.server, name, true); err == nil {
+				_, err = g.server.script("", strings.Join(statements, "\n")+"\nFLUSH PRIVILEGES;\n")
+			}
 		}
-		cmd := exec.Command("mysql", "-uroot")
-		cmd.Stdin = strings.NewReader(strings.Join(statements, "\n") + "\nFLUSH PRIVILEGES;\n")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			drop := exec.Command("mysql", "-uroot")
-			drop.Stdin = strings.NewReader(fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost';", name))
-			_ = drop.Run() // a half-made user would block the next try as "exists already"
-			skipped = append(skipped, "database user "+name+" ("+lastLines(string(out), 1)+")")
+		if err != nil {
+			_ = dropDBUser(name) // a half-made user would block the next try as "exists already"
+			skipped = append(skipped, "database user "+name+" ("+lastLines(err.Error(), 1)+")")
 			continue
 		}
 		made = append(made, name)
@@ -407,19 +412,10 @@ func databaseUserDelete(payload map[string]any) (map[string]any, error) {
 	if !usernameRE.MatchString(account) || !databaseIdent(name) || len(name) > 80 || (name != account && !strings.HasPrefix(name, account+"_")) {
 		return nil, fmt.Errorf("invalid database user")
 	}
-	cmd := exec.Command("mysql", "-uroot")
-	cmd.Stdin = strings.NewReader(fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost'; FLUSH PRIVILEGES;", name))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("mysql: %s", lastLines(string(out), 1))
+	if err := dropDBUser(name); err != nil {
+		return nil, err
 	}
 	return map[string]any{"username": name, "deleted": true}, nil
-}
-
-// databaseUserExists reports whether a MariaDB user of that name exists on any host (true
-// when it cannot tell). name is checked with databaseIdent by the caller.
-func databaseUserExists(name string) bool {
-	out, err := exec.Command("mysql", "-uroot", "-N", "-e", fmt.Sprintf("SELECT COUNT(*) FROM mysql.user WHERE User='%s'", name)).Output()
-	return err != nil || strings.TrimSpace(string(out)) != "0"
 }
 
 // cpMailboxes reads homedir/etc/<domain>/{passwd,shadow,quota}: the mailboxes, their

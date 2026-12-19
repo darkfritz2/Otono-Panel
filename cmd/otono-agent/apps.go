@@ -319,8 +319,18 @@ func wordpressInstall(payload map[string]any) (map[string]any, error) {
 	if err := wp("", "core", "download", "--path="+abs, "--force"); err != nil {
 		return nil, err
 	}
-	if err := wp(password+"\n", "config", "create", "--path="+abs, "--dbname="+dbName, "--dbuser="+dbUser, "--dbhost=127.0.0.1", "--force", "--prompt=dbpass"); err != nil {
+	dbServer, err := serverOf(dbName)
+	if err != nil {
 		return nil, err
+	}
+	// --skip-check: the check is a client of wp-cli's own, which knows nothing of the server's CA.
+	if err := wp(password+"\n", "config", "create", "--path="+abs, "--dbname="+dbName, "--dbuser="+dbUser, "--dbhost="+dbServer.appHost(), "--force", "--skip-check", "--prompt=dbpass"); err != nil {
+		return nil, err
+	}
+	if dbServer != nil {
+		if err := wpDatabaseTLS(dbServer, func(args ...string) error { return wp("", append(args, "--path="+abs)...) }); err != nil {
+			return nil, err
+		}
 	}
 	url := strings.TrimSuffix(siteURL("http", domain, home, abs), "/")
 	if err := wp(adminPass+"\n", "core", "install", "--path="+abs, "--url="+url, "--title="+title, "--admin_user="+adminUser, "--admin_email="+adminEmail, "--skip-email", "--prompt=admin_password"); err != nil {

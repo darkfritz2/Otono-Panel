@@ -27,6 +27,9 @@ func (j *job) fail(message string) { j.finish("failed", message) }
 // into the error column too: only administrators see it there.
 func (j *job) finish(status, message string) {
 	db := j.worker.Store.DB
+	if databaseJobs[j.kind] {
+		j.worker.syncDatabaseServers()
+	}
 	if status == "completed" {
 		j.log.step("done")
 	} else {
@@ -51,6 +54,7 @@ func (j *job) finish(status, message string) {
 // back in the queue.
 var jobHandlers = map[string]func(*Worker, *job){
 	"account.convert":   (*Worker).jobAccountConvert,
+	"account.dblock":    (*Worker).jobAccountDBLock,
 	"account.ip":        (*Worker).jobAccountIP,
 	"account.move":      (*Worker).jobAccountMove,
 	"account.package":   (*Worker).jobAccountPackage,
@@ -93,6 +97,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"git.deploy": (*Worker).jobGitDeploy,
 
+	"mail.archive":        (*Worker).jobMailArchive,
 	"mail.auth":           (*Worker).jobMailAuth,
 	"mail.cleanup":        (*Worker).jobMailCleanup,
 	"mail.domain":         (*Worker).jobMailDomain,
@@ -115,6 +120,8 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"panel.backup.upload": (*Worker).jobPanelBackupUpload,
 	"panel.update":        (*Worker).jobPanelUpdate,
+
+	"mariadb.upgrade": (*Worker).jobMariadbUpgrade,
 
 	"php.configure": (*Worker).jobPHPConfigure,
 	"php.extension": (*Worker).jobPHPExtension,

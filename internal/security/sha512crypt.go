@@ -1,4 +1,4 @@
-package main
+package security
 
 import (
 	"crypto/rand"
@@ -8,11 +8,11 @@ import (
 
 const cryptAlphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
-// sha512Crypt is SHA512-CRYPT ("$6$salt$hash", 5000 rounds), the scheme Dovecot reads in
+// SHA512Crypt is SHA512-CRYPT ("$6$salt$hash", 5000 rounds), the scheme Dovecot reads in
 // /etc/dovecot/otono-users. It replaces `doveadm pw -p PASSWORD`: a password on a command
 // line is readable by every local user in /proc while the command runs.
 // Algorithm: Ulrich Drepper, "Unix crypt using SHA-256 and SHA-512".
-func sha512Crypt(password string) (string, error) {
+func SHA512Crypt(password string) (string, error) {
 	// The digest loop costs len(password) squared: a long password would hold root's CPU.
 	if len(password) > 256 {
 		return "", errors.New("password longer than 256 characters")
@@ -25,11 +25,11 @@ func sha512Crypt(password string) (string, error) {
 	for i, b := range raw {
 		salt[i] = cryptAlphabet[int(b)%len(cryptAlphabet)]
 	}
-	return sha512CryptSalt([]byte(password), salt), nil
+	return SHA512CryptSalt([]byte(password), salt), nil
 }
 
-// sha512CryptSalt is the algorithm with a given salt (at most 16 characters) and 5000 rounds.
-func sha512CryptSalt(key, salt []byte) string {
+// SHA512CryptSalt is the algorithm with a given salt (at most 16 characters) and 5000 rounds.
+func SHA512CryptSalt(key, salt []byte) string {
 	if len(salt) > 16 {
 		salt = salt[:16]
 	}
