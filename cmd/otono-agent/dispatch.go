@@ -555,6 +555,8 @@ func dispatch(req request) (map[string]any, error) {
 		return mailDomainForward(req.Payload)
 	case "mail.country":
 		return mailCountry(req.Payload)
+	case "mail.repair":
+		return mailRepair(req.Payload)
 	case "mail.archive":
 		return mailArchiveOp(req.Payload)
 	default:

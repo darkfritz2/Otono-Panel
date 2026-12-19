@@ -60,6 +60,7 @@ export async function emailTools(content, ui, ctx) {
     slot(content, ui, 'Forward a whole domain', (el, again) => domainForward(el, ui, ctx, again)),
     slot(content, ui, 'Add from a CSV file', (el) => csvImport(el, ui, ctx)),
     slot(content, ui, 'Mail archive', (el, again) => archive(el, ui, ctx, again)),
+    slot(content, ui, 'Repair mailboxes', (el) => repair(el, ui, ctx)),
   ]);
 }
 
@@ -353,5 +354,72 @@ async function countryFilter(el, ui, again) {
     );
     ui.toast('Mail by country saved');
     await again();
+  });
+}
+
+// ---- Repair mailboxes ------------------------------------------------------------------------
+async function repair(el, ui, ctx) {
+  const { esc } = ui;
+  const boxes = ctx.mailboxes.filter((b) => b.status === 'active');
+  if (!boxes.length) {
+    el.innerHTML = card('Repair mailboxes', '<p class="small muted">No mailboxes.</p>');
+    return;
+  }
+  const domains = ctx.domains.filter((d) => boxes.some((b) => b.domainId === d.id));
+  const owners = [...new Set(domains.map((d) => d.accountId))];
+  const ownerName = (id) => {
+    const d = domains.find((x) => x.accountId === id);
+    return d.account;
+  };
+  el.innerHTML = card(
+    'Repair mailboxes',
+    `<p class="small muted">For a mailbox that does not open, does not take mail or shows a wrong number of messages, for example after files were copied by hand. Sets the right owner, permissions and security label on its files and makes the mail server read them again. No message is changed or deleted. Mail programs may download the list of messages again.</p>
+    <div class="grid cols-3"><div class="field"><label for="rp-q">Find</label><input id="rp-q" placeholder="Type an address"></div><div class="field"><label for="rp-what">Repair</label><select id="rp-what">${owners.map((id) => `<option value="a${id}">All mailboxes${owners.length > 1 ? ` of account ${esc(ownerName(id))}` : ''}</option>`).join('')}${domains.map((d) => `<option value="d${d.id}">All of @${esc(d.domain)}</option>`).join('')}${boxes.map((b) => `<option value="m${b.id}">${esc(b.email)}</option>`).join('')}</select></div><div class="field"><label>&nbsp;</label><button class="btn primary" id="rp-go">Repair</button></div></div>
+    <p id="rp-now" class="small" role="status"></p><div id="rp-out"></div>`,
+  );
+  ui.selectSearch('rp-q', 'rp-what', (v) => (byId('rp-what').value = v));
+  run(ui, 'rp-go', async () => {
+    const what = byId('rp-what').value;
+    const id = Number(what.slice(1));
+    const inAccount = new Set(domains.filter((d) => d.accountId === id).map((d) => d.id));
+    const todo = boxes.filter((b) =>
+      what[0] === 'm' ? b.id === id : what[0] === 'd' ? b.domainId === id : inAccount.has(b.domainId),
+    );
+    const now = byId('rp-now');
+    const out = byId('rp-out');
+    const done = [];
+    const show = () => {
+      out.innerHTML = table(
+        esc,
+        ['Mailbox', 'Files checked', 'Corrected', ''],
+        done,
+        (r) => {
+          const fixed = [
+            r.owner && `${r.owner} owner`,
+            r.mode && `${r.mode} permissions`,
+            r.label && `${r.label} security label`,
+          ].filter(Boolean);
+          const trouble = r.error || r.index;
+          return `<tr><td class="mono small">${esc(r.email)}</td><td>${r.checked || 0}</td><td class="small">${esc(fixed.join(', ') || (r.error ? '' : 'nothing was wrong'))}${r.skipped ? `<div class="muted">${r.skipped} left alone</div>` : ''}${trouble ? `<div><span class="badge warn">Problem</span> ${esc(trouble)}</div>` : ''}</td><td>${(r.items || []).length ? `<details><summary class="small">Details</summary><pre class="mono small" style="max-height:240px;overflow:auto">${esc(r.items.join('\n'))}</pre></details>` : ''}</td></tr>`;
+        },
+        '',
+      );
+    };
+    for (const b of todo) {
+      now.textContent = `Repairing ${b.email} (${done.length + 1} of ${todo.length}). Keep this page open.`;
+      try {
+        let { report } = await ui.api(`/api/mail/mailboxes/${b.id}/repair`, { method: 'POST' });
+        while (report.running) {
+          await new Promise((next) => setTimeout(next, 1000));
+          if (!el.isConnected) return; // left the page
+          ({ report } = await ui.api(`/api/mail/mailboxes/${b.id}/repair`));
+        }
+        done.push(report);
+      } catch (e) {
+        done.push({ email: b.email, error: e.message });
+      }
+      show();
+    }
+    now.textContent = `Done: ${todo.length} mailbox${todo.length === 1 ? '' : 'es'}.`;
   });
 }

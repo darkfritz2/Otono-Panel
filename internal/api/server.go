@@ -225,6 +225,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/mail/import/{kind}", s.mailCSVImport)
 	mux.HandleFunc("GET /api/mail/country-filter", s.mailCountryFilter)
 	mux.HandleFunc("PUT /api/mail/country-filter", s.mailCountryFilter)
+	mux.HandleFunc("GET /api/mail/mailboxes/{id}/repair", s.mailboxRepair)
+	mux.HandleFunc("POST /api/mail/mailboxes/{id}/repair", s.mailboxRepair)
 	mux.HandleFunc("GET /api/mail/archives", s.listMailArchives)
 	mux.HandleFunc("PUT /api/mail/domains/{id}/archive", s.setMailArchive)
 	// Public mail client autoconfig (no session): reached via autoconfig./autodiscover.<domain>.
