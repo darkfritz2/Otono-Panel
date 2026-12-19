@@ -519,10 +519,30 @@ func TestWordPressSite(t *testing.T) {
 		t.Errorf("scan: %v", found)
 	}
 
+	manage := map[string]any{"username": username, "homeDir": home, "path": "public_html/zz-site", "action": "staging", "domain": "zzcopy.test",
+		"target": "public_html/zz-copy", "targetRoot": "public_html/zz-copy", "scheme": "http", "clone": true}
+	t.Run("copy refused", func(t *testing.T) {
+		copyDir := filepath.Join(home, "public_html/zz-copy")
+		must(os.Symlink(site, copyDir))
+		if _, err := wordpressManage(manage); err == nil || !strings.Contains(err.Error(), "is a link") {
+			t.Errorf("a linked target: %v", err)
+		}
+		must(os.Remove(copyDir))
+		must(os.Symlink(home+"/public_html/zz-bare", site+"/uploads"))
+		if _, err := wordpressManage(manage); err == nil || !strings.Contains(err.Error(), "outside it") {
+			t.Errorf("a link out of the site: %v", err)
+		}
+		must(os.Remove(site + "/uploads"))
+		if left, _ := os.ReadDir(copyDir); len(left) > 0 || !fileExists(home+"/public_html/zz-bare/wp-includes/version.php") {
+			t.Errorf("after a refused copy: %v", left)
+		}
+		must(os.MkdirAll(site+"/wp-content", 0755))
+		must(os.WriteFile(site+"/wp-content/object-cache.php", nil, 0644))
+		must(os.Symlink("wp-config.php", site+"/inside")) // a link within the site is fine
+	})
 	t.Run("clone", func(t *testing.T) {
 		copyDir := filepath.Join(home, "public_html/zz-copy")
-		result, err := wordpressManage(map[string]any{"username": username, "homeDir": home, "path": "public_html/zz-site", "action": "staging", "domain": "zzcopy.test",
-			"target": "public_html/zz-copy", "targetRoot": "public_html/zz-copy", "scheme": "http", "clone": true})
+		result, err := wordpressManage(manage)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -536,6 +556,9 @@ func TestWordPressSite(t *testing.T) {
 			if strings.Contains(string(raw), want) != there {
 				t.Errorf("wp-config.php of the copy: %q should be there: %v", want, there)
 			}
+		}
+		if fileExists(copyDir + "/wp-content/object-cache.php") {
+			t.Error("the copy would share the live site's object cache")
 		}
 		rules, _ := os.ReadFile(copyDir + "/.htaccess")
 		if !strings.Contains(string(rules), "RewriteBase /\n") || !strings.Contains(string(rules), "RewriteRule . /index.php") {

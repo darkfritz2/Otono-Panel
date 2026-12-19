@@ -51,6 +51,19 @@ var (
 // wpSite is one WordPress folder of an account and the PHP its website runs on.
 type wpSite struct {
 	username, home, path, php string
+	deadline                  time.Time // zero: none; see within
+}
+
+// wpWait is how long the page waits for one change. otonod closes the answer after 60 s; what is
+// left covers putting an old wp-config.php back.
+const wpWait = 40 * time.Second
+
+// within cuts a time limit to what is left of the whole operation.
+func (s wpSite) within(limit time.Duration) time.Duration {
+	if s.deadline.IsZero() {
+		return limit
+	}
+	return max(min(limit, time.Until(s.deadline)), time.Second)
 }
 
 type wpPlugin struct {
@@ -253,6 +266,19 @@ if ( 'login' === $in['action'] ) {
 	}
 	$say( array( 'ok' => true ) );
 } elseif ( 'moved' === $in['action'] ) { // a copy: both addresses become its own
+	// Folders set by hand would let the copy change the original's files.
+	foreach ( array( 'WP_CONTENT_DIR', 'WP_PLUGIN_DIR', 'WPMU_PLUGIN_DIR' ) as $name ) {
+		if ( defined( $name ) && 0 !== strpos( constant( $name ) . '/', rtrim( ABSPATH, '/' ) . '/' ) ) {
+			$say( array( 'error' => "wp-config.php sets $name to a folder outside the site, so the copy would share it" ) );
+			return;
+		}
+	}
+	$uploads = (string) get_option( 'upload_path' );
+	if ( 0 === strpos( $uploads . '/', $in['from'] . '/' ) ) {
+		update_option( 'upload_path', rtrim( ABSPATH, '/' ) . substr( $uploads, strlen( $in['from'] ) ) );
+	} elseif ( 0 === strpos( $uploads, '/' ) ) {
+		update_option( 'upload_path', '' ); // WordPress's own folder
+	}
 	update_option( 'siteurl', $in['url'] );
 	update_option( 'home', $in['url'] );
 	$say( array( 'ok' => true ) );
@@ -276,7 +302,7 @@ func wpSiteOf(payload map[string]any) (wpSite, error) {
 	if err != nil {
 		return wpSite{}, err
 	}
-	s := wpSite{username, home, path, wpPHP(str(payload, "phpVersion"), str(payload, "engine"))}
+	s := wpSite{username: username, home: home, path: path, php: wpPHP(str(payload, "phpVersion"), str(payload, "engine"))}
 	if s.config() == "" {
 		return wpSite{}, errors.New("no WordPress installation in this folder")
 	}
@@ -331,6 +357,7 @@ func (s wpSite) env() []string {
 
 // wp runs one WP-CLI command; an error holds its last lines.
 func (s wpSite) wp(loaded bool, timeout time.Duration, args ...string) (string, error) {
+	timeout = s.within(timeout)
 	out, err := userRun(s.username, s.home, timeout, "", s.env(), s.command(loaded, args...)...)
 	if errors.Is(err, errRunTimeout) {
 		return out, fmt.Errorf("WordPress did not answer within %s", timeout)
@@ -353,6 +380,7 @@ func (s wpSite) script(timeout time.Duration, request map[string]any, out any) e
 	if err != nil {
 		return err
 	}
+	timeout = s.within(timeout)
 	text, err := userRun(s.username, s.home, timeout, string(raw), s.env(), s.command(false, "eval", wpScript)...)
 	answer, ok := wpAnswer(text, mark)
 	if !ok {
@@ -492,6 +520,9 @@ func wordpressSite(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	defer unlock()
+	if !strings.HasSuffix(action, "-install") && !strings.HasSuffix(action, "-update") { // those are jobs
+		s.deadline = time.Now().Add(wpWait)
+	}
 	done := map[string]any{"ok": true}
 	switch action {
 	case "login":
@@ -808,7 +839,9 @@ func wordpressScan(payload map[string]any) (map[string]any, error) {
 // release (install, started by an administrator).
 func wordpressCLI(payload map[string]any) (map[string]any, error) {
 	if str(payload, "action") == "install" {
-		dnfMu.Lock()
+		if !dnfMu.TryLock() { // a package installation takes minutes; the page waits one
+			return nil, errors.New("another installation is running on the server; try again when it is done")
+		}
 		defer dnfMu.Unlock()
 		if err := wpCLIInstall(); err != nil {
 			return nil, err

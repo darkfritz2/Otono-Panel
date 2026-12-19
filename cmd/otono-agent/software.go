@@ -428,11 +428,18 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	if info.Multisite {
 		return nil, errWPMultisite
 	}
+	if live.config() != filepath.Join(source, "wp-config.php") {
+		return nil, errors.New("wp-config.php is in the folder above the site: move it into the site's folder first")
+	}
+	if info, err := os.Lstat(target); err == nil && !info.IsDir() { // a link would put the copy elsewhere
+		return nil, errors.New("the folder of the copy is a link or a file")
+	}
 	if err := emptyTarget(username, home, target); err != nil {
 		return nil, err
 	}
 	liveURL := strings.TrimRight(info.SiteURL, "/")
-	if !strings.HasPrefix(liveURL, "http://") && !strings.HasPrefix(liveURL, "https://") {
+	// 300: wpInfo cuts a longer one, and the cut address would replace nothing.
+	if len(liveURL) >= 300 || !strings.HasPrefix(liveURL, "http://") && !strings.HasPrefix(liveURL, "https://") {
 		return nil, errors.New("the site address could not be read")
 	}
 	scheme := "http"
@@ -453,7 +460,9 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	}
 
 	// Files: rsync as the user; a staging folder inside the site is left out of the copy.
-	args := []string{"/usr/bin/rsync", "-a", "--exclude=/.maintenance", "--exclude=/otono-login-*.php"}
+	// object-cache.php keeps the options in Redis or Memcached under keys that the copy would share:
+	// its new address would become the live site's too. The cache plugin of the copy can make it again.
+	args := []string{"/usr/bin/rsync", "-a", "--exclude=/.maintenance", "--exclude=/otono-login-*.php", "--exclude=/wp-content/object-cache.php", "--exclude=/wp-content/cache/"}
 	if strings.HasPrefix(target, source+"/") {
 		args = append(args, "--exclude=/"+strings.TrimPrefix(target, source+"/")+"/")
 	}
@@ -470,6 +479,11 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 		return nil, err
 	}
 	fail := func(err error) (map[string]any, error) { dropAppDatabase(dbName); cleanFiles(); return nil, err }
+	// A link out of the copy (uploads kept elsewhere) would let the copy change the live site's files.
+	linksOut := `root=$(readlink -f -- "$1") || exit 1; find "$1" -type l -print0 | while IFS= read -r -d "" l; do case "$(readlink -m -- "$l")/" in "$root"/*) ;; *) echo "$l"; break ;; esac; done`
+	if out, err := userRun(username, home, budget(time.Minute), "", nil, "/bin/bash", "-c", linksOut, "bash", target); err != nil || strings.TrimSpace(out) != "" {
+		return fail(fmt.Errorf("the site has a link to a folder outside it, which the copy would share: %s", wpText(strings.TrimPrefix(lastLines(out, 1), target+"/"), 200)))
+	}
 	dbEnv := []string{"OTONO_DB_NAME=" + dbName, "OTONO_DB_USER=" + dbUser, "OTONO_DB_PASSWORD=" + dbPassword, "OTONO_DB_HOST=127.0.0.1"}
 	if out, err := userRun(username, home, 30*time.Second, wpDatabaseScript, dbEnv, clone.php, "--", target); err != nil {
 		return fail(fmt.Errorf("staging config: %s", lastLines(out, 2)))
@@ -504,7 +518,7 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	if _, err := clone.wp(false, budget(3*time.Minute), "search-replace", liveURL, stagingURL, "--all-tables-with-prefix", "--skip-columns=guid", "--quiet"); err != nil {
 		return fail(fmt.Errorf("address change: %w", err))
 	}
-	if err := clone.script(30*time.Second, map[string]any{"action": "moved", "url": stagingURL}, &struct{}{}); err != nil {
+	if err := clone.script(30*time.Second, map[string]any{"action": "moved", "url": stagingURL, "from": source}, &struct{}{}); err != nil {
 		return fail(fmt.Errorf("address change: %w", err))
 	}
 	liveFolder := "/"
