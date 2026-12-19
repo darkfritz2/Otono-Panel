@@ -73,12 +73,12 @@ func Record(db *sql.DB, f Finding) bool {
 	fp := f.Fingerprint()
 	var before, beforeSeverity string
 	_ = db.QueryRow("SELECT status,severity FROM detection_findings WHERE fingerprint=?", fp).Scan(&before, &beforeSeverity)
-	// The daily files check and the malware scan update the same file findings: a part only one
+	// The daily files check and the malware scan update the same two kinds of finding: a part only one
 	// of them knows (the checksum the ignore list and the quarantine go by) is kept.
 	// resolved_at is set before status: MariaDB assigns left to right.
 	_, err := db.Exec(`INSERT INTO detection_findings(fingerprint,node_id,account_id,site_id,kind,rule,severity,title,details)
 		VALUES (?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE severity=VALUES(severity),title=VALUES(title),
-		details=IF(kind='file',JSON_MERGE_PATCH(COALESCE(details,'{}'),VALUES(details)),VALUES(details)),
+		details=IF(kind='file' AND rule IN ('php-in-uploads','htaccess-handler'),JSON_MERGE_PATCH(COALESCE(details,'{}'),VALUES(details)),VALUES(details)),
 		last_seen=UTC_TIMESTAMP(3),seen_count=seen_count+1,resolved_at=IF(status='resolved',NULL,resolved_at),status=IF(status='resolved','open',status)`,
 		fp, nullID(f.NodeID), nullID(f.AccountID), nullID(f.SiteID), f.Kind, f.Rule, f.Severity, f.Title, details)
 	if err != nil {
