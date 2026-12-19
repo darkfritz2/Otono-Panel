@@ -356,10 +356,27 @@ func TestSHA512Crypt(t *testing.T) {
 	}
 }
 
-func TestGreylistDecide(t *testing.T) {
-	if !greylistEnabled() {
-		t.Skip("greylisting is off on this host")
+func greylistOn(t *testing.T) {
+	old := greylistFlag
+	greylistFlag = filepath.Join(t.TempDir(), "on")
+	t.Cleanup(func() { greylistFlag = old })
+	if err := os.WriteFile(greylistFlag, nil, 0600); err != nil {
+		t.Fatal(err)
 	}
+}
+
+// smtpd reads one line "action=..."; anything after it is no part of the answer.
+func TestGreylistPolicyAnswer(t *testing.T) {
+	greylistOn(t)
+	greylists = &greylistStore{entries: map[string]greylistEntry{}}
+	got := policyAction(map[string]string{"policy_context": "greylist", "client_address": "203.0.113.9", "protocol_state": "RCPT"})
+	if want := "DEFER Greylisted. Please retry in a few minutes."; got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}
+
+func TestGreylistDecide(t *testing.T) {
+	greylistOn(t)
 	g := &greylistStore{entries: map[string]greylistEntry{}}
 	f := map[string]string{"client_address": "203.0.113.9", "sender": "a@x.test", "recipient": "b@y.test"}
 	now := time.Now().UTC()

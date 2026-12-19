@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	greylistAddr = "127.0.0.1:10023"
+	greylistAddr = "127.0.0.1:10023" // only for a main.cf of before greylistPolicy
 
 	policySocketUnit = "/etc/systemd/system/otono-agent-mail.socket"
 	policySocketText = `[Unit]

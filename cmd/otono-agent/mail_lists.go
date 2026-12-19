@@ -19,7 +19,6 @@ import (
 )
 
 const (
-	mailListDir        = "/etc/otono/mail/lists"
 	mailListMaxMembers = 2000
 	mailListMaxSize    = 5 << 20 // one post becomes up to 2000 copies
 	mailListPostsHour  = 30
@@ -30,6 +29,8 @@ var listPosts = struct {
 	sync.Mutex
 	at map[string][]time.Time
 }{at: map[string][]time.Time{}}
+
+var mailListDir = "/etc/otono/mail/lists" // a variable for the tests
 
 // listBounceAddress is the envelope sender of list copies: bounces and auto-replies go
 // there (and on to the owner) instead of back to the list.

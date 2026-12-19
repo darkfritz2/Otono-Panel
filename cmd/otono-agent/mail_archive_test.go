@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +31,34 @@ func TestMailArchiveTargets(t *testing.T) {
 	login := map[string]any{"client": map[string]any{"address": "203.0.113.5", "sasl": "Info@A.test"}}
 	if got := mailArchiveOrigin(login, "x@example.com", ""); got != "a.test" {
 		t.Errorf("login: %q", got)
+	}
+}
+
+// Only root's own sendmail makes list copies: a claimed bounce address must not hide mail.
+func TestMailArchiveListCopy(t *testing.T) {
+	byRoot := "Received: by h.test (Postfix, from userid 0)\n\tid 1; now\nX-Otono-List: l@a.test\n\n"
+	outside := map[string]any{"client": map[string]any{"address": "203.0.113.5"}}
+	old := mailListDir
+	mailListDir = t.TempDir()
+	defer func() { mailListDir = old }()
+	for _, list := range []string{"l@a.test", "l@b.test"} {
+		if err := os.WriteFile(mailListPath(list), []byte(`{"address":"`+list+`"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !mailArchiveListCopy(nil, "l-bounces@a.test", "a.test", byRoot) {
+		t.Error("a list copy is not seen")
+	}
+	for name, got := range map[string]bool{
+		"from outside":    mailArchiveListCopy(outside, "l-bounces@a.test", "a.test", byRoot),
+		"another program": mailArchiveListCopy(nil, "l-bounces@a.test", "a.test", strings.Replace(byRoot, "userid 0", "userid 1001", 1)),
+		"another domain":  mailArchiveListCopy(nil, "l-bounces@b.test", "a.test", byRoot),
+		"no such list":    mailArchiveListCopy(nil, "zz-no-list-bounces@a.test", "a.test", byRoot),
+		"kept mail":       mailArchiveListCopy(nil, "l-bounces@a.test", "a.test", strings.Replace(byRoot, "X-Otono-List", resubmitHeader+" yes\nX-Otono-List", 1)),
+	} {
+		if got {
+			t.Errorf("%s taken as a list copy", name)
+		}
 	}
 }
 
