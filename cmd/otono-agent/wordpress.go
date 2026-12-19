@@ -206,7 +206,7 @@ if ( 'info' === $in['action'] ) {
 		'coreUpdate'   => $core,
 		'siteUrl'      => (string) get_option( 'siteurl' ),
 		'home'         => (string) get_option( 'home' ),
-		'title'        => (string) get_option( 'blogname' ),
+		'title'        => wp_specialchars_decode( (string) get_option( 'blogname' ), ENT_QUOTES ), // stored escaped
 		'multisite'    => $multi,
 		'debug'        => $on( 'WP_DEBUG' ),
 		'debugDisplay' => $on( 'WP_DEBUG' ) && $on( 'WP_DEBUG_DISPLAY' ),
@@ -236,7 +236,8 @@ if ( 'login' === $in['action'] ) {
 		$say( array( 'error' => 'not an administrator of this site' ) );
 		return;
 	}
-	wp_set_password( $in['password'], $user->ID );
+	// wp-login.php checks the form's password with its quotes and backslashes escaped.
+	wp_set_password( wp_slash( $in['password'] ), $user->ID );
 	WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
 	$say( array( 'ok' => true ) );
 } elseif ( 'auto' === $in['action'] ) {
