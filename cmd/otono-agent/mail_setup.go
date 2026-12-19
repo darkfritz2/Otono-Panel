@@ -535,6 +535,12 @@ func mailMailbox(payload map[string]any) (map[string]any, error) {
 	// mailbox cannot leave Radicale with another password than Dovecot. A failed mirror
 	// removes the calendar login rather than keep the old password working.
 	mailUsersMu.Lock()
+	// The line was read before the folders were made, which takes a while: a move to the home
+	// or a quota change since then must not be written over.
+	if _, _, nowDir, nowExtra, now := mailUserFields(mailUserLine(email)); now != existing || nowDir != existingDir || nowExtra != existingExtra {
+		mailUsersMu.Unlock()
+		return nil, errors.New("the mailbox changed meanwhile; try again")
+	}
 	err = mailReplaceLineLocked(email, line)
 	if err == nil {
 		if derr := radicaleSet(email, davHash); derr != nil {
@@ -667,7 +673,7 @@ func mailSieve(payload map[string]any) (map[string]any, error) {
 	}
 	folderRE := regexp.MustCompile(`fileinto\s+"([^"]+)"`)
 	for _, match := range folderRE.FindAllStringSubmatch(script, -1) {
-		if len(match) == 2 {
+		if len(match) == 2 && mailFolderRE.MatchString(match[1]) { // never an option of doveadm
 			_ = exec.Command("doveadm", "mailbox", "create", "-u", email, match[1]).Run()
 		}
 	}

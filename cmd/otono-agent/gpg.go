@@ -58,6 +58,7 @@ func gpgKeys(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer gpgKill(username, home)
 	defer gpgBusy.Delete(username)
 	secret := map[string]bool{}
 	if out, err := gpgRun(username, home, "", time.Minute, "--with-colons", "--fixed-list-mode", "--list-secret-keys"); err == nil {
@@ -93,7 +94,6 @@ func gpgKeys(payload map[string]any) (map[string]any, error) {
 			current["uids"] = append(current["uids"].([]string), fields[9])
 		}
 	}
-	gpgKill(username, home)
 	return map[string]any{"items": keys}, nil
 }
 
@@ -107,9 +107,9 @@ func gpgImport(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer gpgKill(username, home)
 	defer gpgBusy.Delete(username)
 	out, err := gpgRun(username, home, armored, time.Minute, "--import", "--import-options", "import-minimal")
-	gpgKill(username, home)
 	if err != nil {
 		return nil, fmt.Errorf("import: %s", lastLines(out, 3))
 	}
@@ -141,13 +141,13 @@ func gpgGenerate(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer gpgKill(username, home)
 	defer gpgBusy.Delete(username)
 	// "default default": gpg's default algorithms (Ed25519/Curve25519, or RSA under a
 	// system crypto policy such as RHEL's).
 	// 50 s: under otonod's 60 s write timeout; keys take a few seconds.
 	out, err := gpgRun(username, home, passphrase+"\n", 50*time.Second, "--pinentry-mode", "loopback", "--passphrase-fd", "0",
 		"--quick-generate-key", name+" <"+email+">", "default", "default", expire)
-	gpgKill(username, home)
 	if err != nil {
 		return nil, fmt.Errorf("generate: %s", lastLines(out, 3))
 	}
@@ -164,10 +164,10 @@ func gpgExport(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer gpgKill(username, home)
 	defer gpgBusy.Delete(username)
 	// Public keys only: secret keys never leave the server through the panel.
 	out, err := gpgRun(username, home, "", time.Minute, "--armor", "--export", fingerprint)
-	gpgKill(username, home)
 	if err != nil || !strings.Contains(out, "END PGP PUBLIC KEY BLOCK") {
 		return nil, errors.New("key not found")
 	}
@@ -184,13 +184,13 @@ func gpgDelete(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer gpgKill(username, home)
 	defer gpgBusy.Delete(username)
 	// --delete-secret-and-public-key needs the fingerprint in batch mode; it also removes a public-only key.
 	out, err := gpgRun(username, home, "", time.Minute, "--delete-secret-and-public-key", fingerprint)
 	if err != nil {
 		out, err = gpgRun(username, home, "", time.Minute, "--delete-keys", fingerprint)
 	}
-	gpgKill(username, home)
 	if err != nil {
 		return nil, fmt.Errorf("delete: %s", lastLines(out, 2))
 	}

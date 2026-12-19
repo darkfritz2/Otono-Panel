@@ -149,19 +149,26 @@ func boxtrapperWhitelisted(domain, sender string) bool {
 	return false
 }
 
-// boxtrapperWhitelistAdd adds sender to domain's whitelist unless it is there already.
+var boxtrapperWhitelistMu sync.Mutex
+
+// boxtrapperWhitelistAdd adds sender to domain's whitelist unless it is there already. Several
+// filter connections may verify senders of one domain at once.
 func boxtrapperWhitelistAdd(domain, sender string) error {
+	boxtrapperWhitelistMu.Lock()
+	defer boxtrapperWhitelistMu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(boxtrapperWhitelistPath(domain)), 0750); err != nil {
 		return err
 	}
-	raw, _ := os.ReadFile(boxtrapperWhitelistPath(domain))
-	for _, line := range strings.Split(string(raw), "\n") {
+	raw, err := readMailMap(boxtrapperWhitelistPath(domain))
+	if err != nil {
+		return err // not rewritten as one line: it holds every verified sender
+	}
+	for _, line := range strings.Split(raw, "\n") {
 		if strings.EqualFold(strings.TrimSpace(line), sender) {
 			return nil
 		}
 	}
-	raw = append(raw, []byte(sender+"\n")...)
-	return os.WriteFile(boxtrapperWhitelistPath(domain), raw, 0640)
+	return writeFileAtomic(boxtrapperWhitelistPath(domain), []byte(raw+sender+"\n"), 0640)
 }
 
 // newToken returns 32 hex characters from the system's random source. If that source

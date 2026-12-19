@@ -42,10 +42,19 @@ func mailDKIM(payload map[string]any) (map[string]any, error) {
 	// break signatures until DNS catches up); "rotate" makes a new one.
 	rotate, _ := payload["rotate"].(bool)
 	if rotate || !fileExists(filepath.Join(keyDir, selector+".private")) || !fileExists(filepath.Join(keyDir, selector+".txt")) {
-		_ = os.Remove(filepath.Join(keyDir, selector+".private"))
-		_ = os.Remove(filepath.Join(keyDir, selector+".txt"))
-		if out, err := exec.Command("opendkim-genkey", "-b", "2048", "-d", domain, "-s", selector, "-D", keyDir).CombinedOutput(); err != nil {
+		// Made beside the old key and moved in: a failed run leaves the domain its key.
+		fresh, err := os.MkdirTemp(keyDir, ".new-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(fresh)
+		if out, err := exec.Command("opendkim-genkey", "-b", "2048", "-d", domain, "-s", selector, "-D", fresh).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("opendkim-genkey: %s", strings.TrimSpace(string(out)))
+		}
+		for _, name := range []string{selector + ".private", selector + ".txt"} {
+			if err := os.Rename(filepath.Join(fresh, name), filepath.Join(keyDir, name)); err != nil {
+				return nil, err
+			}
 		}
 		newKey = true
 	}
@@ -131,8 +140,5 @@ func upsertMailLine(path, line string) error {
 	}
 	lines = append(lines, line)
 	slices.Sort(lines) // the same entries give the same file, so nothing restarts for it
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0644)
+	return writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"), 0644)
 }

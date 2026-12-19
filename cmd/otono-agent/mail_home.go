@@ -276,14 +276,21 @@ func mailHomeMove(payload map[string]any) (map[string]any, error) {
 	if !ok {
 		return nil, errors.New("mailbox not found")
 	}
+	dest := o.maildir(domain, local)
+	vmailDir := filepath.Join("/var/vmail", domain, local)
+	// resume: an earlier move switched the mailbox to the home and failed before it fetched the
+	// mail that came in during the copy. That mail still waits in /var/vmail.
+	resume := false
 	if mailInHome(oldDir) {
-		return map[string]any{"email": email, "maildir": oldDir, "moved": false}, nil
+		if info, err := os.Lstat(vmailDir); oldDir != dest || err != nil || !info.IsDir() {
+			return map[string]any{"email": email, "maildir": oldDir, "moved": false}, nil
+		}
+		resume, oldDir = true, vmailDir
 	}
-	if oldDir != filepath.Join("/var/vmail", domain, local) {
+	if oldDir != vmailDir {
 		return nil, errors.New("unexpected maildir " + oldDir)
 	}
-	dest := o.maildir(domain, local)
-	if _, err := os.Lstat(dest); err == nil {
+	if _, err := os.Lstat(dest); err == nil && !resume {
 		return nil, fmt.Errorf("%s exists already", dest)
 	}
 	if err := mailHomeMkdir(o, filepath.Dir(dest)); err != nil {
@@ -318,24 +325,26 @@ func mailHomeMove(payload map[string]any) (map[string]any, error) {
 		}
 		return nil
 	}
-	if err := copyPass("", false); err != nil {
-		return nil, err
-	}
-	// Re-read the line under the lock: a password or quota change during the copy stays.
-	mailUsersMu.Lock()
-	hash, _, nowDir, extra, ok := mailUserFields(mailUserLine(email))
-	if !ok || nowDir != oldDir {
+	if !resume {
+		if err := copyPass("", false); err != nil {
+			return nil, err
+		}
+		// Re-read the line under the lock: a password or quota change during the copy stays.
+		mailUsersMu.Lock()
+		hash, _, nowDir, extra, ok := mailUserFields(mailUserLine(email))
+		if !ok || nowDir != oldDir {
+			mailUsersMu.Unlock()
+			return nil, errors.New("mailbox changed during the move; run it again")
+		}
+		err = mailReplaceLineLocked(email, mailHomeLine(email, hash, o, dest, mailExtraWithoutLocation(extra)))
 		mailUsersMu.Unlock()
-		return nil, errors.New("mailbox changed during the move; run it again")
-	}
-	err = mailReplaceLineLocked(email, mailHomeLine(email, hash, o, dest, mailExtraWithoutLocation(extra)))
-	mailUsersMu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	_, _ = runFor(30*time.Second, "doveadm", "kick", email)
-	if err := mailReload(); err != nil {
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
+		_, _ = runFor(30*time.Second, "doveadm", "kick", email)
+		if err := mailReload(); err != nil {
+			return nil, err
+		}
 	}
 	if err := copyPass("new", true); err != nil { // mail delivered between the first pass and the switch
 		return nil, err
