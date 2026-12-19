@@ -894,6 +894,9 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 			skipped = append(skipped, "database "+db+" (exists already)")
 		}
 		skipped = append(skipped, skippedUsers...)
+		if note := databasePlaceNote(restored, false); note != "" {
+			skipped = append(skipped, note)
+		}
 		result["databaseUsersCreated"] = createdUsers
 	}
 	if warning, _ := filesResult["warning"].(string); warning != "" {

@@ -319,6 +319,8 @@ func dispatch(req request) (map[string]any, error) {
 		return databaseRepair(req.Payload)
 	case "postgres.query": // postgres_query.go
 		return postgresQuery(req.Payload)
+	case "postgres.release":
+		return postgresRelease(req.Payload)
 	case "mariadb.upgrade.info": // mariadb_upgrade.go
 		return mariadbUpgradeInfo(req.Payload)
 	case "mariadb.upgrade":
