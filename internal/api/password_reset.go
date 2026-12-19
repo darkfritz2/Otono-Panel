@@ -182,8 +182,9 @@ func (s *Server) passwordResetConfirm(w http.ResponseWriter, r *http.Request) {
 }
 
 // endSessions signs a user out everywhere, with the account panels their sessions opened and phpMyAdmin.
-func (s *Server) endSessions(userID int64) {
+// False: phpMyAdmin may still be open (endPMA).
+func (s *Server) endSessions(userID int64) bool {
 	_, _ = s.Store.DB.Exec("DELETE FROM sessions WHERE parent_hash IN (SELECT token_hash FROM (SELECT token_hash FROM sessions WHERE user_id=?) p)", userID)
 	_, _ = s.Store.DB.Exec("DELETE FROM sessions WHERE user_id=?", userID)
-	s.endPMA(userID)
+	return s.endPMA(userID)
 }

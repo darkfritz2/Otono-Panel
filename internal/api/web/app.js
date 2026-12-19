@@ -14,7 +14,7 @@
 // accounts are not trusted, and they choose many of these strings: domains, file names, mail
 // addresses, log lines.
 
-import { askCode, lacksFiles, navAllowed, signInMessages } from './account-access.js';
+import { askCode, lacksFiles, linkedLogins, navAllowed, signInMessages } from './account-access.js';
 import { setLanguage } from './i18n.js';
 
 const app = document.getElementById('app');
@@ -5677,13 +5677,17 @@ async function renderAccountPage(route, content) {
     return;
   }
   if (route === 'security') {
+    const logins = await linkedLogins({ api, esc });
     content.innerHTML = head('Password', 'Change the password for your panel account.');
-    content.innerHTML += `<div class="card"><form id="password-form" style="max-width:420px"><div class="field"><label>Current password</label><input name="current" type="password" required></div><div class="field"><label>New password</label><input name="password" type="password" required></div><button class="btn primary">Update password</button></form></div>`;
+    content.innerHTML += `<div class="card"><form id="password-form" style="max-width:420px"><div class="field"><label>Current password</label><input name="current" type="password" required></div><div class="field"><label>New password</label><input name="password" type="password" required></div>${logins}<button class="btn primary">Update password</button></form></div>`;
     document.getElementById('password-form').onsubmit = async (event) => {
       event.preventDefault();
       const values = Object.fromEntries(new FormData(event.target).entries());
       try {
-        await api('/api/account/password', { method: 'POST', body: JSON.stringify(values) });
+        await api('/api/account/password', {
+          method: 'POST',
+          body: JSON.stringify({ ...values, keepLogins: !!values.keepLogins }),
+        });
         toast('Password changed; sign in again');
         state.user = null;
         renderLogin('Password changed. Sign in again.');
@@ -7338,6 +7342,7 @@ async function renderForcedPassword() {
     <p class="small muted">${esc(message)}</p>
     <div class="field"><label>Current password</label><input name="current" type="password" autocomplete="current-password" required autofocus></div>
     <div class="field"><label>New password</label><input name="password" type="password" autocomplete="new-password" required></div>
+    ${state.brand?.oidc?.enabled ? '<p class="small muted">External logins linked to this user are removed. Link yours again afterwards.</p>' : ''}
     <button class="btn primary" style="width:100%">Change password</button>
     <button type="button" class="btn ghost" id="forced-logout" style="width:100%;margin-top:8px">Sign out</button></form></div>`;
   document.getElementById('forced-logout').onclick = async () => {

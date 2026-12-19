@@ -502,7 +502,7 @@ func TestLiveMailboxExposed(t *testing.T) {
 	check("nobody else", "me@zzone.test", false)
 	made := owner.want(201, "POST", "/api/account/users", map[string]any{"currentPassword": testPassword, "login": "jane", "email": "jane@zzone.test", "areas": []string{"stats"}})
 	check("a user of the statistics", "me@zzone.test", false)
-	for _, area := range []string{"mail", "dns", "files", "terminal"} {
+	for _, area := range []string{"mail", "dns", "databases", "files", "terminal"} {
 		l.exec("UPDATE subuser_accounts SET permissions=? WHERE account_id=?", `["`+area+`"]`, accountID)
 		check("a user of "+area, "me@zzone.test", true)
 		check("a user of "+area, "me@mail.ZZone.test", true)

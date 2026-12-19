@@ -175,7 +175,7 @@ func pmaSSODropLast(ownerFile string) error {
 		return err
 	}
 	if prev := strings.TrimSpace(string(last)); pmaSSOName(prev) {
-		if err := exec.Command("mysql", "-uroot", "-e", fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost'", prev)).Run(); err != nil {
+		if err := exec.Command("mysql", "-uroot", "-e", fmt.Sprintf("DROP USER IF EXISTS '%[1]s'@'localhost'; KILL USER '%[1]s'@'localhost'", prev)).Run(); err != nil {
 			return errors.New("could not drop the phpMyAdmin sign-on user")
 		}
 	}
@@ -183,7 +183,7 @@ func pmaSSODropLast(ownerFile string) error {
 }
 
 // pmaSSOEnd closes a panel user's phpMyAdmin (payload {owner}): its database user goes, and
-// phpMyAdmin connects anew for every page.
+// phpMyAdmin connects anew for every page. A query or import that still runs is stopped.
 func pmaSSOEnd(payload map[string]any) (map[string]any, error) {
 	owner := str(payload, "owner")
 	if !pmaOwnerRE.MatchString(owner) {

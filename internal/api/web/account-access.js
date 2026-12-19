@@ -120,7 +120,7 @@ const onEach = (content, name, items, run) =>
 
 // ---- Account: people who can sign in to this account (/users) --------------------------------------
 const STAYS =
-  'Their panel sessions end at once. What they made in the account stays: look through SSH keys, cron jobs, FTP and Web Disk logins, database and mailbox passwords, and API tokens.';
+  'Their panel sessions and phpMyAdmin end at once. What they made in the account stays: look through SSH keys, cron jobs, FTP and Web Disk logins, database and mailbox passwords, and API tokens.';
 
 export async function users(content, ui) {
   const { esc } = ui;
@@ -144,8 +144,10 @@ export async function users(content, ui) {
     }</tbody></table></div>
     <p class="small muted">Nobody here can see or change this list, your password or your API tokens, or open another account. The audit log names the person for each change.</p>`;
 
-  const saved = (text) => {
-    ui.toast(text);
+  const saved = (text, r) => {
+    ui.toast(
+      r?.phpMyAdminOpen ? `${text}. phpMyAdmin could not be closed: if it was open, it ends within the hour.` : text,
+    );
     ui.renderPage();
   };
   const linkText = (r) =>
@@ -184,8 +186,7 @@ export async function users(content, ui) {
       async (v) => {
         const body = { name: v.name, areas: chosenAreas(), currentPassword: v.currentPassword };
         if (v.password) body.password = v.password;
-        await ui.api(`/api/account/users/${u.id}`, j('PATCH', body));
-        saved('Saved');
+        saved('Saved', await ui.api(`/api/account/users/${u.id}`, j('PATCH', body)));
       },
     ),
   );
@@ -204,8 +205,7 @@ export async function users(content, ui) {
   );
   onEach(content, 'switch', data.items, (u) => {
     const set = async (active, v) => {
-      await ui.api(`/api/account/users/${u.id}`, j('PATCH', { ...v, active }));
-      saved(active ? 'Enabled' : 'Disabled');
+      saved(active ? 'Enabled' : 'Disabled', await ui.api(`/api/account/users/${u.id}`, j('PATCH', { ...v, active })));
     };
     if (u.active) return confirmDialog(ui, `Disable ${u.username}`, STAYS, 'Disable', () => set(false));
     ui.openModal(
@@ -218,8 +218,7 @@ export async function users(content, ui) {
   });
   onEach(content, 'delete', data.items, (u) =>
     confirmDialog(ui, `Delete ${u.username}`, `${STAYS} This cannot be undone.`, 'Delete', async () => {
-      await ui.api(`/api/account/users/${u.id}`, { method: 'DELETE' });
-      saved('Deleted');
+      saved('Deleted', await ui.api(`/api/account/users/${u.id}`, { method: 'DELETE' }));
     }),
   );
 }
@@ -287,6 +286,16 @@ export async function apiTokens(content, ui) {
       },
     ),
   );
+}
+
+// linkedLogins: the part of the password form about linked external logins, '' when there are none.
+export async function linkedLogins(ui) {
+  const { items } = await ui.api('/api/me/identities');
+  if (!items.length) return '';
+  const names = items.map((i) => `<li><strong>${ui.esc(i.name)}</strong> at ${ui.esc(i.issuer)}</li>`).join('');
+  return `<div class="alert"><p>These external logins can open the panel as you, without the password:</p><ul>${names}</ul>
+    <p>They are removed when you change the password. You can link yours again afterwards.</p>
+    <label><input type="checkbox" name="keepLogins"> Keep them, I know all of them</label></div>`;
 }
 
 // ---- Own login: linked external logins (/identities) -------------------------------------------

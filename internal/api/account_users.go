@@ -275,6 +275,7 @@ func (s *Server) updateAccountUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok = true
+	pmaClosed := true
 	run := func(query string, args ...any) {
 		if ok {
 			_, err := s.Store.DB.Exec(query, args...)
@@ -292,7 +293,7 @@ func (s *Server) updateAccountUser(w http.ResponseWriter, r *http.Request) {
 		s.dropIdentities(u.id)
 	}
 	if hash != "" || (body.Active != nil && !*body.Active) {
-		s.endSessions(u.id)
+		pmaClosed = s.endSessions(u.id)
 		s.spendResets(u.id)
 	}
 	if body.Name != nil {
@@ -302,7 +303,7 @@ func (s *Server) updateAccountUser(w http.ResponseWriter, r *http.Request) {
 		raw, _ := json.Marshal(areas)
 		run("UPDATE subuser_accounts SET permissions=? WHERE user_id=? AND account_id=?", string(raw), u.id, accountID)
 		if !areaSet(areas)["databases"] {
-			s.endPMA(u.id)
+			pmaClosed = s.endPMA(u.id)
 		}
 	}
 	if body.Active != nil && *body.Active {
@@ -313,7 +314,7 @@ func (s *Server) updateAccountUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", "Not every change was saved. Check the list and try again.")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "phpMyAdminOpen": !pmaClosed})
 }
 
 // deleteAccountUser: DELETE /api/account/users/{id}. Sessions, two-factor, links and external logins
@@ -331,9 +332,9 @@ func (s *Server) deleteAccountUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", "The user could not be deleted")
 		return
 	}
-	s.endPMA(u.id)
+	pmaClosed := s.endPMA(u.id)
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account.user.delete", "user", security.Itoa(u.id), map[string]any{"user": u.username, "ip": clientIP(r)})
-	writeJSON(w, 200, map[string]any{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "phpMyAdminOpen": !pmaClosed})
 }
 
 // accountUserLink: POST /api/account/users/{id}/link {currentPassword}. A new one-time link; earlier ones stop working.

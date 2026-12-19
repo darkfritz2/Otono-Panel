@@ -126,18 +126,50 @@ func (s *Server) confirmOwner(w http.ResponseWriter, r *http.Request, password s
 	return !s.passwordNeeded(r) || s.confirmPassword(w, r, currentUser(r), password)
 }
 
+// mayKeepPMA reads again, after a sign-on was made, whether this person may still have it.
+func (s *Server) mayKeepPMA(r *http.Request) bool {
+	user := currentUser(r)
+	if sess := sessionFrom(r); sess != nil && !s.sessionLive(sess.TokenHash, user.ID, "1=1") {
+		return false
+	}
+	if grantOf(r) == nil {
+		return true
+	}
+	g, err := s.subuserGrant(user.ID)
+	return err == nil && g.has("databases")
+}
+
 // endPMA closes a user's phpMyAdmin: it has its own session, with a database user of its own.
-func (s *Server) endPMA(userID int64) {
+// False: the agent did not do it, and it stays open until it ends by itself within the hour.
+func (s *Server) endPMA(userID int64) bool {
 	endpoint, err := s.localEndpoint()
 	if err == nil {
 		_, err = s.Agent.Call(endpoint, "pma.sso.end", map[string]any{"owner": "u" + security.Itoa(userID)})
 	}
-	if err != nil { // it still ends by itself within the hour
+	if err != nil {
 		log.Printf("close phpMyAdmin of user %d: %v", userID, err)
 	}
+	return err == nil
 }
 
-// accessLeft tells, after a password reset, who else can still open the account; "" when nobody can.
+// loginsAfterPassword removes the linked external logins of a user who changed the own password, or
+// keeps them when asked to, and returns the line about it for the notice. "" when there are none.
+func (s *Server) loginsAfterPassword(userID int64, keep bool) string {
+	var n int
+	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM user_identities WHERE user_id=?", userID).Scan(&n)
+	if !keep {
+		s.dropIdentities(userID)
+	}
+	switch {
+	case n == 0:
+		return ""
+	case keep:
+		return "\n\nLinked external logins that were kept and can still sign in: " + security.Itoa(int64(n)) + "."
+	}
+	return "\n\nLinked external logins were removed. Link yours again under External login."
+}
+
+// accessLeft tells, after a new password, who else can still open the account; "" when nobody can.
 func (s *Server) accessLeft(userID int64) string {
 	var people, tokens int
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM subuser_accounts x JOIN users u ON u.id=x.user_id JOIN accounts a ON a.id=x.account_id WHERE a.user_id=? AND u.status='active'", userID).Scan(&people)
@@ -145,6 +177,6 @@ func (s *Server) accessLeft(userID int64) string {
 	if people+tokens == 0 {
 		return ""
 	}
-	return "\n\nThe reset does not change who else can open the account: extra people: " + security.Itoa(int64(people)) + ", API tokens: " + security.Itoa(int64(tokens)) +
+	return "\n\nThe new password does not change who else can open the account: extra people: " + security.Itoa(int64(people)) + ", API tokens: " + security.Itoa(int64(tokens)) +
 		". Look through them under People and API tokens, and remove what you do not know."
 }
