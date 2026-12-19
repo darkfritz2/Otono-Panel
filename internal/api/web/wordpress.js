@@ -346,9 +346,8 @@ async function sitePage(content, ctx, site, refresh = false) {
     content.querySelectorAll(`[data-${name}]`).forEach((el) => (el.onclick = () => fn(el, el.dataset)));
   const act = (el, body, done) => run(ctx, el, () => ctx.call(`${path}/action`, post(body)), done);
   const job = (el, body) => run(ctx, el, () => ctx.call(`${path}/extensions`, post(body)), STARTED);
-  const apps = `${ctx.isAccount ? '/api/account' : '/api'}/apps/${Number(site.id)}/wordpress`;
-  const query = ctx.isAccount ? '' : `?accountId=${ctx.accountId}`;
-  const update = (el, body) => run(ctx, el, () => ui.api(`${apps}/update${query}`, post(body)), STARTED);
+  const apps = `/apps/${Number(site.id)}/wordpress`;
+  const update = (el, body) => run(ctx, el, () => ctx.call(`${apps}/update`, post(body)), STARTED);
 
   on('wp-back', () => ctx.go());
   on('wp-refresh', () => sitePage(content, ctx, site, true));
@@ -422,14 +421,14 @@ async function sitePage(content, ctx, site, refresh = false) {
         'Folder of the copy (empty or new)',
         ownsDomain ? `${site.path}/staging` : `${site.path}-staging`,
       ),
-      (v) => copied(ui.api(`${apps}/staging${query}`, post(v))),
+      (v) => copied(ctx.call(`${apps}/staging`, post(v))),
       'Copy',
     ),
   );
   on('wp-clone', () =>
     ui.openModal(
       'Clone this site',
-      'The folder must be empty or new. Without a folder the clone becomes the domain itself, so the folder of that domain must be empty.',
+      'The folder must be empty or new. Without a folder the clone becomes the domain itself, so the folder of that domain must be empty: delete its welcome page (index.html) in the file manager first.',
       ui.field(
         'domain',
         'Domain',
