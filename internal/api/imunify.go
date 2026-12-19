@@ -37,7 +37,7 @@ func (s *Server) imunifyCard(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 	items := []map[string]any{}
 	for _, n := range list {
-		item := map[string]any{"id": n.id, "name": n.name, "syncError": detectsched.ImunifySyncError(n.id)}
+		item := map[string]any{"id": n.id, "name": n.name, "syncError": detectsched.ImunifySyncError(n.id), "lost": detectsched.ImunifyLost(n.id)}
 		if state, err := s.Agent.Call(n.endpoint, "imunify.status", map[string]any{}); err != nil {
 			item["error"] = err.Error()
 		} else {

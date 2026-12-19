@@ -350,13 +350,9 @@ func imunifySync(payload map[string]any) (map[string]any, error) {
 	})
 	// The product reads the lists as root or as a user of its own. Not readable by everybody:
 	// a customer with a shell would see every other customer's sites.
-	group, mode := 0, os.FileMode(0600)
-	for _, name := range []string{"imunify360", "_imunify"} { // the first is in the vendor's docs
-		if g, err := user.LookupGroup(name); err == nil {
-			group, _ = strconv.Atoi(g.Gid)
-			mode = 0640
-			break
-		}
+	group, mode := imunifyGroup(user.LookupGroup), os.FileMode(0600)
+	if group != 0 {
+		mode = 0640
 	}
 	for name, content := range files {
 		path := filepath.Join(imunify.own, name+".json")
@@ -372,6 +368,20 @@ func imunifySync(payload map[string]any) (map[string]any, error) {
 	}
 	product, _ := imunifyTool(imunify)
 	return map[string]any{"connected": true, "product": product, "active": imunifyActive(product)}, nil
+}
+
+// imunifyGroup is the group of the product that may read the lists, or 0. Only a group of the
+// system counts: an account has a group of its own name, and one called like the product must
+// not get the lists of all the others.
+func imunifyGroup(lookup func(string) (*user.Group, error)) int {
+	for _, name := range []string{"imunify360", "_imunify"} { // the first is in the vendor's docs
+		if g, err := lookup(name); err == nil {
+			if gid, err := strconv.Atoi(g.Gid); err == nil && gid > 0 && gid < 1000 {
+				return gid
+			}
+		}
+	}
+	return 0
 }
 
 func imunifyActive(product string) bool {

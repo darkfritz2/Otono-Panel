@@ -92,13 +92,23 @@ var errRunTimeout = errors.New("timed out")
 // scopeRun runs a command in a systemd scope of its own, in the slice and with the limits
 // that options name; at the timeout the whole scope is killed (errRunTimeout).
 func scopeRun(options []string, dir string, timeout time.Duration, env []string, stdin io.Reader, stdout, stderr io.Writer, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	err := scopeRunCtx(ctx, options, dir, env, stdin, stdout, stderr, func(int) {}, args...)
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w after %s", errRunTimeout, timeout)
+	}
+	return err
+}
+
+// scopeRunCtx is scopeRun that ends, with everything in the scope, when ctx ends. started gets
+// the process group of the command.
+func scopeRunCtx(ctx context.Context, options []string, dir string, env []string, stdin io.Reader, stdout, stderr io.Writer, started func(pgid int), args ...string) error {
 	suffix, err := randomSecret()
 	if err != nil {
 		return err
 	}
 	scope := "otono-sw-" + suffix[:12] + ".scope"
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 	// Without a description systemd writes the whole command line, scripts included, to the journal.
 	full := append([]string{"--scope", "--quiet", "--collect", "--unit=" + scope, "--description=Otono Panel command"}, options...)
 	cmd := exec.CommandContext(ctx, "systemd-run", append(append(full, "--"), args...)...)
@@ -111,11 +121,11 @@ func scopeRun(options []string, dir string, timeout time.Duration, env []string,
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	err = cmd.Run()
-	if ctx.Err() != nil {
-		return fmt.Errorf("%w after %s", errRunTimeout, timeout)
+	if err := cmd.Start(); err != nil {
+		return err
 	}
-	return err
+	started(cmd.Process.Pid)
+	return cmd.Wait()
 }
 
 // cappedBuffer keeps the first limit bytes written to it and drops the rest.
