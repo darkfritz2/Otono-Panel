@@ -8,6 +8,42 @@ import (
 	"testing"
 )
 
+const mailText = "Return-Path: <a@a.test>\r\nReceived: by here;\r\n\tlater\r\nSubject: hi\r\n\r\nbody\r\n"
+
+// A file of root in the mailbox may be one the customer moved there to read it.
+func TestMailRepairContent(t *testing.T) {
+	for _, c := range []struct {
+		base, text string
+		want       bool
+	}{
+		{"1.M1P1.host,S=9", mailText, true},
+		{"1.M1P1.host,S=9", "", true},
+		{"1.M1P1.host,S=9", "[client]\npassword=x\n", false},
+		{"1.M1P1.host,S=9", "password: x\nfrom: y\nuser: z\n", false},
+		{"1.M1P1.host,S=9", "-----BEGIN PRIVATE KEY-----\nMIIE\n", false},
+		{"1.M1P1.host,S=9", "a secret\n\n" + mailText, false},
+		{"dovecot.index.cache", "\x01\x08\x00", true},
+		{"dovecot.index.log", "password=x\n", false},
+		{"dovecot-uidlist", "3 V1700000000 N5 G1a\n1 :1.host\n", true},
+		{"dovecot-uidlist", "root:$6$x\n", false},
+		{"subscriptions", "V\t2\n\nSent\n", true},
+		{"maildirsize", "1000S,0C\n12 1\n", true},
+	} {
+		path := filepath.Join(t.TempDir(), "f")
+		if err := os.WriteFile(path, []byte(c.text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := mailRepairContent(int(f.Fd()), c.base, int64(len(c.text))); got != c.want {
+			t.Errorf("%s %q: %v", c.base, c.text, got)
+		}
+		f.Close()
+	}
+}
+
 // The user of the mailbox can put links into it: nothing outside may change.
 func TestMailRepairWalk(t *testing.T) {
 	base := t.TempDir()
@@ -18,7 +54,7 @@ func TestMailRepairWalk(t *testing.T) {
 		}
 	}
 	write := func(path string, mode os.FileMode) string {
-		if err := os.WriteFile(path, []byte("x"), 0600); err != nil {
+		if err := os.WriteFile(path, []byte(mailText), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chmod(path, mode); err != nil {
@@ -72,6 +108,10 @@ func TestMailRepairWalk(t *testing.T) {
 	if err := os.Chown(theirs, 2, 2); err != nil {
 		t.Fatal(err)
 	}
+	moved := write(filepath.Join(box, "cur/moved"), 0600)
+	if err := os.WriteFile(moved, []byte("[client]\npassword=x\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Link(secret, filepath.Join(box, "cur/hard")); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +123,7 @@ func TestMailRepairWalk(t *testing.T) {
 	if err := fix.walk(dir, "", 0); err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]uint32{secret: 0, theirs: 2, message: 64999, filepath.Join(box, ".Sent/cur"): 64999} {
+	for path, want := range map[string]uint32{secret: 0, moved: 0, theirs: 2, message: 64999, filepath.Join(box, ".Sent/cur"): 64999} {
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)

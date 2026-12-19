@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,6 +70,11 @@ func (f *mailFixer) one(fd int, name string, st *unix.Stat_t) error {
 		r.note(name, "left alone, it belongs to another user")
 		return nil
 	}
+	if !dir && int(st.Uid) != f.uid && st.Uid != 5000 && !mailRepairContent(fd, filepath.Base(name), st.Size) {
+		r.Skipped++
+		r.note(name, "left alone, it belongs to the system and does not look like mail")
+		return nil
+	}
 	if int(st.Uid) != f.uid || int(st.Gid) != f.gid {
 		if err := unix.Fchown(fd, f.uid, f.gid); err != nil {
 			return err
@@ -106,6 +112,55 @@ func (f *mailFixer) one(fd int, name string, st *unix.Stat_t) error {
 	r.Label++
 	r.note(name, "security label corrected")
 	return nil
+}
+
+var (
+	mailHeaderRE = regexp.MustCompile(`(?i)^(return-path|received|from|to|subject|date|message-id|delivered-to|mime-version):`)
+	// What Dovecot's own text files start with.
+	mailControlREs = map[string]*regexp.Regexp{
+		"dovecot-uidlist":  regexp.MustCompile(`^(3 V[0-9]|1 [0-9]+ [0-9]+\n)`),
+		"dovecot-keywords": regexp.MustCompile(`^[0-9]+ \S+\n`),
+		"subscriptions":    regexp.MustCompile(`^V\t[0-9]+\n`),
+		"maildirsize":      regexp.MustCompile(`^([0-9]+[SC],?)+\n`),
+	}
+)
+
+// mailRepairContent: an open file of root (or of a deleted user) is mail or one of Dovecot's
+// files. The customer can move and rename a file of root that lies in a folder of theirs, so
+// neither place nor name says that: without this look a repair would hand them its content.
+// shortcut: a folder of root is taken over whatever it holds, which shows the names in it and
+// the files that everybody may read. Look into it first if the panel ever keeps such a folder
+// in a place the customer can write to.
+func mailRepairContent(fd int, base string, size int64) bool {
+	if size == 0 {
+		return true
+	}
+	buf := make([]byte, 64<<10)
+	n, err := unix.Pread(fd, buf, 0)
+	if err != nil || n <= 0 {
+		return false
+	}
+	head := string(buf[:n])
+	if strings.HasPrefix(base, "dovecot.index") || strings.HasPrefix(base, "dovecot.list.index") || base == "dovecot.mailbox.log" {
+		return head[0] < 9 // the binary version number these start with; no text or key file has it
+	}
+	if re := mailControlREs[base]; re != nil {
+		return re.MatchString(head)
+	}
+	// A message: header lines, two of them that every mail program writes.
+	known := 0
+	for i, line := range strings.Split(head, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" {
+			break
+		}
+		if mailHeaderRE.MatchString(line) {
+			known++
+		} else if name, _, ok := strings.Cut(line, ":"); i == 0 && (!ok || strings.ContainsAny(name, " \t")) {
+			return false
+		}
+	}
+	return known >= 2
 }
 
 // walk repairs everything below the open folder dir. It closes dir.

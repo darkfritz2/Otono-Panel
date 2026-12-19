@@ -356,6 +356,19 @@ func TestSHA512Crypt(t *testing.T) {
 	}
 }
 
+// smtpd reads one line "action=..."; anything after it is no part of the answer.
+func TestGreylistPolicyAnswer(t *testing.T) {
+	greylists = &greylistStore{entries: map[string]greylistEntry{}}
+	got := policyAction(map[string]string{"policy_context": "greylist", "client_address": "203.0.113.9", "protocol_state": "RCPT"})
+	want := "DUNNO"
+	if greylistEnabled() {
+		want = "DEFER Greylisted. Please retry in a few minutes."
+	}
+	if got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}
+
 func TestGreylistDecide(t *testing.T) {
 	if !greylistEnabled() {
 		t.Skip("greylisting is off on this host")

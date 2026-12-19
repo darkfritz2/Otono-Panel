@@ -2,7 +2,7 @@ package main
 
 // Two Postfix policy services (check_policy_service) on loopback TCP ports.
 //
-// Greylisting (127.0.0.1:10023, in smtpd_recipient_restrictions): the first mail of a new
+// Greylisting (greylistPolicy, in smtpd_recipient_restrictions): the first mail of a new
 // client IP, sender and recipient is deferred; a retry after five minutes passes. The
 // entries are kept in /var/lib/otono/greylist.json (bounds: greylistKeep, greylistMax).
 //
@@ -19,6 +19,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"os/user"
 	"sort"
 	"strconv"
@@ -115,7 +116,32 @@ func greylistEnabled() bool {
 
 var greylistConns = make(chan struct{}, greylistConnsMax)
 
-// greylistListen serves the greylist policy port: only Postfix's smtpd may ask (any other
+// greylistPolicy asks on the send limit's port, the one SELinux lets Postfix connect to
+// (postfix_policyd_port_t): on a port of its own Postfix was refused and let all mail through.
+const greylistPolicy = "check_policy_service { inet:" + sendLimitAddr + ", policy_context=greylist, timeout=5s, default_action=DUNNO }"
+
+// greylists is the store both ports use, set before they listen.
+var greylists *greylistStore
+
+// upgradeGreylistEntry moves a main.cf written before greylistPolicy to it.
+func upgradeGreylistEntry() {
+	smtpChecksMu.Lock()
+	defer smtpChecksMu.Unlock()
+	const old = "check_policy_service inet:" + greylistAddr
+	cur, err := postconfValue("smtpd_recipient_restrictions")
+	if err != nil || !strings.Contains(cur, old) {
+		return
+	}
+	if out, err := exec.Command("postconf", "-e", "smtpd_recipient_restrictions="+strings.ReplaceAll(cur, old, greylistPolicy)).CombinedOutput(); err != nil {
+		log.Printf("greylist: postconf: %s", lastLines(string(out), 2))
+		return
+	}
+	if err := reloadPostfix(); err != nil {
+		log.Printf("greylist: %v", err)
+	}
+}
+
+// greylistListen serves the port a main.cf of before greylistPolicy names: only Postfix's smtpd may ask (any other
 // local user could fill the store or learn who mails whom), at most greylistConnsMax at once.
 func greylistListen(store *greylistStore) {
 	listener := policyListener(greylistAddr)
@@ -158,15 +184,15 @@ func greylistHandle(conn net.Conn, store *greylistStore) {
 			fields[strings.TrimSpace(key)] = strings.TrimSpace(value)
 		}
 	}
-	fmt.Fprint(conn, greylistDecide(store, fields, time.Now().UTC()))
+	fmt.Fprint(conn, "action="+greylistDecide(store, fields, time.Now().UTC())+"\n\n")
 }
 
 // greylistDecide records the triplet and returns the policy answer.
 func greylistDecide(store *greylistStore, fields map[string]string, now time.Time) string {
-	const deferred = "action=DEFER\ntext=Greylisted. Please retry in a few minutes.\n\n"
+	const deferred = "DEFER Greylisted. Please retry in a few minutes."
 	// This server's own sites and programs sending without a login are not greylisted.
 	if ip := net.ParseIP(fields["client_address"]); !greylistEnabled() || ip != nil && ip.IsLoopback() {
-		return "action=DUNNO\n\n"
+		return "DUNNO"
 	}
 	key := fields["client_address"] + "|" + strings.ToLower(fields["sender"]) + "|" + strings.ToLower(fields["recipient"])
 	if len(key) > 700 {
@@ -177,7 +203,7 @@ func greylistDecide(store *greylistStore, fields map[string]string, now time.Tim
 	entry, exists := store.entries[key]
 	if !exists {
 		if len(store.entries) >= greylistMax {
-			return "action=DUNNO\n\n" // full: let mail through rather than defer it for ever
+			return "DUNNO" // full: let mail through rather than defer it for ever
 		}
 		store.entries[key] = greylistEntry{FirstSeen: now, LastSeen: now}
 		store.dirty = true
@@ -189,7 +215,7 @@ func greylistDecide(store *greylistStore, fields map[string]string, now time.Tim
 	if now.Sub(entry.FirstSeen) < 5*time.Minute {
 		return deferred
 	}
-	return "action=DUNNO\n\n"
+	return "DUNNO"
 }
 
 // ---- hourly send limit per domain and spammer detection (SMTP checks) ----
@@ -211,7 +237,7 @@ var sendCounts = &sendStats{}
 // Bounds on what one hour can hold, and on open policy connections (Postfix opens a few).
 const (
 	sendKeysMax  = 20000
-	sendConnsMax = 256 // an smtpd process keeps one per check: Postfix runs up to 100 for port 25
+	sendConnsMax = 512 // an smtpd process keeps one per check: Postfix runs up to 100 for port 25
 )
 
 var sendConns = make(chan struct{}, sendConnsMax)
@@ -333,10 +359,14 @@ func sendLimitHandle(conn net.Conn) {
 	}
 }
 
-// policyAction: the port serves the send limit and, under its own context, the country check.
+// policyAction: the port serves the send limit and, under their own contexts, the country check
+// and greylisting.
 func policyAction(fields map[string]string) string {
-	if fields["policy_context"] == "country" {
+	switch fields["policy_context"] {
+	case "country":
 		return mailCountryAction(fields, mailCountryLoad(), mailCountryDB.Lookup)
+	case "greylist":
+		return greylistDecide(greylists, fields, time.Now().UTC())
 	}
 	return sendLimitAction(fields, sendLimitConfig(), time.Now())
 }

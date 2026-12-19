@@ -24,7 +24,20 @@ const exTempFail = 75
 
 // permanent lists the agent error texts that mean the message itself is refused.
 var permanent = []string{"invalid envelope", "invalid message encoding", "unknown verification token", "verification sender mismatch", "invalid held message", "MailScanner rejected",
-	"the limit of mailing lists", "posts per hour"}
+	"the limit of mailing lists", "posts per hour",
+	// Postfix's own answer to the agent: the recipient does not exist on this server. Only mail
+	// from a program here gets this far, smtpd refuses the rest at RCPT.
+	`"error":"reinject: 550 5.1.1 `}
+
+// isPermanent: the agent's answer says that the message itself is refused.
+func isPermanent(line string) bool {
+	for _, p := range permanent {
+		if strings.Contains(line, p) {
+			return true
+		}
+	}
+	return false
+}
 
 // fail prints the reason (Postfix logs it) and exits with code.
 func fail(code int, args ...any) {
@@ -96,10 +109,8 @@ func main() {
 	if strings.Contains(line, `"ok":true`) {
 		return
 	}
-	for _, p := range permanent {
-		if strings.Contains(line, p) {
-			fail(1, strings.TrimSpace(line))
-		}
+	if isPermanent(line) {
+		fail(1, strings.TrimSpace(line))
 	}
 	fail(exTempFail, strings.TrimSpace(line))
 }

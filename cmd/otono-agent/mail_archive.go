@@ -183,12 +183,24 @@ func mailArchiveCopy(payload map[string]any, sender, recipient, message string) 
 		}
 	}()
 	from, to := mailArchiveOrigin(payload, sender, message), recipient[strings.LastIndex(recipient, "@")+1:]
+	ownList := mailArchiveListCopy(payload, sender, to, message)
 	for _, target := range mailArchiveTargets(conf, from, to) {
+		if ownList && target[0] == to { // the post itself is already there
+			continue
+		}
 		if mailDomainSuspended(target[0]) { // its home is closed
 			continue
 		}
 		mailArchiveQueue(mailArchiveJob{target[0], target[1], message})
 	}
+}
+
+// mailArchiveListCopy: the message is a member's copy from a mailing list of domain to. root's
+// sendmail makes those (handleListMessage); the bounce address alone could be anybody's claim.
+func mailArchiveListCopy(payload map[string]any, sender, to, message string) bool {
+	client, _ := payload["client"].(map[string]any)
+	uid, ok := pickupUID(message)
+	return ok && uid == 0 && str(client, "address") == "" && strings.HasSuffix(sender, "@"+to) && listForBounce(sender) != nil
 }
 
 func mailArchiveQueue(job mailArchiveJob) {
