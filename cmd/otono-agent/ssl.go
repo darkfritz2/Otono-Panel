@@ -314,11 +314,11 @@ func acmeServerArgsFor(payload map[string]any, staging bool, certName string) ([
 	}
 	// Checked again at every use: the name may point elsewhere than when it was saved.
 	if err := checkACMEDirectory(server); err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("the certificate authority %s cannot be used: %w", server, err)
 	}
 	eab, remove, err := eabConfig(str(payload, "eabKid"), str(payload, "eabHmac"))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("the certificate authority %s cannot be used: %w", server, err)
 	}
 	return append(append(keyArgs, "--server", server), eab...), remove, nil
 }
