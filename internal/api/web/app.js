@@ -6335,6 +6335,62 @@ async function renderStats(content) {
 }
 
 // ---- Cron jobs (/cron) ---------------------------------------------------------------------
+const CRON_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+// The choices of Add cron job. A key with spaces is the schedule itself.
+const CRON_CHOICES = [
+  ['* * * * *', 'Every minute'],
+  ...[5, 10, 15, 30].map((n) => [`*/${n} * * * *`, `Every ${n} minutes`]),
+  ['0 * * * *', 'Every hour'],
+  ...[2, 3, 6, 12].map((n) => [`0 */${n} * * *`, `Every ${n} hours`]),
+  ['day', 'Every day at a time'],
+  ['week', 'Every week on a day'],
+  ['month', 'Every month on a day'],
+  ['@reboot', 'When the server starts'],
+  ['custom', 'Custom (cron format)'],
+];
+
+// cronSchedule builds the crontab schedule from the Add cron job form.
+function cronSchedule(v) {
+  if (v.every === 'custom') return v.custom.trim();
+  if (!['day', 'week', 'month'].includes(v.every)) return v.every;
+  const [hour, minute] = v.time.split(':').map(Number);
+  return `${minute} ${hour} ${v.every === 'month' ? v.monthDay : '*'} * ${v.every === 'week' ? v.weekday : '*'}`;
+}
+
+// cronWords says a schedule in plain words, or '' when it is not one of the common forms.
+function cronWords(schedule) {
+  const special = {
+    '@reboot': 'When the server starts',
+    '@hourly': 'Every hour',
+    '@daily': 'Every day at 00:00',
+    '@midnight': 'Every day at 00:00',
+    '@weekly': 'Every Sunday at 00:00',
+    '@monthly': 'Every month on day 1 at 00:00',
+    '@yearly': 'Every year on 1 January at 00:00',
+    '@annually': 'Every year on 1 January at 00:00',
+  }[schedule];
+  if (special) return special;
+  const choice = CRON_CHOICES.find(([key]) => key === schedule);
+  if (choice) return choice[1];
+  let m = schedule.match(/^\*\/(\d+) \* \* \* \*$/);
+  if (m && Number(m[1]) > 1 && 60 % Number(m[1]) === 0) return `Every ${Number(m[1])} minutes`;
+  m = schedule.match(/^(\d+) \* \* \* \*$/);
+  if (m) return `Every hour, at minute ${Number(m[1])}`;
+  m = schedule.match(/^(\d+) (\d+) (\*|\d+) \* (\*|[0-7])$/);
+  if (!m || (m[3] !== '*' && m[4] !== '*')) return '';
+  const at = `at ${m[2].padStart(2, '0')}:${m[1].padStart(2, '0')}`;
+  if (m[3] !== '*') return `Every month on day ${Number(m[3])} ${at}`;
+  return m[4] === '*' ? `Every day ${at}` : `Every ${CRON_DAYS[m[4] % 7]} ${at}`;
+}
+
+// cronRow shows one crontab line: when it runs, then the command. Comments and settings stay as they are.
+function cronRow(l) {
+  const m = l.line.trim().match(/^(@\w+|[\d*/,-]+(?:\s+[\w*/,-]+){4})\s+(.+)$/);
+  const schedule = m ? m[1].replace(/\s+/g, ' ') : '';
+  const words = cronWords(schedule);
+  return `<tr>${m ? `<td>${words ? `${esc(words)}<div class="mono small muted">${esc(schedule)}</div>` : `<span class="mono small">${esc(schedule)}</span>`}</td><td class="mono small">${esc(m[2])}</td>` : `<td class="small muted">Not a job</td><td class="mono small">${esc(l.line)}</td>`}<td><button class="btn sm danger" data-del-cron="${l.index}">Delete</button></td></tr>`;
+}
+
 async function renderCron(content) {
   const isAccount = state.user.role === 'account';
   let accountId = 0;
@@ -6352,26 +6408,75 @@ async function renderCron(content) {
   const data = await api(`${base}?accountId=${accountId}`);
   content.innerHTML = head(
     'Cron Jobs',
-    'Per-account crontab. Changes reload crond and preserve unrelated lines.',
+    'Commands that run by themselves at set times. Times are in the time zone of the server.',
     `<button class="btn primary" id="add-cron">Add cron job</button>`,
   );
-  content.innerHTML += `<div class="card">${isAccount ? '' : `<label class="small">Account <select id="cron-account">${accounts.items.map((a) => `<option value="${a.id}" ${a.id === accountId ? 'selected' : ''}>${esc(a.domain)}</option>`).join('')}</select></label>`}<div class="mono small" style="margin-top:8px">${esc(data.path || '')}</div><div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>#</th><th>Line</th><th></th></tr></thead><tbody>${(data.lines || []).map((l) => `<tr><td>${l.index}</td><td class="mono small">${esc(l.line)}</td><td><button class="btn sm danger" data-del-cron="${l.index}">Delete</button></td></tr>`).join('') || '<tr><td colspan="3" class="muted">No cron jobs.</td></tr>'}</tbody></table></div></div>`;
+  content.innerHTML += `<div class="card">${isAccount ? '' : `<label class="small">Account <select id="cron-account">${accounts.items.map((a) => `<option value="${a.id}" ${a.id === accountId ? 'selected' : ''}>${esc(a.domain)}</option>`).join('')}</select></label>`}<div class="mono small" style="margin-top:8px">${esc(data.path || '')}</div><div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Runs</th><th>Command</th><th></th></tr></thead><tbody>${(data.lines || []).map(cronRow).join('') || '<tr><td colspan="3" class="muted">No cron jobs.</td></tr>'}</tbody></table></div></div>`;
   if (!isAccount)
     document.getElementById('cron-account').onchange = (e) => {
       state.cronAccount = Number(e.target.value);
       renderPage();
     };
-  document.getElementById('add-cron').onclick = () =>
+  document.getElementById('add-cron').onclick = () => {
     openModal(
       'Add cron job',
-      'Five-field schedule plus command, or @daily/@hourly/@reboot.',
-      field('schedule', 'Schedule', '0 3 * * *') + field('command', 'Command', '/home/automig/backup.sh'),
+      'Choose how often the command runs. Times are in the time zone of the server.',
+      field(
+        'every',
+        'How often',
+        'day',
+        'text',
+        true,
+        CRON_CHOICES.map(([value, label]) => ({ value, label })),
+      ) +
+        `<div data-cron="week">${field(
+          'weekday',
+          'Day',
+          '1',
+          'text',
+          true,
+          [1, 2, 3, 4, 5, 6, 0].map((d) => ({ value: d, label: CRON_DAYS[d] })),
+        )}</div>
+        <div data-cron="month">${field(
+          'monthDay',
+          'Day of the month (up to 28, so that no month is skipped)',
+          '1',
+          'text',
+          true,
+          Array.from({ length: 28 }, (_, i) => ({ value: i + 1, label: i + 1 })),
+        )}</div>
+        <div data-cron="day week month">${field('time', 'Time', '03:00', 'time')}</div>
+        <div data-cron="custom">${field('custom', 'Schedule: minute, hour, day of the month, month, day of the week (0 is Sunday)', '0 3 * * *')}</div>` +
+        field('command', 'Command') +
+        '<p class="small muted" id="cron-preview" aria-live="polite"></p>',
       async (v) => {
-        await api(base, { method: 'POST', body: JSON.stringify({ line: `${v.schedule} ${v.command}`, accountId }) });
+        await api(base, {
+          method: 'POST',
+          body: JSON.stringify({ line: `${cronSchedule(v)} ${v.command}`, accountId }),
+        });
         toast('Cron job added');
         renderPage();
       },
+      'Add',
     );
+    const form = document.getElementById('modal-form');
+    const refresh = () => {
+      const v = Object.fromEntries(new FormData(form).entries());
+      form.querySelectorAll('[data-cron]').forEach((part) => {
+        part.hidden = !part.dataset.cron.split(' ').includes(v.every);
+        // A hidden required field would block the form without a message.
+        part.querySelector('input,select').required = !part.hidden;
+      });
+      if (['day', 'week', 'month'].includes(v.every) && !v.time) return;
+      const schedule = cronSchedule(v);
+      const words = cronWords(schedule);
+      document.getElementById('cron-preview').textContent = words
+        ? `Runs: ${words} (${schedule})`
+        : `Runs: ${schedule}`;
+    };
+    form.oninput = refresh;
+    refresh();
+  };
   content.querySelectorAll('[data-del-cron]').forEach(
     (b) =>
       (b.onclick = async () => {
