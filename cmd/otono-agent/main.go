@@ -103,6 +103,14 @@ func main() {
 		mariadbUpgradeApply()
 		return
 	}
+	// Every command is above. Anything else must not go on: a second agent takes the sockets of the
+	// running one, and the panel and the mail filter with them.
+	if len(os.Args) > 1 {
+		fmt.Fprintln(os.Stderr, "otono-agent: unknown command or wrong number of arguments\n"+
+			"usage: otono-agent root-terminal-setup | backup-verify <archive>\n"+
+			"systemd starts the agent itself, without arguments: systemctl status otono-agent")
+		os.Exit(2)
+	}
 	log.SetFlags(log.LstdFlags | log.LUTC)
 	inheritPolicySockets() // before anything below runs a command
 	if err := layout.Default().Ensure(); err != nil {
