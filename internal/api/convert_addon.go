@@ -197,7 +197,7 @@ func (s *Server) convertAddon(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "User name: a lower-case letter, then 2 to 31 lower-case letters, digits or _")
 		return
 	}
-	if reservedAccountName(w, body.Username) {
+	if s.reservedAccountName(w, body.Username) {
 		return
 	}
 	if !strings.Contains(body.Email, "@") {

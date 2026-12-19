@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +19,7 @@ const (
 	// Pure-FTPd greets every client with a random entry of this file; it holds one.
 	ftpBannerPath    = "/etc/pure-ftpd/otono-banner"
 	ftpBannerDefault = "Otono FTP"
+	ftpCertPath      = "/etc/pure-ftpd/otono-tls.pem"
 )
 
 // ftpNumberRE: the limits go into the config file as they are.
@@ -53,7 +55,64 @@ MaxClientsNumber %s
 MaxClientsPerIP %s
 PassivePortRange %s %s
 FortunesFile `+ftpBannerPath+`
-`, maxClients, maxPerIP, passiveMin, passiveMax)
+CertFile `+ftpCertPath+`
+TLS %s
+`, maxClients, maxPerIP, passiveMin, passiveMax, ftpTLSMode(settings["tls"]))
+}
+
+// ftpTLSMode is Pure-FTPd's TLS level: 1 encrypts when the client asks for it, 2 refuses a
+// sign-in without it.
+func ftpTLSMode(value string) string {
+	if value == "optional" {
+		return "1"
+	}
+	return "2"
+}
+
+// ensureFTPCert writes the certificate and key Pure-FTPd uses: the hostname's, else a
+// self-signed one. It reports whether the file changed.
+func ensureFTPCert() (bool, error) {
+	host, _ := os.Hostname()
+	crt, key, err := catchAllCert("/etc/otono/ssl", host)
+	if err != nil {
+		return false, err
+	}
+	bundle := append(append([]byte{}, mustRead(key)...), mustRead(crt)...)
+	if bytes.Equal(bundle, mustRead(ftpCertPath)) {
+		return false, nil
+	}
+	return true, writeFileAtomic(ftpCertPath, bundle, 0600)
+}
+
+// ftpTLSSync keeps Pure-FTPd's certificate current (hourly, from main). A config of an older
+// version, which had no TLS, gets it: required, or the client's choice when logins exist that
+// a program without TLS may use (like migration 086).
+func ftpTLSSync() error {
+	raw, err := os.ReadFile(ftpConfigPath)
+	if err != nil || !strings.HasPrefix(string(raw), ftpConfigHeader) {
+		return nil // no FTP here, or not our config
+	}
+	changed, err := ensureFTPCert()
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(string(raw), "\nTLS ") {
+		mode := "2"
+		if len(mustRead("/etc/pure-ftpd/pureftpd.passwd")) > 0 {
+			mode = "1"
+		}
+		text := strings.TrimRight(string(raw), "\n") + "\nCertFile " + ftpCertPath + "\nTLS " + mode + "\n"
+		if err := os.WriteFile(ftpConfigPath, []byte(text), 0644); err != nil {
+			return err
+		}
+		changed = true
+	}
+	if changed {
+		if out, err := exec.Command("systemctl", "try-restart", "pure-ftpd").CombinedOutput(); err != nil {
+			return fmt.Errorf("restart pure-ftpd: %s", strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
 }
 
 // ensurePureFTP writes the Pure-FTPd config and banner and makes sure the password file exists
@@ -80,6 +139,9 @@ func ensurePureFTP(settings map[string]string) error {
 	}
 	if !ftpBannerRE.MatchString(banner) || banner == "%" {
 		return errors.New("invalid FTP banner")
+	}
+	if _, err := ensureFTPCert(); err != nil {
+		return fmt.Errorf("FTP certificate: %w", err)
 	}
 	// The banner first: Pure-FTPd does not start with a config that names a missing file.
 	if err := os.WriteFile(ftpBannerPath, []byte(banner+"\n"), 0644); err != nil {
@@ -233,7 +295,7 @@ func ftpSettings(payload map[string]any) (map[string]any, error) {
 	settings := map[string]string{
 		"maxClients": str(payload, "maxClients"), "maxPerIP": str(payload, "maxPerIP"),
 		"passiveMin": str(payload, "passiveMin"), "passiveMax": str(payload, "passiveMax"),
-		"banner": str(payload, "banner"),
+		"banner": str(payload, "banner"), "tls": str(payload, "tls"),
 	}
 	previous, readErr := os.ReadFile(ftpConfigPath)
 	if err := ensurePureFTP(settings); err != nil {

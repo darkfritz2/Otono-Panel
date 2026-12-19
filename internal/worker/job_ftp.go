@@ -27,10 +27,14 @@ func (w *Worker) jobFTPSettings(j *job) {
 		j.fail(err.Error())
 		return
 	}
+	tls := "required"
+	if j.payload.TLSOptional {
+		tls = "optional"
+	}
 	if _, err := w.Agent.Call(endpoint, "ftp.settings", map[string]any{
 		"maxClients": strconv.Itoa(j.payload.MaxClients), "maxPerIP": strconv.Itoa(j.payload.MaxPerIP),
 		"passiveMin": strconv.Itoa(j.payload.PassiveMin), "passiveMax": strconv.Itoa(j.payload.PassiveMax),
-		"banner": j.payload.Banner,
+		"banner": j.payload.Banner, "tls": tls,
 	}); err != nil {
 		j.fail(err.Error())
 		return

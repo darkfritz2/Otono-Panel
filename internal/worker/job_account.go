@@ -54,7 +54,7 @@ func (w *Worker) jobAccountState(j *job) {
 	}
 	op := j.kind
 	agentPayload := map[string]any{"username": username, "homeDir": home, "domain": domain}
-	var keep struct{ KeepDNS, KeepHome bool }
+	var keep struct{ KeepDNS, KeepHome, Quiet bool }
 	_ = json.Unmarshal(j.raw, &keep)
 	if j.kind == "account.suspend" {
 		// Their logins are blocked and their mail is kept until the unsuspend.
@@ -124,6 +124,10 @@ func (w *Worker) jobAccountState(j *job) {
 		w.removeTerminatedRecords(endpoint, j.payload.AccountID, username, domain, keep.KeepDNS, result)
 	}
 	_ = w.Store.Audit(0, "system", j.kind+".applied", "account", strconv.FormatInt(j.payload.AccountID, 10), result)
+	if keep.Quiet { // a step of a rename: the owner has nothing to do about it
+		j.done()
+		return
+	}
 	switch j.kind {
 	case "account.suspend":
 		notify.AccountOwner(w.Store.DB, "account_suspended", j.payload.AccountID, "Your hosting account "+domain+" was suspended", "The hosting account "+domain+" has been suspended. Contact your provider for details.")
@@ -385,7 +389,9 @@ func (w *Worker) jobAccountProvision(j *job) {
 	if zoneID > 0 {
 		agentPayload["dns"] = map[string]any{"domain": zoneDomain, "primaryNs": primaryNS, "adminEmail": adminEmail, "serial": serial, "records": dnsRecords, "dnssec": dnssec, "ddnsKeyName": ddnsKey, "ddnsSecret": ddnsSecret}
 	}
-	err = recordsErr
+	if err = recordsErr; err == nil {
+		err = w.nameReserved(j.payload.AccountID)
+	}
 	if err == nil {
 		_, err = w.Agent.Call(endpoint, "account.provision", agentPayload)
 	}
@@ -671,8 +677,6 @@ func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
 	} else {
 		listFailed(err)
 	}
-	var accountName string
-	_ = w.Store.DB.QueryRow("SELECT username FROM accounts WHERE id=?", accountID).Scan(&accountName)
 	if rows, err := w.Store.DB.Query("SELECT id,username FROM account_database_users WHERE account_id=?", accountID); err == nil {
 		for rows.Next() {
 			var id int64
@@ -681,7 +685,7 @@ func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
 				listFailed(err)
 				continue
 			}
-			items = append(items, item{id, "database.user.delete", map[string]any{"username": user, "account": accountName}, "DELETE FROM account_database_users WHERE id=?"})
+			items = append(items, item{id, "database.user.delete", map[string]any{"username": user, "account": w.Store.NameOfDatabaseUser(accountID, user)}, "DELETE FROM account_database_users WHERE id=?"})
 		}
 		listFailed(rows.Err())
 		rows.Close()
@@ -720,12 +724,22 @@ func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
 	} else {
 		listFailed(err)
 	}
+	kept := map[string]bool{} // main users that had rights on another database too
 	for _, it := range items {
-		if _, err := w.Agent.Call(endpoint, it.op, it.payload); err != nil {
+		result, err := w.Agent.Call(endpoint, it.op, it.payload)
+		if err != nil {
 			errs = append(errs, it.op+": "+err.Error())
 			continue
 		}
+		if user, _ := result["userKept"].(string); user != "" {
+			kept[user] = true
+		}
 		_, _ = w.Store.DB.Exec(it.del, it.id)
+	}
+	for user := range kept {
+		if _, err := w.Agent.Call(endpoint, "database.user.delete", map[string]any{"username": user, "account": w.Store.NameOfDatabaseUser(accountID, user)}); err != nil {
+			errs = append(errs, "database user "+user+": "+err.Error())
+		}
 	}
 	_, _ = w.Store.DB.Exec("DELETE FROM app_services WHERE account_id=? AND db_name=''", accountID) // units went with the user
 	w.queueSenderIPs(false)

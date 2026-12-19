@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"otonopanel/v3/internal/security"
 )
 
 // jobMigrationTransfer makes a backup on the old cPanel server and downloads it; the agent works in the background and this job polls it.
@@ -30,6 +32,15 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 	// The remote backup and the download can take hours, longer than one agent call:
 	// the agent runs it in the background and this loop asks for its state.
 	w.background(j.finish, func() {
+		// The token of a list of accounts is sealed (api createMigrationBatch).
+		if sealed, _ := raw["token"].(string); sealed != "" {
+			token, err := security.OpenTOTP(migrationID, sealed)
+			if err != nil {
+				fail(err.Error())
+				return
+			}
+			raw["token"] = token
+		}
 		if _, err := w.Agent.Call(endpoint, "migration.transfer", raw); err != nil {
 			fail(err.Error())
 			return
@@ -50,7 +61,17 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 					return
 				}
 				archive, _ := state["archivePath"].(string)
-				_, _ = w.Store.DB.Exec("UPDATE migrations SET status='completed',progress=100,message='archive downloaded; restore it from Restore archive',archive_path=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", archive, migrationID)
+				message := "archive downloaded; restore it from Restore archive"
+				if j.payload.RestoreAs > 0 && w.RestoreNew != nil { // one of a list: the account is made too
+					restore, err := w.RestoreNew(j.payload.RestoreAs, archive, j.payload.PackageID)
+					if err != nil {
+						_, _ = w.Store.DB.Exec("UPDATE migrations SET archive_path=? WHERE id=?", archive, migrationID)
+						fail("downloaded, but not restored: " + err.Error() + ". Restore it from Restore archive")
+						return
+					}
+					message = fmt.Sprintf("archive downloaded; the restore is migration %d", restore)
+				}
+				_, _ = w.Store.DB.Exec("UPDATE migrations SET status='completed',progress=100,message=?,archive_path=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, archive, migrationID)
 				j.done()
 				return
 			}

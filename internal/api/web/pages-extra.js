@@ -283,6 +283,58 @@ async function webhooks(content, ui) {
   });
 }
 
+// osUpdatesCard fills the System updates card after the page is there: dnf takes some seconds.
+async function osUpdatesCard(box, ui) {
+  const { esc } = ui;
+  if (!box) return;
+  let d;
+  try {
+    d = await ui.api('/api/server/os-updates');
+  } catch (e) {
+    box.innerHTML = `<p class="small">${esc(e.message)}</p>`;
+    return;
+  }
+  const packages = d.packages || [];
+  const security = packages.filter((p) => p.security).length;
+  const state = { completed: 'completed', failed: 'failed', running: 'running or cut off' };
+  box.innerHTML =
+    (d.running
+      ? '<p class="small"><strong>Running…</strong> Services restart on their own; the page refreshes.</p>'
+      : `<p class="small">${packages.length} update(s), ${security} for security. ${d.rebootNeeded ? '<strong>A reboot is needed</strong> to finish earlier updates.' : 'No reboot needed.'}</p>`) +
+    (d.error ? `<p class="small">${esc(d.error)}</p>` : '') +
+    (d.rebootScheduled ? '<p class="small"><strong>The server restarts within a minute.</strong></p>' : '') +
+    (packages.length
+      ? `<details><summary class="small">Packages</summary><div class="table-wrap" style="max-height:320px;overflow:auto"><table><thead><tr><th>Package</th><th>New version</th><th>Repository</th><th></th></tr></thead><tbody>${packages.map((p) => `<tr><td class="mono small">${esc(p.name)}</td><td class="mono small">${esc(p.version)}</td><td class="small">${esc(p.repo)}</td><td>${p.security ? '<span class="badge warn">security</span>' : ''}</td></tr>`).join('')}</tbody></table></div></details>`
+      : '') +
+    (d.last
+      ? `<details><summary class="small">Last run: ${esc(state[d.last.state] || d.last.state)}, ${new Date(d.last.time).toLocaleString()}</summary><pre class="mono small" style="max-height:240px;overflow:auto">${esc(d.last.log)}</pre></details>`
+      : '') +
+    (d.running
+      ? ''
+      : `<p><button class="btn sm" data-os="check">Check now</button> ${security ? '<button class="btn sm" data-os="security">Install security updates</button> ' : ''}${packages.length ? '<button class="btn sm primary" data-os="all">Install all</button> ' : ''}${d.rebootScheduled ? '<button class="btn sm" data-os="cancel-reboot">Cancel the reboot</button>' : '<button class="btn sm danger" data-os="reboot">Restart the server</button>'}</p>`);
+  const send = async (action, confirm = '') => {
+    await ui.api('/api/server/os-updates', { method: 'POST', ...j({ action, confirm }) });
+    osUpdatesCard(box, ui);
+  };
+  each(box, 'os', (action) => {
+    if (action === 'reboot')
+      return ui.openModal(
+        'Restart the server',
+        'Every site, mailbox and this panel are offline until it is back, usually some minutes. You can cancel within one minute.',
+        ui.field('confirm', `Type ${d.server} to confirm`, ''),
+        (v) => send('reboot', v.confirm.trim()),
+        'Restart',
+      );
+    if (
+      (action === 'all' || action === 'security') &&
+      !window.confirm('Install the updates now? Web, mail and database services can restart for a moment.')
+    )
+      return undefined;
+    return send(action).catch((e) => ui.toast(e.message));
+  });
+  if (d.running) setTimeout(() => box.isConnected && osUpdatesCard(box, ui), 5000);
+}
+
 // ---- Admin: server configuration (time, updates, skeleton, service configs, PHP-FPM) -------
 // and, as its own page under Email, the mail server settings. One function renders both
 // (section 'server' or 'mail') because the cards share their handlers.
@@ -374,6 +426,11 @@ async function serverConfigPage(content, ui, section) {
         .join('')}</select></div></div>`,
       `<button class="btn sm" id="upd-check">Check</button> ${upd.available ? '<button class="btn sm primary" id="upd-install">Install</button>' : ''} <button class="btn sm" id="upd-save">Save</button>`,
     )}</div>`;
+  if (!mail)
+    content.innerHTML += card(
+      'System updates',
+      '<div id="os-updates"><p class="small muted">Reading the package list…</p></div>',
+    );
   if (scanners) {
     const task = scanners.task || {};
     const row = (key, name, note) => {
@@ -935,6 +992,7 @@ async function serverConfigPage(content, ui, section) {
     ui.toast('Synchronised');
     ui.renderPage();
   });
+  if (!mail) osUpdatesCard(content.querySelector('#os-updates'), ui);
   on('upd-save', async () => {
     await ui.api('/api/server/updates', {
       method: 'PATCH',
@@ -1179,7 +1237,7 @@ async function accountTools(content, ui) {
       (accounts.items || []).filter((a) => a.status !== 'terminated'),
       ['Account', 'Domain', 'Home', ''],
       (a) =>
-        `<tr><td>${esc(a.username)}</td><td>${esc(a.domain)}</td><td class="mono small">${esc(a.homeDir || '')}</td><td style="white-space:nowrap"><button class="btn sm" data-owner="${a.id}">Change owner</button> <button class="btn sm" data-move="${a.id}">Move home</button> <button class="btn sm" data-convert="${a.id}">Convert addon</button></td></tr>`,
+        `<tr><td>${esc(a.username)}</td><td>${esc(a.domain)}</td><td class="mono small">${esc(a.homeDir || '')}</td><td style="white-space:nowrap"><button class="btn sm" data-owner="${a.id}">Change owner</button> <button class="btn sm" data-move="${a.id}">Move home</button> <button class="btn sm" data-convert="${a.id}">Convert addon</button> <button class="btn sm" data-username="${a.id}">Change user name</button> <button class="btn sm" data-maindomain="${a.id}">Change main domain</button></td></tr>`,
       'No accounts.',
     ),
   );
@@ -1214,6 +1272,38 @@ async function accountTools(content, ui) {
     ),
   );
   each(content, 'convert', (id) => convertAddonDialog(ui, id));
+  const accountOf = (id) => accounts.items.find((a) => String(a.id) === String(id));
+  each(content, 'username', (id) =>
+    ui.openModal(
+      `Change user name: ${accountOf(id).username}`,
+      'The account is suspended for a moment: its sites, mail and FTP stop, then come back. The home folder gets the new name and the panel sign-in too. Databases, database users and FTP logins keep their names. Application files that hold the old path (/home/…) must be changed by hand. Server backups made until now stay under the old name and cannot be restored into the renamed account; a new full backup is made right after.',
+      ui.field('username', 'New user name', ''),
+      async (v) => {
+        await ui.api(`/api/accounts/${id}/rename`, { method: 'POST', ...j({ username: v.username }) });
+        ui.toast('Rename queued: see Jobs');
+        ui.renderPage();
+      },
+      'Change',
+    ),
+  );
+  each(content, 'maindomain', (id) =>
+    ui.openModal(
+      `Change main domain: ${accountOf(id).domain}`,
+      'The old domain stays on the account with its mail and DNS. A new domain shows the main site; one the account already has keeps its own folder. Addresses inside applications (WordPress: Settings, General) must be changed there.',
+      ui.field('domain', 'New main domain', ''),
+      async (v) => {
+        const r = await ui.api(`/api/accounts/${id}/main-domain`, { method: 'POST', ...j({ domain: v.domain }) });
+        ui.toast(
+          r.warning ||
+            (r.zone
+              ? 'Main domain changed'
+              : 'Main domain changed. It has no DNS zone here: add one on the DNS page if this server answers for it.'),
+        );
+        ui.renderPage();
+      },
+      'Change',
+    ),
+  );
 }
 
 // convertAddonDialog: Convert Addon Domain to Account (POST /api/accounts/{id}/convert-addon,

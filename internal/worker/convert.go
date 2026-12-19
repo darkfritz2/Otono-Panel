@@ -661,6 +661,9 @@ func (w *Worker) convertProvision(accountID int64, dst convertAccount) error {
 		FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?`, accountID).Scan(&domain, &featureListID, &ipAddress, &packageName, &diskMB, &bandwidthMB, &inodes); err != nil {
 		return err
 	}
+	if err := w.nameReserved(accountID); err != nil {
+		return err
+	}
 	_, err := w.Agent.Call(dst.endpoint, "account.provision", map[string]any{
 		"username": dst.username, "domain": domain, "homeDir": dst.home, "package": packageName,
 		"featureListId": featureListID, "diskMb": diskMB, "bandwidthMb": bandwidthMB, "inodes": inodes, "ipAddress": ipAddress,
@@ -838,7 +841,7 @@ func (w *Worker) convertApps(src, dst convertAccount, plan ConvertPlan, handedOv
 				return failed(fmt.Errorf("store the hand-over of %s: %w", a.Name, err))
 			}
 		}
-		_, err := w.Agent.Call(dst.endpoint, "app.deploy", map[string]any{"username": dst.username, "homeDir": dst.home, "name": a.Name, "runtime": a.Runtime, "command": a.Command, "port": a.Port, "appRoot": a.NewRoot})
+		_, err := w.Agent.Call(dst.endpoint, "app.deploy", map[string]any{"username": dst.username, "homeDir": dst.home, "name": a.Name, "runtime": a.Runtime, "command": a.Command, "port": a.Port, "appRoot": a.NewRoot, "domain": a.Domain})
 		if err != nil {
 			_, _ = w.Store.DB.Exec("UPDATE app_services SET status='failed',last_error=? WHERE id=?", truncate(err.Error(), 1000), a.ID)
 			if a.Status == "failed" {

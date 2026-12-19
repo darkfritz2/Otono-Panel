@@ -18,7 +18,7 @@ const longJobTypesSQL = `'wordpress.install','wordpress.update','wordpress.stagi
 // importBlocksSQL are the jobs of an account that wait for its running mailbox import. The import
 // can take an hour, and the customer picks the server it reads from, so the account's other jobs
 // (its suspension too) do not.
-const importBlocksSQL = `'mail.import','mail.mailbox.delete','mail.home.move','account.terminate','account.move','account.convert','backup.restore','migration.restore'`
+const importBlocksSQL = `'mail.import','mail.mailbox.delete','mail.home.move','account.terminate','account.rename','account.move','account.convert','backup.restore','migration.restore'`
 
 // JobAccountSQL is the account a job's payload concerns, from whichever id it carries, or
 // NULL (server-wide jobs, which are never held back). col is a trusted column name.
@@ -42,7 +42,9 @@ func (w *Worker) nextJobQuery() (string, error) {
 	sameAccountRunning := `NOT EXISTS (SELECT 1 FROM jobs r WHERE r.status='running' AND r.type<>'account.move' AND (r.type<>'mail.import' OR q.type IN (` + importBlocksSQL + `)) AND ` +
 		JobAccountSQL("r.payload") + ` = ` + JobAccountSQL("q.payload") + `)` +
 		// Two imports at a time on the server: each can hold a long-job slot for an hour.
-		` AND (q.type<>'mail.import' OR (SELECT COUNT(*) FROM jobs m WHERE m.type='mail.import' AND m.status='running')<2)`
+		` AND (q.type<>'mail.import' OR (SELECT COUNT(*) FROM jobs m WHERE m.type='mail.import' AND m.status='running')<2)` +
+		// And two transfers: a list of a hundred accounts leaves slots for the customers' jobs.
+		` AND (q.type<>'migration.transfer' OR (SELECT COUNT(*) FROM jobs m WHERE m.type='migration.transfer' AND m.status='running')<2)`
 	// A panel update restarts the panel, so it waits for the running long jobs; the short jobs
 	// behind it keep moving, but no new long one starts, or the update would never get its turn.
 	slotsBusy := len(longJobSlots) == cap(longJobSlots)
@@ -96,7 +98,7 @@ func (w *Worker) processOne() error {
 	j.log.step("started")
 	// From here the agent calls of this job carry its id, and their progress lines land in
 	// its log (agent jobs.go).
-	w = &Worker{Store: w.Store, Agent: agent.Client{Job: j.id, Progress: j.log.agentLines}}
+	w = &Worker{Store: w.Store, RestoreNew: w.RestoreNew, Agent: agent.Client{Job: j.id, Progress: j.log.agentLines}}
 	j.worker = w
 	// A panic in a handler fails this job instead of stopping otonod.
 	defer func() {

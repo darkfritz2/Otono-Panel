@@ -1,0 +1,214 @@
+package api
+
+// Many accounts at once from a cPanel server: list them with a WHM API token, choose, and each one
+// is transferred and restored into a new account (administrators).
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+
+	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/store"
+)
+
+type whmLogin struct{ Host, WhmUser, Token, CertSHA256 string }
+
+func (l *whmLogin) clean() string {
+	l.Host, l.WhmUser = strings.TrimSpace(l.Host), strings.ToLower(strings.TrimSpace(l.WhmUser))
+	l.Token = strings.TrimSpace(l.Token)
+	l.CertSHA256 = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(l.CertSHA256), ":", ""))
+	if l.WhmUser == "" {
+		l.WhmUser = "root"
+	}
+	if l.Host == "" || l.Token == "" {
+		return "The server and a WHM API token are required"
+	}
+	if l.CertSHA256 != "" && !certSHA256RE.MatchString(l.CertSHA256) {
+		return "The certificate fingerprint must be a SHA-256 fingerprint (64 hex digits)"
+	}
+	return ""
+}
+
+// migrationAccounts: POST /api/migrations/accounts {host, whmUser, token, certSha256}. The token is
+// not stored. exists marks accounts this panel cannot take because the name or domain is here.
+func (s *Server) migrationAccounts(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	var body whmLogin
+	if !decode(w, r, &body) {
+		return
+	}
+	if message := body.clean(); message != "" {
+		writeError(w, 400, "validation_failed", message)
+		return
+	}
+	var endpoint string
+	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	result, err := s.Agent.Call(endpoint, "migration.accounts", map[string]any{"host": body.Host, "whmUser": body.WhmUser, "token": body.Token, "certSha256": body.CertSHA256})
+	if err != nil {
+		writeError(w, 502, "agent_error", err.Error())
+		return
+	}
+	items, _ := result["items"].([]any)
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		user, _ := item["user"].(string)
+		domain, _ := item["domain"].(string)
+		var taken int
+		if err := s.Store.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM accounts WHERE username=? OR domain=?)+(SELECT COUNT(*) FROM users WHERE username=?)+(SELECT COUNT(*) FROM sites WHERE domain=?)`, user, domain, user, domain).Scan(&taken); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		item["exists"] = taken > 0 || !validMigrationUsername(user) || s.reservedUsername(user)
+	}
+	writeJSON(w, 200, result)
+}
+
+var batchUserRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// createMigrationBatch: POST /api/migrations/batch {login, accounts:[user], packageId, useExisting}.
+// One transfer job per account, so one that fails does not stop the others.
+func (s *Server) createMigrationBatch(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		whmLogin
+		Accounts    []string
+		PackageID   int64
+		UseExisting bool
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if message := body.clean(); message != "" {
+		writeError(w, 400, "validation_failed", message)
+		return
+	}
+	if len(body.Accounts) == 0 || len(body.Accounts) > 500 {
+		writeError(w, 400, "validation_failed", "Choose 1 to 500 accounts")
+		return
+	}
+	seen := map[string]bool{}
+	for _, user := range body.Accounts {
+		if !batchUserRE.MatchString(user) || seen[user] {
+			writeError(w, 400, "validation_failed", "Invalid or repeated account name")
+			return
+		}
+		seen[user] = true
+	}
+	var packages, waiting int
+	if err := s.Store.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM packages WHERE id=?),(SELECT COUNT(*) FROM migrations WHERE kind='transfer' AND source_host=? AND status IN ('queued','running'))`, body.PackageID, body.Host).Scan(&packages, &waiting); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if packages == 0 {
+		writeError(w, 400, "invalid_package", "Package not found")
+		return
+	}
+	if waiting > 0 {
+		writeError(w, 409, "conflict", "Transfers from this server are still waiting or running")
+		return
+	}
+	tx, err := s.Store.DB.Begin()
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	defer tx.Rollback()
+	for _, user := range body.Accounts {
+		res, err := tx.Exec("INSERT INTO migrations(kind,source_host,source_account,status,progress,message) VALUES ('transfer',?,?,'queued',0,'')", body.Host, user)
+		if err == nil {
+			id, _ := res.LastInsertId()
+			use := "false"
+			if body.UseExisting {
+				use = "true"
+			}
+			// The token stays in a job only until that job ends (worker finish) or is cancelled, and
+			// sealed with the server's key: hundreds can wait for hours and are in database dumps.
+			token, sealErr := security.SealTOTP(id, body.Token)
+			if sealErr != nil {
+				writeError(w, 500, "internal_error", sealErr.Error())
+				return
+			}
+			payload, _ := json.Marshal(map[string]any{"migrationId": id, "host": body.Host, "cpanelUser": user, "whmUser": body.WhmUser, "token": token,
+				"certSha256": body.CertSHA256, "useExisting": use, "restoreAs": currentUser(r).ID, "packageId": body.PackageID})
+			_, err = tx.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.transfer','queued',?)", payload)
+		}
+		if err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.batch", "migration", body.Host, map[string]any{"accounts": body.Accounts, "packageId": body.PackageID, "ip": clientIP(r)})
+	writeJSON(w, 202, map[string]any{"queued": len(body.Accounts)})
+}
+
+// cancelMigrations: POST /api/migrations/cancel. Transfers that have not started yet are dropped,
+// with the logins in their jobs.
+func (s *Server) cancelMigrations(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	res, err := s.Store.DB.Exec(`UPDATE jobs SET status='failed',error='cancelled',finished_at=UTC_TIMESTAMP(3),payload=JSON_REMOVE(payload,'$.password','$.token') WHERE type='migration.transfer' AND status='queued'`)
+	if err == nil {
+		_, err = s.Store.DB.Exec(`UPDATE migrations SET status='failed',message='cancelled',finished_at=UTC_TIMESTAMP(3) WHERE kind='transfer' AND status='queued'
+			AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.type='migration.transfer' AND j.status IN ('queued','running') AND JSON_VALUE(j.payload,'$.migrationId')=migrations.id)`)
+	}
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	n, _ := res.RowsAffected()
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.cancel", "migration", security.Itoa(n), map[string]any{"ip": clientIP(r)})
+	writeJSON(w, 200, map[string]any{"cancelled": n})
+}
+
+// answer keeps what a handler writes.
+type answer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (a *answer) Header() http.Header         { return a.header }
+func (a *answer) WriteHeader(status int)      { a.status = status }
+func (a *answer) Write(b []byte) (int, error) { return a.body.Write(b) }
+
+// RestoreTransferred makes a new account from a downloaded archive, by the same handler and with
+// the same checks as Restore archive, in the name of the administrator who chose the accounts.
+func (s *Server) RestoreTransferred(adminID int64, archive string, packageID int64) (int64, error) {
+	user := store.User{ID: adminID}
+	if err := s.Store.DB.QueryRow("SELECT username,role,status FROM users WHERE id=? AND role='admin' AND status='active'", adminID).Scan(&user.Username, &user.Role, &user.Status); err != nil {
+		return 0, errors.New("the administrator who started the transfer is gone")
+	}
+	raw, _ := json.Marshal(map[string]any{"archivePath": archive, "packageId": packageID})
+	r, err := http.NewRequestWithContext(context.WithValue(context.Background(), userKey, user), "POST", "/api/migrations/restore", bytes.NewReader(raw))
+	if err != nil {
+		return 0, err
+	}
+	r.RemoteAddr = "127.0.0.1:0"
+	w := &answer{header: http.Header{}, status: 200}
+	s.createMigrationRestore(w, r)
+	var reply struct {
+		ID    int64
+		Error struct{ Message string }
+	}
+	if err := json.Unmarshal(w.body.Bytes(), &reply); err != nil {
+		return 0, err
+	}
+	if w.status >= 300 {
+		return 0, errors.New(reply.Error.Message)
+	}
+	return reply.ID, nil
+}

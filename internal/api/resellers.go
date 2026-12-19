@@ -210,7 +210,7 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_node", "Select a valid node")
 		return
 	}
-	if reservedAccountName(w, body.Username) {
+	if s.reservedAccountName(w, body.Username) {
 		return
 	}
 	// Its own zone here would answer for the name instead of the owner's. No account has the

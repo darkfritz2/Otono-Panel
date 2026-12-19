@@ -65,6 +65,11 @@ func main() {
 		webdiskServe(os.Args[2])
 		return
 	}
+	// The gateway from Apache to the apps of accounts, as an unprivileged user (app_site.go).
+	if len(os.Args) == 2 && os.Args[1] == "app-gate" {
+		appGateServe()
+		return
+	}
 	// Root over SSH: the secret for turning the root terminal on from the panel.
 	if len(os.Args) == 2 && os.Args[1] == "root-terminal-setup" {
 		rootTerminalSetup()
@@ -98,6 +103,9 @@ func main() {
 	if err := ensureTOTPKey(); err != nil {
 		log.Printf("totp key: %v", err)
 	}
+	go undoRenames() // a database rename cut off by a crash (database_users.go)
+	// The gateway runs this program too: after an update it must not stay on the old one.
+	go func() { _, _ = runFor(time.Minute, "systemctl", "try-restart", appGateUnit) }()
 	go panelBackupSchedule()
 	go sweepMailModes()
 	go upgradeFilterTransport() // Postfix's reload must not wait for the agent's own start
@@ -168,6 +176,9 @@ func main() {
 			hostCertRenew()
 			if err := mailTLSSync(); err != nil {
 				log.Printf("mail tls: %v", err)
+			}
+			if err := ftpTLSSync(); err != nil {
+				log.Printf("ftp tls: %v", err)
 			}
 			time.Sleep(time.Hour)
 		}

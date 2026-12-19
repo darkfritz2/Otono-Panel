@@ -647,6 +647,7 @@ var runtimeDirRE = regexp.MustCompile(`^(/(etc|var)/opt/remi/php[0-9]{2}|/usr/lo
 type olsSite struct {
 	Domain, User, Root, Safe, ProxySecret, Redirect string
 	Children                                        int
+	AppPort                                         int // an app serves the site (app_site.go)
 	// Access is the .htaccess access blocks (contexts, rewrites), rendered by olsApplySite
 	// before it takes olsMu, as the scan walks the whole document root.
 	Access [2]string
@@ -1003,6 +1004,15 @@ func olsCommit(probeHost, probeRoot string, undo func()) error {
 	return nil
 }
 
+// olsLogBlocks are the site's own logs, with the files and format of Apache's otonocombined: web
+// stats and leech detection read them.
+func olsLogBlocks(safe string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "errorlog /var/log/httpd/otono-%s-error.log {\n  useServer               0\n  logLevel                ERROR\n}\n\n", safe)
+	fmt.Fprintf(&b, "accesslog /var/log/httpd/otono-%s-access.log {\n  useServer               0\n  logFormat               \"%%h %%l %%u %%t \\\"%%r\\\" %%>s %%b \\\"%%{Referer}i\\\" \\\"%%{User-Agent}i\\\"\"\n}\n\n", safe)
+	return b.String()
+}
+
 // olsVhostConf renders a site vhost. Version php.ini values are not copied here: they live
 // in the runtime php.d, so saving them needs no per-site re-apply.
 func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
@@ -1013,6 +1023,19 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 		// safeRedirect (site_apply.go) keeps spaces, quotes and $ out of the target.
 		fmt.Fprintf(&b, "docRoot                   %s/\nvhDomain                  %s\n\nrewrite  {\n  enable                  1\n  autoLoadHtaccess        0\n  rules                   <<<END_rules\nRewriteRule ^ %s [R=301,L]\nEND_rules\n}\n", site.Root, site.Domain, site.Redirect)
 		b.WriteString(olsTLSBlock(site.Domain, front))
+		return b.String()
+	}
+	if site.AppPort > 0 {
+		// No .htaccess: the app answers, as behind NGINX and Apache.
+		fmt.Fprintf(&b, "docRoot                   %s/\nvhDomain                  %s\n\nrewrite  {\n  enable                  1\n  autoLoadHtaccess        0\n  rules                   <<<END_rules\n", site.Root, site.Domain)
+		if !front {
+			fmt.Fprintf(&b, "RewriteCond %%{HTTP:X-Otono-Proxy} !^%s$\nRewriteRule .* - [F,L]\n", site.ProxySecret)
+		}
+		b.WriteString("RewriteCond %{REQUEST_URI} /\\.(?!well-known/)\nRewriteRule .* - [F,L]\nRewriteCond %{REQUEST_URI} ^/\\.well-known/acme-challenge/.*\\.(php[0-9]?|phtml|phar|pht)$ [NC]\nRewriteRule .* - [F,L]\nEND_rules\n}\n\n")
+		if front {
+			b.WriteString(olsLogBlocks(site.Safe))
+		}
+		b.WriteString(olsTLSBlock(site.Domain, front) + appOLS(site.AppPort))
 		return b.String()
 	}
 	// .htaccess password and deny rules, translated (ols_access.go); empty blocks keep the
@@ -1040,9 +1063,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	}
 	b.WriteString("END_rules\n}\n\n")
 	if front {
-		// Same files and format as Apache's otonocombined: web stats and leech detection read them.
-		fmt.Fprintf(&b, "errorlog /var/log/httpd/otono-%s-error.log {\n  useServer               0\n  logLevel                ERROR\n}\n\n", site.Safe)
-		fmt.Fprintf(&b, "accesslog /var/log/httpd/otono-%s-access.log {\n  useServer               0\n  logFormat               \"%%h %%l %%u %%t \\\"%%r\\\" %%>s %%b \\\"%%{Referer}i\\\" \\\"%%{User-Agent}i\\\"\"\n}\n\n", site.Safe)
+		b.WriteString(olsLogBlocks(site.Safe))
 	}
 	b.WriteString(olsTLSBlock(site.Domain, front))
 	b.WriteString(accessContexts)

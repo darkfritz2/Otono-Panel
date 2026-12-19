@@ -152,7 +152,6 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	queue := &worker.Worker{Store: db, Agent: agent.Client{}}
-	queue.Start(ctx)
 	autossl.Start(ctx, db.DB, 6*time.Hour)
 	backupssched.Start(ctx, db.DB)
 	metricssched.Start(ctx, db.DB)
@@ -163,6 +162,8 @@ func main() {
 	webhooks.Start(ctx, db.DB)
 
 	apiServer := api.New(db, cfg)
+	queue.RestoreNew = apiServer.RestoreTransferred
+	queue.Start(ctx)
 	current.Store(box{rec.Wrap(apiServer.Handler())})
 	rec.SetDown(nil)
 	go rec.Probe(ctx, cfg.DSN)

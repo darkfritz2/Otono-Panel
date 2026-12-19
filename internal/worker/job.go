@@ -56,6 +56,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 	"account.package":   (*Worker).jobAccountPackage,
 	"account.provision": (*Worker).jobAccountProvision,
 	"account.quota":     (*Worker).jobAccountQuota,
+	"account.rename":    (*Worker).jobAccountRename,
 	"account.resources": (*Worker).jobAccountResources,
 	"account.suspend":   (*Worker).jobAccountState,
 	"account.terminate": (*Worker).jobAccountState,
@@ -76,6 +77,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 	"database.create":         (*Worker).jobDatabaseCreate,
 	"database.delete":         (*Worker).jobDatabaseDelete,
 	"database.password":       (*Worker).jobDatabasePassword,
+	"database.rename":         (*Worker).jobDatabaseRename,
 	"database.remote":         (*Worker).jobDatabaseRemote,
 	"database.remote-service": (*Worker).jobDatabaseRemoteService,
 
@@ -167,6 +169,7 @@ type jobPayload struct {
 	PassiveMin     int            `json:"passiveMin"`
 	PassiveMax     int            `json:"passiveMax"`
 	Banner         string         `json:"banner"`
+	TLSOptional    bool           `json:"tlsOptional"`
 	Staging        bool           `json:"staging"`
 	SiteID         int64          `json:"siteId"`
 	DatabaseID     int64          `json:"databaseId"`
@@ -174,6 +177,8 @@ type jobPayload struct {
 	Enabled        bool           `json:"enabled"`
 	UploadID       int64          `json:"uploadId"`
 	MigrationID    int64          `json:"migrationId"`
+	Reserved       bool           `json:"reserved"`  // account.rename: the API reserved the new name for it
+	RestoreAs      int64          `json:"restoreAs"` // migration.transfer: the administrator whose list this is
 	Existing       bool           `json:"existing"`
 	Rebuild        bool           `json:"rebuild"`
 	DeploymentID   int64          `json:"deploymentId"`

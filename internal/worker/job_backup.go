@@ -609,7 +609,7 @@ func (w *Worker) backupDomains(query string, accountID int64) ([]any, error) {
 	return domains, rows.Err()
 }
 
-// databasesWithUsers lists the databases backup.create saves, each with its user.
+// databasesWithUsers lists the databases backup.create saves, and every database user of the account.
 func (w *Worker) databasesWithUsers(accountID int64) (names, users []any, err error) {
 	rows, err := w.Store.DB.Query("SELECT name,username FROM account_databases WHERE account_id=? AND status='active' UNION SELECT db_name,db_user FROM app_services WHERE account_id=? AND db_name<>''", accountID, accountID)
 	if err != nil {
@@ -625,7 +625,23 @@ func (w *Worker) databasesWithUsers(accountID int64) (names, users []any, err er
 		names = append(names, name)
 		users = append(users, user)
 	}
-	return names, users, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	// The account's further users: their rights belong in the backup too.
+	more, err := w.Store.DB.Query("SELECT username FROM account_database_users WHERE account_id=? ORDER BY username", accountID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer more.Close()
+	for more.Next() {
+		var user string
+		if err := more.Scan(&user); err != nil {
+			return nil, nil, err
+		}
+		users = append(users, user)
+	}
+	return names, users, more.Err()
 }
 
 // ensureMailDomains makes every domain of an active account (accountID 0: of every active

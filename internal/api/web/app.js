@@ -3348,6 +3348,57 @@ async function renderPHPStack(content) {
   );
 }
 
+// chooseMigrationAccounts: the second step of Many accounts.
+function chooseMigrationAccounts(login, accounts, packages) {
+  openModal(
+    `Accounts on ${login.host}`,
+    'Each chosen account is backed up there, downloaded, and restored into a new account here, two at a time. Both servers need free disk space for the archives. Owners get a new panel password: set one under Accounts.',
+    `<div class="field"><label>Search</label><input id="mig-q" placeholder="User or domain"></div><label class="small"><input type="checkbox" id="mig-all"> All shown</label>
+      <div class="table-wrap" style="max-height:320px;overflow:auto"><table><thead><tr><th></th><th>User</th><th>Domain</th><th>Disk</th><th>Plan</th></tr></thead><tbody>${
+        accounts
+          .map(
+            (a) =>
+              `<tr data-mig="${esc(`${a.user} ${a.domain}`.toLowerCase())}"><td><input type="checkbox" class="mig-pick" value="${esc(a.user)}" aria-label="${esc(a.user)}" ${a.exists || a.suspended ? 'disabled' : ''}></td><td>${esc(a.user)}</td><td>${esc(a.domain)}${a.exists ? '<div class="small muted">name or domain in use here</div>' : a.suspended ? '<div class="small muted">suspended there</div>' : ''}</td><td class="small">${esc(a.diskUsed)}</td><td class="small">${esc(a.plan)}</td></tr>`,
+          )
+          .join('') || '<tr><td colspan="5" class="muted">No accounts.</td></tr>'
+      }</tbody></table></div>` +
+      field(
+        'packageId',
+        'Package for the new accounts',
+        packages[0]?.id,
+        'text',
+        true,
+        packages.map((p) => ({ value: p.id, label: p.name })),
+      ) +
+      '<label class="small"><input type="checkbox" name="useExisting"> Use the newest backup already in each home instead of making a new one</label>',
+    async (v) => {
+      const chosen = [...document.querySelectorAll('.mig-pick:checked')].map((x) => x.value);
+      if (!chosen.length) throw new Error('Choose at least one account');
+      await api('/api/migrations/batch', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...login,
+          accounts: chosen,
+          packageId: Number(v.packageId),
+          useExisting: Boolean(v.useExisting),
+        }),
+      });
+      toast(`${chosen.length} transfers queued`);
+      renderPage();
+    },
+  );
+  const rows = [...document.querySelectorAll('[data-mig]')];
+  document.getElementById('mig-q').oninput = (e) => {
+    const text = e.target.value.trim().toLowerCase();
+    rows.forEach((row) => (row.hidden = !!text && !row.dataset.mig.includes(text)));
+  };
+  document.getElementById('mig-all').onchange = (e) =>
+    rows.forEach((row) => {
+      const box = row.querySelector('.mig-pick');
+      if (!row.hidden && !box.disabled) box.checked = e.target.checked;
+    });
+}
+
 // ---- Admin: transfers and migration (/migrations) ------------------------------------------
 async function renderMigrations(content) {
   const [jobs, accounts, packages, nodes] = await Promise.all([
@@ -3359,9 +3410,30 @@ async function renderMigrations(content) {
   content.innerHTML = head(
     'Migration',
     'Move an account from a cPanel server, or restore an account archive copied to /home/backups.',
-    `<button class="btn primary" id="mig-transfer">cPanel transfer</button> <button class="btn" id="mig-restore">Restore archive</button>`,
+    `<button class="btn primary" id="mig-transfer">cPanel transfer</button> <button class="btn" id="mig-many">Many accounts</button> ${jobs.items.some((j) => j.kind === 'transfer' && j.status === 'queued') ? '<button class="btn" id="mig-cancel">Cancel waiting transfers</button>' : ''} <button class="btn" id="mig-restore">Restore archive</button>`,
   );
   content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Kind</th><th>Source</th><th>Account</th><th>Status</th><th>Progress</th><th>Message</th><th>Created</th></tr></thead><tbody>${jobs.items.map((j) => `<tr><td>${esc(j.kind)}</td><td class="small">${esc(j.sourceHost || '—')} ${esc(j.sourceAccount || '')}</td><td>${esc(j.domain || j.username)}</td><td>${badge(j.status)}</td><td>${j.progress}%</td><td class="small">${esc(j.message)}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No migrations.</td></tr>'}</tbody></table></div>`;
+  const cancel = document.getElementById('mig-cancel');
+  if (cancel)
+    cancel.onclick = async () => {
+      if (!confirm('Cancel every transfer that has not started?')) return;
+      const r = await api('/api/migrations/cancel', { method: 'POST', body: '{}' });
+      toast(`${r.cancelled} cancelled`);
+      renderPage();
+    };
+  document.getElementById('mig-many').onclick = () =>
+    openModal(
+      'Many accounts from a cPanel server',
+      'An API token of root, or of a reseller for their own accounts (WHM: Manage API Tokens), lists the accounts. The token needs the list-accts and cpanel-api privileges.',
+      field('host', 'cPanel server (host name or IP)') +
+        field('whmUser', 'WHM user', 'root') +
+        field('token', 'WHM API token', '', 'password') +
+        field('certSha256', 'Certificate SHA-256 fingerprint (only for a self-signed certificate)', '', 'text', false),
+      async (login) => {
+        const found = await api('/api/migrations/accounts', { method: 'POST', body: JSON.stringify(login) });
+        setTimeout(() => chooseMigrationAccounts(login, found.items || [], packages.items), 0);
+      },
+    );
   document.getElementById('mig-transfer').onclick = () =>
     openModal(
       'cPanel transfer',
@@ -3701,7 +3773,8 @@ async function renderDatabases(content) {
     'MariaDB/MySQL and PostgreSQL databases, remote grants.',
     `${isAdmin() ? '<button class="btn" id="remote-mysql">Remote MySQL</button> ' : ''}<button class="btn primary" id="add-db">Create database</button> ${pma.installed ? '<button class="btn" id="pma-sso">phpMyAdmin</button>' : ''}`,
   );
-  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Database</th><th>User</th><th>Account</th><th>Engine</th><th>Charset</th><th>Size</th><th>Remote</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((d) => `<tr><td class="mono">${esc(d.name)}</td><td class="mono">${esc(d.username)}</td><td>${esc(d.account)}</td><td>${esc(d.engine)}</td><td>${esc(d.charset || 'utf8mb4')}</td><td>${stats.sizes?.[d.name] !== undefined ? stats.sizes[d.name] + ' MB' : '—'}</td><td class="small">${esc((d.remoteHosts || []).join(', ') || 'local')}</td><td>${badge(d.status)}</td><td><button class="btn sm" data-db-pass="${d.id}">Password</button> <button class="btn sm" data-db-remote="${d.id}">Remote</button> <button class="btn sm danger" data-delete-db="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="9" class="muted">No databases.</td></tr>'}</tbody></table></div>`;
+  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Database</th><th>User</th><th>Account</th><th>Engine</th><th>Charset</th><th>Size</th><th>Remote</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((d) => `<tr><td class="mono">${esc(d.name)}</td><td class="mono">${esc(d.username)}</td><td>${esc(d.account)}</td><td>${esc(d.engine)}</td><td>${esc(d.charset || 'utf8mb4')}</td><td>${stats.sizes?.[d.name] !== undefined ? stats.sizes[d.name] + ' MB' : '—'}</td><td class="small">${esc((d.remoteHosts || []).join(', ') || 'local')}</td><td>${badge(d.status)}</td><td><button class="btn sm" data-db-pass="${d.id}">Password</button> <button class="btn sm" data-db-remote="${d.id}">Remote</button> ${d.status === 'active' ? `<button class="btn sm" data-db-rename="${d.id}">Rename</button>` : ''} ${d.status === 'active' && d.engine !== 'postgres' ? `<button class="btn sm" data-db-repair="${d.id}">Check</button>` : ''} <button class="btn sm danger" data-delete-db="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="9" class="muted">No databases.</td></tr>'}</tbody></table></div><div id="db-users" style="margin-top:20px"></div>`;
+  databaseUsersCard(document.getElementById('db-users'), isAdmin() ? accounts.items : []);
   if (isAdmin())
     document.getElementById('remote-mysql').onclick = async () => {
       const current = await api('/api/databases/remote-service');
@@ -3825,6 +3898,48 @@ async function renderDatabases(content) {
         );
       }),
   );
+  content.querySelectorAll('[data-db-rename]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const db = data.items.find((x) => String(x.id) === b.dataset.dbRename);
+        openModal(
+          `Rename ${db.name}`,
+          'The database is unavailable for a moment, and the sites and apps that use it stop working until you enter the new name in their settings (for WordPress: DB_NAME in wp-config.php). Users keep their names, passwords and rights.',
+          field('name', 'New suffix (after the account name)', ''),
+          async (v) => {
+            const r = await api(`/api/databases/${db.id}/rename`, { method: 'POST', body: JSON.stringify(v) });
+            toast(`Renaming to ${r.name}`);
+            renderPage();
+          },
+          'Rename',
+        );
+      }),
+  );
+  content.querySelectorAll('[data-db-repair]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const db = data.items.find((x) => String(x.id) === b.dataset.dbRepair);
+        openModal(
+          `Check ${db.name}`,
+          'Checks every table. Repair also rebuilds the tables, which blocks writing to a large table for a while: make a backup first.',
+          '<label class="small"><input type="checkbox" name="repair"> Repair too</label>',
+          async (v) => {
+            const r = await api(`/api/databases/${db.id}/repair`, {
+              method: 'POST',
+              body: JSON.stringify({ repair: v.repair === 'on' }),
+            });
+            openModal(
+              r.problems.length ? 'Problems found' : 'No problems found',
+              `${r.tables} tables checked.`,
+              r.problems.map((p) => `<p class="mono small">${esc(p)}</p>`).join(''),
+              async () => {},
+              'Close',
+            );
+          },
+          'Start',
+        );
+      }),
+  );
   content.querySelectorAll('[data-delete-db]').forEach(
     (b) =>
       (b.onclick = async () => {
@@ -3832,6 +3947,138 @@ async function renderDatabases(content) {
         await api(`/api/databases/${b.dataset.deleteDb}`, { method: 'DELETE' });
         toast('Database deletion queued');
         renderPage();
+      }),
+  );
+}
+
+// databaseUsersCard lists an account's MariaDB users with their rights on each database. An
+// administrator chooses the account first.
+async function databaseUsersCard(box, accounts) {
+  const picked = accounts.some((a) => a.id === state.dbUsersAccount) ? state.dbUsersAccount : accounts[0]?.id;
+  const query = picked ? `?accountId=${picked}` : '';
+  if (isAdmin() && !picked) return;
+  let data;
+  let problem = '';
+  try {
+    data = await api(`/api/databases/users${query}`);
+  } catch (error) {
+    data = { items: [], databases: [] };
+    problem = error.message;
+  }
+  const rights = (u, db) => u.grants?.[db] || [];
+  const label = (list) => (list.length >= data.allPrivileges?.length ? 'all rights' : `${list.length} rights`);
+  box.innerHTML = `<div class="card"><h3>Database users</h3><p class="sub">MariaDB. A user can have rights on several databases, and a database can have several users.</p>
+    ${accounts.length ? `<div class="field"><label>Account</label><input id="db-users-q" placeholder="Search" aria-label="Search account" style="width:110px"> <select id="db-users-account" aria-label="Account">${accounts.map((a) => `<option value="${a.id}" ${a.id === picked ? 'selected' : ''}>${esc(a.domain)}</option>`).join('')}</select></div>` : ''}
+    <div class="table-wrap"><table><thead><tr><th>User</th><th>Rights</th><th></th></tr></thead><tbody>${
+      data.items
+        .map((u) => {
+          const on = data.databases.filter((db) => rights(u, db).length);
+          return `<tr><td class="mono">${esc(u.username)}</td><td class="small">${on.map((db) => `<span class="mono">${esc(db)}</span>: ${label(rights(u, db))}`).join('<br>') || 'none'}</td><td><button class="btn sm" data-dbu-grant="${esc(u.username)}">Rights</button> <button class="btn sm" data-dbu-pass="${esc(u.username)}">Password</button> ${u.main ? '' : `<button class="btn sm danger" data-dbu-del="${esc(u.username)}">Delete</button>`}</td></tr>`;
+        })
+        .join('') || `<tr><td colspan="3" class="muted">${esc(problem || 'No database users.')}</td></tr>`
+    }</tbody></table></div><button class="btn" id="dbu-add">Add user</button></div>`;
+  const reload = () => databaseUsersCard(box, accounts);
+  const showPassword = (r) =>
+    openModal(
+      'Database password',
+      'Store this password now; it is shown once.',
+      `<p class="mono">${esc(r.username)}</p><p class="mono">${esc(r.password)}</p>`,
+      async () => {},
+      'Close',
+    );
+  const select = document.getElementById('db-users-account');
+  if (select) {
+    const pick = (id) => {
+      state.dbUsersAccount = Number(id);
+      reload();
+    };
+    select.onchange = () => pick(select.value);
+    selectSearch('db-users-q', 'db-users-account', pick);
+  }
+  box.querySelector('#dbu-add').onclick = () =>
+    openModal(
+      'Add database user',
+      'The user starts without rights: give them with Rights.',
+      field('name', 'Suffix (after the account name)', ''),
+      async (v) => {
+        const r = await api(`/api/databases/users${query}`, { method: 'POST', body: JSON.stringify(v) });
+        reload();
+        showPassword(r);
+      },
+      'Add',
+    );
+  box.querySelectorAll('[data-dbu-pass]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        if (
+          !confirm(
+            'Set a new random password? Sites and apps that use the old one stop working until you change it there.',
+          )
+        )
+          return;
+        try {
+          showPassword(
+            await api(`/api/databases/users/${encodeURIComponent(b.dataset.dbuPass)}/password${query}`, {
+              method: 'POST',
+            }),
+          );
+        } catch (error) {
+          toast(error.message);
+        }
+      }),
+  );
+  box.querySelectorAll('[data-dbu-del]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        if (!confirm(`Delete the database user ${b.dataset.dbuDel}? Its databases stay.`)) return;
+        try {
+          await api(`/api/databases/users/${encodeURIComponent(b.dataset.dbuDel)}${query}`, { method: 'DELETE' });
+          toast('Deleted');
+        } catch (error) {
+          toast(error.message);
+        }
+        reload();
+      }),
+  );
+  box.querySelectorAll('[data-dbu-grant]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const user = data.items.find((u) => u.username === b.dataset.dbuGrant);
+        if (!data.databases.length) return toast('Create a database first');
+        const boxes = (db) =>
+          data.allPrivileges
+            .map(
+              (p) =>
+                `<label class="small" style="display:inline-block;width:48%"><input type="checkbox" data-priv="${esc(p)}" ${rights(user, db).includes(p) ? 'checked' : ''}> ${esc(p)}</label>`,
+            )
+            .join('');
+        openModal(
+          `Rights of ${user.username}`,
+          'No box ticked takes the access to this database away.',
+          field(
+            'database',
+            'Database',
+            data.databases[0],
+            'text',
+            true,
+            data.databases.map((db) => ({ value: db, label: db })),
+          ) +
+            `<p><button type="button" class="btn sm" id="priv-all">All</button> <button type="button" class="btn sm" id="priv-none">None</button></p><div id="priv-list">${boxes(data.databases[0])}</div>`,
+          async (v) => {
+            const privileges = [...document.querySelectorAll('[data-priv]:checked')].map((x) => x.dataset.priv);
+            await api(`/api/databases/grants${query}`, {
+              method: 'PUT',
+              body: JSON.stringify({ username: user.username, database: v.database, privileges }),
+            });
+            toast('Rights saved');
+            reload();
+          },
+        );
+        const list = document.getElementById('priv-list');
+        document.getElementById('modal-form').database.onchange = (e) => (list.innerHTML = boxes(e.target.value));
+        const all = (on) => list.querySelectorAll('input').forEach((x) => (x.checked = on));
+        document.getElementById('priv-all').onclick = () => all(true);
+        document.getElementById('priv-none').onclick = () => all(false);
       }),
   );
 }
@@ -4530,7 +4777,7 @@ async function renderFTP(content) {
     'Pure-FTPd virtual accounts, jailed to the account home.',
     `<button class="btn primary" id="add-ftp">Create FTP account</button>`,
   );
-  content.innerHTML += `<div class="grid cols-2">${settings ? `<div class="card"><h2>Pure-FTPd settings</h2><div class="grid cols-2">${field('maxClients', 'Max clients', settings.maxClients, 'number')}${field('maxPerIP', 'Max per IP', settings.maxPerIP, 'number')}${field('passiveMin', 'Passive min port', settings.passiveMin, 'number')}${field('passiveMax', 'Passive max port', settings.passiveMax, 'number')}</div>${field('banner', 'Banner', settings.banner, 'text', false)}<button class="btn primary" id="save-ftp-settings">Save settings</button></div>` : ''}
+  content.innerHTML += `<div class="grid cols-2">${settings ? `<div class="card"><h2>Pure-FTPd settings</h2><div class="grid cols-2">${field('maxClients', 'Max clients', settings.maxClients, 'number')}${field('maxPerIP', 'Max per IP', settings.maxPerIP, 'number')}${field('passiveMin', 'Passive min port', settings.passiveMin, 'number')}${field('passiveMax', 'Passive max port', settings.passiveMax, 'number')}</div>${field('banner', 'Banner', settings.banner, 'text', false)}<label class="small" style="display:block;margin-bottom:12px"><input type="checkbox" id="ftp-require-tls" ${settings.requireTls ? 'checked' : ''}> Require encryption (FTP over TLS). Without it, a program that does not ask for encryption sends its password in the clear.</label><button class="btn primary" id="save-ftp-settings">Save settings</button></div>` : ''}
     <div class="card"><h2>Accounts</h2><div class="table-wrap"><table><thead><tr><th>Account</th><th>Username</th><th>Home</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((f) => `<tr><td>${esc(f.domain)}</td><td class="mono">${esc(f.username)}</td><td class="mono small">${esc(f.homeDir)}</td><td>${badge(f.status)}</td><td><button class="btn sm danger" data-del-ftp="${f.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No FTP accounts.</td></tr>'}</tbody></table></div></div></div>`;
   document.getElementById('add-ftp').onclick = () =>
     openModal(
@@ -4580,6 +4827,7 @@ async function renderFTP(content) {
           maxPerIP: Number(values.maxPerIP),
           passiveMin: Number(values.passiveMin),
           passiveMax: Number(values.passiveMax),
+          requireTls: document.getElementById('ftp-require-tls').checked,
         }),
       });
       toast('FTP settings queued');
@@ -5796,10 +6044,19 @@ async function renderApps(content) {
     accountId = Number(state.appsAccount || accounts.items[0].id);
   }
   const base = isAccount ? '/api/account/apps' : '/api/apps';
-  const data = await api(`${base}?accountId=${accountId}`);
+  const [data, domains] = await Promise.all([
+    api(`${base}?accountId=${accountId}`),
+    api(isAccount ? '/api/account/domains' : `/api/domains?accountId=${accountId}`).catch(() => ({ items: [] })),
+  ]);
+  const domainChoices = [
+    { value: '', label: 'None: use the port' },
+    ...(domains.items || [])
+      .filter((d) => !['redirect', 'alias'].includes(d.siteType || d.type))
+      .map((d) => ({ value: d.domain, label: d.domain })),
+  ];
   content.innerHTML = head(
     'Applications',
-    'Node.js and Python services managed by systemd, plus the WordPress installer.',
+    'Node.js, Python and Ruby services managed by systemd, plus the WordPress installer.',
     `<button class="btn primary" id="add-app">Add app</button> <button class="btn" id="add-wp">WordPress</button>`,
   );
   content.innerHTML += `<div class="card">${
@@ -5811,7 +6068,7 @@ async function renderApps(content) {
           .sort((x, y) => x.domain.localeCompare(y.domain))
           .map((a) => `<option value="${a.id}" ${a.id === accountId ? 'selected' : ''}>${esc(a.domain)}</option>`)
           .join('')}</select></label>`
-  }<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Name</th><th>Runtime</th><th>Port / URL</th><th>Status</th><th>Command / Error</th><th></th></tr></thead><tbody>${(data.items || []).map((a) => `<tr><td><strong>${esc(a.name)}</strong><div class="mono small">${esc(a.appRoot)}</div></td><td>${esc(a.runtime)}</td><td>${a.port || ''}${a.url ? `<div class="small"><a href="${esc(a.url)}" target="_blank">${esc(a.url)}</a></div>` : ''}</td><td>${badge(a.status)}</td><td class="mono small">${esc(a.lastError || a.command)}</td><td><button class="btn sm" data-app-action="restart" data-app-id="${a.id}">Restart</button> <button class="btn sm danger" data-app-action="delete" data-app-id="${a.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No applications.</td></tr>'}</tbody></table></div></div>`;
+  }<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Name</th><th>Runtime</th><th>Port / URL</th><th>Status</th><th>Command / Error</th><th></th></tr></thead><tbody>${(data.items || []).map((a) => `<tr><td><strong>${esc(a.name)}</strong><div class="mono small">${esc(a.appRoot)}</div></td><td>${esc(a.runtime)}</td><td>${a.port || ''}${a.url ? `<div class="small"><a href="${esc(a.url)}" target="_blank">${esc(a.url)}</a></div>` : ''}</td><td>${badge(a.status)}</td><td class="mono small">${esc(a.lastError || a.command)}</td><td>${a.port ? `<button class="btn sm" data-app-domain="${a.id}">Domain</button> ` : ''}<button class="btn sm" data-app-action="restart" data-app-id="${a.id}">Restart</button> <button class="btn sm danger" data-app-action="delete" data-app-id="${a.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No applications.</td></tr>'}</tbody></table></div></div>`;
   if (!isAccount) {
     const sel = document.getElementById('apps-account');
     sel.onchange = (e) => {
@@ -5825,13 +6082,15 @@ async function renderApps(content) {
   }
   document.getElementById('add-app').onclick = () =>
     openModal(
-      'Add Node.js/Python app',
+      'Add Node.js, Python or Ruby app',
       'The command runs as the account user via systemd. Use $PORT to bind the assigned port.',
       field('name', 'Name', 'myapp') +
         field('runtime', 'Runtime', 'node', 'text', true, [
           { value: 'node', label: 'Node.js' },
           { value: 'python', label: 'Python' },
+          { value: 'ruby', label: 'Ruby' },
         ]) +
+        field('domain', 'Domain (the app answers for the whole domain)', '', 'text', false, domainChoices) +
         '<div class="field"><label>Port (30000–32767, unique across all apps)</label><input name="port" type="number" min="30000" max="32767" step="1" value="31000" required><span class="small muted">Pick a free port in 30000–32767. The panel rejects ports already used by another app.</span></div>' +
         field('command', 'Start command', 'node server.js') +
         field('appRoot', 'App directory', 'apps/myapp'),
@@ -5862,6 +6121,25 @@ async function renderApps(content) {
         renderPage();
       },
     );
+  content.querySelectorAll('[data-app-domain]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const app = data.items.find((a) => String(a.id) === b.dataset.appDomain);
+        openModal(
+          `Domain of ${app.name}`,
+          'The app answers every request of the domain instead of the files in its folder, and its port is closed to the outside. With no domain the port is open again. The app restarts.',
+          field('domain', 'Domain', app.domain, 'text', false, domainChoices),
+          async (v) => {
+            await api(`${base}/${app.id}/domain?accountId=${accountId}`, {
+              method: 'PUT',
+              body: JSON.stringify({ domain: v.domain }),
+            });
+            toast('Change queued');
+            renderPage();
+          },
+        );
+      }),
+  );
   content.querySelectorAll('[data-app-action]').forEach(
     (b) =>
       (b.onclick = async () => {

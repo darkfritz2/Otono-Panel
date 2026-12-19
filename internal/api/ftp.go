@@ -19,11 +19,12 @@ func (s *Server) getFTPSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var maxClients, maxPerIP, passiveMin, passiveMax int
 	var banner string
-	if err := s.Store.DB.QueryRow("SELECT max_clients,max_per_ip,passive_min,passive_max,banner FROM ftp_settings WHERE id=1").Scan(&maxClients, &maxPerIP, &passiveMin, &passiveMax, &banner); err != nil {
+	var requireTLS bool
+	if err := s.Store.DB.QueryRow("SELECT max_clients,max_per_ip,passive_min,passive_max,banner,require_tls FROM ftp_settings WHERE id=1").Scan(&maxClients, &maxPerIP, &passiveMin, &passiveMax, &banner, &requireTLS); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"maxClients": maxClients, "maxPerIP": maxPerIP, "passiveMin": passiveMin, "passiveMax": passiveMax, "banner": banner})
+	writeJSON(w, 200, map[string]any{"maxClients": maxClients, "maxPerIP": maxPerIP, "passiveMin": passiveMin, "passiveMax": passiveMax, "banner": banner, "requireTls": requireTLS})
 }
 
 // saveFTPSettings stores the limits and queues the FTP server reconfiguration.
@@ -34,6 +35,7 @@ func (s *Server) saveFTPSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		MaxClients, MaxPerIP, PassiveMin, PassiveMax int
 		Banner                                       string
+		RequireTLS                                   *bool
 	}
 	if !decode(w, r, &body) {
 		return
@@ -47,11 +49,18 @@ func (s *Server) saveFTPSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "The banner is one line of at most 255 bytes")
 		return
 	}
-	if _, err := s.Store.DB.Exec(`UPDATE ftp_settings SET max_clients=?,max_per_ip=?,passive_min=?,passive_max=?,banner=? WHERE id=1`, body.MaxClients, body.MaxPerIP, body.PassiveMin, body.PassiveMax, body.Banner); err != nil {
+	var requireTLS bool // as it was, for a caller that does not send it
+	if body.RequireTLS != nil {
+		requireTLS = *body.RequireTLS
+	} else if err := s.Store.DB.QueryRow("SELECT require_tls FROM ftp_settings WHERE id=1").Scan(&requireTLS); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	if s.queueJob("ftp.settings", map[string]any{"maxClients": body.MaxClients, "maxPerIP": body.MaxPerIP, "passiveMin": body.PassiveMin, "passiveMax": body.PassiveMax, "banner": body.Banner}) == 0 {
+	if _, err := s.Store.DB.Exec(`UPDATE ftp_settings SET max_clients=?,max_per_ip=?,passive_min=?,passive_max=?,banner=?,require_tls=? WHERE id=1`, body.MaxClients, body.MaxPerIP, body.PassiveMin, body.PassiveMax, body.Banner, requireTLS); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if s.queueJob("ftp.settings", map[string]any{"maxClients": body.MaxClients, "maxPerIP": body.MaxPerIP, "passiveMin": body.PassiveMin, "passiveMax": body.PassiveMax, "banner": body.Banner, "tlsOptional": !requireTLS}) == 0 {
 		writeError(w, 500, "internal_error", "Could not queue the job")
 		return
 	}

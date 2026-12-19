@@ -166,7 +166,7 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 			fail(message)
 			return
 		}
-		if reservedUsername(username) {
+		if s.reservedUsername(username) {
 			fail("username is reserved")
 			return
 		}

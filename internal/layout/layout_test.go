@@ -81,6 +81,35 @@ func TestUpdateStatusAndDomain(t *testing.T) {
 	}
 }
 
+func TestRenameAccount(t *testing.T) {
+	p := testPaths(t)
+	if err := p.WriteAccount(Account{Username: "acme", Domain: "acme.test", Home: "/home/acme", Status: "suspended"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteDomain("acme", "acme.test", "/home/acme/public_html", "8.3", "apache"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the second run is the one after a crash
+		if err := p.Rename("acme", "shop", "/home/acme", "/home/shop"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.UpdateDomain("shop", "shop.test"); err != nil {
+		t.Fatal(err)
+	}
+	account, _ := ReadKV(filepath.Join(p.Accounts, "shop", "account.conf"))
+	if account["username"] != "shop" || account["home"] != "/home/shop" || account["domain"] != "shop.test" || account["status"] != "suspended" {
+		t.Errorf("account.conf: %v", account)
+	}
+	site := read(t, filepath.Join(p.Accounts, "shop", "site-acme.test.conf"))
+	if strings.Contains(site, "/home/acme") || !strings.Contains(site, "/home/shop/public_html") {
+		t.Errorf("site file: %s", site)
+	}
+	if _, err := os.Stat(filepath.Join(p.Accounts, "acme")); !os.IsNotExist(err) {
+		t.Error("the old folder is still there")
+	}
+}
+
 func read(t *testing.T, path string) string {
 	t.Helper()
 	raw, err := os.ReadFile(path)

@@ -55,8 +55,8 @@ var (
 // The agent checks the command and the app root again before it writes the unit file.
 func (s *Server) createApp(w http.ResponseWriter, r *http.Request, accountID int64) {
 	var body struct {
-		Name, Runtime, Command, AppRoot string
-		Port                            int
+		Name, Runtime, Command, AppRoot, Domain string
+		Port                                    int
 	}
 	if !decode(w, r, &body) {
 		return
@@ -79,21 +79,107 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request, accountID int
 	if root == "" {
 		root = "apps/" + body.Name
 	}
-	appURL := fmt.Sprintf("http://%s:%d/", s.publicHost(r), body.Port)
+	body.Domain = strings.ToLower(strings.TrimSpace(body.Domain))
+	appURL := s.appURL(r, body.Domain, body.Port)
+	if body.Domain != "" && !s.appDomainFree(w, accountID, 0, body.Domain) {
+		return
+	}
 	// One statement, so two requests cannot both take the port.
-	res, err := s.Store.DB.Exec(`INSERT INTO app_services(account_id,name,runtime,command,port,app_root,url,status)
-		SELECT ?,?,?,?,?,?,?,'queued' FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM app_services WHERE port=?)`, accountID, body.Name, body.Runtime, body.Command, body.Port, root, appURL, body.Port)
+	res, err := s.Store.DB.Exec(`INSERT INTO app_services(account_id,name,runtime,command,port,app_root,domain,url,status)
+		SELECT ?,?,?,?,?,?,?,?,'queued' FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM app_services WHERE port=? OR (?<>'' AND domain=?))`, accountID, body.Name, body.Runtime, body.Command, body.Port, root, body.Domain, appURL, body.Port, body.Domain, body.Domain)
 	if err != nil {
 		writeError(w, 409, "conflict", "App name already exists")
 		return
 	}
 	if added, _ := res.RowsAffected(); added == 0 {
-		writeError(w, 409, "conflict", "Port is already used by another app")
+		writeError(w, 409, "conflict", "The port or the domain is already used by another app")
 		return
 	}
 	id, _ := res.LastInsertId()
 	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('app.deploy','queued',?)`, fmt.Sprintf(`{"appId":%d}`, id))
 	writeJSON(w, 201, map[string]any{"id": id, "status": "queued", "url": appURL})
+}
+
+// appURL is the address of an app: its domain, or the server and the app's port.
+func (s *Server) appURL(r *http.Request, domain string, port int) string {
+	if domain != "" {
+		return "http://" + domain + "/"
+	}
+	return fmt.Sprintf("http://%s:%d/", s.publicHost(r), port)
+}
+
+// appDomainFree checks that domain is a site of the account that no other app serves.
+func (s *Server) appDomainFree(w http.ResponseWriter, accountID, appID int64, domain string) bool {
+	if s.webStack() == "lsws" {
+		writeError(w, 409, "not_supported", "LiteSpeed Enterprise cannot serve an app on a domain: use the app's port")
+		return false
+	}
+	var sites, apps int
+	err := s.Store.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM sites WHERE account_id=? AND domain=? AND site_type NOT IN ('redirect','alias')),
+		(SELECT COUNT(*) FROM app_services WHERE account_id=? AND domain=? AND runtime IN ('node','python','ruby') AND id<>?)`, accountID, domain, accountID, domain, appID).Scan(&sites, &apps)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return false
+	}
+	if sites == 0 {
+		writeError(w, 400, "validation_failed", "Choose a domain or subdomain of this account (not a redirect or an alias)")
+		return false
+	}
+	if apps > 0 {
+		writeError(w, 409, "conflict", "Another app already serves this domain")
+		return false
+	}
+	return true
+}
+
+// setAppDomain: PUT .../apps/{id}/domain {domain}. The app serves the whole domain instead of the
+// files in its folder; "" gives the domain back to its files and opens the app's port again.
+func (s *Server) setAppDomain(w http.ResponseWriter, r *http.Request, accountID int64) {
+	id, ok := parseID(r)
+	if !ok {
+		writeError(w, 400, "invalid_id", "Invalid app")
+		return
+	}
+	var body struct{ Domain string }
+	if !decode(w, r, &body) {
+		return
+	}
+	domain := strings.ToLower(strings.TrimSpace(body.Domain))
+	var old, status string
+	var port int
+	if err := s.Store.DB.QueryRow("SELECT domain,port,status FROM app_services WHERE id=? AND account_id=? AND runtime IN ('node','python','ruby')", id, accountID).Scan(&old, &port, &status); err != nil {
+		writeError(w, 404, "not_found", "App not found")
+		return
+	}
+	if status == "stopped" { // the change deploys the app, which would start it
+		writeError(w, 409, "conflict", "Start the app first")
+		return
+	}
+	if domain != "" && !s.appDomainFree(w, accountID, id, domain) {
+		return
+	}
+	appURL := s.appURL(r, domain, port)
+	// In the statement as well, so two requests cannot both take the domain.
+	res, err := s.Store.DB.Exec(`UPDATE app_services SET domain=?,url=?,status='queued' WHERE id=? AND NOT EXISTS (SELECT 1 FROM (SELECT id,domain FROM app_services) o WHERE ?<>'' AND o.domain=? AND o.id<>?)`, domain, appURL, id, domain, domain, id)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 && domain != old {
+		writeError(w, 409, "conflict", "Another app already serves this domain")
+		return
+	}
+	if old != "" && old != domain {
+		s.applySitesOf(accountID, old)
+	}
+	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('app.deploy','queued',?)`, fmt.Sprintf(`{"appId":%d}`, id))
+	writeJSON(w, 202, map[string]any{"status": "queued", "domain": domain, "url": appURL})
+}
+
+// applySitesOf queues the config of a domain and of its aliases.
+func (s *Server) applySitesOf(accountID int64, domain string) {
+	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',JSON_OBJECT('siteId',s.id) FROM sites s LEFT JOIN sites p ON p.id=s.parent_id
+		WHERE s.account_id=? AND (s.domain=? OR (s.site_type='alias' AND p.domain=?)) AND s.status NOT IN ('suspended','terminated')`, accountID, domain, domain)
 }
 
 // createWordPress registers a WordPress install below the account home and queues it.
@@ -168,8 +254,8 @@ func (s *Server) appAction(w http.ResponseWriter, r *http.Request, accountID int
 		return
 	}
 	var owner int64
-	var name, username, endpoint, dbName, dbUser string
-	if err := s.Store.DB.QueryRow(`SELECT a.account_id,a.name,ac.username,n.endpoint,a.db_name,a.db_user FROM app_services a JOIN accounts ac ON ac.id=a.account_id JOIN nodes n ON n.id=ac.node_id WHERE a.id=?`, id).Scan(&owner, &name, &username, &endpoint, &dbName, &dbUser); err != nil || (accountID > 0 && owner != accountID) {
+	var name, username, endpoint, dbName, dbUser, runtime, domain string
+	if err := s.Store.DB.QueryRow(`SELECT a.account_id,a.name,ac.username,n.endpoint,a.db_name,a.db_user,a.runtime,a.domain FROM app_services a JOIN accounts ac ON ac.id=a.account_id JOIN nodes n ON n.id=ac.node_id WHERE a.id=?`, id).Scan(&owner, &name, &username, &endpoint, &dbName, &dbUser, &runtime, &domain); err != nil || (accountID > 0 && owner != accountID) {
 		writeError(w, 404, "not_found", "App not found")
 		return
 	}
@@ -180,13 +266,20 @@ func (s *Server) appAction(w http.ResponseWriter, r *http.Request, accountID int
 	}
 	if action == "delete" && dbName != "" {
 		// WordPress keeps its database only on the app row: drop it with the app.
-		if _, err := s.Agent.Call(endpoint, "database.delete", map[string]any{"name": dbName, "username": dbUser, "engine": "mysql"}); err != nil {
+		dropped, err := s.Agent.Call(endpoint, "database.delete", map[string]any{"name": dbName, "username": dbUser, "engine": "mysql"})
+		if err != nil {
 			writeError(w, 502, "agent_error", "app removed, database not: "+err.Error())
 			return
+		}
+		if user, _ := dropped["userKept"].(string); user != "" { // it has rights on another database
+			_, _ = s.Store.DB.Exec("INSERT IGNORE INTO account_database_users(account_id,username) VALUES (?,?)", owner, user)
 		}
 	}
 	if action == "delete" {
 		_, _ = s.Store.DB.Exec("DELETE FROM app_services WHERE id=?", id)
+		if domain != "" && (runtime == "node" || runtime == "python" || runtime == "ruby") {
+			s.applySitesOf(owner, domain) // back to its files
+		}
 	} else if action == "stop" {
 		_, _ = s.Store.DB.Exec("UPDATE app_services SET status='stopped' WHERE id=?", id)
 	} else {
@@ -208,6 +301,8 @@ func (s *Server) adminApps(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		s.listApps(w, r, accountID)
+	case http.MethodPut:
+		s.setAppDomain(w, r, accountID)
 	case http.MethodPost:
 		if strings.Contains(r.URL.Path, "wordpress") {
 			s.createWordPress(w, r, accountID)
@@ -226,6 +321,8 @@ func (s *Server) accountApps(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet:
 		s.listApps(w, r, accountID)
+	case r.Method == http.MethodPut:
+		s.setAppDomain(w, r, accountID)
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/action"):
 		s.appAction(w, r, accountID)
 	case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "wordpress"):

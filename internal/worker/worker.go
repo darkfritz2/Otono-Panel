@@ -20,6 +20,9 @@ import (
 type Worker struct {
 	Store *store.Store
 	Agent agent.Client
+	// RestoreNew makes an account from a downloaded archive, as the administrator who asked for it
+	// (api restoreTransferred, set in cmd/otonod).
+	RestoreNew func(adminID int64, archive string, packageID int64) (migrationID int64, err error)
 }
 
 // longJobSlots bounds the customer jobs that run beside the queue (module installs,
@@ -80,7 +83,7 @@ func (w *Worker) updateSettled() bool {
 func (w *Worker) Start(ctx context.Context) {
 	// A job that is safe to run twice (store.RetryableJobs) goes back to the queue, up to 3
 	// starts in all, so a restart does not lose it.
-	requeue := []string{}
+	requeue := []string{"'database.rename'"} // the agent finishes or repeats it safely
 	for jobType := range store.RetryableJobs {
 		requeue = append(requeue, "'"+jobType+"'") // constants from store, not input
 	}
@@ -98,6 +101,7 @@ func (w *Worker) Start(ctx context.Context) {
 		}
 	}
 	w.releaseHomeBackups()
+	_, _ = w.Store.DB.Exec(`UPDATE account_databases SET status='active' WHERE status='renaming' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.type='database.rename' AND j.status='queued' AND JSON_VALUE(j.payload,'$.databaseId')=account_databases.id)`)
 	_, _ = w.Store.DB.Exec(`UPDATE migrations SET status='failed',message='interrupted by a panel restart; start it again',finished_at=UTC_TIMESTAMP(3) WHERE status IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status='queued' AND JSON_VALUE(j.payload,'$.migrationId')=migrations.id)`)
 	// Rows from older builds still hold passwords and keys (finish removes them now).
 	_, _ = w.Store.DB.Exec(`UPDATE jobs SET payload=JSON_REMOVE(payload,'$.password','$.passwordHash','$.privateKey','$.key','$.token','$.adminPassword') WHERE status IN ('completed','failed') AND JSON_VALID(payload) AND (JSON_EXISTS(payload,'$.password') OR JSON_EXISTS(payload,'$.passwordHash') OR JSON_EXISTS(payload,'$.privateKey') OR JSON_EXISTS(payload,'$.key') OR JSON_EXISTS(payload,'$.token') OR JSON_EXISTS(payload,'$.adminPassword'))`)

@@ -102,6 +102,13 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 	if err != nil {
 		return nil, err
 	}
+	appPort := siteAppPort(payload, username)
+	if appPort > 0 {
+		if lsws {
+			return nil, errors.New("LiteSpeed Enterprise cannot serve an app on a domain here; take the app off the domain first")
+		}
+		payload["cacheEnabled"] = false // an app's pages may belong to one visitor
+	}
 	safe := strings.ReplaceAll(domain, ".", "_")
 	// poolKey names the site's PHP-FPM pool and socket: one pool per site, run as the account user.
 	poolKey := username + "-" + safe
@@ -128,7 +135,7 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 		} else {
 			_ = os.RemoveAll(olsScanRoot(safe))
 		}
-		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, Children: children}, runtime)
+		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, Children: children, AppPort: appPort}, runtime)
 		if err != nil {
 			if !scanExisted {
 				_ = os.RemoveAll(olsScanRoot(safe))
@@ -200,6 +207,12 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 		if lsws {
 			phpHandler = phpBlock
 		}
+		if appPort > 0 && !nginxFront() {
+			if err := ensureAppGate(); err != nil {
+				return nil, err
+			}
+			phpHandler = appApache(appPort)
+		}
 		apacheVhost, err := apacheSiteVhost(domain, root, safe, poolSocket, phpHandler, wafDirective, ws.apache, lsws)
 		if err != nil {
 			return nil, err
@@ -220,7 +233,13 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 		}
 		config = cachePrelude + fmt.Sprintf("server {\n    listen %s;\n    server_name %s;\n    location / {\n%s        proxy_pass http://127.0.0.1:8088;\n        proxy_set_header Host $host;\n        proxy_set_header X-Otono-Proxy %s;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n    location ~ /\\.(?!well-known) { deny all; }\n}\n", listen, domain, cacheDirectives, proxySecret)
 	} else {
+		if appPort > 0 { // only "/" goes to the app: no PHP or MIME rule may come before it
+			phpBlock, ws.nginxLocations = "", ""
+		}
 		config = fmt.Sprintf("server {\n    listen %s;\n    server_name %s;\n    root %s;\n    disable_symlinks if_not_owner from=%s;\n    index index.php index.html index.htm;\n    location / { try_files $uri $uri/ /index.php?$query_string; }\n%s    location ~ /\\.(?!well-known) { deny all; }\n    location ~ (^|/)error_log$ { deny all; }\n}\n", listen, domain, root, symlinkBase(root), phpBlock)
+	}
+	if appPort > 0 {
+		config = appNginx(config, appPort)
 	}
 	if nginxFront() { // with the Apache stack the Apache config above is the whole site
 		certPath := filepath.Join("/etc/otono/ssl", domain+".crt")
@@ -644,6 +663,7 @@ func apacheSiteVhost(domain, root, safe, poolSocket, phpHandler, wafDirective, e
     </Directory>
     ProxyFCGISetEnvIf "true" !PHP_ADMIN_VALUE
     ProxyFCGISetEnvIf "true" !PHP_VALUE
+    ProxyFCGISetEnvIf "true" !OTONO_APP_PORT
     ProxyFCGISetEnvIf "!(reqenv('SCRIPT_FILENAME') -strmatch 'proxy:fcgi://localhost%%{DOCUMENT_ROOT}/*' || reqenv('SCRIPT_FILENAME') -strmatch '%%{DOCUMENT_ROOT}/*') || reqenv('SCRIPT_FILENAME') =~ m#/[.][.]?(/|$)#" SCRIPT_FILENAME "/otono-refused"
     ProxyFCGISetEnvIf "%%{HANDLER} != '%s'" SCRIPT_FILENAME "/otono-refused"
     <FilesMatch "\.(cgi|pl)$">

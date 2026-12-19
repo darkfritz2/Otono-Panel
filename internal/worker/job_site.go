@@ -84,20 +84,25 @@ func (w *Worker) jobSiteDelete(j *job) {
 
 // jobAppDeploy starts a Node.js, Python or Ruby application as a service.
 func (w *Worker) jobAppDeploy(j *job) {
-	var name, runtime, command, root, username, home, endpoint string
+	var name, runtime, command, root, domain, username, home, endpoint string
 	var port int
-	if err := w.Store.DB.QueryRow(`SELECT s.name,s.runtime,s.command,s.port,s.app_root,a.username,a.home_dir,n.endpoint
+	if err := w.Store.DB.QueryRow(`SELECT s.name,s.runtime,s.command,s.port,s.app_root,s.domain,a.username,a.home_dir,n.endpoint
 			FROM app_services s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=a.node_id WHERE s.id=?`, j.payload.AppID).Scan(
-		&name, &runtime, &command, &port, &root, &username, &home, &endpoint); err != nil {
+		&name, &runtime, &command, &port, &root, &domain, &username, &home, &endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
-	if _, err := w.Agent.Call(endpoint, "app.deploy", map[string]any{"username": username, "homeDir": home, "name": name, "runtime": runtime, "command": command, "port": port, "appRoot": root}); err != nil {
+	if _, err := w.Agent.Call(endpoint, "app.deploy", map[string]any{"username": username, "homeDir": home, "name": name, "runtime": runtime, "command": command, "port": port, "appRoot": root, "domain": domain}); err != nil {
 		_, _ = w.Store.DB.Exec("UPDATE app_services SET status='failed',last_error=? WHERE id=?", err.Error(), j.payload.AppID)
 		j.fail(err.Error())
 		return
 	}
 	_, _ = w.Store.DB.Exec("UPDATE app_services SET status='active',last_error='' WHERE id=?", j.payload.AppID)
+	// The agent only points a site at an app whose unit is there, so the site comes after it.
+	if domain != "" {
+		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',JSON_OBJECT('siteId',s.id) FROM sites s JOIN app_services a ON a.account_id=s.account_id LEFT JOIN sites p ON p.id=s.parent_id
+			WHERE a.id=? AND (s.domain=a.domain OR (s.site_type='alias' AND p.domain=a.domain)) AND s.status NOT IN ('suspended','terminated')`, j.payload.AppID)
+	}
 	j.done()
 }
 
@@ -290,7 +295,15 @@ func (w *Worker) sitePayload(siteID int64) (endpoint string, call map[string]any
 	_ = json.Unmarshal([]byte(mimeTypes), &mimeList)
 	_ = json.Unmarshal([]byte(handlers), &handlerList)
 	_ = json.Unmarshal([]byte(compressionTypes), &compressionList)
-	return endpoint, map[string]any{"domain": domain, "documentRoot": root, "phpVersion": phpVersion, "engine": engine, "account": username, "ipAddress": ipAddress, "cacheEnabled": cacheEnabled != 0, "cacheTTL": cacheTTL, "wafEnabled": wafEnabled != 0, "wafMode": wafMode, "siteType": siteType, "redirectTo": redirectTo, "entryProcesses": entryProcesses,
+	// An app of the account on this domain, or on the site this one is an alias of (agent app_site.go).
+	var appPort int
+	if siteType != "redirect" {
+		if err := w.Store.DB.QueryRow(`SELECT COALESCE(MAX(a.port),0) FROM sites s LEFT JOIN sites p ON p.id=s.parent_id AND s.site_type='alias'
+			JOIN app_services a ON a.account_id=s.account_id AND a.domain IN (s.domain,p.domain) WHERE s.id=? AND a.runtime IN ('node','python','ruby')`, siteID).Scan(&appPort); err != nil {
+			return "", nil, false, err
+		}
+	}
+	return endpoint, map[string]any{"appPort": appPort, "domain": domain, "documentRoot": root, "phpVersion": phpVersion, "engine": engine, "account": username, "ipAddress": ipAddress, "cacheEnabled": cacheEnabled != 0, "cacheTTL": cacheTTL, "wafEnabled": wafEnabled != 0, "wafMode": wafMode, "siteType": siteType, "redirectTo": redirectTo, "entryProcesses": entryProcesses,
 		"mimeTypes": mimeList, "handlers": handlerList, "compression": compression, "compressionTypes": compressionList,
 		"phpSettings": phpSettings, "phpExtOn": phpExtOn, "phpExtOff": phpExtOff, "phpDomains": phpDomains}, false, nil
 }

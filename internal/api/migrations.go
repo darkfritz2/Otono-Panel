@@ -223,7 +223,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		if value, ok := s.Store.Setting("server.ip", "127.0.0.1").(string); ok && value != "" {
 			ip = value
 		}
-		if reservedAccountName(w, body.Username) {
+		if s.reservedAccountName(w, body.Username) {
 			return
 		}
 		if reason := s.preHook(r, "pre.account.create", map[string]any{"domain": body.Domain, "username": body.Username, "email": body.Email, "packageId": body.PackageID, "source": "migration"}); reason != "" {
@@ -328,19 +328,22 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 }
 
 // reservedUsername lists the names reservedAccountName refuses.
-func reservedUsername(username string) bool {
+func (s *Server) reservedUsername(username string) bool {
 	switch username {
 	case "backups", "nginx", "apache", "nobody", "lswrkr":
 		return true
 	}
-	return false
+	// The old name of a renamed account (migration 087).
+	var former int
+	err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM account_former_names WHERE username=?", username).Scan(&former)
+	return err != nil || former > 0
 }
 
 // reservedAccountName refuses user names whose /home folder the panel keeps for itself
 // (/home/backups holds archives for a restore) and the web server users, which every closed
 // home lets in. The agent refuses them too.
-func reservedAccountName(w http.ResponseWriter, username string) bool {
-	if reservedUsername(username) {
+func (s *Server) reservedAccountName(w http.ResponseWriter, username string) bool {
+	if s.reservedUsername(username) {
 		writeError(w, 400, "validation_failed", "The user name "+username+" is reserved")
 		return true
 	}

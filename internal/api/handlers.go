@@ -160,7 +160,7 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		writeError(w, 400, "invalid_node", "Select a valid node")
 		return 0, false
 	}
-	if reservedAccountName(w, body.Username) {
+	if s.reservedAccountName(w, body.Username) {
 		return 0, false
 	}
 	if reason := s.preHook(r, "pre.account.create", map[string]any{"domain": body.Domain, "username": body.Username, "email": body.Email, "package": pkg.Name}); reason != "" {
@@ -1045,28 +1045,22 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var username string
-	if err := s.Store.DB.QueryRow("SELECT username FROM accounts WHERE id=?", body.AccountID).Scan(&username); err != nil {
-		writeError(w, 400, "invalid_account", "Account not found")
-		return
-	}
-	// The database name is the account user name, "_", then the suffix the user chose.
-	name := username + "_" + body.Name
-	// "_" is allowed in user names: bob's "x_app" would take a name of the account bob_x.
-	var other int
-	if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM accounts WHERE LENGTH(username)>LENGTH(?) AND LEFT(?,LENGTH(username)+1)=CONCAT(username,'_')`, username, name).Scan(&other); err != nil || other > 0 {
-		writeError(w, 409, "conflict", "This name belongs to another account: choose another suffix")
-		return
-	}
-	// The name is also the database user. MariaDB allows 64 characters for a database (80
-	// for a user); PostgreSQL silently cuts identifiers at 63. Refuse instead of cutting, so
-	// two suffixes never collapse into one name.
+	// The name is the account user name, "_", then the suffix the user chose; it is also the
+	// database user. MariaDB allows 64 characters for a database (80 for a user); PostgreSQL
+	// silently cuts identifiers at 63. Refuse instead of cutting, so two suffixes never collapse
+	// into one name.
 	maxName := 64
 	if body.Engine == "postgres" {
 		maxName = 63
 	}
-	if len(name) > maxName {
-		writeError(w, 400, "name_too_long", fmt.Sprintf("Database name %q is %d characters; the limit is %d. Use a suffix of at most %d characters.", name, len(name), maxName, maxName-len(username)-1))
+	name, err := s.accountName(body.AccountID, body.Name, maxName)
+	if err != nil {
+		writeError(w, 400, "validation_failed", err.Error())
+		return
+	}
+	var taken int
+	if err := s.Store.DB.QueryRow("SELECT (SELECT COUNT(*) FROM account_database_users WHERE username=?)+(SELECT COUNT(*) FROM account_databases WHERE username=?)+(SELECT COUNT(*) FROM app_services WHERE db_user=?)", name, name, name).Scan(&taken); err != nil || taken > 0 {
+		writeError(w, 409, "conflict", "A database user of this name exists")
 		return
 	}
 	password := security.RandomToken(18)

@@ -589,7 +589,16 @@ func (s *Store) Audit(actorID int64, actorName, action, targetType, targetID str
 // (4 hours, the usual hosting default; also the column default since migration 067).
 const DefaultDNSTTL = 14400
 
-var RetryableJobs = map[string]bool{"site.apply": true, "dns.apply": true, "mail.domain": true, "mail.auth": true, "mail.senderips": true, "account.package": true, "account.convert": true}
+var RetryableJobs = map[string]bool{"site.apply": true, "dns.apply": true, "mail.domain": true, "mail.auth": true, "mail.senderips": true, "account.package": true, "account.convert": true, "account.rename": true}
+
+// NameOfDatabaseUser is the account name, present or former, that a database user's name starts
+// with; the agent drops only users named after the account it is told.
+func (s *Store) NameOfDatabaseUser(accountID int64, user string) string {
+	var name string
+	_ = s.DB.QueryRow(`SELECT username FROM (SELECT username FROM accounts WHERE id=? UNION SELECT username FROM account_former_names WHERE account_id=?) n
+		WHERE ?=username OR LEFT(?,LENGTH(username)+1)=CONCAT(username,'_') ORDER BY LENGTH(username) DESC LIMIT 1`, accountID, accountID, user, user).Scan(&name)
+	return name
+}
 
 // AccountLimitsSQL selects the disk and the monthly bandwidth limit of account a with package p,
 // in MB (0: unlimited). The account's own value wins over the package's.

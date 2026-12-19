@@ -251,6 +251,60 @@ func (p Paths) UpdateHome(username, home string) error {
 	return writeKV(path, values)
 }
 
+// Rename moves an account's folder to a new user name and home. Run again after it was cut off,
+// it finishes the rest.
+func (p Paths) Rename(username, newName, home, newHome string) error {
+	from, err := p.AccountDir(username)
+	if err != nil {
+		return err
+	}
+	to, err := p.AccountDir(newName)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(from, to); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	files, _ := filepath.Glob(filepath.Join(to, "*.conf"))
+	for _, path := range files {
+		values, err := ReadKV(path)
+		if err != nil {
+			return err
+		}
+		for key, value := range values {
+			if value == home || strings.HasPrefix(value, home+"/") {
+				values[key] = newHome + strings.TrimPrefix(value, home)
+			}
+		}
+		if _, ok := values["username"]; ok {
+			values["username"] = newName
+		}
+		if err := writeKV(path, values); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UpdateDomain records an account's new main domain.
+func (p Paths) UpdateDomain(username, domain string) error {
+	dir, err := p.AccountDir(username)
+	if err != nil {
+		return err
+	}
+	for file, key := range map[string]string{"account.conf": "domain", "domains.conf": "primary"} {
+		values, err := ReadKV(filepath.Join(dir, file))
+		if err != nil {
+			return err
+		}
+		values[key] = domain
+		if err := writeKV(filepath.Join(dir, file), values); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // WriteDomain writes the site-<domain>.conf file of one site.
 func (p Paths) WriteDomain(username, domain, documentRoot, phpVersion, engine string) error {
 	dir, err := p.AccountDir(username)

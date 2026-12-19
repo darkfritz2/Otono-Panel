@@ -93,6 +93,8 @@ func databaseCreate(payload map[string]any) (map[string]any, error) {
 	for _, host := range hosts {
 		statements = append(statements,
 			fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s';", username, host, password),
+			// One that was left over must not open the new database with its old password.
+			fmt.Sprintf("ALTER USER '%s'@'%s' IDENTIFIED BY '%s';", username, host, password),
 			fmt.Sprintf("GRANT ALL PRIVILEGES ON %s TO '%s'@'%s';", grantDB(name), username, host))
 	}
 	statements = append(statements, "FLUSH PRIVILEGES;")
@@ -133,11 +135,24 @@ func databaseDelete(payload map[string]any) (map[string]any, error) {
 			statements = append(statements, fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s';", username, host))
 		}
 	}
+	// MariaDB keeps the rights of the other users on a dropped database: a later one of the same
+	// name would open to them.
+	if grants, err := dbGrants([]string{name}); err == nil && grantsSafe(grants) == nil {
+		for _, g := range grants {
+			if shared || g.user != username {
+				statements = append(statements, revokeSQL(g))
+			}
+		}
+	}
 	statements = append(statements, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;", name), "FLUSH PRIVILEGES;")
 	if out, err := exec.Command("mysql", "-uroot", "-e", strings.Join(statements, " ")).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("mysql: %s", strings.TrimSpace(string(out)))
 	}
-	return map[string]any{"name": name, "engine": "mariadb", "deleted": true}, nil
+	result := map[string]any{"name": name, "engine": "mariadb", "deleted": true}
+	if shared {
+		result["userKept"] = username // the panel lists it as a further user from now on
+	}
+	return result, nil
 }
 
 // databasePassword sets a new password for a database user on every host it has.
@@ -182,6 +197,21 @@ func databaseRemote(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("invalid database request")
 	}
 	hosts := databaseRemoteHosts(payload)
+	// The new hosts get the rights the user has here, on every database: they may be fewer than all.
+	var names []string
+	rows, err := dbQuery("mysql", fmt.Sprintf("SELECT DISTINCT REPLACE(Db,'\\\\','') FROM mysql.db WHERE User='%s' AND Host='localhost';", username))
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		if databaseIdent(r[0]) {
+			names = append(names, r[0])
+		}
+	}
+	grants, err := dbGrants(names)
+	if err != nil {
+		return nil, err
+	}
 	var statements []string
 	if out, err := exec.Command("mysql", "-uroot", "-N", "-e", fmt.Sprintf("SELECT Host FROM mysql.user WHERE User='%s' AND Host<>'localhost'", username)).CombinedOutput(); err == nil {
 		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -192,9 +222,17 @@ func databaseRemote(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	for _, host := range append([]string{"localhost"}, hosts...) {
-		statements = append(statements,
-			fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s';", username, host, password),
-			fmt.Sprintf("GRANT ALL PRIVILEGES ON %s TO '%s'@'%s';", grantDB(name), username, host))
+		statements = append(statements, fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s';", username, host, password))
+		for _, g := range grants {
+			if g.user != username || g.host != "localhost" || host == "localhost" {
+				continue
+			}
+			list, err := privilegeList(g.privileges)
+			if err != nil {
+				return nil, err
+			}
+			statements = append(statements, fmt.Sprintf("GRANT %s ON %s TO '%s'@'%s';", list, grantDB(strings.ReplaceAll(g.pattern, `\`, "")), username, host))
+		}
 	}
 	statements = append(statements, "FLUSH PRIVILEGES;")
 	if out, err := exec.Command("mysql", "-uroot", "-e", strings.Join(statements, " ")).CombinedOutput(); err != nil {

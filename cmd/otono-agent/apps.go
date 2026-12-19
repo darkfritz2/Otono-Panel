@@ -129,6 +129,12 @@ func appDeploy(payload map[string]any) (map[string]any, error) {
 	}
 	// A login shell: the app gets the environment of the user's profile.
 	execLine := "/bin/sh -lc " + shellQuote(command)
+	// On a domain the web server brings the visitors: the port stays closed (app_site.go).
+	onDomain := str(payload, "domain") != ""
+	host := ""
+	if onDomain {
+		host = "Environment=HOST=127.0.0.1\n"
+	}
 	// The app runs in the account's user slice, so the package's CPU, memory and process limits apply.
 	account, err := user.Lookup(username)
 	if err != nil {
@@ -143,12 +149,12 @@ User=%s
 Group=%s
 WorkingDirectory=%s
 Environment=PORT=%d
-ExecStart=%s
+%sExecStart=%s
 Restart=on-failure
 RestartSec=3
 [Install]
 WantedBy=multi-user.target
-`, runtime, name, username, username, abs, port, execLine)
+`, runtime, name, username, username, abs, port, host, execLine)
 	unitPath := "/etc/systemd/system/" + unit + ".service"
 	if err := os.WriteFile(unitPath, []byte(service), 0644); err != nil {
 		return nil, err
@@ -156,10 +162,14 @@ WantedBy=multi-user.target
 	if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("daemon-reload: %s", strings.TrimSpace(string(out)))
 	}
-	if out, err := exec.Command("systemctl", "enable", "--now", unit).CombinedOutput(); err != nil {
+	if out, err := exec.Command("systemctl", "enable", unit).CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("enable app: %s", strings.TrimSpace(string(out)))
+	}
+	// restart: a deploy of a running app brings it the new settings.
+	if out, err := exec.Command("systemctl", "restart", unit).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("start app: %s", strings.TrimSpace(string(out)))
 	}
-	_ = firewallOpen(strconv.Itoa(port)+"/tcp", true)
+	_ = firewallOpen(strconv.Itoa(port)+"/tcp", !onDomain)
 	return map[string]any{"name": name, "unit": unit, "port": port, "runtime": runtime, "appRoot": strings.TrimPrefix(abs, home+"/"), "active": true}, nil
 }
 

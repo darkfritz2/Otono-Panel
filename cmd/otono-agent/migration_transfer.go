@@ -88,6 +88,15 @@ func migrationTransfer(payload map[string]any) (map[string]any, error) {
 		transfers.Unlock()
 		return map[string]any{"phase": state.Phase}, nil
 	}
+	// With a WHM login the account's own token is made when the transfer begins.
+	var whm *whmClient
+	var err error
+	if str(payload, "whmUser") != "" {
+		if whm, err = newWHMClient(payload); err != nil {
+			transfers.Unlock()
+			return nil, err
+		}
+	}
 	c, username, err := newUAPIClient(payload)
 	if err != nil {
 		transfers.Unlock()
@@ -97,7 +106,19 @@ func migrationTransfer(payload map[string]any) (map[string]any, error) {
 	transfers.Unlock()
 	fresh := str(payload, "useExisting") != "true"
 	go func() {
-		archive, source, err := runTransfer(id, c, username, fresh)
+		var archive, source string
+		var err error
+		if whm != nil {
+			var token string
+			var revoke func()
+			if token, revoke, err = whm.accountToken(username, id); err == nil {
+				defer revoke()
+				c.auth = "cpanel " + username + ":" + token
+			}
+		}
+		if err == nil {
+			archive, source, err = runTransfer(id, c, username, fresh)
+		}
 		setTransfer(id, func(s *transferState) {
 			s.Done, s.ArchivePath, s.Source = true, archive, source
 			if err != nil {

@@ -141,6 +141,12 @@ func dispatch(req request) (map[string]any, error) {
 		serverToolMu.Lock()
 		defer serverToolMu.Unlock() // drops PHP pools, as site.remove does
 		return accountConvertRelease(req.Payload)
+	case "account.rename": // account_rename.go
+		serverToolMu.Lock()
+		defer serverToolMu.Unlock() // drops PHP pools, as site.remove does
+		return accountRename(req.Payload)
+	case "account.domain":
+		return accountDomain(req.Payload)
 	case "account.move.status":
 		return accountMoveStatus(req.Payload)
 	case "account.move.cleanup":
@@ -290,6 +296,14 @@ func dispatch(req request) (map[string]any, error) {
 		return databaseRemote(req.Payload)
 	case "database.stats":
 		return databaseStats(req.Payload)
+	case "database.users":
+		return databaseUsers(req.Payload)
+	case "database.user":
+		return databaseUser(req.Payload)
+	case "database.rename":
+		return databaseRename(req.Payload)
+	case "database.repair":
+		return databaseRepair(req.Payload)
 	case "database.remote-service":
 		return databaseRemoteService(req.Payload)
 	case "mail.import":
@@ -371,6 +385,14 @@ func dispatch(req request) (map[string]any, error) {
 		return mailMailboxDelete(req.Payload)
 	case "mail.mailbox.quota":
 		return mailMailboxQuota(req.Payload)
+	case "os.updates": // os_updates.go
+		return osUpdates()
+	case "os.update":
+		return osUpdate(req.Payload)
+	case "os.reboot":
+		return osReboot(req.Payload)
+	case "migration.accounts": // migration_whm.go
+		return migrationAccounts(req.Payload)
 	case "migration.archives":
 		return migrationArchives(req.Payload)
 	case "migration.inspect":
