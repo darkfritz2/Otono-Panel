@@ -40,7 +40,7 @@ func (s *Server) softwareJobBusy(w http.ResponseWriter, accountID int64) bool {
 	return n > 0
 }
 
-const softwareJobTypes = `'wordpress.install','wordpress.update','wordpress.staging','catalog.install','software.module'`
+const softwareJobTypes = `'wordpress.install','wordpress.update','wordpress.extension','wordpress.staging','catalog.install','software.module'`
 
 // queueSoftwareJob queues a software job of payload["accountId"]. softwareJobBusy is
 // checked first, but parallel requests can pass it together: after the insert, only the
@@ -245,16 +245,11 @@ func (s *Server) wordpressUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, map[string]any{"jobId": jobID})
 }
 
-// wordpressStaging registers a staging copy as a new WordPress app and queues the copy.
+// wordpressStaging copies a site to {path}, by default a folder beside it, or inside it when the
+// site fills the whole folder of its domain.
 func (s *Server) wordpressStaging(w http.ResponseWriter, r *http.Request) {
-	accountID, appID, payload, _, root, ok := s.wordpressApp(w, r)
+	accountID, appID, payload, _, folders, ok := s.wordpressTarget(w, r)
 	if !ok {
-		return
-	}
-	var dbName string
-	_ = s.Store.DB.QueryRow("SELECT db_name FROM app_services WHERE id=?", appID).Scan(&dbName)
-	if dbName == "" {
-		writeError(w, 409, "not_available", "The panel does not know this site's database")
 		return
 	}
 	var body struct {
@@ -263,48 +258,20 @@ func (s *Server) wordpressStaging(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	if body.Path == "" {
-		if root == "public_html" {
-			body.Path = "public_html/staging"
-		} else {
-			body.Path = root + "-staging"
+	root, _ := payload["path"].(string)
+	path := strings.Trim(strings.TrimSpace(body.Path), "/")
+	if path == "" {
+		path = root + "-staging"
+		if f, found := store.FolderOf(folders, root); found && f.Root == root {
+			path = root + "/staging"
 		}
 	}
-	path, ok := appPath(body.Path)
-	if !ok || path == "public_html" {
-		writeError(w, 400, "validation_failed", "The staging folder must be inside public_html")
+	folder, found := store.FolderOf(folders, path)
+	if !found || path == folder.Root {
+		writeError(w, 400, "validation_failed", "The staging folder must be below the folder of one of the account's domains, such as public_html")
 		return
 	}
-	if path == root || strings.HasPrefix(root, path+"/") {
-		writeError(w, 400, "validation_failed", "The staging folder cannot contain the site")
-		return
-	}
-	if s.softwareJobBusy(w, accountID) {
-		return
-	}
-	if !s.underLimitFor(w, accountID, "max_databases", databaseCountQuery) {
-		return
-	}
-	var taken int
-	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM app_services WHERE account_id=? AND app_root=?", accountID, path).Scan(&taken)
-	if taken > 0 {
-		writeError(w, 409, "conflict", "Another app uses this folder")
-		return
-	}
-	domain, _ := payload["domain"].(string)
-	appURL := "http://" + domain + "/" + strings.TrimPrefix(path, "public_html/")
-	res, err := s.Store.DB.Exec(`INSERT INTO app_services(account_id,name,runtime,app_root,domain,url,status) VALUES (?,?,'wordpress',?,?,?,'queued')`, accountID, appSlugName("wordpress", path), path, domain, appURL)
-	if err != nil {
-		writeError(w, 409, "conflict", "An app with this name exists")
-		return
-	}
-	id, _ := res.LastInsertId()
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "wordpress.staging", "app", security.Itoa(appID), map[string]any{"accountId": accountID, "staging": path})
-	jobID, ok := s.queueAppJob(w, id, "wordpress.staging", map[string]any{"appId": id, "sourceAppId": appID, "accountId": accountID})
-	if !ok {
-		return
-	}
-	writeJSON(w, 202, map[string]any{"id": id, "jobId": jobID, "url": appURL})
+	s.copyWordPress(w, r, accountID, appID, folder, path, false)
 }
 
 // softwareModules lists (GET) or installs/removes (POST) Perl modules or PEAR packages.
