@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -279,6 +281,7 @@ if ( 'config' === $args[0] ) {
 	$text = file_get_contents( $config );
 	$line = '/define\( *\'' . $args[2] . '\'.*\);\n/';
 	if ( 'has' === $args[1] ) { exit( preg_match( $line, $text ) ? 0 : 1 ); }
+	if ( 'get' === $args[1] ) { require $config; echo "noise\n", constant( $args[2] ), "\n"; exit( 0 ); }
 	$value = in_array( '--raw', $flags, true ) ? $args[3] : var_export( $args[3], true );
 	$text  = preg_replace( $line, '', $text );
 	$text  = str_replace( "<?php\n", "<?php\ndefine( '{$args[2]}', $value );\n", $text );
@@ -288,7 +291,7 @@ if ( 'config' === $args[0] ) {
 if ( 'db' === $args[0] ) { exit( 0 ); } // an empty dump
 echo "Notice: noise of the site\n";
 require $config;
-define( 'WP_CONTENT_DIR', ABSPATH . 'wp-content' );
+defined( 'WP_CONTENT_DIR' ) || define( 'WP_CONTENT_DIR', ABSPATH . 'wp-content' );
 function is_multisite() { global $state; return $state['multisite']; }
 function get_userdata( $id ) { global $state; foreach ( $state['users'] as $u ) { if ( $u['ID'] === $id ) { return (object) $u; } } return false; }
 function get_users( $query ) { global $state; return array_map( function ( $u ) { return (object) $u; }, array_values( array_filter( $state['users'], function ( $u ) { return in_array( 'administrator', $u['roles'], true ); } ) ) ); }
@@ -310,7 +313,9 @@ function _maybe_update_plugins() {}
 function _maybe_update_themes() {}
 function get_core_updates() { return array( (object) array( 'response' => 'upgrade', 'version' => '9.9' ) ); }
 function get_bloginfo( $k ) { return '9.8'; }
-function wp_set_password( $p, $id ) { global $state; $state['passwordOf'] = $id; save(); }
+function wp_slash( $v ) { return addslashes( $v ); }
+function wp_specialchars_decode( $v, $q ) { return htmlspecialchars_decode( $v, $q ); }
+function wp_set_password( $p, $id ) { global $state; $state['passwordOf'] = $id; $state['passwordHash'] = hash( 'sha256', $p ); save(); }
 class WP_Session_Tokens { static function get_instance( $id ) { return new self(); } function destroy_all() { global $state; $state['signedOut'] = true; save(); } }
 switch ( 'eval' === $args[0] || 'search-replace' === $args[0] ? $args[0] : $args[0] . ' ' . $args[1] ) {
 	case 'eval':
@@ -378,7 +383,7 @@ func TestWordPressSite(t *testing.T) {
 		home + "/public_html/with space/wp-includes/version.php": version,
 		home + "/public_html/with space/wp-config.php":           config,
 		home + "/public_html/zz-bare/wp-includes/version.php":    version, // never set up
-		site + "/state.json": `{"multisite":false,"options":{"siteurl":"https://zz.test/zz-site","home":"https://zz.test/zz-site","blogname":"ZZ <b>","stylesheet":"child","template":"base"},
+		site + "/state.json": `{"multisite":false,"options":{"siteurl":"https://zz.test/zz-site","home":"https://zz.test/zz-site","blogname":"ZZ &lt;b&gt;","stylesheet":"child","template":"base"},
 			"users":[{"ID":7,"user_login":"admin","display_name":"A","user_email":"a@zz.test","roles":["administrator"]},{"ID":8,"user_login":"r","display_name":"R","user_email":"r@zz.test","roles":["subscriber"]}],
 			"plugins":{"shop/main.php":{"Name":"Shop","Version":"1"},"pay/main.php":{"Name":"Pay","Version":"1","RequiresPlugins":"shop"},"lost/main.php":{"Name":"Lost","Version":"1","RequiresPlugins":"missing"}},
 			"active":["shop/main.php","pay/main.php"],"themes":{"base":{"Name":"Base","Version":"1"},"child":{"Name":"Child","Version":"1"},"spare":{"Name":"Spare","Version":"1"}},
@@ -459,12 +464,15 @@ func TestWordPressSite(t *testing.T) {
 		t.Error("fresh is not on")
 	}
 
-	typed := "zz " + randomHexString(8)
+	secret := randomHexString(8)
+	typed := `zz'"\ ` + secret
 	refused("not an administrator", "password", map[string]any{"userId": 8, "password": typed})
 	refused("12 to 200", "password", map[string]any{"userId": 7, "password": "short"})
 	works("password", map[string]any{"userId": 7, "password": typed})
-	if state := read("state.json"); !strings.Contains(state, `"passwordOf":7,"signedOut":true`) || strings.Contains(read("calls.log"), typed) {
+	if state := read("state.json"); !strings.Contains(state, `"passwordOf":7`) || !strings.Contains(state, `"signedOut":true`) || strings.Contains(read("calls.log"), secret) {
 		t.Error("the password was not set, or is in a command line")
+	} else if sum := sha256.Sum256([]byte(strings.NewReplacer(`\`, `\\`, `'`, `\'`, `"`, `\"`).Replace(typed))); !strings.Contains(state, hex.EncodeToString(sum[:])) {
+		t.Error("wp-login.php would refuse this password: it compares the escaped form")
 	}
 
 	works("debug", map[string]any{"enable": true})
@@ -533,6 +541,19 @@ func TestWordPressSite(t *testing.T) {
 			t.Errorf("a link out of the site: %v", err)
 		}
 		must(os.Remove(site + "/uploads"))
+		original := read("wp-config.php")
+		for _, set := range []string{
+			`'WP_CONTENT_DIR', ABSPATH . '../zz-bare'`,               // outside
+			`'WP_CONTENT_DIR', ABSPATH . 'wp-content/../../zz-bare'`, // outside, written to look inside
+			`'WP_CONTENT_DIR', '` + site + `/wp-content'`,            // inside, but the original's
+			`'UPLOADS', '../zz-bare'`,
+		} {
+			must(os.WriteFile(site+"/wp-config.php", []byte(strings.Replace(original, "<?php\n", "<?php\ndefine( "+set+" );\n", 1)), 0644))
+			if _, err := wordpressManage(manage); err == nil || !strings.Contains(err.Error(), "to a folder outside the site") {
+				t.Errorf("%s: %v", set, err)
+			}
+		}
+		must(os.WriteFile(site+"/wp-config.php", []byte(original), 0644))
 		if left, _ := os.ReadDir(copyDir); len(left) > 0 || !fileExists(home+"/public_html/zz-bare/wp-includes/version.php") {
 			t.Errorf("after a refused copy: %v", left)
 		}
@@ -542,6 +563,12 @@ func TestWordPressSite(t *testing.T) {
 	})
 	t.Run("clone", func(t *testing.T) {
 		copyDir := filepath.Join(home, "public_html/zz-copy")
+		// A content folder of another name, and uploads that lead back to the original.
+		original := read("wp-config.php")
+		before = strings.Replace(original, "<?php\n", "<?php\ndefine( 'WP_CONTENT_DIR', ABSPATH . 'content' );\n", 1)
+		must(os.WriteFile(site+"/wp-config.php", []byte(before), 0644))
+		must(os.Rename(site+"/wp-content", site+"/content"))
+		must(os.WriteFile(site+"/state.json", []byte(strings.Replace(read("state.json"), `"options":{`, `"options":{"upload_path":"..\/zz-site\/up",`, 1)), 0644))
 		result, err := wordpressManage(manage)
 		if err != nil {
 			t.Fatal(err)
@@ -557,8 +584,11 @@ func TestWordPressSite(t *testing.T) {
 				t.Errorf("wp-config.php of the copy: %q should be there: %v", want, there)
 			}
 		}
-		if fileExists(copyDir + "/wp-content/object-cache.php") {
+		if fileExists(copyDir+"/content/object-cache.php") || !fileExists(site+"/content/object-cache.php") {
 			t.Error("the copy would share the live site's object cache")
+		}
+		if raw, _ := os.ReadFile(copyDir + "/state.json"); !strings.Contains(string(raw), `"upload_path":""`) {
+			t.Error("uploads of the copy would go to the original")
 		}
 		rules, _ := os.ReadFile(copyDir + "/.htaccess")
 		if !strings.Contains(string(rules), "RewriteBase /\n") || !strings.Contains(string(rules), "RewriteRule . /index.php") {
