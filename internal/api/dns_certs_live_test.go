@@ -35,6 +35,10 @@ func TestDNSCertsLive(t *testing.T) {
 	if dsn == "" {
 		t.Skip("OTONO_TEST_DSN not set")
 	}
+	// The test rewrites nodes and jobs: only ever a throwaway database.
+	if _, name, _ := strings.Cut(dsn, ")/"); !strings.HasPrefix(name, "zz") {
+		t.Fatal("OTONO_TEST_DSN must name a database that starts with zz")
+	}
 	password := security.RandomToken(24)
 	st, err := store.Open(config.Config{DSN: dsn, AdminPassword: password})
 	if err != nil {
@@ -117,10 +121,11 @@ func TestDNSCertsLive(t *testing.T) {
 	}
 	zoneOne, zoneTwo := zone(oneID, "zzone.test"), zone(twoID, "zztwo.test")
 
+	query := "?accountId=" + security.Itoa(oneID)
 	call := func(user store.User, handler http.HandlerFunc, method string, id int64, body any, want int) map[string]any {
 		t.Helper()
 		raw, _ := json.Marshal(body)
-		r := httptest.NewRequest(method, "/?accountId="+security.Itoa(oneID), strings.NewReader(string(raw)))
+		r := httptest.NewRequest(method, "/"+query, strings.NewReader(string(raw)))
 		r.SetPathValue("id", security.Itoa(id))
 		w := httptest.NewRecorder()
 		handler(w, r.WithContext(context.WithValue(r.Context(), userKey, user)))
@@ -275,6 +280,23 @@ func TestDNSCertsLive(t *testing.T) {
 	other := call(admin, s.createCertificateRequest, "POST", 0, map[string]any{"accountId": twoID, "domain": "zztwo.test", "keyType": "rsa2048"}, 201)
 	otherID := int64(other["id"].(float64))
 	call(one, s.deleteCertificateRequest, "DELETE", otherID, nil, 404)
+	// A reseller: its customer's requests, never another account's, with or without an account named.
+	if items := call(reseller, s.listCertificateRequests, "GET", 0, nil, 200)["items"].([]any); len(items) != 1 {
+		t.Errorf("the reseller sees %v", items)
+	}
+	call(reseller, s.deleteCertificateRequest, "DELETE", otherID, nil, 404)
+	for other, want := range map[string]int{"": 400, "?accountId=" + security.Itoa(twoID): 404} {
+		own := query
+		query = other
+		for _, c := range []struct {
+			handler http.HandlerFunc
+			method  string
+			id      int64
+		}{{s.listCertificateRequests, "GET", 0}, {s.createCertificateRequest, "POST", 0}, {s.installRequestedCertificate, "POST", otherID}, {s.deleteCertificateRequest, "DELETE", otherID}} {
+			call(reseller, c.handler, c.method, c.id, map[string]any{"accountId": twoID, "domain": "zztwo.test", "keyType": "ecdsa"}, want)
+		}
+		query = own
+	}
 	self := (*testCA)(nil).sign(t, keys[keyName], "zzone.test", []string{"zzone.test", "zztwo.test"}, time.Now().Add(-time.Hour), time.Now().AddDate(0, 3, 0))
 	certificate := map[string]any{"certificate": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: self.Raw}))}
 	call(one, s.installRequestedCertificate, "POST", otherID, certificate, 404)
