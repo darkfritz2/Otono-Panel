@@ -99,7 +99,8 @@ func scopeRun(options []string, dir string, timeout time.Duration, env []string,
 	scope := "otono-sw-" + suffix[:12] + ".scope"
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	full := append([]string{"--scope", "--quiet", "--collect", "--unit=" + scope}, options...)
+	// Without a description systemd writes the whole command line, scripts included, to the journal.
+	full := append([]string{"--scope", "--quiet", "--collect", "--unit=" + scope, "--description=Otono Panel command"}, options...)
 	cmd := exec.CommandContext(ctx, "systemd-run", append(append(full, "--"), args...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -451,6 +452,16 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	if live.config() != filepath.Join(source, "wp-config.php") {
 		return nil, errors.New("wp-config.php is in the folder above the site: move it into the site's folder first")
 	}
+	content := "wp-content"
+	for _, name := range wpFolderConstants {
+		folder, err := live.folderConstant(name)
+		if err != nil {
+			return nil, err
+		}
+		if name == "WP_CONTENT_DIR" && folder != "" {
+			content = folder
+		}
+	}
 	if info, err := os.Lstat(target); err == nil && !info.IsDir() { // a link would put the copy elsewhere
 		return nil, errors.New("the folder of the copy is a link or a file")
 	}
@@ -472,6 +483,7 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	folder := strings.Trim(strings.TrimPrefix(target, targetRoot), "/")
 	stagingURL := strings.TrimSuffix(scheme+"://"+domain+"/"+folder, "/")
 	clone := live // the copy runs on the PHP of its own domain
+	clone.deadline = deadline
 	clone.path, clone.php = target, wpPHP(str(payload, "targetPhpVersion"), str(payload, "targetEngine"))
 	// On failure the copied files go too: they would point at the live database.
 	// The folder itself stays: it may be the document root of a domain.
@@ -482,7 +494,7 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	// Files: rsync as the user; a staging folder inside the site is left out of the copy.
 	// object-cache.php keeps the options in Redis or Memcached under keys that the copy would share:
 	// its new address would become the live site's too. The cache plugin of the copy can make it again.
-	args := []string{"/usr/bin/rsync", "-a", "--exclude=/.maintenance", "--exclude=/otono-login-*.php", "--exclude=/wp-content/object-cache.php", "--exclude=/wp-content/cache/"}
+	args := []string{"/usr/bin/rsync", "-a", "--exclude=/.maintenance", "--exclude=/otono-login-*.php", "--exclude=/" + content + "/object-cache.php", "--exclude=/" + content + "/cache/"}
 	if strings.HasPrefix(target, source+"/") {
 		args = append(args, "--exclude=/"+strings.TrimPrefix(target, source+"/")+"/")
 	}
@@ -535,6 +547,13 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	copyArgs := append([]string{"/bin/bash", "-c", copyDB, "bash", source, strings.Join(liveServer.tlsArgs(), " "), live.php, wpBinary}, newServer.appArgs()...)
 	if out, err := userRun(username, home, budget(3*time.Minute), "", append(dbEnv, "WP_CLI_CACHE_DIR="+filepath.Join(home, ".wp-cli-cache")), copyArgs...); err != nil {
 		return fail(fmt.Errorf("copy database: %s", lastLines(out, 3)))
+	}
+	// A full path in wp-config.php still names the original's folder. Before the first command that
+	// starts WordPress: it would load the original's object-cache.php.
+	for _, name := range wpFolderConstants {
+		if _, err := clone.folderConstant(name); err != nil {
+			return fail(err)
+		}
 	}
 	// Addresses fixed in wp-config.php win over the database: they must name the copy before
 	// anything opens it. A debug log of the live site would otherwise get the copy's errors too.
