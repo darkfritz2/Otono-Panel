@@ -382,4 +382,13 @@ func TestLiveNewPassword(t *testing.T) {
 		}
 		l.exec(change[1], janeID)
 	}
+	agent.during = func(op string) {
+		if op == "pma.sso" {
+			l.exec("UPDATE accounts SET status='suspending' WHERE id=?", accountID)
+		}
+	}
+	owner.want(403, "POST", "/api/databases/phpmyadmin/sso", nil)
+	if agent.took("pma.sso.end", pma) != 1 {
+		t.Error("suspended while phpMyAdmin opens: it stays open")
+	}
 }

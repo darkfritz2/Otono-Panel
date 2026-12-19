@@ -54,6 +54,7 @@ func (j *job) finish(status, message string) {
 // back in the queue.
 var jobHandlers = map[string]func(*Worker, *job){
 	"account.convert":   (*Worker).jobAccountConvert,
+	"account.dblock":    (*Worker).jobAccountDBLock,
 	"account.ip":        (*Worker).jobAccountIP,
 	"account.move":      (*Worker).jobAccountMove,
 	"account.package":   (*Worker).jobAccountPackage,

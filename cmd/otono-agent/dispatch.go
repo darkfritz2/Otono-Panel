@@ -216,6 +216,8 @@ func dispatch(req request) (map[string]any, error) {
 		return fpmGlobal(req.Payload)
 	case "account.suspend":
 		return accountState(req.Payload, false)
+	case "account.dblock":
+		return databaseLock(req.Payload)
 	case "account.unsuspend":
 		return accountState(req.Payload, true)
 	// The second name for a terminate that keeps the home: an agent too old to know keepHome

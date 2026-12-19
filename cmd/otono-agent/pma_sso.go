@@ -161,7 +161,7 @@ func pmaSSO(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	if _, err := s.script("", strings.Join(stmts, ";\n")+";\n"); err != nil {
-		s.dropSSOUser(user)
+		_ = s.dropSSOUser(user)
 		// The statements hold the password: the detail goes to the agent log only.
 		log.Printf("pma.sso: %s", strings.ReplaceAll(err.Error(), password, "***"))
 		return nil, errors.New("could not make the phpMyAdmin sign-on user")
@@ -199,21 +199,19 @@ func pmaSSODropLast(ownerFile string) error {
 	if err != nil {
 		return err
 	}
+	reg, err := readDBRegistry()
+	if err != nil {
+		return err
+	}
 	prev, id, _ := strings.Cut(strings.TrimSpace(string(last)), " ") // "name" or "name server"
-	if pmaSSOName(prev) {
-		n, _ := strconv.Atoi(id)
-		reg, err := readDBRegistry()
-		if err != nil {
-			return err
-		}
-		at, err := reg.server(n)
-		if err != nil {
-			return err
-		}
-		if _, err := at.script("", fmt.Sprintf("DROP USER IF EXISTS '%[1]s'@'%[2]s'; KILL USER '%[1]s'@'%[2]s';", prev, at.userHost())); err != nil {
-			log.Printf("pma.sso end: %v", err)
-			return errors.New("could not drop the phpMyAdmin sign-on user")
-		}
+	n, _ := strconv.Atoi(id)
+	s, err := reg.server(n)
+	if err != nil {
+		return err
+	}
+	if err := s.dropSSOUser(prev); err != nil {
+		log.Printf("pma.sso: %v", err)
+		return errors.New("could not drop the phpMyAdmin sign-on user")
 	}
 	return os.Remove(ownerFile)
 }
@@ -328,17 +326,19 @@ func pmaSSOHousekeeping() {
 		}
 		for _, r := range rows {
 			if pmaSSOExpired(r[0], time.Now()) {
-				s.dropSSOUser(r[0])
+				_ = s.dropSSOUser(r[0])
 			}
 		}
 	}
 }
 
-// dropSSOUser drops a sign-on user; another name is left alone.
-func (s *dbServer) dropSSOUser(user string) {
-	if pmaSSOName(user) {
-		_, _ = s.script("", fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s';", user, s.userHost()))
+// dropSSOUser drops a sign-on user and stops what it still runs; another name is left alone.
+func (s *dbServer) dropSSOUser(user string) error {
+	if !pmaSSOName(user) {
+		return nil
 	}
+	_, err := s.script("", fmt.Sprintf("DROP USER IF EXISTS '%[1]s'@'%[2]s'; KILL USER '%[1]s'@'%[2]s';", user, s.userHost()))
+	return err
 }
 
 // pmaSSOExpired: a sign-on user (otono_sso_<unix time hex>_<8 hex>) past its lifetime. A
