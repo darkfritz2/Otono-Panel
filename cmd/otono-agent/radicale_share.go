@@ -117,6 +117,13 @@ elif q["op"] == "drop":
         if gone(r["Owner"]) or gone(r["User"]):
             os.remove(path)
             out["dropped"] += 1
+elif q["op"] == "split":
+    moved = lambda login: login.split("@")[-1] in q["domains"]
+    out["dropped"] = 0
+    for path, r in list(rows()):
+        if moved(r["Owner"]) != moved(r["User"]):
+            os.remove(path)
+            out["dropped"] += 1
 print(json.dumps(out))
 `
 
@@ -175,10 +182,20 @@ func validCollectionName(name string) bool {
 }
 
 // calendarShare is the calendar.share op: {action:"list", email}, {action:"set", email,
-// collection, with, access:"read"|"write"|""} and, for the administrator, {action:"enable"}.
+// collection, with, access:"read"|"write"|""}, for the administrator {action:"enable"}, and from
+// the worker {action:"split", domains}: these domains moved to another account, so shares between
+// them and the domains that stayed end.
 func calendarShare(payload map[string]any) (map[string]any, error) {
 	if str(payload, "action") == "enable" {
 		return nil, radicaleSharingEnable()
+	}
+	if str(payload, "action") == "split" {
+		if !fileExists(filepath.Join(radicaleShares, "map")) {
+			return nil, nil
+		}
+		radicaleShareMu.Lock()
+		defer radicaleShareMu.Unlock()
+		return radicaleScript(true, map[string]any{"op": "split", "domains": payload["domains"]})
 	}
 	email := strings.ToLower(str(payload, "email"))
 	if !validMailAddress(email) {

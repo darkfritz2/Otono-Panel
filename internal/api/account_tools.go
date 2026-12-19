@@ -82,7 +82,8 @@ func (s *Server) emailAllUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recipients := map[string]bool{}
-	rows, err := s.Store.DB.Query("SELECT email FROM mailboxes WHERE status='active'")
+	// Not the archive mailboxes (mail_archive.go): they take no mail from outside.
+	rows, err := s.Store.DB.Query("SELECT email FROM mailboxes b WHERE status='active' AND NOT EXISTS (SELECT 1 FROM mail_domain_archives x WHERE x.mailbox_id=b.id)")
 	if err == nil {
 		for rows.Next() {
 			var email string

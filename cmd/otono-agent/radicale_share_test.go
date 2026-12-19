@@ -56,6 +56,14 @@ func TestRadicaleShareScript(t *testing.T) {
 	if got := list("b@x.test", "received"); len(got) != 0 {
 		t.Fatalf("still shared: %v", got)
 	}
+	// Both domains moved to the same account: the share stays.
+	if n := run(map[string]any{"op": "split", "domains": []string{"x.test", "y.test"}})["dropped"]; n != float64(0) {
+		t.Fatalf("split dropped %v", n)
+	}
+	if n := run(map[string]any{"op": "split", "domains": []string{"y.test"}})["dropped"]; n != float64(1) {
+		t.Fatalf("split dropped %v", n)
+	}
+	set("c@y.test", "read")
 	// Deleting one side's domain ends the share; a domain that only ends alike stays.
 	if n := run(map[string]any{"op": "drop", "email": "@otherx.test"})["dropped"]; n != float64(0) {
 		t.Fatalf("dropped %v", n)

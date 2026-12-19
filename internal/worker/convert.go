@@ -646,6 +646,12 @@ func (w *Worker) convertAddon(jobID int64, raw []byte, step func(string, ...any)
 		mark("source copies kept in %s/%s: delete them after checking", src.home, aside)
 	}
 	w.convertQueue(p.AccountID, p.NewAccountID, plan)
+	// Calendars are shared within one account only.
+	if res, err := w.Agent.Call(src.endpoint, "calendar.share", map[string]any{"action": "split", "domains": plan.Domains}); err != nil {
+		step("shared calendars between the two accounts could not be ended: %v", err)
+	} else if n, _ := res["dropped"].(float64); n > 0 {
+		step("%d calendar share(s) between the two accounts ended", int(n))
+	}
 	for _, note := range w.convertLeftBehind(p.AccountID, src.home, plan) {
 		step("stays with %s: %s", src.username, note)
 	}
