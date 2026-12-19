@@ -1010,7 +1010,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	fmt.Fprintf(&b, "# otono domain=%s user=%s root=%s\n", site.Domain, site.User, site.Root)
 	front := currentStack() == "openlitespeed"
 	if site.Redirect != "" {
-		// safeRedirect (main.go) keeps spaces, quotes and $ out of the target.
+		// safeRedirect (site_apply.go) keeps spaces, quotes and $ out of the target.
 		fmt.Fprintf(&b, "docRoot                   %s/\nvhDomain                  %s\n\nrewrite  {\n  enable                  1\n  autoLoadHtaccess        0\n  rules                   <<<END_rules\nRewriteRule ^ %s [R=301,L]\nEND_rules\n}\n", site.Root, site.Domain, site.Redirect)
 		b.WriteString(olsTLSBlock(site.Domain, front))
 		return b.String()

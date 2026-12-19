@@ -1,0 +1,298 @@
+// Certificates of sites: install, issue, self-signed.
+
+package main
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"log"
+	"math/big"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// certificateInfo returns the issuer name and the expiry of the first certificate in certPEM.
+func certificateInfo(certPEM []byte) (string, time.Time, error) {
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return "", time.Time{}, errors.New("invalid certificate PEM")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "", time.Time{}, errors.New("invalid certificate")
+	}
+	return cert.Issuer.CommonName, cert.NotAfter.UTC(), nil
+}
+
+// sslFilesMu orders certificate installs, so a self-signed fallback never overwrites a
+// certificate installed between its check and its write.
+var sslFilesMu sync.Mutex
+
+// sslInstall installs a certificate and key for a site and points the web server at them.
+func sslInstall(payload map[string]any) (map[string]any, error) {
+	sslFilesMu.Lock()
+	defer sslFilesMu.Unlock()
+	return sslInstallLocked(payload)
+}
+
+// sslInstallLocked does the work of sslInstall; the caller holds sslFilesMu.
+func sslInstallLocked(payload map[string]any) (map[string]any, error) {
+	domain := strings.ToLower(str(payload, "domain"))
+	certPEM := str(payload, "certificate")
+	keyPEM := str(payload, "privateKey")
+	if !domainRE.MatchString(domain) {
+		return nil, errors.New("invalid domain")
+	}
+	if certPEM == "" || keyPEM == "" || !strings.Contains(certPEM, "BEGIN CERTIFICATE") || !strings.Contains(keyPEM, "PRIVATE KEY") {
+		return nil, errors.New("certificate and private key are required")
+	}
+	issuer, notAfter, err := certificateInfo([]byte(certPEM))
+	if err != nil {
+		return nil, err
+	}
+	// Nothing is written until the key matches the certificate and the leaf covers the domain.
+	keyPair, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	if err != nil {
+		return nil, errors.New("certificate and private key do not match")
+	}
+	if len(keyPair.Certificate) == 0 {
+		return nil, errors.New("empty certificate chain")
+	}
+	leaf, err := x509.ParseCertificate(keyPair.Certificate[0])
+	if err != nil {
+		return nil, err
+	}
+	if err := leaf.VerifyHostname(domain); err != nil {
+		return nil, fmt.Errorf("certificate does not cover %s: %w", domain, err)
+	}
+	sslDir := "/etc/otono/ssl"
+	if err := os.MkdirAll(sslDir, 0700); err != nil {
+		return nil, err
+	}
+	certPath := filepath.Join(sslDir, domain+".crt")
+	keyPath := filepath.Join(sslDir, domain+".key")
+	if err := os.WriteFile(certPath, []byte(certPEM), 0644); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(keyPath, []byte(keyPEM), 0600); err != nil {
+		return nil, err
+	}
+	_ = os.Chmod(certPath, 0644)
+	_ = os.Chmod(keyPath, 0600)
+	_ = exec.Command("chcon", "-t", "cert_t", certPath).Run()
+	_ = exec.Command("chcon", "-t", "cert_t", keyPath).Run()
+
+	safe := strings.ReplaceAll(domain, ".", "_")
+	if currentStack() == "openlitespeed" {
+		if err := olsSiteTLS(domain); err != nil {
+			return nil, err
+		}
+		return map[string]any{"domain": domain, "issuer": issuer, "notAfter": notAfter.Format(time.RFC3339), "certificatePath": certPath}, nil
+	}
+	if !nginxFront() {
+		if err := apacheSiteTLS(domain); err != nil {
+			return nil, err
+		}
+		return map[string]any{"domain": domain, "issuer": issuer, "notAfter": notAfter.Format(time.RFC3339), "certificatePath": certPath}, nil
+	}
+	configPath := "/etc/nginx/conf.d/otono-" + safe + ".conf"
+	original, err := os.ReadFile(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("site config: %w", err)
+	}
+	config := string(original)
+	config = regexp.MustCompile(`(?m)^\s*ssl_certificate\s+.*$`).ReplaceAllString(config, "")
+	config = regexp.MustCompile(`(?m)^\s*ssl_certificate_key\s+.*$`).ReplaceAllString(config, "")
+	config = nginxAddTLSListen(config)
+	if !nginxListen443RE.MatchString(config) { // no plain port 80 listen to add it after: never report TLS that is not served
+		return nil, errors.New("site config has no listen 80 line to add HTTPS to: apply the site again")
+	}
+	config = strings.Replace(config, "server {", fmt.Sprintf("server {\n    ssl_certificate %s;\n    ssl_certificate_key %s;", certPath, keyPath), 1)
+	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
+		return nil, err
+	}
+	if out, err := exec.Command("nginx", "-t").CombinedOutput(); err != nil {
+		_ = os.WriteFile(configPath, original, 0644)
+		return nil, fmt.Errorf("nginx test: %s", strings.TrimSpace(string(out)))
+	}
+	if err := reloadNginx(); err != nil {
+		_ = os.WriteFile(configPath, original, 0644)
+		return nil, fmt.Errorf("nginx reload: %w", err)
+	}
+	return map[string]any{"domain": domain, "issuer": issuer, "notAfter": notAfter.Format(time.RFC3339), "certificatePath": certPath}, nil
+}
+
+// sslIssue gets a certificate from an ACME CA with certbot (http-01 through the document
+// root, or dns-01 through a short-lived update key) and installs it.
+func sslIssue(payload map[string]any) (map[string]any, error) {
+	domain := strings.ToLower(str(payload, "domain"))
+	root := str(payload, "documentRoot")
+	email := str(payload, "email")
+	if !domainRE.MatchString(domain) || !strings.HasPrefix(root, "/home") || !strings.Contains(email, "@") {
+		return nil, errors.New("invalid ACME request")
+	}
+	staging, _ := payload["staging"].(bool)
+	challenge := strings.ToLower(str(payload, "challenge"))
+	if challenge == "" {
+		challenge = "http-01"
+	}
+	var args []string
+	if challenge == "dns-01" {
+		// The zone takes dynamic updates only while certbot runs.
+		defer acmeDNSRevoke(domain)
+		if _, err := acmeDNSPrepare(map[string]any{"domain": domain}); err != nil {
+			return nil, err
+		}
+		args = []string{"certonly", "--manual", "--preferred-challenges", "dns", "--manual-auth-hook", acmeAuthHook, "--manual-cleanup-hook", acmeCleanupHook, "-d", domain}
+	} else {
+		var err error
+		if args, err = acmeHTTPArgs(domain, root); err != nil {
+			return nil, err
+		}
+	}
+	// mail.<domain> on the same certificate, so mail apps asking for it get it (mail_tls.go).
+	mailName := ""
+	if challenge != "dns-01" {
+		mailName = mailACMEName(domain)
+	}
+	withMail := args
+	if mailName != "" {
+		withMail = append(append([]string{}, args...), "-d", mailName)
+	}
+	// --cert-name keeps /etc/letsencrypt/live/<domain> when the names change; --expand adds mail.<domain> to an older one.
+	tail := []string{"--cert-name", domain, "--expand", "--non-interactive", "--agree-tos", "-m", email, "--keep-until-expiring"}
+	ca, err := acmeServerArgsFor(payload, staging, domain)
+	if err != nil {
+		return nil, err
+	}
+	// A certificate not yet due that already has every name stays: a name set that differs from
+	// the lineage's (mail name not checkable this time, dns-01) would otherwise reissue and drop it.
+	live := "/etc/letsencrypt/live/" + domain + "/"
+	if pair, err := tls.LoadX509KeyPair(live+"fullchain.pem", live+"privkey.pem"); err == nil {
+		if leaf, err := x509.ParseCertificate(pair.Certificate[0]); err == nil && time.Until(leaf.NotAfter) > 30*24*time.Hour &&
+			leaf.VerifyHostname(domain) == nil && (mailName == "" || leaf.VerifyHostname(mailName) == nil) {
+			certPEM, _ := os.ReadFile(live + "fullchain.pem")
+			keyPEM, _ := os.ReadFile(live + "privkey.pem")
+			return sslInstall(map[string]any{"domain": domain, "certificate": string(certPEM), "privateKey": string(keyPEM)})
+		}
+	}
+	note := ""
+	out, err := exec.Command("certbot", append(append(withMail, tail...), ca...)...).CombinedOutput()
+	if err != nil && mailName != "" && strings.Contains(string(out), mailName) {
+		// The mail name is extra: the site must not lose its certificate over it.
+		note = mailName + " left out: its check failed (" + lastLines(string(out), 1) + ")"
+		log.Printf("ssl %s: %s", domain, note)
+		out, err = exec.Command("certbot", append(append(args, tail...), ca...)...).CombinedOutput()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("certbot: %s", strings.TrimSpace(string(out)))
+	}
+	if note != "" {
+		res, err := sslIssueInstall(domain)
+		if res != nil {
+			res["note"] = note
+		}
+		return res, err
+	}
+	return sslIssueInstall(domain)
+}
+
+// sslSelfSigned gives a site without a certificate a self-signed one (Tweak settings), so HTTPS
+// answers until AutoSSL or an import replaces the files. A site that has any certificate is left alone.
+func sslSelfSigned(payload map[string]any) (map[string]any, error) {
+	domain := strings.ToLower(str(payload, "domain"))
+	if !domainRE.MatchString(domain) {
+		return nil, errors.New("invalid domain")
+	}
+	sslFilesMu.Lock()
+	defer sslFilesMu.Unlock()
+	if fileExists("/etc/otono/ssl/" + domain + ".crt") {
+		return map[string]any{"domain": domain, "skipped": true}, nil
+	}
+	certPEM, keyPEM, err := selfSignedPEM([]string{domain, "www." + domain}, 1)
+	if err != nil {
+		return nil, err
+	}
+	return sslInstallLocked(map[string]any{"domain": domain, "certificate": string(certPEM), "privateKey": string(keyPEM)})
+}
+
+// selfSignedPEM makes a self-signed P-256 certificate for names (the first is the CN), valid for years.
+func selfSignedPEM(names []string, years int) (certPEM, keyPEM []byte, err error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	if err != nil {
+		return nil, nil, err
+	}
+	tpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: names[0]}, DNSNames: names,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(years, 0, 0),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), nil
+}
+
+// sslIssueInstall installs the certificate certbot keeps under /etc/letsencrypt/live/<domain>.
+func sslIssueInstall(domain string) (map[string]any, error) {
+	certPEM, err := os.ReadFile("/etc/letsencrypt/live/" + domain + "/fullchain.pem")
+	if err != nil {
+		return nil, err
+	}
+	keyPEM, err := os.ReadFile("/etc/letsencrypt/live/" + domain + "/privkey.pem")
+	if err != nil {
+		return nil, err
+	}
+	return sslInstall(map[string]any{"domain": domain, "certificate": string(certPEM), "privateKey": string(keyPEM)})
+}
+
+// acmeServerArgs is the CA part of a certbot command. A custom CA replaces Let's Encrypt;
+// certbot rejects --staging together with --server.
+// acmeServerArgsFor adds the key type (Tweak settings) for a certificate lineage that does not
+// exist yet; an existing one keeps its type, which certbot would not change without asking.
+func acmeServerArgsFor(payload map[string]any, staging bool, certName string) ([]string, error) {
+	var keyArgs []string
+	if kt := str(payload, "keyType"); (kt == "ecdsa" || kt == "rsa") && certName != "" && !fileExists("/etc/letsencrypt/renewal/"+certName+".conf") {
+		keyArgs = []string{"--key-type", kt}
+		if kt == "rsa" {
+			keyArgs = append(keyArgs, "--rsa-key-size", "2048")
+		}
+	}
+	server := str(payload, "server")
+	if server == "" {
+		if staging || os.Getenv("OTONO_ACME_STAGING") == "1" {
+			return append(keyArgs, "--staging"), nil
+		}
+		return keyArgs, nil
+	}
+	if !strings.HasPrefix(server, "https://") || strings.ContainsAny(server, " \t\r\n") {
+		return nil, errors.New("invalid ACME directory URL")
+	}
+	args := append(keyArgs, "--server", server)
+	if kid, hmac := str(payload, "eabKid"), str(payload, "eabHmac"); kid != "" && hmac != "" {
+		if strings.HasPrefix(kid, "-") || strings.HasPrefix(hmac, "-") {
+			return nil, errors.New("invalid EAB credentials")
+		}
+		args = append(args, "--eab-kid", kid, "--eab-hmac-key", hmac)
+	}
+	return args, nil
+}

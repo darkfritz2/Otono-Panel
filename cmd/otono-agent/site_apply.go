@@ -1,0 +1,677 @@
+// One site's web server and PHP configuration.
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"otonopanel/v3/internal/layout"
+	"otonopanel/v3/internal/phprt"
+)
+
+// siteApply writes and activates one site. In order: checks, the document root, the PHP
+// pool or OpenLiteSpeed vhost, the Apache and NGINX configs, then the reloads. Each
+// config is tested before a reload, and a failed test puts the previous file back.
+func siteApply(payload map[string]any) (result map[string]any, err error) {
+	// Steps that already took effect (a new PHP pool, an OpenLiteSpeed vhost) register an
+	// undo; any later failure runs them in reverse so the site keeps its previous setup.
+	var undos []func()
+	defer func() {
+		if err != nil {
+			for i := len(undos) - 1; i >= 0; i-- {
+				undos[i]()
+			}
+		}
+	}()
+	domain := str(payload, "domain")
+	root := str(payload, "documentRoot")
+	username := str(payload, "account")
+	phpVersion := str(payload, "phpVersion")
+	engine := strings.ToLower(str(payload, "engine"))
+	if engine == "" {
+		engine = "apache"
+	}
+	if err := checkSiteEngine(engine); err != nil {
+		return nil, err
+	}
+	ols := engine == "openlitespeed" || engine == "litespeed"
+	ipAddress := str(payload, "ipAddress")
+	// The site IP is checked and used for the LiteSpeed probe, DNS and the layout; the configs
+	// listen on every address (apacheBoundRE in webstack.go).
+	listenHost := ""
+	if ipAddress != "" {
+		addr, err := netip.ParseAddr(ipAddress)
+		if err != nil {
+			return nil, errors.New("invalid site IP address")
+		}
+		listenHost = addr.String()
+		if addr.Is6() {
+			listenHost = "[" + listenHost + "]"
+		}
+	}
+	if !domainRE.MatchString(domain) {
+		return nil, errors.New("invalid domain")
+	}
+	// Redirect-only sites need no account, document root or PHP.
+	if redirectTo := str(payload, "redirectTo"); redirectTo != "" {
+		return applyRedirectSite(domain, redirectTo, listenHost)
+	}
+	if !usernameRE.MatchString(username) {
+		return nil, errors.New("invalid account")
+	}
+	root, err = siteDocRoot(username, root)
+	if err != nil {
+		return nil, err
+	}
+	// Resolve the PHP runtime for this engine before anything is written.
+	var runtime *phprt.Runtime
+	if phpVersion != "" {
+		rt, err := phpRuntimeInstalled(phpVersion, phprt.HandlerFor(engine))
+		if err != nil {
+			return nil, err
+		}
+		if engine == "lsws" && !lswsVersionOK(phpVersion) {
+			return nil, fmt.Errorf("LiteSpeed cannot run PHP %s as the account user (up to 8.5)", phpVersion)
+		}
+		runtime = &rt
+	}
+	// LiteSpeed Enterprise serves Apache's vhost for the site: from here the site is an
+	// Apache site whose PHP lines are LiteSpeed's (lswsVhostPHP); siteEngine is recorded.
+	siteEngine := engine
+	lsws := engine == "lsws"
+	if lsws {
+		engine = "apache"
+	}
+	if ols && !olsInstalled() {
+		return nil, errors.New("OpenLiteSpeed is not installed; install it under PHP stacks first")
+	}
+	// On OpenLiteSpeed the .htaccess password and deny rules become vhost config
+	// (olsVhostConf, ols_access.go); a folder with a rule it cannot express is denied to
+	// everyone, and the stack switch refuses such a rule up front (olsStackReady).
+	home, tmpDir, err := prepareSiteFolders(username, root)
+	if err != nil {
+		return nil, err
+	}
+	safe := strings.ReplaceAll(domain, ".", "_")
+	// poolKey names the site's PHP-FPM pool and socket: one pool per site, run as the account user.
+	poolKey := username + "-" + safe
+	poolSocket := ""
+	keepPool := "" // the pool this site runs on after the change; others are removed
+	phpBlock := ""
+	// Entry processes from the package: PHP workers per site.
+	children := intValue(payload, "entryProcesses", 10)
+	if children < 1 || children > 200 {
+		children = 10
+	}
+	if ols {
+		// Per-site extensions: the vhost's own lsphp starts with the site's php.d
+		// (olsVhostConf adds PHP_INI_SCAN_DIR when the folder exists).
+		scanExisted := fileExists(olsScanDir(safe))
+		if runtime != nil {
+			_, on, off, err := phpSitePool(payload, *runtime, username, domain, home, root, tmpDir, olsScanDir(safe))
+			if err != nil {
+				return nil, err
+			}
+			if err := olsWriteScanDir(safe, *runtime, on, off); err != nil {
+				return nil, err
+			}
+		} else {
+			_ = os.RemoveAll(olsScanRoot(safe))
+		}
+		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, Children: children}, runtime)
+		if err != nil {
+			if !scanExisted {
+				_ = os.RemoveAll(olsScanRoot(safe))
+			}
+			return nil, err
+		}
+		undos = append(undos, undo)
+	} else if lsws {
+		// No PHP-FPM pool: lsphp per vhost. Per-site extensions are not loaded (one php.ini
+		// per lsphp version); the options become php_admin_value lines.
+		opts := phpSiteOpts{}
+		if runtime != nil {
+			opts, _, _, _ = phpSitePool(payload, *runtime, username, domain, home, root, tmpDir, "")
+			opts = phptraceLSOpts(poolKey, opts) // a running PHP trace (phptrace.go)
+		}
+		phpBlock = lswsVhostPHP(username, runtime, opts, tmpDir)
+	} else if runtime != nil {
+		pool, err := applySiteFPMPool(payload, *runtime, poolKey, siteFolders{username, domain, home, root, tmpDir}, children)
+		if err != nil {
+			return nil, err
+		}
+		undos = append(undos, pool.undo)
+		poolSocket, keepPool = pool.socket, pool.path
+		phpBlock = fmt.Sprintf("    location ~ \\.php$ {\n        include fastcgi_params;\n        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n        fastcgi_pass unix:%s;\n    }\n", poolSocket)
+	}
+	configPath := "/etc/nginx/conf.d/otono-" + safe + ".conf"
+	wild := "" // NGINX: "listen 80" is IPv4 only, so an IPv6 site IP listens on [::]
+	if strings.HasPrefix(listenHost, "[") {
+		wild = "[::]:"
+	}
+	listen := wild + "80"
+	// Web server config for the engine. ModSecurity and the NGINX cache are per-site options.
+	wafEnabled, _ := payload["wafEnabled"].(bool)
+	wafMode := str(payload, "wafMode")
+	wafDirective := "SecRuleEngine Off"
+	if wafEnabled {
+		wafDirective = "SecRuleEngine On"
+		if wafMode == "detection" {
+			wafDirective = "SecRuleEngine DetectionOnly"
+		}
+	}
+	apachePath := "/etc/httpd/conf.d/otono-" + safe + ".conf"
+	var config string
+	cachePrelude, cacheDirectives := nginxCache(payload, engine, safe)
+	ws, err := siteWebSettings(payload, engine, root)
+	if err != nil {
+		return nil, err
+	}
+	// Previous web configs are put back if the new ones fail, so a working site stays up.
+	previousNginx, nginxErr := os.ReadFile(configPath)
+	previousApache, apacheErr := os.ReadFile(apachePath)
+	restoreApache := func() {
+		if apacheErr == nil { // ensureApache below may unbind it (apacheBoundRE): never back to an address
+			_ = os.WriteFile(apachePath, []byte(unbindApacheConf(string(previousApache))), 0644)
+		} else {
+			_ = os.Remove(apachePath)
+		}
+	}
+	if engine == "apache" {
+		if !webStackSwitching.Load() {
+			if err := ensureApache(); err != nil {
+				return nil, err
+			}
+		} // a switch ran it already
+		phpHandler := ""
+		if poolSocket != "" {
+			phpHandler = "    <FilesMatch \\.php$>\n        SetHandler \"proxy:unix:" + poolSocket + "|fcgi://localhost\"\n    </FilesMatch>\n"
+		}
+		if lsws {
+			phpHandler = phpBlock
+		}
+		apacheVhost, err := apacheSiteVhost(domain, root, safe, poolSocket, phpHandler, wafDirective, ws.apache, lsws)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(apachePath, []byte(apacheVhost), 0644); err != nil {
+			return nil, err
+		}
+		if out, err := exec.Command("httpd", "-t").CombinedOutput(); err != nil {
+			restoreApache()
+			return nil, fmt.Errorf("httpd test: %s", strings.TrimSpace(string(out)))
+		}
+		config = cachePrelude + fmt.Sprintf("server {\n    listen %s;\n    server_name %s;\n    location / {\n%s        proxy_pass http://127.0.0.1:8008;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n    location ~ /\\.(?!well-known) { deny all; }\n}\n", listen, domain, cacheDirectives)
+	} else if engine == "openlitespeed" || engine == "litespeed" {
+		// The site's OpenLiteSpeed vhost refuses requests without this secret (see olsProxySecret).
+		proxySecret, err := olsProxySecret(domain)
+		if err != nil {
+			return nil, err
+		}
+		config = cachePrelude + fmt.Sprintf("server {\n    listen %s;\n    server_name %s;\n    location / {\n%s        proxy_pass http://127.0.0.1:8088;\n        proxy_set_header Host $host;\n        proxy_set_header X-Otono-Proxy %s;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n    location ~ /\\.(?!well-known) { deny all; }\n}\n", listen, domain, cacheDirectives, proxySecret)
+	} else {
+		config = fmt.Sprintf("server {\n    listen %s;\n    server_name %s;\n    root %s;\n    disable_symlinks if_not_owner from=%s;\n    index index.php index.html index.htm;\n    location / { try_files $uri $uri/ /index.php?$query_string; }\n%s    location ~ /\\.(?!well-known) { deny all; }\n    location ~ (^|/)error_log$ { deny all; }\n}\n", listen, domain, root, symlinkBase(root), phpBlock)
+	}
+	if nginxFront() { // with the Apache stack the Apache config above is the whole site
+		certPath := filepath.Join("/etc/otono/ssl", domain+".crt")
+		keyPath := filepath.Join("/etc/otono/ssl", domain+".key")
+		if _, certErr := os.Stat(certPath); certErr == nil {
+			if _, keyErr := os.Stat(keyPath); keyErr == nil {
+				config = strings.Replace(config, "    listen "+listen+";", fmt.Sprintf("    listen %s;\n    listen %s443 ssl;\n    ssl_certificate %s;\n    ssl_certificate_key %s;", listen, wild, certPath, keyPath), 1)
+			}
+		}
+		config = withWebdisk(ws.apply(config), username)
+		// May hold the OpenLiteSpeed proxy secret; only the root master reads it. Narrow an
+		// existing file before the secret is written into it.
+		_ = os.Chmod(configPath, 0600)
+		if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+			return nil, err
+		}
+		if out, err := exec.Command("nginx", "-t").CombinedOutput(); err != nil {
+			restoreFile(configPath, previousNginx, nginxErr, 0600)
+			if engine == "apache" {
+				restoreApache()
+			}
+			return nil, fmt.Errorf("nginx test: %s", strings.TrimSpace(string(out)))
+		}
+		if err := reloadNginx(); err != nil {
+			// The undos remove the new PHP pool, so the file that names it must go too.
+			restoreFile(configPath, previousNginx, nginxErr, 0600)
+			if engine == "apache" {
+				restoreApache()
+			}
+			_ = reloadNginx()
+			return nil, fmt.Errorf("nginx reload: %w", err)
+		}
+	}
+	if engine != "apache" && apacheErr == nil {
+		_ = os.Remove(apachePath)
+	} // left over from a previous engine
+	logMark := lswsLogSize()
+	if engine == "apache" || apacheErr == nil {
+		if err := reloadHTTPD(); err != nil {
+			return nil, fmt.Errorf("httpd reload: %w", err)
+		}
+	}
+	if lsws && !webStackSwitching.Load() && serviceActive(olsUnit) {
+		// LiteSpeed sends PHP source when a handler is missing, and a licence error page
+		// for a domain over the limit: check before keeping the vhost.
+		err := lswsProbe(domain, listenHost)
+		if limit := lswsLimitHit(logMark); err == nil && limit != "" {
+			err = fmt.Errorf("LiteSpeed's licence does not cover another domain (%s)", limit)
+		}
+		if err != nil {
+			restoreApache()
+			_ = reloadHTTPD()
+			return nil, err
+		}
+	}
+	undos = nil // the web servers now point at the new setup; it is no longer undone
+	// The site now runs on its new stack: drop pools on other PHP versions and any
+	// OpenLiteSpeed vhost from a previous engine.
+	removeSitePools(poolKey, keepPool)
+	if !ols {
+		olsRemoveSites(func(site olsSite) bool { return site.Domain == domain })
+	}
+	if err := layout.Default().WriteDomain(username, domain, root, phpVersion, siteEngine); err != nil {
+		return nil, fmt.Errorf("write site layout: %w", err)
+	}
+	return map[string]any{"domain": domain, "documentRoot": root, "phpVersion": phpVersion, "engine": siteEngine, "config": configPath, "active": true}, nil
+}
+
+// siteRootRE: a document root goes into config files unquoted, so only plain path characters.
+var siteRootRE = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
+
+// siteDocRoot ties a document root to the account: it must lie inside the user's home
+// once symlinks in its existing part are resolved, and use only plain path characters.
+func siteDocRoot(username, root string) (string, error) {
+	account, err := user.Lookup(username)
+	if err != nil {
+		return "", errors.New("invalid account")
+	}
+	home := filepath.Clean(account.HomeDir)
+	root = filepath.Clean(root)
+	if !siteRootRE.MatchString(root) || !strings.HasPrefix(root, home+"/") {
+		return "", errors.New("document root is outside the account home")
+	}
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", fmt.Errorf("account home: %w", err)
+	}
+	existing := root
+	for !fileExists(existing) && existing != home {
+		existing = filepath.Dir(existing)
+	}
+	real, err := filepath.EvalSymlinks(existing)
+	if err != nil || (real != realHome && !strings.HasPrefix(real, realHome+"/")) {
+		return "", errors.New("document root leaves the account home through a symlink")
+	}
+	return root, nil
+}
+
+// safeRedirect accepts an absolute http(s) URL with nothing NGINX could read as syntax.
+func safeRedirect(raw string) bool {
+	if len(raw) > 2000 || strings.ContainsAny(raw, " \t\r\n;{}'\"$\\`") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// checkSiteEngine refuses an engine that this server's web stack does not run.
+func checkSiteEngine(engine string) error {
+	if engine != "apache" && engine != "nginx" && engine != "openlitespeed" && engine != "litespeed" && engine != "lsws" {
+		return errors.New("unsupported web engine")
+	}
+	switch currentStack() {
+	case "apache":
+		if engine != "apache" {
+			return errors.New("this server runs the Apache web stack: every site is served by Apache")
+		}
+	case "openlitespeed":
+		if engine != "openlitespeed" {
+			return errors.New("this server runs the OpenLiteSpeed web stack: every site is served by OpenLiteSpeed")
+		}
+	case "lsws":
+		if engine != "lsws" {
+			return errors.New("this server runs the LiteSpeed Enterprise web stack: every site is served by LiteSpeed")
+		}
+	}
+	if engine == "lsws" && currentStack() != "lsws" {
+		return errors.New("LiteSpeed Enterprise sites need the LiteSpeed Enterprise web stack")
+	}
+	return nil
+}
+
+// applyRedirectSite writes a site that only redirects, one variant per front server.
+func applyRedirectSite(domain, redirectTo, listenHost string) (map[string]any, error) {
+	if !safeRedirect(redirectTo) {
+		return nil, errors.New("invalid redirect target")
+	}
+	if currentStack() == "openlitespeed" {
+		// A RewriteRule substitution reads %N as a back-reference (%20 would break).
+		if strings.Contains(redirectTo, "%") {
+			return nil, errors.New("on the OpenLiteSpeed web stack a redirect target cannot contain %")
+		}
+		safe := strings.ReplaceAll(domain, ".", "_")
+		if _, err := olsApplySite(olsSite{Domain: domain, User: "nobody", Root: "/var/www/html", Safe: safe, Redirect: redirectTo}, nil); err != nil {
+			return nil, err
+		}
+		apachePath := "/etc/httpd/conf.d/otono-" + safe + ".conf"
+		if fileExists(apachePath) && os.Remove(apachePath) == nil {
+			_ = reloadHTTPD()
+		} // left over from another stack
+		return map[string]any{"domain": domain, "redirectTo": redirectTo, "config": filepath.Join(olsVhosts, "otono-"+safe, "vhconf.conf"), "active": true}, nil
+	}
+	if !nginxFront() {
+		if !webStackSwitching.Load() {
+			if err := ensureApache(); err != nil {
+				return nil, err
+			}
+		} // a switch ran it already
+		apachePath := "/etc/httpd/conf.d/otono-" + strings.ReplaceAll(domain, ".", "_") + ".conf"
+		previous, _ := os.ReadFile(apachePath)
+		first := fmt.Sprintf("<VirtualHost *:80>\n    ServerName %s\n    RedirectMatch 301 ^ %s\n</VirtualHost>\n", domain, redirectTo)
+		if err := writeApacheSite(apachePath, previous, withApacheTLS(first, domain)); err != nil {
+			return nil, err
+		}
+		return map[string]any{"domain": domain, "redirectTo": redirectTo, "config": apachePath, "active": true}, nil
+	}
+	wild := "" // NGINX: "listen 80" is IPv4 only
+	if strings.HasPrefix(listenHost, "[") {
+		wild = "[::]:"
+	}
+	config := fmt.Sprintf("server {\n    listen %s80;\n    server_name %s;\n    return 301 %s;\n}\n", wild, domain, redirectTo)
+	configPath := filepath.Join("/etc/nginx/conf.d", "otono-"+strings.ReplaceAll(domain, ".", "_")+".conf")
+	previous, readErr := os.ReadFile(configPath)
+	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
+		return nil, err
+	}
+	if out, err := exec.Command("nginx", "-t").CombinedOutput(); err != nil {
+		restoreFile(configPath, previous, readErr, 0644)
+		return nil, fmt.Errorf("nginx test: %s", strings.TrimSpace(string(out)))
+	}
+	if err := reloadNginx(); err != nil {
+		restoreFile(configPath, previous, readErr, 0644)
+		_ = reloadNginx()
+		return nil, fmt.Errorf("nginx reload: %w", err)
+	}
+	return map[string]any{"domain": domain, "redirectTo": redirectTo, "config": configPath, "active": true}, nil
+}
+
+// prepareSiteFolders makes the document root and the account's ~/tmp, with the owner, mode
+// and SELinux label PHP needs.
+func prepareSiteFolders(username, root string) (home, tmpDir string, err error) {
+	// The user creates the folder, and root then works only through a directory fd opened
+	// without following symlinks: the user can swap path components at any time.
+	account, err := user.Lookup(username)
+	if err != nil {
+		return "", "", errors.New("invalid account")
+	}
+	home = filepath.Clean(account.HomeDir)
+	if out, err := userRun(username, home, 30*time.Second, "", nil, "/usr/bin/mkdir", "-p", "--", root); err != nil {
+		return "", "", fmt.Errorf("document root: %s", lastLines(out, 2))
+	}
+	rootDir, err := openDirNoFollow(home, root)
+	if err != nil {
+		return "", "", fmt.Errorf("document root: %w", err)
+	}
+	defer rootDir.Close()
+	// -P: never follow symlinks inside the tree. Owner only: the group stays, so app
+	// folders keep the web server group (webGroupTree). The rw label lets PHP write
+	// (uploads, plugin updates, app installers), like a usual shared host.
+	for _, args := range [][]string{{"chown", "-R", "-P", username, "/dev/fd/3/."}, {"chmod", "0755", "/dev/fd/3/."}, {"chcon", "-R", "-t", "httpd_sys_rw_content_t", "/dev/fd/3/."}} {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.ExtraFiles = []*os.File{rootDir}
+		if out, err := cmd.CombinedOutput(); err != nil && args[0] != "chcon" {
+			return "", "", fmt.Errorf("document root %s: %s", args[0], strings.TrimSpace(string(out)))
+		}
+	}
+	// PHP temp files and sessions go to the account's own ~/tmp, not the shared /tmp:
+	// a script another account drops in /tmp must be outside every pool's open_basedir.
+	tmpDir = filepath.Join(home, "tmp")
+	if out, err := userRun(username, home, 30*time.Second, "", nil, "/usr/bin/mkdir", "-p", "-m", "0750", "--", tmpDir); err != nil {
+		return "", "", fmt.Errorf("tmp folder: %s", lastLines(out, 2))
+	}
+	tmpFd, err := openDirNoFollow(home, tmpDir)
+	if err != nil {
+		return "", "", fmt.Errorf("tmp folder: %w", err)
+	}
+	labelTmp := exec.Command("chcon", "-t", "httpd_sys_rw_content_t", "/dev/fd/3/.")
+	labelTmp.ExtraFiles = []*os.File{tmpFd}
+	_ = labelTmp.Run()
+	tmpFd.Close()
+	return home, tmpDir, nil
+}
+
+// siteFolders are the owner, name and folders of the site a pool is made for.
+type siteFolders struct{ user, domain, home, root, tmp string }
+
+// sitePool is a PHP-FPM pool that applySiteFPMPool started; undo puts the old one back.
+type sitePool struct {
+	path, socket string
+	undo         func()
+}
+
+// applySiteFPMPool writes the site's PHP-FPM pool, tests it and loads it. On an error the
+// previous pool is back in place.
+func applySiteFPMPool(payload map[string]any, rt phprt.Runtime, poolKey string, site siteFolders, children int) (sitePool, error) {
+	// Per-site PHP options and extensions from the account PHP selector (php_site.go).
+	own := siteFPM(poolKey, rt)
+	opts, on, off, err := phpSitePool(payload, rt, site.user, site.domain, site.home, site.root, site.tmp, own.scanDir())
+	if err != nil {
+		return sitePool{}, err
+	}
+	// The pool runs in the account's own PHP-FPM master, or in the site's own master
+	// when its extensions differ from the server's (fpm_account.go).
+	master, sockKey := accountFPM{user: site.user, rt: rt}, poolKey
+	if len(on)+len(off) > 0 {
+		// Its own socket name, so both masters can serve the site while the vhost moves
+		// from one to the other (a master unlinks the socket of a pool it drops). Upper
+		// case never occurs in a pool key (domains are lower case).
+		master, sockKey = own, poolKey+"-OWN"
+	}
+	poolSocket := rt.Socket(sockKey)
+	poolPath := master.poolPath(poolKey)
+	// Locked before the pool text is built: it reads the trace state, which phptrace.*
+	// changes under the same lock.
+	unlockFPM := fpmUserLock(site.user)
+	pool := fmt.Sprintf(`[otono-%s]
+user = %s
+group = %s
+listen = %s
+listen.owner = nginx
+listen.group = nginx
+listen.mode = 0660
+pm = ondemand
+pm.max_children = %d
+pm.process_idle_timeout = 10s
+php_admin_value[open_basedir] = %s
+php_admin_value[upload_tmp_dir] = %s
+php_admin_value[sys_temp_dir] = %s
+php_admin_value[session.save_path] = %s
+php_value[log_errors] = On
+php_value[error_log] = %s
+env[TMPDIR] = %s
+%s`, poolKey, site.user, site.user, poolSocket, children, phptraceBasedir(poolKey, opts.Basedir), site.tmp, site.tmp, opts.SessionPath, opts.ErrorLog, site.tmp, opts.fpmLines()+phptraceLines(poolKey, site.home))
+	previous, readErr := os.ReadFile(poolPath)
+	prevChoices, choicesErr := os.ReadFile(own.choicesPath())
+	if master.site != "" {
+		if err := os.MkdirAll(master.dir(), 0750); err != nil {
+			unlockFPM()
+			return sitePool{}, err
+		}
+		if err := writeExtChoices(master.choicesPath(), on, off); err != nil {
+			if readErr != nil {
+				master.drop()
+			}
+			unlockFPM()
+			return sitePool{}, err
+		}
+	}
+	scanChanged, err := master.setup()
+	if err != nil {
+		if readErr != nil {
+			_ = os.Remove(poolPath)
+			_ = master.apply(false) // a new site master without its pool: drop what setup wrote
+		}
+		unlockFPM()
+		return sitePool{}, err
+	}
+	// restore puts the pool (and a site master's choices) back as they were; a master
+	// left without a pool stops.
+	restore := func() {
+		if master.site != "" && choicesErr == nil {
+			_ = os.WriteFile(master.choicesPath(), prevChoices, 0640)
+			_, _ = master.setup()
+		}
+		if readErr == nil {
+			_ = os.WriteFile(poolPath, previous, 0640)
+			_ = master.apply(master.site != "")
+			return
+		}
+		_ = os.Remove(poolPath)
+		_ = master.apply(false)
+	}
+	if err := writeFileAtomic(poolPath, []byte(pool), 0640); err != nil {
+		restore()
+		unlockFPM()
+		return sitePool{}, err
+	}
+	if err := master.test(); err != nil {
+		restore()
+		unlockFPM()
+		return sitePool{}, err
+	}
+	// This site's pool on the same version's shared master (set up before the account
+	// masters) goes first when the account master takes the same socket name.
+	undoShared, handed := func() {}, false
+	if sockKey == poolKey {
+		if undoShared, handed, err = dropSharedPools([]string{poolKey}, rt); err != nil {
+			restore()
+			unlockFPM()
+			return sitePool{}, err
+		}
+	}
+	// handBack returns the site to the shared master it was on: the account master
+	// must have let go of the socket before the shared one serves the name again.
+	handBack := func() {
+		if handed {
+			waitSocketsGone([]string{poolSocket})
+			undoShared()
+		}
+	}
+	// A site master restarts for a new php.d: a reload keeps the loaded extensions.
+	if err := master.apply(scanChanged); err != nil {
+		restore()
+		handBack()
+		unlockFPM()
+		return sitePool{}, err
+	}
+	unlockFPM()
+	undo := func() {
+		defer fpmUserLock(site.user)()
+		restore()
+		handBack()
+	}
+	return sitePool{path: poolPath, socket: poolSocket, undo: undo}, nil
+}
+
+// nginxCache returns the page cache lines of a site that NGINX proxies: prelude goes before
+// the server block, directives into its location. Both are empty when the cache is off.
+func nginxCache(payload map[string]any, engine, safe string) (prelude, directives string) {
+	cacheEnabled, _ := payload["cacheEnabled"].(bool)
+	cacheTTL := intValue(payload, "cacheTTL", 600)
+	if cacheTTL < 30 {
+		cacheTTL = 600
+	}
+	if cacheTTL > 86400 {
+		cacheTTL = 86400
+	}
+	cacheZone := "otono_" + safe
+	if !cacheEnabled || !nginxFront() || (engine != "apache" && engine != "openlitespeed" && engine != "litespeed") {
+		return "", ""
+	}
+	cachePath := "/var/cache/nginx/otono/" + safe
+	_ = os.MkdirAll(cachePath, 0750)
+	_ = exec.Command("chown", "root:nginx", "/var/cache/nginx").Run()
+	_ = os.Chmod("/var/cache/nginx", 0750)
+	_ = exec.Command("chown", "-R", "nginx:nginx", "/var/cache/nginx/otono").Run()
+	prelude = fmt.Sprintf("proxy_cache_path %s levels=1:2 keys_zone=%s:20m inactive=60m max_size=1g;\n", cachePath, cacheZone)
+	directives = fmt.Sprintf("        proxy_cache %s;\n        proxy_cache_key \"$scheme$request_method$host$request_uri\";\n        proxy_cache_valid 200 301 302 %ds;\n        proxy_cache_bypass $http_cache_control;\n        add_header X-Otono-Cache $upstream_cache_status;\n", cacheZone, cacheTTL)
+	return prelude, directives
+}
+
+// apacheSiteVhost renders the Apache vhost of a site; LiteSpeed Enterprise reads it too.
+// extra holds the lines of the site's web settings (siteWebSettings).
+func apacheSiteVhost(domain, root, safe, poolSocket, phpHandler, wafDirective, extra string, lsws bool) (string, error) {
+	// .htaccess keeps rewrites, auth, headers and types, but Options= leaves out ExecCGI
+	// and Includes: CGI and SSI exec would run as apache, which reads every app folder.
+	// FileInfo is replaced by AllowOverrideList without ProxyFCGISetEnvIf (an .htaccess
+	// <If> would merge after any vhost section): only the vhost sets FastCGI params, and
+	// its unset drops PHP_ADMIN_VALUE / PHP_VALUE however SetEnv or RewriteRule [E=] set
+	// them. Those would lift open_basedir in any pool a RewriteRule [H=] points at.
+	// FastCGI is tied to this site's own pool: a request whose handler is another socket
+	// (SetHandler, [H=]) or a RewriteRule [P] (handler proxy-server, script path taken from
+	// the rule, symlinks unchecked) gets a script name no pool can open.
+	// RewriteEngine On in <Directory> is inherited by every .htaccess below it, as on
+	// cPanel and OpenLiteSpeed (rewrite enable 1): imported .htaccess rules without their
+	// own RewriteEngine line still run. An .htaccess can still say RewriteEngine Off.
+	ownHandler := "none"
+	if poolSocket != "" {
+		ownHandler = "proxy:unix:" + poolSocket + "|fcgi://localhost"
+	}
+	vhost := fmt.Sprintf(`<VirtualHost 127.0.0.1:8008>
+    ServerName %s
+    DocumentRoot %s
+    DirectoryIndex index.php index.html index.htm
+    <Directory %s>
+        Options -Indexes +SymLinksIfOwnerMatch
+        AllowOverride AuthConfig Indexes Limit Options=%s
+        AllowOverrideList %s
+        RewriteEngine On
+        Require all granted
+    </Directory>
+    ProxyFCGISetEnvIf "true" !PHP_ADMIN_VALUE
+    ProxyFCGISetEnvIf "true" !PHP_VALUE
+    ProxyFCGISetEnvIf "!(reqenv('SCRIPT_FILENAME') -strmatch 'proxy:fcgi://localhost%%{DOCUMENT_ROOT}/*' || reqenv('SCRIPT_FILENAME') -strmatch '%%{DOCUMENT_ROOT}/*') || reqenv('SCRIPT_FILENAME') =~ m#/[.][.]?(/|$)#" SCRIPT_FILENAME "/otono-refused"
+    ProxyFCGISetEnvIf "%%{HANDLER} != '%s'" SCRIPT_FILENAME "/otono-refused"
+    <FilesMatch "\.(cgi|pl)$">
+        Require all denied
+    </FilesMatch>
+    <Files "error_log">
+        Require all denied
+    </Files>
+%s    <IfModule security2_module>
+        %s
+    </IfModule>
+%s    ErrorLog /var/log/httpd/otono-%s-error.log
+    CustomLog /var/log/httpd/otono-%s-access.log combined
+</VirtualHost>
+`, domain, root, root, htaccessOptions(), htaccessDirectives, ownHandler, phpHandler, wafDirective, extra, safe, safe)
+	if lsws {
+		// LiteSpeed ignores AllowOverrideList and the Options= list of AllowOverride (an
+		// .htaccess could turn on CGI and SSI exec), and FastCGI params do not apply to
+		// lsphp, whose limits are php_admin_value. FileInfo without Options instead.
+		vhost = lswsVhostDirectory(vhost)
+		if err := lswsVhostSafe(vhost); err != nil {
+			return "", err
+		}
+	}
+	// otonocombined (00-otono-stack.conf) logs the client address, also behind NGINX.
+	vhost = strings.Replace(vhost, "-access.log combined\n", "-access.log otonocombined\n", 1)
+	if !nginxFront() {
+		vhost = apacheDirect(vhost, domain)
+	}
+	return vhost, nil
+}

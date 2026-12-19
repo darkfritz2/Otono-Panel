@@ -1,0 +1,117 @@
+// Which job runs next.
+
+package worker
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+
+	"otonopanel/v3/internal/agent"
+)
+
+// longJobTypesSQL are the job types that take a long-job slot (processOne).
+const longJobTypesSQL = `'wordpress.install','wordpress.update','wordpress.staging','catalog.install','software.module','mail.scanners','web.stack','migration.transfer','account.convert','mail.import'`
+
+// importBlocksSQL are the jobs of an account that wait for its running mailbox import. The import
+// can take an hour, and the customer picks the server it reads from, so the account's other jobs
+// (its suspension too) do not.
+const importBlocksSQL = `'mail.import','mail.mailbox.delete','mail.home.move','account.terminate','account.move','account.convert','backup.restore','migration.restore'`
+
+// JobAccountSQL is the account a job's payload concerns, from whichever id it carries, or
+// NULL (server-wide jobs, which are never held back). col is a trusted column name.
+func JobAccountSQL(col string) string {
+	v := func(key string) string { return "JSON_VALUE(" + col + ",'$." + key + "')" }
+	return `COALESCE(CAST(` + v("accountId") + ` AS UNSIGNED),
+		(SELECT account_id FROM sites WHERE id=` + v("siteId") + `),
+		(SELECT account_id FROM backups WHERE id=` + v("backupId") + `),
+		(SELECT account_id FROM dns_zones WHERE id=` + v("zoneId") + `),
+		(SELECT account_id FROM mail_domains WHERE id=` + v("mailDomainId") + `),
+		(SELECT d.account_id FROM mailboxes b JOIN mail_domains d ON d.id=b.domain_id WHERE b.id=` + v("mailboxId") + `),
+		(SELECT account_id FROM app_services WHERE id=` + v("appId") + `),
+		(SELECT account_id FROM git_deployments WHERE id=` + v("deploymentId") + `))`
+}
+
+// nextJobQuery selects the oldest job that may start now.
+func (w *Worker) nextJobQuery() (string, error) {
+	// One account, one job at a time: a job waits while a background job of the same account
+	// runs (a terminate must not delete a home a WordPress install is writing to). Jobs of
+	// other accounts move on meanwhile. account.move runs for hours and is not counted.
+	sameAccountRunning := `NOT EXISTS (SELECT 1 FROM jobs r WHERE r.status='running' AND r.type<>'account.move' AND (r.type<>'mail.import' OR q.type IN (` + importBlocksSQL + `)) AND ` +
+		JobAccountSQL("r.payload") + ` = ` + JobAccountSQL("q.payload") + `)` +
+		// Two imports at a time on the server: each can hold a long-job slot for an hour.
+		` AND (q.type<>'mail.import' OR (SELECT COUNT(*) FROM jobs m WHERE m.type='mail.import' AND m.status='running')<2)`
+	// A panel update restarts the panel, so it waits for the running long jobs; the short jobs
+	// behind it keep moving, but no new long one starts, or the update would never get its turn.
+	slotsBusy := len(longJobSlots) == cap(longJobSlots)
+	if len(longJobSlots) > 0 {
+		sameAccountRunning += ` AND q.type<>'panel.update'`
+		var update int
+		if err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='panel.update' AND status='queued'").Scan(&update); err != nil {
+			return "", err
+		}
+		slotsBusy = slotsBusy || update > 0
+	}
+	query := `SELECT id,type,payload FROM jobs q WHERE status='queued' AND ` + sameAccountRunning + ` ORDER BY id LIMIT 1`
+	if slotsBusy {
+		// Every slot is busy (or kept for the update): long customer jobs wait, the rest of the queue keeps moving.
+		// An account's jobs still run in order: one queued behind its own waiting long job waits too.
+		query = `SELECT id,type,payload FROM jobs q WHERE status='queued' AND type NOT IN (` + longJobTypesSQL + `) AND ` + sameAccountRunning +
+			` AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.status='queued' AND o.id<q.id AND o.type<>'mail.import' AND o.type IN (` + longJobTypesSQL + `) AND ` +
+			JobAccountSQL("o.payload") + ` = ` + JobAccountSQL("q.payload") + `) ORDER BY id LIMIT 1`
+	}
+	return query, nil
+}
+
+// processOne takes the next job, marks it running, and runs its handler (jobHandlers).
+// A returned error means the queue itself failed (database trouble), not the job.
+func (w *Worker) processOne() error {
+	if updateHandedOff.Load() {
+		return nil
+	}
+	query, err := w.nextJobQuery()
+	if err != nil {
+		return err
+	}
+	j := &job{}
+	err = w.Store.DB.QueryRow(query).Scan(&j.id, &j.kind, &j.raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Claim the job. The status check makes a second claim of the same row change nothing.
+	res, err := w.Store.DB.Exec(`UPDATE jobs SET status='running', started_at=UTC_TIMESTAMP(3), attempts=attempts+1 WHERE id=? AND status='queued'`, j.id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	// The job's progress log (job_log): its own steps, and the agent's while a call runs.
+	j.log = w.jobLogger(j.id)
+	j.log.step("started")
+	// From here the agent calls of this job carry its id, and their progress lines land in
+	// its log (agent jobs.go).
+	w = &Worker{Store: w.Store, Agent: agent.Client{Job: j.id, Progress: j.log.agentLines}}
+	j.worker = w
+	// A panic in a handler fails this job instead of stopping otonod.
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("worker: job %d (%s) panic: %v", j.id, j.kind, r)
+			j.fail(fmt.Sprintf("internal error: %v", r))
+		}
+	}()
+	// A payload that does not parse is not an error here: the handler runs with zero values.
+	_ = json.Unmarshal(j.raw, &j.payload)
+	handler := jobHandlers[j.kind]
+	if handler == nil {
+		j.fail("no worker handler for " + j.kind)
+		return nil
+	}
+	handler(w, j)
+	return nil
+}

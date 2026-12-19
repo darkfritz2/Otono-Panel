@@ -33,7 +33,7 @@ import (
 const fmAgentBinary = "/usr/local/bin/otono-agent"
 
 // The helper is dispatched here rather than in main(): it must run before main sets up
-// the node layout, which needs root, and it keeps the shared main.go untouched.
+// the node layout, which needs root, and it keeps main.go untouched.
 func init() {
 	if len(os.Args) < 2 || os.Args[1] != "fm-archive" {
 		return

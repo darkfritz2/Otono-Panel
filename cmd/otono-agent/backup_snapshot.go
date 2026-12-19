@@ -41,20 +41,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 	if !incremental {
 		previous = ""
 	}
-	if previous != "" && (filepath.Clean(previous) != previous || !strings.HasPrefix(previous, "/var/backups/otono/snapshots/"+username+"/")) {
-		previous = ""
-	}
-	if previous != "" {
-		// rsync links the home against the previous copy; restic needs only the folder
-		// (its mail copy is linked the same way).
-		check := filepath.Join(previous, "homedir")
-		if restic {
-			check = previous
-		}
-		if info, err := os.Stat(check); err != nil || !info.IsDir() {
-			previous = ""
-		}
-	}
+	previous = usablePrevious(previous, username, restic)
 	stamp := time.Now().UTC().Format("20060102T150405Z")
 	root := filepath.Join("/var/backups/otono/snapshots", username)
 	snapshot := filepath.Join(root, stamp)
@@ -118,65 +105,15 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 			}
 			defer os.Chmod(home, 0)
 		}
-		args := []string{"-a", "--delete", "-e", "/bin/sh -c 'shift; exec /usr/sbin/runuser -u " + username + " -- \"$@\"' rsh"}
-		if previous != "" {
-			args = append(args, "--link-dest="+filepath.Join(previous, "homedir"))
-		}
-		args = append(args, "localhost:"+home+"/", filepath.Join(snapshot, "homedir")+"/")
-		jobStep(payload, "copying the home folder")
-		out, err := exec.Command("rsync", args...).CombinedOutput()
-		if err != nil {
-			// 23/24: some files could not be read as the user (mode 000) or vanished meanwhile.
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != 23 && exit.ExitCode() != 24 {
-				_ = os.RemoveAll(snapshot)
-				return nil, fmt.Errorf("rsync home: %s", lastLines(strings.TrimSpace(string(out)), 3))
-			}
-			unreadable = lastLines(strings.TrimSpace(string(out)), 3)
-		}
-	}
-	_ = os.MkdirAll(filepath.Join(parts, "mysql"), 0750)
-	databases, _ := payload["databases"].([]any)
-	for _, raw := range databases {
-		name, _ := raw.(string)
-		if !databaseIdent(name) {
-			continue
-		}
-		jobStep(payload, "saving database %s", name)
-		file, err := os.Create(filepath.Join(parts, "mysql", name+".sql"))
-		if err != nil {
+		var err error
+		if unreadable, err = copyHomeAsUser(payload, username, home, snapshot, previous); err != nil {
 			return nil, err
 		}
-		cmd := exec.Command("mysqldump", "--single-transaction", "--routines", "--events", name)
-		cmd.Stdout = file
-		err = cmd.Run()
-		file.Close()
-		if err != nil {
-			return nil, fmt.Errorf("mysqldump %s failed", name)
-		}
 	}
-	users, _ := payload["dbUsers"].([]any)
-	grants := strings.Builder{}
-	grants.WriteString("-- Otono Panel database grants\n")
-	for _, raw := range users {
-		user, _ := raw.(string)
-		if !databaseIdent(user) {
-			continue
-		}
-		// --raw: otherwise the client doubles the backslash of an escaped "_" (see grantsScript).
-		out, err := exec.Command("mysql", "-uroot", "-N", "-B", "--raw", "-e", fmt.Sprintf("SHOW GRANTS FOR '%s'@'localhost'", user)).Output()
-		if err != nil {
-			continue
-		}
-		// SHOW GRANTS prints statements without a terminator; the restore runs them as a script.
-		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			if line = strings.TrimSpace(line); line != "" {
-				grants.WriteString(strings.TrimSuffix(line, ";") + ";\n")
-			}
-		}
+	if err := dumpDatabases(payload, parts); err != nil {
+		return nil, err
 	}
-	grants.WriteString("FLUSH PRIVILEGES;\n")
-	_ = os.WriteFile(filepath.Join(parts, "mysql.sql"), []byte(grants.String()), 0600) // password hashes
+	dumpGrants(payload, parts)
 	// Mailboxes in ~/mail are part of the home; these are the ones still in /var/vmail.
 	mailDomains, _ := payload["mailDomains"].([]any)
 	var resticMail []string // restic reads them where they are: no copy
@@ -188,62 +125,20 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 			}
 		}
 	} else if len(mailDomains) > 0 {
-		_ = os.MkdirAll(filepath.Join(snapshot, "mail"), 0750)
-		for _, raw := range mailDomains {
-			domain, _ := raw.(string)
-			if !domainRE.MatchString(domain) {
-				continue
-			}
-			source := filepath.Join("/var/vmail", domain)
-			if info, err := os.Stat(source); err != nil || !info.IsDir() {
-				continue
-			}
-			target := filepath.Join(snapshot, "mail", domain)
-			args := []string{"-a", "--delete"}
-			if previous != "" {
-				link := filepath.Join(previous, "mail", domain)
-				if info, err := os.Stat(link); err == nil && info.IsDir() {
-					args = append(args, "--link-dest="+link)
-				}
-			}
-			args = append(args, source+"/", target+"/")
-			if out, err := exec.Command("rsync", args...).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("rsync mail %s: %s", domain, strings.TrimSpace(string(out)))
-			}
+		if err := copyVmail(mailDomains, snapshot, previous); err != nil {
+			return nil, err
 		}
 	}
 	sslDomains, _ := payload["sslDomains"].([]any)
 	if len(sslDomains) > 0 {
-		_ = os.MkdirAll(filepath.Join(parts, "ssl"), 0700)
-		for _, raw := range sslDomains {
-			domain, _ := raw.(string)
-			if !domainRE.MatchString(domain) {
-				continue
-			}
-			for _, ext := range []string{".crt", ".key"} {
-				source := filepath.Join("/etc/otono/ssl", domain+ext)
-				if _, err := os.Stat(source); err == nil {
-					if out, err := exec.Command("cp", "-a", source, filepath.Join(parts, "ssl", domain+ext)).CombinedOutput(); err != nil {
-						return nil, fmt.Errorf("copy ssl: %s", strings.TrimSpace(string(out)))
-					}
-				}
-			}
+		if err := copyCertificates(sslDomains, parts); err != nil {
+			return nil, err
 		}
 	}
 	dnsDomains, _ := payload["dnsDomains"].([]any)
 	if len(dnsDomains) > 0 {
-		_ = os.MkdirAll(filepath.Join(parts, "dns"), 0750)
-		for _, raw := range dnsDomains {
-			domain, _ := raw.(string)
-			if !domainRE.MatchString(domain) {
-				continue
-			}
-			source := filepath.Join("/var/named/otono", domain+".zone")
-			if _, err := os.Stat(source); err == nil {
-				if out, err := exec.Command("cp", "-a", source, filepath.Join(parts, "dns", domain+".zone")).CombinedOutput(); err != nil {
-					return nil, fmt.Errorf("copy dns: %s", strings.TrimSpace(string(out)))
-				}
-			}
+		if err := copyZoneFiles(dnsDomains, parts); err != nil {
+			return nil, err
 		}
 	}
 	if logDomains, _ := payload["logDomains"].([]any); len(logDomains) > 0 {
@@ -332,13 +227,6 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 	// The checksum covers file names and sizes only, not file content.
 	sum := sha256.Sum256(list)
 	_ = os.Chmod(snapshot, 0700)
-	var size int64
-	_ = filepath.Walk(snapshot, func(path string, info os.FileInfo, err error) error {
-		if err == nil && info != nil && !info.IsDir() {
-			size += info.Size()
-		}
-		return nil
-	})
 	databaseMode := str(payload, "databaseMode")
 	if databaseMode == "" {
 		databaseMode = "account"
@@ -375,13 +263,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	size = 0
-	_ = filepath.Walk(snapshot, func(path string, info os.FileInfo, err error) error {
-		if err == nil && info != nil && !info.IsDir() {
-			size += info.Size()
-		}
-		return nil
-	})
+	size := folderSize(snapshot)
 	size += resticBytes // the home's size as restic read it
 	result := map[string]any{"path": snapshot, "archivePath": archivePath, "archiveFormat": archiveFormat, "archiveSizeMb": archiveSize, "sizeMb": float64(size) / 1024 / 1024, "checksum": "sha256:" + hex.EncodeToString(sum[:]), "kind": kind, "incremental": previous != "", "databaseMode": databaseMode}
 	if ref != nil {
@@ -413,6 +295,176 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 	}
 	finished = true
 	return result, nil
+}
+
+// usablePrevious returns the earlier snapshot when files can be linked against it, or "".
+func usablePrevious(previous, username string, restic bool) string {
+	if previous != "" && (filepath.Clean(previous) != previous || !strings.HasPrefix(previous, "/var/backups/otono/snapshots/"+username+"/")) {
+		previous = ""
+	}
+	if previous != "" {
+		// rsync links the home against the previous copy; restic needs only the folder
+		// (its mail copy is linked the same way).
+		check := filepath.Join(previous, "homedir")
+		if restic {
+			check = previous
+		}
+		if info, err := os.Stat(check); err != nil || !info.IsDir() {
+			previous = ""
+		}
+	}
+	return previous
+}
+
+// copyHomeAsUser copies the home into the snapshot; rsync reads it as the account (see
+// backupSnapshot). unreadable names files the account itself cannot read.
+func copyHomeAsUser(payload map[string]any, username, home, snapshot, previous string) (unreadable string, err error) {
+	args := []string{"-a", "--delete", "-e", "/bin/sh -c 'shift; exec /usr/sbin/runuser -u " + username + " -- \"$@\"' rsh"}
+	if previous != "" {
+		args = append(args, "--link-dest="+filepath.Join(previous, "homedir"))
+	}
+	args = append(args, "localhost:"+home+"/", filepath.Join(snapshot, "homedir")+"/")
+	jobStep(payload, "copying the home folder")
+	out, err := exec.Command("rsync", args...).CombinedOutput()
+	if err != nil {
+		// 23/24: some files could not be read as the user (mode 000) or vanished meanwhile.
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 23 && exit.ExitCode() != 24 {
+			_ = os.RemoveAll(snapshot)
+			return "", fmt.Errorf("rsync home: %s", lastLines(strings.TrimSpace(string(out)), 3))
+		}
+		return lastLines(strings.TrimSpace(string(out)), 3), nil
+	}
+	return "", nil
+}
+
+// dumpDatabases writes one SQL file per database of the account into parts/mysql.
+func dumpDatabases(payload map[string]any, parts string) error {
+	_ = os.MkdirAll(filepath.Join(parts, "mysql"), 0750)
+	databases, _ := payload["databases"].([]any)
+	for _, raw := range databases {
+		name, _ := raw.(string)
+		if !databaseIdent(name) {
+			continue
+		}
+		jobStep(payload, "saving database %s", name)
+		file, err := os.Create(filepath.Join(parts, "mysql", name+".sql"))
+		if err != nil {
+			return err
+		}
+		cmd := exec.Command("mysqldump", "--single-transaction", "--routines", "--events", name)
+		cmd.Stdout = file
+		err = cmd.Run()
+		file.Close()
+		if err != nil {
+			return fmt.Errorf("mysqldump %s failed", name)
+		}
+	}
+	return nil
+}
+
+// dumpGrants writes the database users' rights into parts/mysql.sql.
+func dumpGrants(payload map[string]any, parts string) {
+	users, _ := payload["dbUsers"].([]any)
+	grants := strings.Builder{}
+	grants.WriteString("-- Otono Panel database grants\n")
+	for _, raw := range users {
+		user, _ := raw.(string)
+		if !databaseIdent(user) {
+			continue
+		}
+		// --raw: otherwise the client doubles the backslash of an escaped "_" (see grantsScript).
+		out, err := exec.Command("mysql", "-uroot", "-N", "-B", "--raw", "-e", fmt.Sprintf("SHOW GRANTS FOR '%s'@'localhost'", user)).Output()
+		if err != nil {
+			continue
+		}
+		// SHOW GRANTS prints statements without a terminator; the restore runs them as a script.
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				grants.WriteString(strings.TrimSuffix(line, ";") + ";\n")
+			}
+		}
+	}
+	grants.WriteString("FLUSH PRIVILEGES;\n")
+	_ = os.WriteFile(filepath.Join(parts, "mysql.sql"), []byte(grants.String()), 0600) // password hashes
+}
+
+// copyVmail copies the mail of these domains from /var/vmail, linked against the previous snapshot.
+func copyVmail(mailDomains []any, snapshot, previous string) error {
+	_ = os.MkdirAll(filepath.Join(snapshot, "mail"), 0750)
+	for _, raw := range mailDomains {
+		domain, _ := raw.(string)
+		if !domainRE.MatchString(domain) {
+			continue
+		}
+		source := filepath.Join("/var/vmail", domain)
+		if info, err := os.Stat(source); err != nil || !info.IsDir() {
+			continue
+		}
+		target := filepath.Join(snapshot, "mail", domain)
+		args := []string{"-a", "--delete"}
+		if previous != "" {
+			link := filepath.Join(previous, "mail", domain)
+			if info, err := os.Stat(link); err == nil && info.IsDir() {
+				args = append(args, "--link-dest="+link)
+			}
+		}
+		args = append(args, source+"/", target+"/")
+		if out, err := exec.Command("rsync", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("rsync mail %s: %s", domain, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+// copyCertificates copies the certificates and keys of these domains into parts/ssl.
+func copyCertificates(domains []any, parts string) error {
+	_ = os.MkdirAll(filepath.Join(parts, "ssl"), 0700)
+	for _, raw := range domains {
+		domain, _ := raw.(string)
+		if !domainRE.MatchString(domain) {
+			continue
+		}
+		for _, ext := range []string{".crt", ".key"} {
+			source := filepath.Join("/etc/otono/ssl", domain+ext)
+			if _, err := os.Stat(source); err == nil {
+				if out, err := exec.Command("cp", "-a", source, filepath.Join(parts, "ssl", domain+ext)).CombinedOutput(); err != nil {
+					return fmt.Errorf("copy ssl: %s", strings.TrimSpace(string(out)))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// copyZoneFiles copies the zone files of these domains into parts/dns.
+func copyZoneFiles(domains []any, parts string) error {
+	_ = os.MkdirAll(filepath.Join(parts, "dns"), 0750)
+	for _, raw := range domains {
+		domain, _ := raw.(string)
+		if !domainRE.MatchString(domain) {
+			continue
+		}
+		source := filepath.Join("/var/named/otono", domain+".zone")
+		if _, err := os.Stat(source); err == nil {
+			if out, err := exec.Command("cp", "-a", source, filepath.Join(parts, "dns", domain+".zone")).CombinedOutput(); err != nil {
+				return fmt.Errorf("copy dns: %s", strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	return nil
+}
+
+// folderSize adds up the bytes of the files below root.
+func folderSize(root string) int64 {
+	var size int64
+	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err == nil && info != nil && !info.IsDir() {
+			size += info.Size()
+		}
+		return nil
+	})
+	return size
 }
 
 // createPortableArchive packs the snapshot as cpmove-<user>.tar(.gz) under
@@ -772,25 +824,8 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		defer os.RemoveAll(tmp)
-		// Only the mail of domains the account still owns: the rest is skipped below anyway,
-		// and the extraction needs room for every mailbox it writes.
-		kept := *ref
-		kept.Mail = nil
-		for _, domain := range ref.Mail {
-			if owned[domain] {
-				kept.Mail = append(kept.Mail, domain)
-			}
-		}
-		src, wait := resticTarReader(backupPath, username, &kept, []string{"mail", "ssl", "dns", "cron"}, []string{"mysql.sql"})
-		cmd := exec.Command("tar", "-x", "-C", tmp, "-f", "-")
-		cmd.Stdin = src
-		out, tarErr := cmd.CombinedOutput()
-		_, _ = io.Copy(io.Discard, src) // a tar that stopped early must not leave the writer blocked
-		if _, err := wait(); err != nil {
-			return nil, fmt.Errorf("read backup: %v", err)
-		}
-		if tarErr != nil {
-			return nil, fmt.Errorf("read backup: %s", lastLines(strings.TrimSpace(string(out)), 2))
+		if err := extractResticParts(ref, backupPath, username, tmp, owned); err != nil {
+			return nil, err
 		}
 		parts = tmp
 	}
@@ -821,10 +856,76 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 	if labelProblem != "" {
 		skipped = append(skipped, labelProblem)
 	}
+	for _, restorePart := range []func(string, map[string]bool) ([]string, error){
+		restoreSnapshotMail,
+		restoreSnapshotCertificates,
+		restoreSnapshotZones,
+	} {
+		left, err := restorePart(parts, owned)
+		if err != nil {
+			return nil, err
+		}
+		skipped = append(skipped, left...)
+	}
+	if err := restoreSnapshotCrontab(parts, username); err != nil {
+		return nil, err
+	}
+	result := map[string]any{"username": username, "restored": true, "snapshot": true}
+	if recreate {
+		restored, _ := filesResult["databases"].([]string)
+		if restored == nil {
+			restored = []string{}
+		}
+		result["databases"] = restored
+		result["databaseUsers"] = databaseUsersOf(restored)
+		result["mailboxes"] = restoredMailboxes(username, home, owned)
+		for _, db := range skippedDatabases {
+			skipped = append(skipped, "database "+db+" (exists already)")
+		}
+		skipped = append(skipped, skippedUsers...)
+		result["databaseUsersCreated"] = createdUsers
+	}
+	if warning, _ := filesResult["warning"].(string); warning != "" {
+		result["warning"] = warning
+	}
+	if len(skipped) > 0 {
+		result["skipped"] = skipped
+	}
+	return result, nil
+}
+
+// extractResticParts unpacks mail, certificates, zones, cron and grants of a restic backup into dir.
+func extractResticParts(ref *resticRef, backupPath, username, dir string, owned map[string]bool) error {
+	// Only the mail of domains the account still owns: the rest is skipped below anyway,
+	// and the extraction needs room for every mailbox it writes.
+	kept := *ref
+	kept.Mail = nil
+	for _, domain := range ref.Mail {
+		if owned[domain] {
+			kept.Mail = append(kept.Mail, domain)
+		}
+	}
+	src, wait := resticTarReader(backupPath, username, &kept, []string{"mail", "ssl", "dns", "cron"}, []string{"mysql.sql"})
+	cmd := exec.Command("tar", "-x", "-C", dir, "-f", "-")
+	cmd.Stdin = src
+	out, tarErr := cmd.CombinedOutput()
+	_, _ = io.Copy(io.Discard, src) // a tar that stopped early must not leave the writer blocked
+	if _, err := wait(); err != nil {
+		return fmt.Errorf("read backup: %v", err)
+	}
+	if tarErr != nil {
+		return fmt.Errorf("read backup: %s", lastLines(strings.TrimSpace(string(out)), 2))
+	}
+	return nil
+}
+
+// restoreSnapshotMail puts back the mail that was in /var/vmail. skipped names the domains the
+// account no longer owns.
+func restoreSnapshotMail(parts string, owned map[string]bool) (skipped []string, err error) {
 	mailRoot := filepath.Join(parts, "mail")
 	if entries, err := os.ReadDir(mailRoot); err == nil {
 		if err := os.MkdirAll("/var/vmail", 0770); err != nil {
-			return nil, err
+			return skipped, err
 		}
 		for _, entry := range entries {
 			if !entry.IsDir() || !domainRE.MatchString(entry.Name()) {
@@ -836,20 +937,25 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 			}
 			target := filepath.Join("/var/vmail", entry.Name())
 			if out, err := exec.Command("rsync", "-a", "--delete", filepath.Join(mailRoot, entry.Name())+"/", target+"/").CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("restore mail %s: %s", entry.Name(), strings.TrimSpace(string(out)))
+				return skipped, fmt.Errorf("restore mail %s: %s", entry.Name(), strings.TrimSpace(string(out)))
 			}
 			if out, err := exec.Command("chown", "-R", "vmail:vmail", target).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("restore mail ownership: %s", strings.TrimSpace(string(out)))
+				return skipped, fmt.Errorf("restore mail ownership: %s", strings.TrimSpace(string(out)))
 			}
 			// A restic extraction has no entry for the domain folder itself (tar made it 0755).
 			_ = os.Chmod(target, 0770)
 			_ = exec.Command("chcon", "-R", "-t", "mail_spool_t", target).Run()
 		}
 	}
+	return skipped, nil
+}
+
+// restoreSnapshotCertificates puts back the certificates, except where the one in use is newer.
+func restoreSnapshotCertificates(parts string, owned map[string]bool) (skipped []string, err error) {
 	sslRoot := filepath.Join(parts, "ssl")
 	if entries, err := os.ReadDir(sslRoot); err == nil {
 		if err := os.MkdirAll("/etc/otono/ssl", 0700); err != nil {
-			return nil, err
+			return skipped, err
 		}
 		// Decided before the first copy: after it the live pair no longer matches.
 		keep := map[string]bool{}
@@ -877,28 +983,33 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 			source := filepath.Join(sslRoot, entry.Name())
 			target := filepath.Join("/etc/otono/ssl", entry.Name())
 			if out, err := exec.Command("cp", "-a", source, target).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("restore ssl: %s", strings.TrimSpace(string(out)))
+				return skipped, fmt.Errorf("restore ssl: %s", strings.TrimSpace(string(out)))
 			}
 			mode := os.FileMode(0644)
 			if strings.HasSuffix(entry.Name(), ".key") {
 				mode = 0600
 			}
 			if err := os.Chmod(target, mode); err != nil {
-				return nil, err
+				return skipped, err
 			}
 			if out, err := exec.Command("chown", "root:otono", target).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("restore ssl ownership: %s", strings.TrimSpace(string(out)))
+				return skipped, fmt.Errorf("restore ssl ownership: %s", strings.TrimSpace(string(out)))
 			}
 			_ = exec.Command("chcon", "-t", "cert_t", target).Run()
 		}
 		if err := reloadNginx(); err != nil {
-			return nil, fmt.Errorf("reload nginx: %w", err)
+			return skipped, fmt.Errorf("reload nginx: %w", err)
 		}
 	}
+	return skipped, nil
+}
+
+// restoreSnapshotZones puts back the zone files and checks each one before named reloads.
+func restoreSnapshotZones(parts string, owned map[string]bool) (skipped []string, err error) {
 	dnsRoot := filepath.Join(parts, "dns")
 	if entries, err := os.ReadDir(dnsRoot); err == nil {
 		if err := os.MkdirAll("/var/named/otono", 0750); err != nil {
-			return nil, err
+			return skipped, err
 		}
 		for _, entry := range entries {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".zone") {
@@ -912,23 +1023,28 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 			source := filepath.Join(dnsRoot, entry.Name())
 			target := filepath.Join("/var/named/otono", entry.Name())
 			if out, err := exec.Command("cp", "-a", source, target).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("restore dns: %s", strings.TrimSpace(string(out)))
+				return skipped, fmt.Errorf("restore dns: %s", strings.TrimSpace(string(out)))
 			}
 			if out, err := exec.Command("chown", "root:named", target).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("restore dns ownership: %s", strings.TrimSpace(string(out)))
+				return skipped, fmt.Errorf("restore dns ownership: %s", strings.TrimSpace(string(out)))
 			}
 			if err := os.Chmod(target, 0640); err != nil {
-				return nil, err
+				return skipped, err
 			}
 			_ = exec.Command("chcon", "-t", "named_zone_t", target).Run()
 			if out, err := exec.Command("named-checkzone", domain, target).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("named-checkzone: %s", strings.TrimSpace(string(out)))
+				return skipped, fmt.Errorf("named-checkzone: %s", strings.TrimSpace(string(out)))
 			}
 		}
 		if err := exec.Command("systemctl", "reload", "named").Run(); err != nil {
-			return nil, fmt.Errorf("reload named: %w", err)
+			return skipped, fmt.Errorf("reload named: %w", err)
 		}
 	}
+	return skipped, nil
+}
+
+// restoreSnapshotCrontab puts back this account's crontab.
+func restoreSnapshotCrontab(parts, username string) error {
 	cronRoot := filepath.Join(parts, "cron")
 	if entries, err := os.ReadDir(cronRoot); err == nil {
 		for _, entry := range entries {
@@ -938,38 +1054,17 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 			source := filepath.Join(cronRoot, entry.Name())
 			target := filepath.Join("/var/spool/cron", entry.Name())
 			if out, err := exec.Command("cp", "-a", source, target).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("restore cron: %s", strings.TrimSpace(string(out)))
+				return fmt.Errorf("restore cron: %s", strings.TrimSpace(string(out)))
 			}
 			if out, err := exec.Command("chown", entry.Name()+":"+entry.Name(), target).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("restore cron ownership: %s", strings.TrimSpace(string(out)))
+				return fmt.Errorf("restore cron ownership: %s", strings.TrimSpace(string(out)))
 			}
 			if err := os.Chmod(target, 0600); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	result := map[string]any{"username": username, "restored": true, "snapshot": true}
-	if recreate {
-		restored, _ := filesResult["databases"].([]string)
-		if restored == nil {
-			restored = []string{}
-		}
-		result["databases"] = restored
-		result["databaseUsers"] = databaseUsersOf(restored)
-		result["mailboxes"] = restoredMailboxes(username, home, owned)
-		for _, db := range skippedDatabases {
-			skipped = append(skipped, "database "+db+" (exists already)")
-		}
-		skipped = append(skipped, skippedUsers...)
-		result["databaseUsersCreated"] = createdUsers
-	}
-	if warning, _ := filesResult["warning"].(string); warning != "" {
-		result["warning"] = warning
-	}
-	if len(skipped) > 0 {
-		result["skipped"] = skipped
-	}
-	return result, nil
+	return nil
 }
 
 // backupAccessLogs copies the access logs of the given sites, the current one and the
