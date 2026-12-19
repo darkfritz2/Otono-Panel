@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"otonopanel/v3/internal/security"
 )
 
 // ensureVmail creates the vmail user (uid and gid 5000) and /var/vmail, the store of every mailbox.
@@ -382,6 +384,23 @@ func ensureBoxtrapperTransport() error {
 	return reloadPostfix()
 }
 
+// vmailDomainDir makes /var/vmail/<domain> a folder of the mail user. The agent's umask (0077)
+// gives a folder that MkdirAll makes to root alone, and then no mail can be saved in it.
+func vmailDomainDir(domain string) error {
+	dir := filepath.Join("/var/vmail", domain)
+	if err := os.MkdirAll(dir, 0770); err != nil {
+		return err
+	}
+	if err := os.Chown(dir, 5000, 5000); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0770); err != nil {
+		return err
+	}
+	_ = exec.Command("chcon", "-t", "mail_spool_t", dir).Run() // fails without SELinux
+	return nil
+}
+
 // mailDomain makes a domain a mail domain: its folder in /var/vmail and its routing.
 func mailDomain(payload map[string]any) (map[string]any, error) {
 	domain := strings.ToLower(str(payload, "domain"))
@@ -397,11 +416,9 @@ func mailDomain(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	if err := os.MkdirAll(filepath.Join("/var/vmail", domain), 0770); err != nil {
+	if err := vmailDomainDir(domain); err != nil {
 		return nil, err
 	}
-	_ = os.Chown(filepath.Join("/var/vmail", domain), 5000, 5000)
-	_ = os.Chmod(filepath.Join("/var/vmail", domain), 0770)
 	_ = exec.Command("chcon", "-R", "-t", "mail_spool_t", filepath.Join("/var/vmail", domain)).Run()
 	// Honour the domain's routing: a remote or backup domain must not become local again.
 	if err := applyMailRouting(domain, mailRoutingMode(domain)); err != nil {
@@ -437,7 +454,7 @@ func mailMailbox(payload map[string]any) (map[string]any, error) {
 	hash := []byte("{CRYPT}" + imported + "\n")
 	davHash := imported // Radicale gets the same hash (radicale.go)
 	if imported == "" {
-		crypted, err := sha512Crypt(password) // not doveadm pw -p: argv is readable in /proc
+		crypted, err := security.SHA512Crypt(password) // not doveadm pw -p: argv is readable in /proc
 		if err != nil {
 			return nil, err
 		}
@@ -469,6 +486,9 @@ func mailMailbox(payload map[string]any) (map[string]any, error) {
 		line = mailHomeLine(email, strings.TrimSpace(string(hash)), owner, maildir, mailExtraWithoutLocation(existingExtra))
 	} else {
 		maildir = filepath.Join("/var/vmail", domain, local)
+		if err := vmailDomainDir(domain); err != nil {
+			return nil, err
+		}
 		for _, dir := range []string{"cur", "new", "tmp"} {
 			if err := os.MkdirAll(filepath.Join(maildir, dir), 0770); err != nil {
 				return nil, err
@@ -505,8 +525,10 @@ func mailMailbox(payload map[string]any) (map[string]any, error) {
 	if quota := intValue(payload, "quotaMb", 0); quota > 0 {
 		_ = mailUpdateQuotaLine(email, quota)
 	}
-	if err := appendMailLine("/etc/postfix/otono-mailboxes", email+" "+domain+"/"+local+"/"); err != nil {
-		return nil, err
+	if !isMailArchive(email) { // an archive takes no mail from Postfix
+		if err := appendMailLine("/etc/postfix/otono-mailboxes", email+" "+domain+"/"+local+"/"); err != nil {
+			return nil, err
+		}
 	}
 	refreshCatchall() // before the reload: texthash maps are read at daemon start
 	if err := mailReload(); err != nil {
@@ -566,6 +588,8 @@ func mailForwarder(payload map[string]any) (map[string]any, error) {
 	if err := writeMailFile(path, strings.Join(lines, "\n")+"\n"); err != nil {
 		return nil, err
 	}
+	// A domain forwarded here gains or loses this address.
+	refreshCatchall()
 	if _, err := refreshSuspendAliases(); err != nil { // a new forwarder of a suspended domain stays blocked
 		return nil, err
 	}
@@ -605,9 +629,13 @@ func mailSieve(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 	} else {
+		if err := vmailDomainDir(parts[1]); err != nil {
+			return nil, err
+		}
 		if err := os.MkdirAll(dir, 0770); err != nil {
 			return nil, err
 		}
+		_ = os.Chown(filepath.Dir(dir), 5000, 5000) // made just now by root
 		if err := os.WriteFile(filepath.Join(dir, "dovecot.sieve"), []byte(script), 0660); err != nil {
 			return nil, err
 		}

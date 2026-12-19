@@ -63,7 +63,7 @@ var areaFeatures = map[string]string{
 	"databases": "databases",
 	"dns":       "advanced_zone_editor zone_editor network_tools",
 	"mail": "mail_accounts spamassassin boxtrapper email_archiving email_routing forwarders greylisting default_address " +
-		"mailing_lists email_encryption",
+		"mailing_lists email_encryption calendar_delegation",
 	"websites": "ip_blocker ssl_certificates autossl addon_domains alias_domains subdomains redirects modsecurity_waf " +
 		"malware_scanner php_selectors nginx_cache hotlink_protection error_pages indexes mime_types optimize_website",
 	"stats": "metrics disk_usage awstats analog_stats bandwidth raw_access",

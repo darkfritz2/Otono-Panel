@@ -72,6 +72,9 @@ func mailMailboxDelete(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	unholdMailboxGone(email)
+	if parts[0] == mailArchiveLocal {
+		mailArchiveForget(parts[1])
+	}
 	// validMailAddress allows no "/" and no ".." in either part, so the path stays under /var/vmail.
 	_ = os.RemoveAll("/var/vmail/" + parts[1] + "/" + parts[0])
 	// A mailbox in the account home is removed by the account user: root never deletes in a

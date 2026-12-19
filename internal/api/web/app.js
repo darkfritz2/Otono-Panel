@@ -882,7 +882,11 @@ const NAV = {
         ],
         ['mailtracking', 'Delivery tracking', 'track delivery logs'],
         ['mailinglists', 'Mailing lists', 'list members'],
-        ['emailtools', 'Email tools', 'routing mx cleanup old mail gpg encryption keys'],
+        [
+          'emailtools',
+          'Email tools',
+          'routing mx cleanup old mail gpg encryption keys domain forward csv import archive repair permissions shared calendar country',
+        ],
       ],
     ],
     [
@@ -1030,7 +1034,11 @@ const NAV = {
         ['mailtracking', 'Delivery tracking', 'track delivery'],
         ['mailfilter', 'Mail filtering', 'spam quarantine held mail allow block list digest'],
         ['mailinglists', 'Mailing lists', 'list members'],
-        ['emailtools', 'Email tools', 'routing cleanup gpg encryption'],
+        [
+          'emailtools',
+          'Email tools',
+          'routing cleanup gpg encryption domain forward csv import archive repair permissions shared calendar',
+        ],
       ],
     ],
     ['databases', 'Databases', [['databases', 'Databases', 'mysql mariadb phpmyadmin']]],

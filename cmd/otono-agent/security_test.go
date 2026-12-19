@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"otonopanel/v3/internal/phprt"
+	"otonopanel/v3/internal/security"
 )
 
 func TestCleanManagedHomeRejectsTraversal(t *testing.T) {
@@ -345,11 +346,11 @@ func TestHomeBackupEntries(t *testing.T) {
 
 func TestSHA512Crypt(t *testing.T) {
 	// The test vectors of Drepper's specification (5000 rounds).
-	if got := sha512CryptSalt([]byte("Hello world!"), []byte("saltstring")); got != "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1" {
+	if got := security.SHA512CryptSalt([]byte("Hello world!"), []byte("saltstring")); got != "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1" {
 		t.Fatalf("got %s", got)
 	}
-	a, _ := sha512Crypt("x")
-	b, _ := sha512Crypt("x")
+	a, _ := security.SHA512Crypt("x")
+	b, _ := security.SHA512Crypt("x")
 	if a == b || len(a) != 3+16+1+86 {
 		t.Fatalf("salt not random or bad length: %s %s", a, b)
 	}
@@ -485,7 +486,7 @@ func TestRadicaleHashFromDovecot(t *testing.T) {
 			t.Errorf("%q: %v", c.field, got)
 		}
 	}
-	if s, err := sha512Crypt("a test password"); err != nil || radicaleHashFromDovecot(s) != s {
+	if s, err := security.SHA512Crypt("a test password"); err != nil || radicaleHashFromDovecot(s) != s {
 		t.Errorf("the panel's own hash must be mirrored: %q %v", s, err)
 	}
 }

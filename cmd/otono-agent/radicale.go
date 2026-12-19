@@ -184,6 +184,7 @@ func radicaleDelete(target string) {
 	if !validMailAddress(target) && !(strings.HasPrefix(target, "@") && domainRE.MatchString(target[1:])) {
 		return
 	}
+	radicaleDropShares(target)
 	radicaleMu.Lock()
 	defer radicaleMu.Unlock()
 	if radicaleWriteLocked(func(login string) bool { return radicaleGone(login, target) }, nil) != nil {

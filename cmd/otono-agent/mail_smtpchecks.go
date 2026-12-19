@@ -155,6 +155,9 @@ func smtpRestrictions(c smtpChecks) string {
 		}
 	}
 	parts := []string{"permit_sasl_authenticated", "reject_unauth_destination"}
+	if len(mailCountryLoad().Refuse) > 0 {
+		parts = append(parts, mailCountryPolicy)
+	}
 	for _, r := range c.RBLs {
 		if e, err := rblEntry(r); err == nil {
 			parts = append(parts, "reject_rbl_client "+e)

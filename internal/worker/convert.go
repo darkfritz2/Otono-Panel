@@ -537,6 +537,20 @@ func (w *Worker) convertAddon(jobID int64, raw []byte, step func(string, ...any)
 		plan = *p.Plan
 		step("records already moved: finishing")
 	}
+	// Domains are forwarded and calendars shared within one account only: a forward left behind
+	// would give one customer's mail to the other. Here, right after the records moved, so it
+	// does not last until a failed later step is repaired; a retry repeats it.
+	if res, err := w.Agent.Call(src.endpoint, "mail.domainforward", map[string]any{"split": plan.Domains}); err != nil {
+		fail(fmt.Errorf("end the domain forwards between the two accounts: %w", err))
+		return
+	} else if list, _ := res["dropped"].([]any); len(list) > 0 {
+		step("domain forwards between the two accounts ended: %v", list)
+	}
+	if res, err := w.Agent.Call(src.endpoint, "calendar.share", map[string]any{"action": "split", "domains": plan.Domains}); err != nil {
+		step("shared calendars between the two accounts could not be ended: %v", err)
+	} else if n, _ := res["dropped"].(float64); n > 0 {
+		step("%d calendar share(s) between the two accounts ended", int(n))
+	}
 	// Mail: the lines switch to the new home, then what changed in the source since the first
 	// copy follows (new messages, read or flagged ones, new folders). The switch time comes
 	// from the node's clock (it is compared with its file times) and is kept for a retry: a

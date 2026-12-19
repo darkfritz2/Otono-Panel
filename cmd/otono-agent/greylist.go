@@ -211,7 +211,7 @@ var sendCounts = &sendStats{}
 // Bounds on what one hour can hold, and on open policy connections (Postfix opens a few).
 const (
 	sendKeysMax  = 20000
-	sendConnsMax = 64
+	sendConnsMax = 256 // an smtpd process keeps one per check: Postfix runs up to 100 for port 25
 )
 
 var sendConns = make(chan struct{}, sendConnsMax)
@@ -327,10 +327,18 @@ func sendLimitHandle(conn net.Conn) {
 		if len(fields) == 0 {
 			return
 		}
-		if _, err := fmt.Fprint(conn, "action="+sendLimitAction(fields, sendLimitConfig(), time.Now())+"\n\n"); err != nil {
+		if _, err := fmt.Fprint(conn, "action="+policyAction(fields)+"\n\n"); err != nil {
 			return
 		}
 	}
+}
+
+// policyAction: the port serves the send limit and, under its own context, the country check.
+func policyAction(fields map[string]string) string {
+	if fields["policy_context"] == "country" {
+		return mailCountryAction(fields, mailCountryLoad(), mailCountryDB.Lookup)
+	}
+	return sendLimitAction(fields, sendLimitConfig(), time.Now())
 }
 
 // sendLimitAction decides one policy request: DUNNO (carry on) or DEFER. Only RCPT requests

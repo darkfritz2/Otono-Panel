@@ -93,6 +93,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"git.deploy": (*Worker).jobGitDeploy,
 
+	"mail.archive":        (*Worker).jobMailArchive,
 	"mail.auth":           (*Worker).jobMailAuth,
 	"mail.cleanup":        (*Worker).jobMailCleanup,
 	"mail.domain":         (*Worker).jobMailDomain,

@@ -45,6 +45,20 @@ filesystem_folder = /var/lib/radicale/collections
 [rights]
 type = owner_only
 EOF
+# Shared calendars (cmd/otono-agent/radicale_share.go writes the share files and has the same
+# section): only with a Radicale that has this kind of sharing, others refuse the section.
+if python3 -c 'from radicale.sharing import files; raise SystemExit(files.DB_VERSION != "1")' 2>/dev/null; then
+  install -d -m 0750 -o root -g radicale /etc/radicale/shares /etc/radicale/shares/map /etc/radicale/shares/token
+  cat >> /etc/radicale/config <<'EOF'
+[sharing]
+type = files
+database_path = /etc/radicale/shares
+collection_by_map = true
+collection_by_token = false
+permit_create_map = false
+permit_create_token = false
+EOF
+fi
 chown -R radicale:radicale /var/lib/radicale
 cat > /etc/systemd/system/radicale.service <<EOF
 [Unit]
