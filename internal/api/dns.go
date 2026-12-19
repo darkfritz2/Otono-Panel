@@ -120,9 +120,9 @@ func (s *Server) createDNSZone(w http.ResponseWriter, r *http.Request) {
 	if addr, err := netip.ParseAddr(ip); err != nil || addr.IsLoopback() {
 		ip = s.serverIP()
 	}
-	for _, record := range s.newZoneRecords(starterRecords(domain, ip, nameservers)) {
+	for _, record := range s.newZoneRecords(domain, ip, nameservers) {
 		_, _ = s.Store.DB.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`,
-			zoneID, record[0], record[1], record[2], store.DefaultDNSTTL, record[3])
+			zoneID, record.Name, record.Type, record.Content, record.TTL, record.Priority)
 	}
 	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('dns.apply','queued',?)`, fmt.Sprintf(`{"zoneId":%d}`, zoneID))
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "dns.zone.create", "dns_zone", security.Itoa(zoneID), map[string]any{"domain": domain})

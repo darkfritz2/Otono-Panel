@@ -230,15 +230,14 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		}
 		return 0, false
 	}
-	defaultRecords := starterRecords(body.Domain, body.IPAddress, nameservers)
-	if kept {
-		defaultRecords = nil
-	} else {
+	var records []zoneRecord
+	if !kept {
 		zoneID, _ = zoneRes.LastInsertId()
+		records = s.newZoneRecords(body.Domain, body.IPAddress, nameservers)
 	}
-	for _, record := range s.newZoneRecords(defaultRecords) {
+	for _, record := range records {
 		if _, err := tx.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`,
-			zoneID, record[0], record[1], record[2], store.DefaultDNSTTL, record[3]); err != nil {
+			zoneID, record.Name, record.Type, record.Content, record.TTL, record.Priority); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return 0, false
 		}
@@ -1860,25 +1859,6 @@ func newAccountNameError(username, domain string) string {
 		return "The user name needs 3 to 32 characters: a letter, then letters, digits or _"
 	}
 	return ""
-}
-
-// newZoneRecords drops the default SPF and autoconfig/autodiscover records the tweak settings
-// turn off (dns.spf_new_zones, dns.autoconfig_new_zones).
-func (s *Server) newZoneRecords(records [][4]any) [][4]any {
-	spf, autoconfig := s.Store.TweakBool("dns.spf_new_zones"), s.Store.TweakBool("dns.autoconfig_new_zones")
-	out := records[:0:0]
-	for _, r := range records {
-		name, _ := r[0].(string)
-		content, _ := r[2].(string)
-		if !spf && r[1] == "TXT" && strings.HasPrefix(content, "v=spf1") {
-			continue
-		}
-		if !autoconfig && (name == "autoconfig" || name == "autodiscover") {
-			continue
-		}
-		out = append(out, r)
-	}
-	return out
 }
 
 // Tweak settings: GET /api/settings lists the registry (store/tweaks.go) with current values;

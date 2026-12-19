@@ -166,7 +166,7 @@ func (s *Server) mailCSVImport(w http.ResponseWriter, r *http.Request) {
 	if kind == "mailboxes" {
 		s.checkMailboxRows(rows, domains, body.AccountID, body.QuotaMB)
 	} else {
-		s.checkForwarderRows(rows, domains)
+		s.checkForwarderRows(r, rows, domains)
 	}
 	created := 0
 	if body.Create {
@@ -270,7 +270,7 @@ func (s *Server) checkMailboxRows(rows []*mailCSVRow, domains map[string]int64, 
 	}
 }
 
-func (s *Server) checkForwarderRows(rows []*mailCSVRow, domains map[string]int64) {
+func (s *Server) checkForwarderRows(r *http.Request, rows []*mailCSVRow, domains map[string]int64) {
 	seen := map[string]int{}
 	for _, row := range rows {
 		if row.Error != "" {
@@ -285,7 +285,7 @@ func (s *Server) checkForwarderRows(rows []*mailCSVRow, domains map[string]int64
 			row.Error = "Invalid forwarder address"
 			continue
 		}
-		row.Address, row.Destination, _, row.Error = s.checkForwarder(row.domainID, domain, row.Address, row.cells[1])
+		row.Address, row.Destination, _, row.Error = s.checkForwarder(r, row.domainID, domain, row.Address, row.cells[1])
 		if row.Error == "" && !strings.HasPrefix(row.Destination, "|") {
 			if name, _, _ := strings.Cut(strings.ToLower(row.Destination), "@"); !agentLocalRE.MatchString(name) {
 				row.Error = "Invalid forwarder address"

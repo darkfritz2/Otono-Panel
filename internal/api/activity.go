@@ -39,7 +39,7 @@ func (s *Server) activityScope(w http.ResponseWriter, r *http.Request) (int64, b
 	if u.Role == "admin" {
 		return 0, true
 	}
-	if u.Role != "account" && u.Role != "subuser" {
+	if u.Role != "account" {
 		// shortcut: resellers do not follow their customers' jobs here; add a reseller scope when asked.
 		writeError(w, http.StatusForbidden, "forbidden", "This operation is not available to your role")
 		return 0, false
@@ -103,7 +103,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 	accounts := map[int64]int64{}
 	for rows.Next() {
 		j, acc, err := scanActivity(rows, scope == 0)
-		if err == nil {
+		if err == nil && jobVisible(r, j.Type) {
 			items = append(items, j)
 			accounts[j.ID] = acc
 		}
@@ -121,6 +121,10 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		var other int64
 		var typ string
 		if s.Store.DB.QueryRow(`SELECT j.id,j.type FROM jobs j WHERE j.status='running' AND j.type<>'account.move' AND `+account+` = ? LIMIT 1`, accounts[items[i].ID]).Scan(&other, &typ) == nil {
+			if !jobVisible(r, typ) {
+				items[i].Waiting = "waiting for another job of the same account"
+				continue
+			}
 			items[i].Waiting = "waiting for job " + strconv.FormatInt(other, 10) + " (" + typ + ") of the same account"
 		}
 	}
@@ -152,7 +156,7 @@ func (s *Server) activityJob(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	// Another account's job, or one of no account for a non-administrator: not found.
-	if !found || (scope != 0 && account != scope) {
+	if !found || (scope != 0 && account != scope) || !jobVisible(r, j.Type) {
 		writeError(w, 404, "not_found", "Not found")
 		return
 	}

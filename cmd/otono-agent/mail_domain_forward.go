@@ -223,7 +223,8 @@ func domainForwardChain(forwards map[string]string, from, to string) error {
 }
 
 // mailDomainForward is the mail.domainforward op. {get:true} lists the forwards;
-// {domain, target} sets one, an empty target removes it.
+// {domain, target} sets one, an empty target removes it. {split: domains} comes from the worker:
+// these domains moved to another account, so forwards between them and other domains end.
 func mailDomainForward(payload map[string]any) (map[string]any, error) {
 	if boolValue(payload, "get") {
 		text, err := readMailMap(catchallPath)
@@ -231,6 +232,21 @@ func mailDomainForward(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		return map[string]any{"forwards": parseCatchall(text).forwards}, nil
+	}
+	if list, ok := payload["split"].([]any); ok {
+		moved := map[string]bool{}
+		for _, d := range list {
+			name, _ := d.(string)
+			moved[strings.ToLower(name)] = true
+		}
+		var dropped []string
+		if err := updateCatchall(func(st catchallState) error {
+			dropped = splitDomainForwards(st.forwards, moved)
+			return nil
+		}); err != nil || len(dropped) == 0 {
+			return nil, err
+		}
+		return map[string]any{"dropped": dropped}, mailReload()
 	}
 	domain, target := strings.ToLower(str(payload, "domain")), strings.ToLower(str(payload, "target"))
 	if !domainRE.MatchString(domain) || (target != "" && !domainRE.MatchString(target)) {
@@ -260,6 +276,19 @@ func mailDomainForward(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{"domain": domain, "target": target}, nil
+}
+
+// splitDomainForwards removes the forwards with exactly one side in moved and names them.
+func splitDomainForwards(forwards map[string]string, moved map[string]bool) []string {
+	dropped := []string{}
+	for a, b := range forwards {
+		if moved[a] != moved[b] {
+			delete(forwards, a)
+			dropped = append(dropped, a+" > "+b)
+		}
+	}
+	sort.Strings(dropped)
+	return dropped
 }
 
 // forgetDomainForwards drops the forwards from and to a domain whose mail is removed.

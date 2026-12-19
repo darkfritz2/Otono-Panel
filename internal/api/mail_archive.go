@@ -81,6 +81,8 @@ func (s *Server) setMailArchive(w http.ResponseWriter, r *http.Request) {
 		Internal bool `json:"internal"`
 		Days     int  `json:"days"`
 		QuotaMB  int  `json:"quotaMb"`
+		// UseExisting: a mailbox of the archive's name becomes the archive (a restored backup).
+		UseExisting bool `json:"useExisting"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -98,7 +100,8 @@ func (s *Server) setMailArchive(w http.ResponseWriter, r *http.Request) {
 	email := mailArchiveLocal + "@" + domain
 	var mailbox int64
 	var status string
-	err := s.Store.DB.QueryRow("SELECT id,status FROM mailboxes WHERE email=?", email).Scan(&mailbox, &status)
+	var quota, archives int
+	err := s.Store.DB.QueryRow("SELECT id,status,quota_mb,(SELECT COUNT(*) FROM mail_domain_archives x WHERE x.mailbox_id=b.id) FROM mailboxes b WHERE email=?", email).Scan(&mailbox, &status, &quota, &archives)
 	if err != nil && err != sql.ErrNoRows {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -108,6 +111,17 @@ func (s *Server) setMailArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	created := err == sql.ErrNoRows
+	if !created && archives == 0 {
+		// An ordinary mailbox: as an archive it takes no more mail and old mail in it is deleted.
+		if quota < mailArchiveMinMB {
+			writeError(w, 400, "validation_failed", "Give the mailbox "+email+" a size of at least 50 MB first")
+			return
+		}
+		if !body.UseExisting {
+			writeError(w, 409, "mailbox_exists", "The mailbox "+email+" exists already")
+			return
+		}
+	}
 	if created {
 		if !body.Incoming && !body.Outgoing && !body.Internal {
 			writeError(w, 400, "validation_failed", "Choose which mail to keep")

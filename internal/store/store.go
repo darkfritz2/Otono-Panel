@@ -124,10 +124,9 @@ type FeatureList struct {
 // handler. They remain visible in the Feature Manager so the gap is explicit,
 // but effective feature maps always report them as disabled.
 var UnavailableFeatures = map[string]bool{
-	"spam_box":   true,
-	"api_shell":  true,
-	"api_tokens": true,
-	"sitejet":    true, "ai_assistant": true, "site_quality": true,
+	"spam_box":  true,
+	"api_shell": true,
+	"sitejet":   true, "ai_assistant": true, "site_quality": true,
 	"ftp_settings": true,
 }
 
@@ -185,6 +184,7 @@ var FeatureCatalog = []Feature{
 	{"nginx_cache", "NGINX Caching", "Software"},
 	{"api_shell", "API Shell", "Software"},
 	{"api_tokens", "API Tokens", "Software"},
+	{"subusers", "Extra users of an account", "Security"},
 	{"cron_jobs", "Cron Jobs", "Software"},
 	{"autossl", "AutoSSL", "Security"},
 	{"ssh_access", "SSH Access", "Security"},

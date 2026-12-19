@@ -646,7 +646,13 @@ func (w *Worker) convertAddon(jobID int64, raw []byte, step func(string, ...any)
 		mark("source copies kept in %s/%s: delete them after checking", src.home, aside)
 	}
 	w.convertQueue(p.AccountID, p.NewAccountID, plan)
-	// Calendars are shared within one account only.
+	// Domains are forwarded and calendars shared within one account only: a forward left behind
+	// would give one customer's mail to the other.
+	if res, err := w.Agent.Call(src.endpoint, "mail.domainforward", map[string]any{"split": plan.Domains}); err != nil {
+		step("domain forwards between the two accounts could not be ended, remove them by hand: %v", err)
+	} else if list, _ := res["dropped"].([]any); len(list) > 0 {
+		step("domain forwards between the two accounts ended: %v", list)
+	}
 	if res, err := w.Agent.Call(src.endpoint, "calendar.share", map[string]any{"action": "split", "domains": plan.Domains}); err != nil {
 		step("shared calendars between the two accounts could not be ended: %v", err)
 	} else if n, _ := res["dropped"].(float64); n > 0 {
@@ -954,6 +960,9 @@ func (w *Worker) convertRows(p convertPayload, plan ConvertPlan, srcHome, newHom
 	// Certificates of a moved domain or a name below it (www., a wildcard's base).
 	if _, err := tx.Exec(`UPDATE certificates c SET c.account_id=? WHERE c.account_id=? AND EXISTS (SELECT 1 FROM sites s WHERE s.account_id=? AND s.domain IN (`+in+`)
 		AND (c.domain=s.domain OR c.domain LIKE CONCAT('%.',s.domain)))`, append([]any{dst, src, dst}, args...)...); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE certificate_requests SET account_id=? WHERE account_id=? AND domain IN ("+in+")", append([]any{dst, src}, args...)...); err != nil {
 		return err
 	}
 	// Apps of the plan: their folder follows the copy (the units switch after the commit).

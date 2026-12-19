@@ -72,3 +72,11 @@ func TestDomainForward(t *testing.T) {
 		t.Fatalf("suspended: %q", got)
 	}
 }
+
+func TestSplitDomainForwards(t *testing.T) {
+	forwards := map[string]string{"a.test": "b.test", "c.test": "a.test", "a2.test": "a.test", "x.test": "y.test"}
+	dropped := splitDomainForwards(forwards, map[string]bool{"a.test": true, "a2.test": true})
+	if strings.Join(dropped, ",") != "a.test > b.test,c.test > a.test" || len(forwards) != 2 || forwards["a2.test"] != "a.test" || forwards["x.test"] != "y.test" {
+		t.Fatalf("dropped %v, left %v", dropped, forwards)
+	}
+}

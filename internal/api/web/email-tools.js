@@ -252,16 +252,26 @@ async function archive(el, ui, ctx, again) {
             ? '<p class="small muted">Change the size with the Quota button of the archive mailbox on the Email accounts page.</p>'
             : ui.field('quotaMb', 'Size of the archive (MB)', 1000, 'number')),
         async (v) => {
-          await ui.api(
-            `/api/mail/domains/${d.id}/archive`,
-            j('PUT', {
-              incoming: !!v.incoming,
-              outgoing: !!v.outgoing,
-              internal: !!v.internal,
-              days: Number(v.days),
-              quotaMb: Number(v.quotaMb || 0),
-            }),
-          );
+          const put = (useExisting) =>
+            ui.api(
+              `/api/mail/domains/${d.id}/archive`,
+              j('PUT', {
+                incoming: !!v.incoming,
+                outgoing: !!v.outgoing,
+                internal: !!v.internal,
+                days: Number(v.days),
+                quotaMb: Number(v.quotaMb || 0),
+                useExisting,
+              }),
+            );
+          try {
+            await put(false);
+          } catch (e) {
+            if (e.code !== 'mailbox_exists') throw e;
+            const ask = `The mailbox mail-archive@${d.domain} exists already. As the archive it no longer takes mail, and messages older than ${Number(v.days)} days in its folders Incoming, Outgoing and Internal are deleted. Use it?`;
+            if (!confirm(ask)) return;
+            await put(true);
+          }
           ui.toast('Archive saved');
           await again();
         },

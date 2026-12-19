@@ -79,11 +79,13 @@ func (s *Server) createForwarder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_domain", "Mail domain not found")
 		return
 	}
-	source, destination, status, problem := s.checkForwarder(body.DomainID, domain, body.Source, body.Destination)
+	source, destination, status, problem := s.checkForwarder(r, body.DomainID, domain, body.Source, body.Destination)
 	if problem != "" {
 		code := "validation_failed"
 		if status == 409 {
 			code = "conflict"
+		} else if status == 403 {
+			code = "area_denied"
 		}
 		writeError(w, status, code, problem)
 		return
@@ -106,7 +108,7 @@ func (s *Server) createForwarder(w http.ResponseWriter, r *http.Request) {
 
 // checkForwarder cleans up a new forwarder on a mail domain and checks it. problem is the
 // message for the customer ("" when it is fine), status its HTTP code.
-func (s *Server) checkForwarder(domainID int64, domain, source, destination string) (cleanSource, cleanDestination string, status int, problem string) {
+func (s *Server) checkForwarder(r *http.Request, domainID int64, domain, source, destination string) (cleanSource, cleanDestination string, status int, problem string) {
 	source = strings.ToLower(strings.TrimSpace(source))
 	destination = strings.TrimSpace(destination)
 	if !strings.Contains(source, "@") {
@@ -116,6 +118,10 @@ func (s *Server) checkForwarder(domainID int64, domain, source, destination stri
 		return source, destination, 400, "Invalid forwarder address"
 	}
 	if script, isPipe := strings.CutPrefix(destination, "|"); isPipe {
+		// A program runs as the account's Linux user: the email area alone does not give that.
+		if g := grantOf(r); g != nil && !g.full() {
+			return source, destination, 403, "Only a user with access to files, applications, cron jobs, backups or the terminal can forward mail to a program"
+		}
 		// A pipe forwarder runs a program in the domain's account ~/bin as that account's
 		// user; the agent checks again against the user's real home (mail_pipe.go).
 		var username string

@@ -34,7 +34,7 @@ func sendMailMessage(to, subject, body string) error {
 // accountTerminal: POST /api/account/terminal. Runs one command as the account's Unix user.
 // Every command is audited.
 func (s *Server) accountTerminal(w http.ResponseWriter, r *http.Request) {
-	// A shell gives the whole account: the owner only, not sub-users.
+	// A shell gives the whole account: the owner, or an extra user with the terminal area (access.go).
 	if u := currentUser(r); u == nil || u.Role != "account" {
 		writeError(w, 403, "forbidden", "The terminal is for the account owner")
 		return
