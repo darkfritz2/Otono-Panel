@@ -222,6 +222,8 @@ func (w *Worker) jobMailDomain(j *job) {
 	_, _ = w.Store.DB.Exec("UPDATE mail_domains SET status='active' WHERE id=?", j.payload.MailDomainID)
 	// DKIM, SPF and DMARC follow automatically (no separate step for the account).
 	_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('mail.auth','queued',?)`, fmt.Sprintf(`{"mailDomainId":%d}`, j.payload.MailDomainID))
+	// A rebuilt node gets the domain's archive settings back.
+	_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'mail.archive','queued',JSON_OBJECT('mailDomainId',domain_id) FROM mail_domain_archives WHERE domain_id=?`, j.payload.MailDomainID)
 	w.queueSenderIPs(false)
 	j.done()
 }

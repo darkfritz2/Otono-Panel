@@ -123,8 +123,9 @@ func dmarcForget(domain string) {
 
 // dmarcAddressTaken: something of the customer's own receives the address, so it is not ours.
 func dmarcAddressTaken(domain string) (bool, error) {
-	catchall, err := catchallTargets()
-	if err != nil || catchall[domain] != "" {
+	// "@domain": its own catch-all, or that of the domain its mail is forwarded to.
+	catchall, err := readMailMap(catchallPath)
+	if err != nil || strings.Contains("\n"+catchall, "\n@"+domain+" ") || strings.Contains("\n"+catchall, "\n#@"+domain+" ") {
 		return err == nil, err
 	}
 	for _, path := range []string{"/etc/postfix/otono-mailboxes", "/etc/postfix/otono-aliases"} {

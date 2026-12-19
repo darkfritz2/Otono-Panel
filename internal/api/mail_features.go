@@ -79,43 +79,18 @@ func (s *Server) createForwarder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_domain", "Mail domain not found")
 		return
 	}
-	body.Source = strings.ToLower(strings.TrimSpace(body.Source))
-	body.Destination = strings.TrimSpace(body.Destination)
-	if !strings.Contains(body.Source, "@") {
-		body.Source += "@" + domain
-	}
-	if !validMailAddr(body.Source) {
-		writeError(w, 400, "validation_failed", "Invalid forwarder address")
-		return
-	}
-	if script, isPipe := strings.CutPrefix(body.Destination, "|"); isPipe {
-		// A program runs as the account's Linux user: the email area alone does not give that.
-		if g := grantOf(r); g != nil && !g.full() {
-			writeError(w, 403, "area_denied", "Only a user with access to files, applications, cron jobs, backups or the terminal can forward mail to a program")
-			return
+	source, destination, status, problem := s.checkForwarder(r, body.DomainID, domain, body.Source, body.Destination)
+	if problem != "" {
+		code := "validation_failed"
+		if status == 409 {
+			code = "conflict"
+		} else if status == 403 {
+			code = "area_denied"
 		}
-		// A pipe forwarder runs a program in the domain's account ~/bin as that account's
-		// user; the agent checks again against the user's real home (mail_pipe.go).
-		var username string
-		_ = s.Store.DB.QueryRow("SELECT a.username FROM mail_domains m JOIN accounts a ON a.id=m.account_id WHERE m.id=?", body.DomainID).Scan(&username)
-		if !pipeScriptPathOK(username, script) {
-			writeError(w, 400, "validation_failed", "A pipe runs a program in /home/"+username+"/bin/, e.g. |/home/"+username+"/bin/script")
-			return
-		}
-	} else if !validMailAddr(body.Destination) {
-		writeError(w, 400, "validation_failed", "Invalid forwarder address")
+		writeError(w, status, code, problem)
 		return
 	}
-	// The source must stay on the selected domain, or one account could capture another's mail.
-	if !strings.HasSuffix(body.Source, "@"+domain) {
-		writeError(w, 400, "validation_failed", "Forwarder source must be on "+domain)
-		return
-	}
-	// A forwarder would rewrite the list address before the list sees the mail.
-	if s.isMailingList(body.Source) {
-		writeError(w, 409, "conflict", body.Source+" is a mailing list")
-		return
-	}
+	body.Source, body.Destination = source, destination
 	res, err := s.Store.DB.Exec(`INSERT INTO mail_forwarders(domain_id,source,destination,status) VALUES (?,?,?,'pending')`, body.DomainID, body.Source, body.Destination)
 	if err != nil {
 		writeError(w, 409, "conflict", "Forwarder exists")
@@ -129,6 +104,43 @@ func (s *Server) createForwarder(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.forwarder.create", "forwarder", security.Itoa(id), map[string]any{"source": body.Source, "destination": body.Destination})
 	writeJSON(w, 202, map[string]any{"id": id})
+}
+
+// checkForwarder cleans up a new forwarder on a mail domain and checks it. problem is the
+// message for the customer ("" when it is fine), status its HTTP code.
+func (s *Server) checkForwarder(r *http.Request, domainID int64, domain, source, destination string) (cleanSource, cleanDestination string, status int, problem string) {
+	source = strings.ToLower(strings.TrimSpace(source))
+	destination = strings.TrimSpace(destination)
+	if !strings.Contains(source, "@") {
+		source += "@" + domain
+	}
+	if !validMailAddr(source) {
+		return source, destination, 400, "Invalid forwarder address"
+	}
+	if script, isPipe := strings.CutPrefix(destination, "|"); isPipe {
+		// A program runs as the account's Linux user: the email area alone does not give that.
+		if g := grantOf(r); g != nil && !g.full() {
+			return source, destination, 403, "Only a user with access to files, applications, cron jobs, backups or the terminal can forward mail to a program"
+		}
+		// A pipe forwarder runs a program in the domain's account ~/bin as that account's
+		// user; the agent checks again against the user's real home (mail_pipe.go).
+		var username string
+		_ = s.Store.DB.QueryRow("SELECT a.username FROM mail_domains m JOIN accounts a ON a.id=m.account_id WHERE m.id=?", domainID).Scan(&username)
+		if !pipeScriptPathOK(username, script) {
+			return source, destination, 400, "A pipe runs a program in /home/" + username + "/bin/, e.g. |/home/" + username + "/bin/script"
+		}
+	} else if !validMailAddr(destination) {
+		return source, destination, 400, "Invalid forwarder address"
+	}
+	// The source must stay on the selected domain, or one account could capture another's mail.
+	if !strings.HasSuffix(source, "@"+domain) {
+		return source, destination, 400, "Forwarder source must be on " + domain
+	}
+	// A forwarder would rewrite the list address before the list sees the mail.
+	if s.isMailingList(source) {
+		return source, destination, 409, source + " is a mailing list"
+	}
+	return source, destination, 0, ""
 }
 
 // deleteForwarder removes a forwarder the caller owns.

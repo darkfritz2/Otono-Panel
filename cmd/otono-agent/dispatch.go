@@ -86,6 +86,12 @@ func dispatch(req request) (map[string]any, error) {
 		return appControl(req.Payload)
 	case "wordpress.manage":
 		return wordpressManage(req.Payload)
+	case "wordpress.site":
+		return wordpressSite(req.Payload)
+	case "wordpress.scan":
+		return wordpressScan(req.Payload)
+	case "wordpress.cli":
+		return wordpressCLI(req.Payload)
 	case "catalog.install":
 		return catalogInstall(req.Payload)
 	case "software.modules":
@@ -458,6 +464,8 @@ func dispatch(req request) (map[string]any, error) {
 		return result, err
 	case "pma.sso":
 		return pmaSSO(req.Payload)
+	case "pma.sso.end":
+		return pmaSSOEnd(req.Payload)
 	case "ftp.create":
 		return ftpCreate(req.Payload)
 	case "ftp.delete":
@@ -562,6 +570,17 @@ func dispatch(req request) (map[string]any, error) {
 		return mailRouting(req.Payload)
 	case "mail.cleanup":
 		return mailCleanup(req.Payload)
+	// Domain forward, archive, country filter, permission repair, shared calendars (docs/EMAIL_TOOLS.md).
+	case "mail.domainforward":
+		return mailDomainForward(req.Payload)
+	case "mail.country":
+		return mailCountry(req.Payload)
+	case "calendar.share":
+		return calendarShare(req.Payload)
+	case "mail.repair":
+		return mailRepair(req.Payload)
+	case "mail.archive":
+		return mailArchiveOp(req.Payload)
 	default:
 		return nil, fmt.Errorf("operation %q is not allowed", req.Op)
 	}

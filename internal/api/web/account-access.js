@@ -31,6 +31,7 @@ const navArea = {
   dnsttl: 'dns',
   nettools: 'dns',
   apps: 'apps',
+  wordpress: 'apps',
   git: 'apps',
   mail: 'mail',
   mailtracking: 'mail',
@@ -51,6 +52,11 @@ const navArea = {
 // navAllowed: access is null for an account owner, else {areas} (GET /api/me).
 export const navAllowed = (access, page) =>
   !access || navArea[page] === '' || (!!navArea[page] && access.areas.includes(navArea[page]));
+
+// lacksFiles: a person without any area that opens the whole account. The server refuses them the
+// settings that show files to visitors; the pages hide those.
+export const lacksFiles = (access) =>
+  !!access && !['files', 'backups', 'apps', 'cron', 'terminal'].some((area) => access.areas.includes(area));
 
 // ---- Shared form parts -------------------------------------------------------------------------
 const FULL_NOTE =
@@ -76,6 +82,10 @@ function chosenAreas() {
   if (!areas.length) throw new Error('Choose at least one area');
   return areas;
 }
+
+// askOwner: the owner's own password, for everything that gives somebody access.
+const askOwner = (ui, data) =>
+  data.askPassword ? ui.field('currentPassword', 'Your own password, to confirm', '', 'password') : '';
 
 // areaNames: the areas of a user or token, for a table cell.
 const areaNames = (esc, areas, keys) =>
@@ -110,7 +120,7 @@ const onEach = (content, name, items, run) =>
 
 // ---- Account: people who can sign in to this account (/users) --------------------------------------
 const STAYS =
-  'Their panel sessions end at once. What they made in the account stays: look through SSH keys, cron jobs, FTP and Web Disk logins, database and mailbox passwords, and API tokens.';
+  'Their panel sessions and phpMyAdmin end at once. What they made in the account stays: look through SSH keys, cron jobs, FTP and Web Disk logins, database and mailbox passwords, and API tokens.';
 
 export async function users(content, ui) {
   const { esc } = ui;
@@ -134,8 +144,10 @@ export async function users(content, ui) {
     }</tbody></table></div>
     <p class="small muted">Nobody here can see or change this list, your password or your API tokens, or open another account. The audit log names the person for each change.</p>`;
 
-  const saved = (text) => {
-    ui.toast(text);
+  const saved = (text, r) => {
+    ui.toast(
+      r?.phpMyAdminOpen ? `${text}. phpMyAdmin could not be closed: if it was open, it ends within the hour.` : text,
+    );
     ui.renderPage();
   };
   const linkText = (r) =>
@@ -152,7 +164,8 @@ export async function users(content, ui) {
         ui.field('email', 'E-mail address', '', 'email') +
         areaBoxes(esc, data.areas) +
         ui.field('password', 'First password (leave empty to make a one-time link)', '', 'password', false) +
-        '<p class="small muted">A password you set must be changed at the first sign-in.</p>',
+        '<p class="small muted">A password you set must be changed at the first sign-in.</p>' +
+        askOwner(ui, data),
       async (v) => {
         const r = await ui.api('/api/account/users', j('POST', { ...v, area: undefined, areas: chosenAreas() }));
         ui.toast(`${r.username} added`);
@@ -168,44 +181,44 @@ export async function users(content, ui) {
       ui.field('name', 'Full name', u.name, 'text', false) +
         areaBoxes(esc, data.areas, u.areas) +
         ui.field('password', 'New password (leave empty to keep the present one)', '', 'password', false) +
-        '<p class="small muted">A new password ends their sessions, removes a linked external login, and must be changed at the next sign-in.</p>',
+        '<p class="small muted">A new password ends their sessions, removes a linked external login, and must be changed at the next sign-in.</p>' +
+        askOwner(ui, data),
       async (v) => {
-        const body = { name: v.name, areas: chosenAreas() };
+        const body = { name: v.name, areas: chosenAreas(), currentPassword: v.currentPassword };
         if (v.password) body.password = v.password;
-        await ui.api(`/api/account/users/${u.id}`, j('PATCH', body));
-        saved('Saved');
+        saved('Saved', await ui.api(`/api/account/users/${u.id}`, j('PATCH', body)));
       },
     ),
   );
   onEach(content, 'link', data.items, (u) =>
-    confirmDialog(
-      ui,
+    ui.openModal(
       `New password link for ${u.username}`,
       'Earlier links stop working. The present password works until the link is used.',
-      'Make link',
-      async () => {
-        const r = await ui.api(`/api/account/users/${u.id}/link`, { method: 'POST' });
+      askOwner(ui, data),
+      async (v) => {
+        const r = await ui.api(`/api/account/users/${u.id}/link`, j('POST', v));
         showOnce(ui, `Link for ${u.username}`, linkText(r), r.passwordLink);
         ui.renderPage();
       },
+      'Make link',
     ),
   );
-  onEach(content, 'switch', data.items, async (u) => {
-    const set = async (active) => {
-      await ui.api(`/api/account/users/${u.id}`, j('PATCH', { active }));
-      saved(active ? 'Enabled' : 'Disabled');
+  onEach(content, 'switch', data.items, (u) => {
+    const set = async (active, v) => {
+      saved(active ? 'Enabled' : 'Disabled', await ui.api(`/api/account/users/${u.id}`, j('PATCH', { ...v, active })));
     };
     if (u.active) return confirmDialog(ui, `Disable ${u.username}`, STAYS, 'Disable', () => set(false));
-    try {
-      await set(true);
-    } catch (error) {
-      ui.toast(error.message);
-    }
+    ui.openModal(
+      `Enable ${u.username}`,
+      'They can sign in again, with the same areas.',
+      askOwner(ui, data),
+      (v) => set(true, v),
+      'Enable',
+    );
   });
   onEach(content, 'delete', data.items, (u) =>
     confirmDialog(ui, `Delete ${u.username}`, `${STAYS} This cannot be undone.`, 'Delete', async () => {
-      await ui.api(`/api/account/users/${u.id}`, { method: 'DELETE' });
-      saved('Deleted');
+      saved('Deleted', await ui.api(`/api/account/users/${u.id}`, { method: 'DELETE' }));
     }),
   );
 }
@@ -241,7 +254,8 @@ export async function apiTokens(content, ui) {
           { value: 'write', label: 'Read and change' },
         ]) +
         ui.field('ips', 'Allowed IP addresses or ranges, one per line (empty: any)', '', 'textarea', false) +
-        areaBoxes(esc, data.areas),
+        areaBoxes(esc, data.areas) +
+        askOwner(ui, data),
       async (v) => {
         const r = await ui.api(
           '/api/account/tokens',
@@ -251,6 +265,7 @@ export async function apiTokens(content, ui) {
             readOnly: v.rights !== 'write',
             areas: chosenAreas(),
             ipAllowlist: v.ips.split(/[\s,]+/).filter(Boolean),
+            currentPassword: v.currentPassword,
           }),
         );
         showOnce(ui, 'Token created', 'It cannot be shown again. Keep it like a password.', r.token);
@@ -271,6 +286,16 @@ export async function apiTokens(content, ui) {
       },
     ),
   );
+}
+
+// linkedLogins: the part of the password form about linked external logins, '' when there are none.
+export async function linkedLogins(ui) {
+  const { items } = await ui.api('/api/me/identities');
+  if (!items.length) return '';
+  const names = items.map((i) => `<li><strong>${ui.esc(i.name)}</strong> at ${ui.esc(i.issuer)}</li>`).join('');
+  return `<div class="alert"><p>These external logins can open the panel as you, without the password:</p><ul>${names}</ul>
+    <p>They are removed when you change the password. You can link yours again afterwards.</p>
+    <label><input type="checkbox" name="keepLogins"> Keep them, I know all of them</label></div>`;
 }
 
 // ---- Own login: linked external logins (/identities) -------------------------------------------

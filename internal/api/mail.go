@@ -113,6 +113,20 @@ func (s *Server) listMailboxes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": items})
 }
 
+// mailboxCountQuery counts the mailboxes of the account that owns a mail domain, for max_email.
+const mailboxCountQuery = `SELECT COUNT(*) FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE d.account_id=(SELECT account_id FROM mail_domains WHERE id=?)`
+
+// mailboxProblem checks the name and password of a new mailbox; "" when both are fine.
+func mailboxProblem(local, password string) string {
+	if len(local) > 64 || !mailboxLocalRE.MatchString(local) {
+		return "A mailbox name has up to 64 letters, digits, dots, dashes and underscores, and no dot or dash at either end"
+	}
+	if len(password) < 8 || len(password) > 256 || strings.ContainsAny(password, "\r\n") {
+		return "A password of 8 to 256 characters is required"
+	}
+	return ""
+}
+
 // createMailbox adds a mailbox to a mail domain the caller owns and queues its
 // creation. The package limit max_email counts every mailbox of the account.
 func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +154,7 @@ func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request) {
 	if !s.mailQuotaFits(w, mailAccount, 0, body.QuotaMB) {
 		return
 	}
-	if !s.underLimit(w, "max_email", `SELECT COUNT(*) FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE d.account_id=(SELECT account_id FROM mail_domains WHERE id=?)`, body.DomainID) {
+	if !s.underLimit(w, "max_email", mailboxCountQuery, body.DomainID) {
 		return
 	}
 	body.LocalPart = strings.ToLower(strings.TrimSpace(body.LocalPart))
@@ -150,12 +164,8 @@ func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request) {
 		generated = security.RandomToken(18)
 		body.Password = generated
 	}
-	if len(body.LocalPart) > 64 || !mailboxLocalRE.MatchString(body.LocalPart) {
-		writeError(w, 400, "validation_failed", "A mailbox name has up to 64 letters, digits, dots, dashes and underscores, and no dot or dash at either end")
-		return
-	}
-	if len(body.Password) < 8 || len(body.Password) > 256 {
-		writeError(w, 400, "validation_failed", "A password of 8 to 256 characters is required")
+	if problem := mailboxProblem(body.LocalPart, body.Password); problem != "" {
+		writeError(w, 400, "validation_failed", problem)
 		return
 	}
 	var domain string

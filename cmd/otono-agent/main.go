@@ -159,6 +159,12 @@ func main() {
 			jailShellRecover()
 		}
 	}()
+	go func() { // unused sign-in files of WordPress sites (wordpress_login.go)
+		wpLoginHousekeeping()
+		for range time.Tick(time.Minute) {
+			wpLoginHousekeeping()
+		}
+	}()
 	go func() { // phpMyAdmin sign-on users expire after two hours (pma_sso.go)
 		for range time.Tick(time.Minute) {
 			pmaSSOHousekeeping()
@@ -169,6 +175,7 @@ func main() {
 		time.Sleep(5 * time.Minute)
 		for {
 			mailScanHousekeeping()
+			mailArchiveClean()
 			time.Sleep(time.Hour)
 		}
 	}()

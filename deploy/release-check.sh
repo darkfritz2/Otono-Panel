@@ -22,6 +22,7 @@ go build ./cmd/otono-release
 echo "== javascript =="
 node --check internal/api/web/app.js
 node --check internal/api/web/pages-extra.js
+node --check internal/api/web/wordpress.js
 
 echo "== shell =="
 bash -n deploy/install.sh

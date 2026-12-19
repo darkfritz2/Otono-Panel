@@ -110,6 +110,16 @@ var routeTable = map[string]string{
 		GET /api/account/apps/{id}/wordpress
 		POST /api/account/apps/{id}/wordpress/update
 		POST /api/account/apps/{id}/wordpress/staging
+		GET /api/account/wordpress/sites
+		POST /api/account/wordpress/sites
+		POST /api/account/wordpress/scan read
+		GET /api/account/wordpress/search
+		GET /api/account/wordpress/sites/{id}
+		DELETE /api/account/wordpress/sites/{id}
+		POST /api/account/wordpress/sites/{id}/action
+		POST /api/account/wordpress/sites/{id}/login session
+		POST /api/account/wordpress/sites/{id}/extensions
+		POST /api/account/wordpress/sites/{id}/clone
 		GET /api/account/software/{kind}
 		POST /api/account/software/{kind}`,
 	"databases": `
@@ -146,6 +156,15 @@ var routeTable = map[string]string{
 		POST /api/tools/dns read
 		POST /api/tools/traceroute read`,
 	"mail": `
+		GET /api/mail/domain-forwards
+		PUT /api/mail/domains/{id}/forward
+		POST /api/mail/import/{kind}
+		GET /api/mail/archives
+		PUT /api/mail/domains/{id}/archive
+		GET /api/mail/mailboxes/{id}/repair
+		POST /api/mail/mailboxes/{id}/repair
+		GET /api/mail/mailboxes/{id}/calendars
+		PUT /api/mail/mailboxes/{id}/calendars
 		GET /api/mail/catchall
 		PUT /api/mail/catchall
 		GET /api/mail/lists
