@@ -432,6 +432,13 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	if live.config() != filepath.Join(source, "wp-config.php") {
 		return nil, errors.New("wp-config.php is in the folder above the site: move it into the site's folder first")
 	}
+	content, err := live.folderConstant("WP_CONTENT_DIR")
+	if err != nil {
+		return nil, err
+	}
+	if content == "" {
+		content = "wp-content"
+	}
 	if info, err := os.Lstat(target); err == nil && !info.IsDir() { // a link would put the copy elsewhere
 		return nil, errors.New("the folder of the copy is a link or a file")
 	}
@@ -463,7 +470,7 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	// Files: rsync as the user; a staging folder inside the site is left out of the copy.
 	// object-cache.php keeps the options in Redis or Memcached under keys that the copy would share:
 	// its new address would become the live site's too. The cache plugin of the copy can make it again.
-	args := []string{"/usr/bin/rsync", "-a", "--exclude=/.maintenance", "--exclude=/otono-login-*.php", "--exclude=/wp-content/object-cache.php", "--exclude=/wp-content/cache/"}
+	args := []string{"/usr/bin/rsync", "-a", "--exclude=/.maintenance", "--exclude=/otono-login-*.php", "--exclude=/" + content + "/object-cache.php", "--exclude=/" + content + "/cache/"}
 	if strings.HasPrefix(target, source+"/") {
 		args = append(args, "--exclude=/"+strings.TrimPrefix(target, source+"/")+"/")
 	}
@@ -495,6 +502,13 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	copyDB := `set -o pipefail; "$2" "$3" --path="$1" --skip-plugins --skip-themes db export - | MYSQL_PWD="$OTONO_DB_PASSWORD" /usr/bin/mysql -h 127.0.0.1 -u "$OTONO_DB_USER" "$OTONO_DB_NAME"`
 	if out, err := userRun(username, home, budget(3*time.Minute), "", append(dbEnv, "WP_CLI_CACHE_DIR="+filepath.Join(home, ".wp-cli-cache")), "/bin/bash", "-c", copyDB, "bash", source, live.php, wpBinary); err != nil {
 		return fail(fmt.Errorf("copy database: %s", lastLines(out, 3)))
+	}
+	// A full path in wp-config.php still names the original's folder. Before the first command that
+	// starts WordPress: it would load the original's object-cache.php.
+	for _, name := range []string{"WP_CONTENT_DIR", "WP_PLUGIN_DIR", "WPMU_PLUGIN_DIR", "UPLOADS"} {
+		if _, err := clone.folderConstant(name); err != nil {
+			return fail(err)
+		}
 	}
 	// Addresses fixed in wp-config.php win over the database: they must name the copy before
 	// anything opens it. A debug log of the live site would otherwise get the copy's errors too.
