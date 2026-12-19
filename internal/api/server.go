@@ -442,6 +442,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/accounts/{id}/waf", s.adminWAF)
 	mux.HandleFunc("GET /api/security/malware", s.adminMalware)
 	mux.HandleFunc("POST /api/security/malware", s.adminMalware)
+	mux.HandleFunc("GET /api/security/imunify", s.imunifyCard) // imunify.go
+	mux.HandleFunc("PUT /api/security/imunify/settings", s.imunifySettings)
+	mux.HandleFunc("POST /api/security/imunify/{action}", s.imunifyAction)
+	mux.HandleFunc("POST /api/account/imunify/open", s.accountImunifyOpen)
 	mux.HandleFunc("GET /api/security/malware/overview", s.malwareOverview) // malware.go
 	mux.HandleFunc("PUT /api/security/malware/settings", s.malwareSettings)
 	mux.HandleFunc("POST /api/security/malware/scan", s.malwareScanStart)
