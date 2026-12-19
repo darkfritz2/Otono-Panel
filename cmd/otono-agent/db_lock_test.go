@@ -174,3 +174,37 @@ func TestDatabaseLockRefuses(t *testing.T) {
 		t.Error("a damaged record was taken for an empty one")
 	}
 }
+
+// TestDatabaseLockOtherServer: there the hosts of the panel are locked, and nobody else's.
+func TestDatabaseLockOtherServer(t *testing.T) {
+	oldServers, oldLocks := dbServersDir, dbLockDir
+	dir := t.TempDir()
+	dbServersDir, dbLockDir = filepath.Join(dir, "servers"), filepath.Join(dir, "locks")
+	defer func() { dbServersDir, dbLockDir = oldServers, oldLocks }()
+	if err := writeDBRegistry(dbRegistry{Servers: []dbServer{{ID: 7, Name: "other", Host: "192.0.2.7", Port: 3306, ClientHost: "192.0.2.1"}},
+		Users: map[string][]int{"zz_user": {7}}}); err != nil {
+		t.Fatal(err)
+	}
+	// The local server has no such user; the other one has it for four hosts.
+	script := `#!/bin/sh
+read -r sql
+case "$1 $sql" in
+-uroot*) exit 0;;
+*SELECT*) printf '192.0.2.1\t0\n203.0.113.5\t0\n10.0.0.%%\t0\n198.51.100.9\t0\noffice.example.com\t0\n';;
+*) echo "$sql" >> ` + filepath.Join(dir, "sql") + `;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "mariadb"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if _, err := databaseLock(map[string]any{"account": "a7", "action": "lock", "users": []any{"zz_user"}, "hosts": []any{"203.0.113.5", "10.0.0.%", "Office.example.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "sql"))
+	want := "ALTER USER 'zz_user'@'192.0.2.1' ACCOUNT LOCK;\nALTER USER 'zz_user'@'203.0.113.5' ACCOUNT LOCK;\nALTER USER 'zz_user'@'10.0.0.%' ACCOUNT LOCK;\nALTER USER 'zz_user'@'office.example.com' ACCOUNT LOCK;\n" +
+		"KILL USER 'zz_user'@'192.0.2.1'; KILL USER 'zz_user'@'203.0.113.5'; KILL USER 'zz_user'@'office.example.com';\n"
+	if string(raw) != want {
+		t.Errorf("sent: %s", raw)
+	}
+}

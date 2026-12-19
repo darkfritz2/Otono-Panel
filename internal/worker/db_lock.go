@@ -4,6 +4,7 @@ package worker
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -42,10 +43,34 @@ func (w *Worker) databaseLocks(endpoint string, accountID int64, action string) 
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		payload["users"], payload["roles"] = users, roles
+		hosts, err := w.remoteDatabaseHosts(accountID)
+		if err != nil {
+			return err
+		}
+		payload["users"], payload["roles"], payload["hosts"] = users, roles, hosts
 	}
 	_, err := w.Agent.Call(endpoint, "account.dblock", payload)
 	return err
+}
+
+// remoteDatabaseHosts are the hosts the account's databases may be used from, besides the server.
+func (w *Worker) remoteDatabaseHosts(accountID int64) ([]string, error) {
+	rows, err := w.Store.DB.Query("SELECT remote_hosts FROM account_databases WHERE account_id=?", accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := []string{}
+	for rows.Next() {
+		var raw []byte
+		var hosts []string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(raw, &hosts)
+		all = append(all, hosts...)
+	}
+	return all, rows.Err()
 }
 
 // queueDatabaseLocks queues a job for the locks before a job changes the account's status: a panel
