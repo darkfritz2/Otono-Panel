@@ -50,7 +50,15 @@ type actionError struct {
 
 func (e *actionError) write(w http.ResponseWriter) { writeError(w, e.Status, e.Code, e.Message) }
 
-func internalError(err error) *actionError { return &actionError{500, "internal_error", err.Error()} }
+// internalError keeps the database's own words in the log: a reseller sees these refusals too.
+func internalError(err error) *actionError {
+	log.Printf("account action: %v", err)
+	return &actionError{500, "internal_error", "The server could not do this; the reason is in the panel's log"}
+}
+
+// bulkRunning holds the users with a batch that is still running. Blocking webhooks can make one
+// take minutes, so a user gets one at a time.
+var bulkRunning sync.Map
 
 // accountRow is what the checks need to know of one account.
 type accountRow struct {
@@ -526,6 +534,13 @@ func (s *Server) bulkAccounts(w http.ResponseWriter, r *http.Request) {
 	if denied := body.invalid(); denied != nil {
 		denied.write(w)
 		return
+	}
+	if !body.DryRun {
+		if _, busy := bulkRunning.LoadOrStore(user.ID, true); busy {
+			writeError(w, 409, "conflict", "Your last change of many accounts is still running; try again when it is done")
+			return
+		}
+		defer bulkRunning.Delete(user.ID)
 	}
 	if body.Action == "change_package" || body.Action == "change_owner" {
 		accountLimitsMu.Lock()
