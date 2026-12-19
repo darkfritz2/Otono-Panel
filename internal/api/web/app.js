@@ -14,6 +14,7 @@
 // accounts are not trusted, and they choose many of these strings: domains, file names, mail
 // addresses, log lines.
 
+import { askCode, navAllowed, signInMessages } from './account-access.js';
 import { setLanguage } from './i18n.js';
 
 const app = document.getElementById('app');
@@ -664,6 +665,18 @@ function afterLogout() {
 }
 
 // ---- Sign-in screens ------------------------------------------------------------------------
+// openPanel: a good login returns the user and a fresh CSRF token; drop what the previous user left
+// in state.
+function openPanel(data) {
+  state.user = data.user;
+  state.csrf = data.csrf;
+  state.access = data.access;
+  state.accountFeatures = null;
+  state.accountUnavailable = null;
+  history.replaceState(null, '', '/dashboard');
+  renderShell();
+}
+
 function renderLogin(message = '') {
   modalClose(); // a dialog of the page before would stay on top
   activity.reset();
@@ -675,6 +688,7 @@ function renderLogin(message = '') {
     <div class="field"><label for="login-pass">Password</label><input id="login-pass" name="password" type="password" autocomplete="${fill ? 'current-password' : 'off'}" required></div>
     <div class="field"><label for="login-code">2FA / recovery code (if enabled)</label><input id="login-code" name="code" autocomplete="one-time-code"></div>
     <button class="btn primary" style="width:100%">Sign in</button>
+    ${state.brand?.oidc?.enabled ? `<a class="btn" style="display:block;text-align:center;margin-top:10px" href="/api/auth/oidc/start">Sign in with ${esc(state.brand.oidc.label || 'an external login')}</a>` : ''}
     ${tweak('security.password_reset_email', false) ? '<p class="small" style="text-align:center;margin-top:12px"><a href="#" id="forgot">Forgot your password?</a></p>' : ''}</form></div>`;
   const forgot = document.getElementById('forgot');
   if (forgot)
@@ -686,15 +700,7 @@ function renderLogin(message = '') {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.target).entries());
     try {
-      // A good login returns the user and a fresh CSRF token; drop what the previous user left in
-      // state.
-      const data = await api('/api/auth/login', { method: 'POST', body: JSON.stringify(values) });
-      state.user = data.user;
-      state.csrf = data.csrf;
-      state.accountFeatures = null;
-      state.accountUnavailable = null;
-      history.replaceState(null, '', '/dashboard');
-      renderShell();
+      openPanel(await api('/api/auth/login', { method: 'POST', body: JSON.stringify(values) }));
     } catch (error) {
       renderLogin(error.message);
     }
@@ -707,7 +713,7 @@ function renderReset(token = '', message = '') {
   modalClose();
   app.innerHTML = `<div class="login"><form class="login-card" id="reset"><div class="brand" style="color:var(--ink)">${brandMark()}</div>
     <h1 class="login-brand">${token ? 'Choose a new password' : 'Reset your password'}</h1>
-    <p class="login-sub">${token ? 'The link works once, for one hour.' : 'We e-mail a one-time link to the address on your account.'}</p>
+    <p class="login-sub">${token ? 'The link works once.' : 'We e-mail a one-time link to the address on your account.'}</p>
     ${message ? `<div class="alert">${esc(message)}</div>` : ''}
     ${
       token
@@ -843,13 +849,15 @@ const NAV = {
       'DNS',
       [
         ['dns', 'DNS zones', 'zone editor bind records'],
+        ['dnstemplate', 'Zone template', 'default records new zones standard dns template'],
+        ['dnsttl', 'Change TTL', 'ttl many zones lower before move site migration'],
         ['dnscluster', 'DNS cluster', 'peers sync cluster'],
       ],
     ],
     [
       'ssl',
       'SSL/TLS',
-      [['certificates', 'SSL/TLS certificates', 'certificates autossl acme letsencrypt zerossl ca https import']],
+      [['certificates', 'SSL/TLS certificates', 'certificates autossl acme letsencrypt zerossl ca https import csr']],
     ],
     [
       'email',
@@ -917,6 +925,8 @@ const NAV = {
         ['crs', 'OWASP rule set', 'crs modsecurity rules'],
         ['geoip', 'GeoIP', 'country database'],
         ['2fa', 'Two-factor', '2fa totp authentication'],
+        ['identities', 'External login', 'sso link my login'],
+        ['oidc', 'Sign-in provider', 'sso openid connect oidc single sign-on'],
         ['passwordpolicy', 'Password policy', 'strength'],
       ],
     ],
@@ -957,6 +967,7 @@ const NAV = {
       'Customer sites',
       [
         ['dns', 'DNS zones', 'records nameservers'],
+        ['dnsttl', 'Change TTL', 'ttl lower before move site'],
         ['ssl', 'SSL/TLS', 'certificates https letsencrypt'],
         ['backups', 'Backups', 'restore download'],
       ],
@@ -967,6 +978,7 @@ const NAV = {
       'Security',
       [
         ['security', 'Password', 'change password'],
+        ['identities', 'External login', 'sso openid connect oidc single sign-on'],
         ['profile', 'Contact & language', 'email notices language'],
       ],
     ],
@@ -988,6 +1000,7 @@ const NAV = {
         ['sites', 'My sites', 'websites'],
         ['domains', 'Domains', 'addon subdomain alias redirect'],
         ['dns', 'Zone editor', 'dns records'],
+        ['dnsttl', 'Change TTL', 'dns ttl lower before move site'],
         ['ssl', 'SSL/TLS', 'certificates https letsencrypt'],
         ['apps', 'Applications', 'node python wordpress installer'],
         ['git', 'Git deploy', 'repository'],
@@ -1032,7 +1045,10 @@ const NAV = {
         ['waf', 'WAF & malware', 'modsecurity scan'],
         ['ipblocker', 'IP blocker', 'deny block'],
         ['2fa', 'Two-factor', '2fa totp'],
+        ['users', 'People', 'users sub-users team access invite'],
+        ['apitokens', 'API tokens', 'api keys bearer'],
         ['security', 'Password', 'change password'],
+        ['identities', 'External login', 'sso openid connect oidc single sign-on'],
         ['profile', 'Contact & language', 'email notices language'],
       ],
     ],
@@ -1073,6 +1089,7 @@ const ACTIONS = {
 const accountFeatureKey = {
   mail: 'mail_accounts',
   dns: 'zone_editor',
+  dnsttl: 'zone_editor',
   ftp: 'ftp_accounts',
   ssl: 'ssl_certificates',
   php: 'php_selectors',
@@ -1101,14 +1118,26 @@ const accountNavGate = {
   mailinglists: 'mailing_lists',
   emailtools: 'mail_accounts',
   nettools: 'network_tools',
+  users: 'subusers',
+  apitokens: 'api_tokens',
 };
 
 // The privilege a reseller needs for each page on its customers' accounts.
-const resellerNavGate = { dns: 'manage_dns', ssl: 'manage_ssl', backups: 'manage_backups' };
+const resellerNavGate = { dns: 'manage_dns', dnsttl: 'manage_dns', ssl: 'manage_ssl', backups: 'manage_backups' };
 
 // currentNav: the NAV groups of the signed-in role. For an account, items of features that are
 // turned off are left out, and so are groups that become empty.
 function currentNav() {
+  return roleNav()
+    .map(([id, label, items]) => [
+      id,
+      label,
+      items.filter(([key]) => navAllowed(state.access, key) && (key !== 'identities' || state.brand?.oidc?.enabled)),
+    ])
+    .filter((g) => g[2].length);
+}
+
+function roleNav() {
   const role = state.user?.role === 'account' ? 'account' : state.user?.role === 'reseller' ? 'reseller' : 'admin';
   if (role === 'admin') return NAV.admin;
   if (role === 'reseller')
@@ -1178,8 +1207,13 @@ async function renderShell() {
   }
   if (state.user.role === 'reseller')
     state.resellerPrivileges = (await api('/api/reseller/overview').catch(() => ({}))).privileges || [];
-  const roleLabel =
-    state.user.role === 'account' ? 'Account' : state.user.role === 'reseller' ? 'Reseller' : 'Administrator';
+  const roleLabel = state.access
+    ? 'Account user'
+    : state.user.role === 'account'
+      ? 'Account'
+      : state.user.role === 'reseller'
+        ? 'Reseller'
+        : 'Administrator';
   app.innerHTML = `<div class="shell"><aside class="sidebar" id="sidebar"><div class="brand">${brandMark()}</div><nav class="nav-groups" aria-label="Main">
     ${currentNav()
       .map(([id, label, items]) =>
@@ -4650,13 +4684,13 @@ async function renderDNS(content) {
   content.innerHTML = head(
     'DNS zones',
     'Authoritative BIND zones with records.',
-    `<button class="btn primary" id="add-zone">Create zone</button>`,
+    `${isAdmin() ? '<a class="btn" href="/dnstemplate">Zone template</a> ' : ''}<a class="btn" href="/dnsttl">Change TTL</a> <button class="btn primary" id="add-zone">Create zone</button>`,
   );
   content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Domain</th><th>Account</th><th>Primary NS</th><th>Serial</th><th>Status</th><th>Records</th><th></th></tr></thead><tbody>${data.items.map((z) => `<tr><td><strong>${esc(z.domain)}</strong></td><td>${esc(z.account)}</td><td>${esc(z.primaryNs)}</td><td>${z.serial}</td><td>${badge(z.status)}</td><td>${z.records}</td><td><a class="btn sm" href="/dns?zone=${z.id}">Open</a> <button class="btn sm" data-dnssec="${z.id}" data-enabled="${z.dnssec}">DNSSEC ${z.dnssec ? 'on' : 'off'}</button> <button class="btn sm" data-ddns="${z.id}" data-enabled="${z.ddns}">DDNS ${z.ddns ? 'on' : 'off'}</button> <button class="btn sm" data-export-zone="${z.id}">Raw</button>${z.accountId ? '' : ` <button class="btn sm danger" data-del-zone="${z.id}" data-name="${esc(z.domain)}">Delete</button>`}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No zones.</td></tr>'}</tbody></table></div><div id="dns-detail" style="margin-top:14px"></div>`;
   document.getElementById('add-zone').onclick = () =>
     openModal(
       'Create DNS zone',
-      'Creates default NS, A, CNAME, MX and SPF records.',
+      'The zone starts with the records of the zone template.',
       field(
         'accountId',
         'Account',
@@ -4887,14 +4921,18 @@ async function renderFTP(content) {
 
 // ---- SSL/TLS certificates (/certificates for administrators, /ssl for accounts) -----------
 async function renderCertificates(content) {
-  const [data, accounts, auto] = await Promise.all([
+  const [data, accounts, auto, authorities] = await Promise.all([
     api('/api/certificates'),
     accountsList(),
     isAdmin() ? api('/api/ssl/autossl') : null,
+    isAdmin() ? api('/api/ssl/authorities') : null,
   ]);
+  const caOptions = [{ value: 0, label: 'Let’s Encrypt' }].concat(
+    (authorities?.items || []).map((a) => ({ value: a.id, label: a.name })),
+  );
   content.innerHTML = head(
     'SSL/TLS',
-    'Let’s Encrypt is the default certificate authority. Choose another ACME CA below, or import a certificate from any CA.',
+    'Let’s Encrypt is the default certificate authority. You can also buy a certificate, or import one from any authority.',
     `${auto ? '<button class="btn primary" id="run-autossl">Run AutoSSL</button> ' : ''}<button class="btn" id="issue-cert">Issue certificate</button> <button class="btn" id="import-cert">Import</button>`,
   );
   content.innerHTML += `<div class="grid cols-2">${
@@ -4909,10 +4947,7 @@ async function renderCertificates(content) {
             { value: 'http-01', label: 'HTTP-01' },
             { value: 'dns-01', label: 'DNS-01 (local BIND)' },
           ],
-        )}${field('auto-ca', 'Certificate authority', auto.acmeDirectory ? 'custom' : 'letsencrypt', 'text', true, [
-          { value: 'letsencrypt', label: 'Let’s Encrypt (default)' },
-          { value: 'custom', label: 'Other ACME CA (directory URL)' },
-        ])}<div id="auto-ca-custom" ${auto.acmeDirectory ? '' : 'hidden'}>${field('auto-dir', 'ACME directory URL (https://…/directory)', auto.acmeDirectory || '', 'url', false)}${field('auto-kid', 'EAB key ID (if the CA requires one)', auto.eabKid || '', 'text', false)}<div class="field"><label>EAB HMAC key</label><input name="auto-hmac" type="password" autocomplete="off" placeholder="${auto.eabHmacSet ? 'stored, leave blank to keep' : ''}"></div><p class="small muted">The staging option applies to Let’s Encrypt only.</p></div><button class="btn primary" id="save-autossl">Save SSL settings</button><p class="small muted" style="margin-top:10px">active ${auto.active} · pending ${auto.pending} · expiring ${auto.expiring}<br>last run: ${auto.lastRun && auto.lastRun !== '0001-01-01T00:00:00Z' ? new Date(auto.lastRun).toLocaleString() : 'never'}<br>${esc(auto.lastResult || '')}</p></div>`
+        )}${field('auto-ca', 'Certificate authority', auto.authorityId, 'text', true, caOptions)}<p class="small muted">Add others under Certificate authorities. The staging option applies to Let’s Encrypt only.</p><button class="btn primary" id="save-autossl">Save SSL settings</button><p class="small muted" style="margin-top:10px">active ${auto.active} · pending ${auto.pending} · expiring ${auto.expiring}<br>last run: ${auto.lastRun && auto.lastRun !== '0001-01-01T00:00:00Z' ? new Date(auto.lastRun).toLocaleString() : 'never'}<br>${esc(auto.lastResult || '')}</p></div>`
       : ''
   }
     <div class="card"><h2>Certificate inventory</h2><p class="small muted">Every domain and subdomain, with its certificate. Issue picks them all; a domain must point to this server first.</p><div class="table-wrap"><table><thead><tr><th>Domain</th><th>Status</th><th>Expires</th><th></th></tr></thead><tbody>${
@@ -4937,21 +4972,6 @@ async function renderCertificates(content) {
         .join('') || '<tr><td colspan="4" class="muted">No domains.</td></tr>'
     }</tbody></table></div></div></div>`;
   const accountOptions = accounts.items.map((a) => ({ value: a.id, label: a.domain }));
-  const caSelect = content.querySelector('[name="auto-ca"]');
-  if (caSelect)
-    caSelect.onchange = () => {
-      document.getElementById('auto-ca-custom').hidden = caSelect.value !== 'custom';
-    };
-  // Let's Encrypt = empty directory. An HMAC left blank keeps the stored one.
-  const caSettings = () => {
-    if (caSelect.value !== 'custom') return { acmeDirectory: '', eabKid: '' };
-    const hmac = content.querySelector('[name="auto-hmac"]').value.trim();
-    return {
-      acmeDirectory: content.querySelector('[name="auto-dir"]').value.trim(),
-      eabKid: content.querySelector('[name="auto-kid"]').value.trim(),
-      ...(hmac ? { eabHmac: hmac } : {}),
-    };
-  };
   if (auto)
     document.getElementById('save-autossl').onclick = async () => {
       await api('/api/ssl/autossl', {
@@ -4962,7 +4982,7 @@ async function renderCertificates(content) {
           email: content.querySelector('[name="auto-email"]').value,
           renewDays: Number(content.querySelector('[name="auto-renew"]').value),
           challenge: content.querySelector('[name="auto-challenge"]').value,
-          ...caSettings(),
+          authorityId: Number(content.querySelector('[name="auto-ca"]').value),
         }),
       });
       toast('AutoSSL settings saved');
@@ -4974,10 +4994,10 @@ async function renderCertificates(content) {
       toast(r.queued ? 'AutoSSL scan queued' : r.message);
       renderPage();
     };
-  const issue = async (accountId, domains) => {
+  const issue = async (accountId, domains, authorityId) => {
     const r = await api('/api/certificates/issue', {
       method: 'POST',
-      body: JSON.stringify({ accountId: Number(accountId), domains }),
+      body: JSON.stringify({ accountId: Number(accountId), domains, authorityId }),
     });
     toast(r.domains.length ? `Issuing for ${r.domains.join(', ')}` : 'Already on its way');
     renderPage();
@@ -5009,11 +5029,18 @@ async function renderCertificates(content) {
       (accountOptions.length > 1
         ? field('accountId', 'Account', accountOptions[0]?.value, 'text', true, accountOptions)
         : `<input type="hidden" name="accountId" value="${esc(accountOptions[0]?.value ?? '')}">`) +
-        `<div class="field"><label>Domains</label><div id="issue-domains">${boxes(accountOptions[0]?.value)}</div></div>`,
+        `<div class="field"><label>Domains</label><div id="issue-domains">${boxes(accountOptions[0]?.value)}</div></div>` +
+        (caOptions.length > 1
+          ? field('authorityId', 'Certificate authority', '', 'text', true, [
+              { value: '', label: 'Keep the one each domain has' },
+              { value: -1, label: 'The one AutoSSL uses' },
+              ...caOptions,
+            ])
+          : ''),
       async (v) => {
         const domains = [...document.querySelectorAll('[name="issue-domain"]:checked')].map((b) => b.value);
         if (!domains.length) throw new Error('Tick at least one domain');
-        await issue(v.accountId, domains);
+        await issue(v.accountId, domains, v.authorityId ? Number(v.authorityId) : undefined);
       },
       'Issue',
     );
@@ -5040,6 +5067,12 @@ async function renderCertificates(content) {
         renderPage();
       },
     );
+  const { certificateCards } = await import('./dns-certs.js');
+  await certificateCards(content, extraUI(), {
+    inventory: data.items,
+    accountOptions,
+    authorities: authorities?.items,
+  });
 }
 
 // view 'config': schedule, destinations, create; 'restore': the stored backups with restore and download.
@@ -5678,7 +5711,7 @@ async function renderTokens(content) {
     'Scoped bearer tokens. Shown once at creation; stored only as SHA-256 hashes.',
     `<button class="btn primary" id="add-token">Create token</button>`,
   );
-  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Scopes</th><th>IP allowlist</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((t) => `<tr><td><strong>${esc(t.name)}</strong></td><td>${esc(t.scopes)}</td><td class="mono small">${esc(t.ipAllowlist || 'any')}</td><td class="small">${new Date(t.createdAt).toLocaleDateString()}</td><td class="small">${t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : 'never'}</td><td class="small">${t.expiresAt ? new Date(t.expiresAt).toLocaleDateString() : 'never'}</td><td>${t.revokedAt ? badge('revoked') : badge('active')}</td><td><button class="btn sm danger" data-revoke="${t.id}">Revoke</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No tokens.</td></tr>'}</tbody></table></div>`;
+  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Scopes</th><th>IP allowlist</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((t) => `<tr><td><strong>${esc(t.name)}</strong>${t.account ? `<div class="small muted">of account ${esc(t.account)}</div>` : ''}</td><td>${esc(t.scopes)}</td><td class="mono small">${esc(t.ipAllowlist || 'any')}</td><td class="small">${new Date(t.createdAt).toLocaleDateString()}</td><td class="small">${t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : 'never'}</td><td class="small">${t.expiresAt ? new Date(t.expiresAt).toLocaleDateString() : 'never'}</td><td>${t.revokedAt ? badge('revoked') : badge('active')}</td><td><button class="btn sm danger" data-revoke="${t.id}">Revoke</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No tokens.</td></tr>'}</tbody></table></div>`;
   document.getElementById('add-token').onclick = () =>
     openModal(
       'Create API token',
@@ -6907,16 +6940,22 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
   // The reset token stays in the hash: a browser never sends it to the server (logs, Referer).
   const reset = location.hash.match(/^#\/reset\/([A-Za-z0-9_-]{20,128})$/);
   if (reset) return renderReset(reset[1]);
+  // Back from the sign-in provider (#/signin/<result>).
+  const external = location.hash.match(/^#\/signin\/([a-z]{2,12})$/)?.[1];
+  if (external) history.replaceState(null, '', '/');
+  if (external === 'code') return askCode({ app, api, esc, brand: brandMark(), done: openPanel, login: renderLogin });
   // Old #/route links and bookmarks open the same page under its clean address.
   if (location.hash.startsWith('#/')) history.replaceState(null, '', '/' + location.hash.slice(2));
   try {
     const me = await api('/api/me');
     state.user = me.user;
     state.csrf = me.csrf;
-    if (location.pathname === '/') history.replaceState(null, '', '/dashboard');
+    state.access = me.access;
+    if (location.pathname === '/') history.replaceState(null, '', external ? '/identities' : '/dashboard');
     renderShell();
+    if (signInMessages[external]) toast(signInMessages[external]);
   } catch {
-    renderLogin();
+    renderLogin(signInMessages[external]);
   }
 })();
 

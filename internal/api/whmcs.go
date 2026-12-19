@@ -106,6 +106,7 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 			fail(err.Error())
 			return
 		}
+		_, _ = s.Store.DB.Exec("DELETE i FROM user_identities i JOIN accounts a ON a.user_id=i.user_id WHERE a.id=?", accountID) // as dropIdentities
 		writeJSON(w, 200, map[string]any{"result": "success", "accountid": accountID})
 	case "changepackage":
 		if accountID == 0 {

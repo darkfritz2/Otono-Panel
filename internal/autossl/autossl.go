@@ -79,7 +79,9 @@ func QueueIssues(db *sql.DB) (int, string, error) {
 		}
 		// The pending row keeps the next scan from queuing the same domain again while
 		// its job waits.
-		res, err := db.Exec("INSERT INTO certificates(account_id,domain,kind,status) VALUES (?,?,'acme','pending')", s.accountID, s.domain)
+		// An authority an administrator chose for the domain stays.
+		res, err := db.Exec(`INSERT INTO certificates(account_id,domain,kind,status,authority_id) SELECT ?,?,'acme','pending',
+			(SELECT authority_id FROM certificates WHERE account_id=? AND domain=? AND kind='acme' ORDER BY id DESC LIMIT 1)`, s.accountID, s.domain, s.accountID, s.domain)
 		if err != nil {
 			message += s.domain + ": " + err.Error() + "; "
 			continue

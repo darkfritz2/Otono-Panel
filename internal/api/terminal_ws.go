@@ -72,8 +72,8 @@ func (s *Server) serverTerminalWS(w http.ResponseWriter, r *http.Request) {
 		live: func() bool { return s.sessionLive(sess.TokenHash, u.ID, `u.role='admin'`) }})
 }
 
-// accountTerminalWS: the account owner's shell (normal or jailed). Sub-users get no shell:
-// it would give them the whole account.
+// accountTerminalWS: the account's shell (normal or jailed), for its owner or an extra user with
+// the terminal area. It gives the whole account: the area list says so.
 func (s *Server) accountTerminalWS(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	sess := sessionFrom(r)
@@ -94,11 +94,17 @@ func (s *Server) accountTerminalWS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden", "The account is not active")
 		return
 	}
+	limited := grantOf(r) != nil
 	cols, rows := termSize(r)
 	s.termBridge(w, r, termOpen{endpoint: endpoint, op: "pty.user", payload: map[string]any{"username": username, "homeDir": home, "cols": cols, "rows": rows}, auditTarget: "account", auditID: security.Itoa(accountID),
 		live: func() bool {
-			if !s.sessionLive(sess.TokenHash, u.ID, `u.role='account'`) {
+			if !s.sessionLive(sess.TokenHash, u.ID, `u.role IN ('account','subuser')`) {
 				return false
+			}
+			if limited {
+				if now, err := s.subuserGrant(u.ID); err != nil || now.accountID != accountID || !now.has("terminal") {
+					return false
+				}
 			}
 			features, err := s.effectiveFeatures(accountID)
 			if err != nil || !features["browser_terminal"] {

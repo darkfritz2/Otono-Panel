@@ -426,7 +426,7 @@ func (s *Server) branding(w http.ResponseWriter, r *http.Request) {
 	get := func(key string) string { v, _ := s.Store.Setting(key, "").(string); return v }
 	w.Header().Set("Cache-Control", "no-cache")
 	// tweaks: the few Tweak settings the login page and every role need (store.Tweak.Public).
-	writeJSON(w, 200, map[string]any{"name": get("branding.name"), "color": get("branding.color"), "logo": get("branding.logo"), "tweaks": s.Store.PublicTweaks()})
+	writeJSON(w, 200, map[string]any{"name": get("branding.name"), "color": get("branding.color"), "logo": get("branding.logo"), "tweaks": s.Store.PublicTweaks(), "oidc": s.oidcPublic()})
 }
 
 // notificationSettings: GET/PATCH /api/notifications/settings (admin) {events:{key:bool}, from}

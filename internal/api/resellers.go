@@ -299,8 +299,8 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	zoneID, _ := zoneRes.LastInsertId()
-	for _, record := range s.newZoneRecords(starterRecords(body.Domain, addr.String(), nameservers)) {
-		if _, err := tx.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`, zoneID, record[0], record[1], record[2], store.DefaultDNSTTL, record[3]); err != nil {
+	for _, record := range s.newZoneRecords(body.Domain, addr.String(), nameservers) {
+		if _, err := tx.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`, zoneID, record.Name, record.Type, record.Content, record.TTL, record.Priority); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}

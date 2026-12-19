@@ -22,12 +22,12 @@ func (s *Server) listCertificates(w http.ResponseWriter, r *http.Request) {
 	}
 	// One row per domain the accounts serve (not redirects), with its newest certificate,
 	// so a domain without one shows too; then certificates of domains no longer served.
-	rows, err := s.Store.DB.Query(`SELECT COALESCE(c.id,0),s.account_id,a.domain,s.domain,COALESCE(c.kind,''),COALESCE(c.status,'none'),COALESCE(c.issuer,''),c.not_after,COALESCE(c.certificate_path,''),COALESCE(c.error,''),c.created_at
+	rows, err := s.Store.DB.Query(`SELECT COALESCE(c.id,0),s.account_id,a.domain,s.domain,COALESCE(c.kind,''),COALESCE(c.status,'none'),COALESCE(c.issuer,''),c.not_after,COALESCE(c.certificate_path,''),COALESCE(c.error,''),c.created_at,c.authority_id
 		FROM sites s JOIN accounts a ON a.id=s.account_id
 		LEFT JOIN certificates c ON c.id=(SELECT MAX(c2.id) FROM certificates c2 WHERE c2.account_id=s.account_id AND c2.domain=s.domain)
 		WHERE (?=0 OR s.account_id=?) AND s.site_type<>'redirect' AND a.status<>'terminated'
 		UNION ALL
-		SELECT c.id,c.account_id,a.domain,c.domain,c.kind,c.status,c.issuer,c.not_after,c.certificate_path,c.error,c.created_at
+		SELECT c.id,c.account_id,a.domain,c.domain,c.kind,c.status,c.issuer,c.not_after,c.certificate_path,c.error,c.created_at,c.authority_id
 		FROM certificates c JOIN accounts a ON a.id=c.account_id
 		WHERE (?=0 OR c.account_id=?) AND c.id=(SELECT MAX(c2.id) FROM certificates c2 WHERE c2.account_id=c.account_id AND c2.domain=c.domain)
 		AND NOT EXISTS (SELECT 1 FROM sites s WHERE s.account_id=c.account_id AND s.domain=c.domain)
@@ -42,8 +42,9 @@ func (s *Server) listCertificates(w http.ResponseWriter, r *http.Request) {
 		var id, accountID int64
 		var account, domain, kind, status, issuer, certPath, message string
 		var notAfter, created sql.NullTime
-		if rows.Scan(&id, &accountID, &account, &domain, &kind, &status, &issuer, &notAfter, &certPath, &message, &created) == nil {
-			items = append(items, map[string]any{"id": id, "accountId": accountID, "account": account, "domain": domain, "kind": kind, "status": status, "issuer": issuer, "notAfter": notAfter.Time, "certificatePath": certPath, "error": message, "createdAt": created.Time})
+		var authorityID *int64
+		if rows.Scan(&id, &accountID, &account, &domain, &kind, &status, &issuer, &notAfter, &certPath, &message, &created, &authorityID) == nil {
+			items = append(items, map[string]any{"id": id, "accountId": accountID, "account": account, "domain": domain, "kind": kind, "status": status, "issuer": issuer, "notAfter": notAfter.Time, "certificatePath": certPath, "error": message, "createdAt": created.Time, "authorityId": authorityID})
 		}
 	}
 	writeJSON(w, 200, map[string]any{"items": items})
@@ -55,9 +56,10 @@ func (s *Server) getAutoSSL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var enabled, staging, renewDays int
-	var email, lastResult, challenge, directory, eabKid, eabHmac string
+	var email, lastResult, challenge, legacyCA string
+	var authorityID int64
 	var lastRun sql.NullTime
-	if err := s.Store.DB.QueryRow("SELECT enabled,email,staging,renew_days,last_run,last_result,challenge,acme_directory,eab_kid,eab_hmac FROM ssl_settings WHERE id=1").Scan(&enabled, &email, &staging, &renewDays, &lastRun, &lastResult, &challenge, &directory, &eabKid, &eabHmac); err != nil {
+	if err := s.Store.DB.QueryRow("SELECT enabled,email,staging,renew_days,last_run,last_result,challenge,authority_id,acme_directory FROM ssl_settings WHERE id=1").Scan(&enabled, &email, &staging, &renewDays, &lastRun, &lastResult, &challenge, &authorityID, &legacyCA); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
@@ -66,7 +68,7 @@ func (s *Server) getAutoSSL(w http.ResponseWriter, r *http.Request) {
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM certificates WHERE status='pending'").Scan(&pending)
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM certificates WHERE status='active' AND not_after < DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 30 DAY)").Scan(&expiring)
 	writeJSON(w, 200, map[string]any{"enabled": enabled != 0, "email": email, "staging": staging != 0, "renewDays": renewDays, "challenge": challenge, "lastRun": lastRun.Time, "lastResult": lastResult, "active": active, "pending": pending, "expiring": expiring,
-		"acmeDirectory": directory, "eabKid": eabKid, "eabHmacSet": eabHmac != ""}) // the HMAC is a secret: never returned
+		"authorityId": authorityID, "legacyAuthority": authorityID == 0 && legacyCA != ""}) // legacy: not yet moved to acme_authorities
 }
 
 // eabValueRE is the base64/base64url alphabet of ACME external account binding values.
@@ -82,29 +84,30 @@ func validACMEDirectory(v string) bool {
 	return err == nil && u.Scheme == "https" && u.Host != "" && !strings.ContainsAny(v, " \t\r\n\"'") && len(v) <= 500
 }
 
-// saveAutoSSL validates and stores the AutoSSL settings.
+// saveAutoSSL validates and stores the AutoSSL settings. authorityId is the certificate authority
+// (0: Let's Encrypt); without it the authority stays. The fields that used to describe one here
+// moved to /api/ssl/authorities and are refused, so an old client does not think they were saved.
 func (s *Server) saveAutoSSL(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
 	var body struct {
-		Enabled, Staging      bool
-		Email                 string
-		RenewDays             int
-		Challenge             string
-		AcmeDirectory, EabKid string
-		EabHmac               *string
+		Enabled, Staging               bool
+		Email                          string
+		RenewDays                      int
+		Challenge                      string
+		AuthorityID                    *int64
+		AcmeDirectory, EabKid, EabHmac string
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	body.AcmeDirectory, body.EabKid = strings.TrimSpace(body.AcmeDirectory), strings.TrimSpace(body.EabKid)
-	if !validACMEDirectory(body.AcmeDirectory) {
-		writeError(w, 400, "validation_failed", "ACME directory must be an https:// URL")
+	if body.AcmeDirectory != "" || body.EabKid != "" || body.EabHmac != "" {
+		writeError(w, 400, "validation_failed", "Add the certificate authority at /api/ssl/authorities and send its id as authorityId")
 		return
 	}
-	if !eabValueRE.MatchString(body.EabKid) || len(body.EabKid) > 255 || (body.EabHmac != nil && (!eabValueRE.MatchString(*body.EabHmac) || len(*body.EabHmac) > 500)) {
-		writeError(w, 400, "validation_failed", "Invalid EAB key id or HMAC")
+	if body.AuthorityID != nil && !s.acmeAuthorityExists(*body.AuthorityID) {
+		writeError(w, 400, "validation_failed", "Certificate authority not found")
 		return
 	}
 	if body.Email != "" && !strings.Contains(body.Email, "@") {
@@ -122,19 +125,16 @@ func (s *Server) saveAutoSSL(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "Challenge must be http-01 or dns-01")
 		return
 	}
-	// eabHmac omitted = keep the stored HMAC; clearing the key id clears the HMAC too.
-	hmacSQL, args := "", []any{body.Enabled, body.Email, body.Staging, body.RenewDays, body.Challenge, body.AcmeDirectory, body.EabKid}
-	if body.EabHmac != nil {
-		hmacSQL, args = ",eab_hmac=?", append(args, *body.EabHmac)
-	} else if body.EabKid == "" {
-		hmacSQL = ",eab_hmac=''"
+	caSQL, args := "", []any{body.Enabled, body.Email, body.Staging, body.RenewDays, body.Challenge}
+	if body.AuthorityID != nil {
+		caSQL, args = ",authority_id=?,acme_directory='',eab_kid='',eab_hmac=''", append(args, *body.AuthorityID)
 	}
-	_, err := s.Store.DB.Exec("UPDATE ssl_settings SET enabled=?,email=?,staging=?,renew_days=?,challenge=?,acme_directory=?,eab_kid=?"+hmacSQL+" WHERE id=1", args...)
+	_, err := s.Store.DB.Exec("UPDATE ssl_settings SET enabled=?,email=?,staging=?,renew_days=?,challenge=?"+caSQL+" WHERE id=1", args...)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "ssl.autossl.update", "ssl", "autossl", map[string]any{"enabled": body.Enabled, "staging": body.Staging, "acmeDirectory": body.AcmeDirectory})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "ssl.autossl.update", "ssl", "autossl", map[string]any{"enabled": body.Enabled, "staging": body.Staging, "authorityId": body.AuthorityID})
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -159,16 +159,26 @@ func (s *Server) runAutoSSL(w http.ResponseWriter, r *http.Request) {
 // domains, or every domain it serves (not redirects). The ACME email and challenge come
 // from the SSL settings (else the owner's email and HTTP-01): users are not asked. An
 // account always acts on itself: its accountId field is overwritten with the scope.
+// authorityId (administrators only) chooses the certificate authority of these certificates:
+// 0 Let's Encrypt, -1 the one of AutoSSL. Without it a domain keeps the one it has.
 func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request) {
 	scope, ok := s.accountScope(w, r, "ssl_certificates")
 	if !ok {
 		return
 	}
 	var body struct {
-		AccountID int64    `json:"accountId"`
-		Domains   []string `json:"domains"`
+		AccountID   int64    `json:"accountId"`
+		Domains     []string `json:"domains"`
+		AuthorityID *int64   `json:"authorityId"`
 	}
 	if !decode(w, r, &body) {
+		return
+	}
+	if body.AuthorityID != nil && !requireAdmin(w, r) { // it may cost the administrator's credit
+		return
+	}
+	if body.AuthorityID != nil && *body.AuthorityID != -1 && !s.acmeAuthorityExists(*body.AuthorityID) {
+		writeError(w, 400, "validation_failed", "Certificate authority not found")
 		return
 	}
 	if scope != 0 {
@@ -224,7 +234,13 @@ func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request) {
 		if busy > 0 {
 			continue // already on its way
 		}
-		res, err := s.Store.DB.Exec(`INSERT INTO certificates(account_id,domain,kind,status) VALUES (?,?,'acme','pending')`, body.AccountID, d)
+		insert, args := `INSERT INTO certificates(account_id,domain,kind,status,authority_id) SELECT ?,?,'acme','pending',`, []any{body.AccountID, d}
+		if body.AuthorityID != nil {
+			insert, args = insert+"NULLIF(CAST(? AS SIGNED),-1)", append(args, *body.AuthorityID)
+		} else {
+			insert, args = insert+"(SELECT authority_id FROM certificates WHERE account_id=? AND domain=? AND kind='acme' ORDER BY id DESC LIMIT 1)", append(args, body.AccountID, d)
+		}
+		res, err := s.Store.DB.Exec(insert, args...)
 		if err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
@@ -236,7 +252,7 @@ func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "internal_error", "Could not queue the job")
 			return
 		}
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "ssl.issue", "certificate", security.Itoa(id), map[string]any{"domain": d})
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "ssl.issue", "certificate", security.Itoa(id), map[string]any{"domain": d, "authorityId": body.AuthorityID})
 		queued = append(queued, d)
 	}
 	writeJSON(w, 202, map[string]any{"domains": queued, "status": "queued"})
