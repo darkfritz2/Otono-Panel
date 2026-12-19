@@ -45,6 +45,9 @@ var clamFileTime = time.Minute
 // errClamSize: the file is beyond one of ClamAV's limits, so ClamAV says nothing about it.
 var errClamSize = errors.New("over a size limit of ClamAV")
 
+// errScanLate: the scan used up its time.
+var errScanLate = errors.New("the time limit was reached")
+
 // clamLimits is the name ClamAV gives a file it did not look at to the end.
 const clamLimits = "Heuristics.Limits.Exceeded"
 
@@ -77,6 +80,8 @@ type clamResult struct {
 	hits         []malwareHit
 	engine, note string   // clamd, clamscan or "" when neither ran; what there is to say about it
 	complete     bool     // it got to its end: the next scan may start from this one's time
+	stopped      string   // it started and did not get to its end: why
+	late         bool     // ... because its time was over
 	unchecked    []string // files asked about (recheck) that it did not look at
 }
 
@@ -98,7 +103,7 @@ func clamScan(username, home string, spec malwareSpec) (r clamResult) {
 		if spec.Only {
 			return nil
 		}
-		return walkPruned(home, malwareMaxFiles, malwareSkipDir, func(e walkEntry) {
+		return walkPruned(home, malwareMaxFiles, malwareSkipDir, nil, func(e walkEntry) {
 			if e.size > 0 && e.size <= clamMaxFile && !recheck[e.rel] && (spec.Since == 0 || e.ctime >= spec.Since) {
 				fn(e.rel, e.open)
 			}
@@ -120,7 +125,8 @@ func clamScan(username, home string, spec malwareSpec) (r clamResult) {
 	}
 	end := func(err error) clamResult {
 		if err != nil {
-			r.note = "ClamAV stopped: " + cleanText(err.Error(), 200)
+			r.stopped = cleanText(err.Error(), 200)
+			r.note, r.late = "ClamAV stopped: "+r.stopped, errors.Is(err, errScanLate) || errors.Is(err, errRunTimeout)
 		} else if r.complete = true; passed > 0 {
 			r.note = fmt.Sprintf("ClamAV could not check %d files", passed)
 		}
@@ -225,7 +231,7 @@ func clamdFiles(socket string, deadline time.Time, each func(func(string, func()
 			stop = fmt.Errorf("more than %d findings", clamMaxFindings)
 		}
 		if stop == nil && time.Now().After(deadline) {
-			stop = errors.New("the time limit was reached")
+			stop = errScanLate
 		}
 		if stop != nil {
 			pass(rel)
@@ -327,6 +333,9 @@ func clamdStream(socket string, file io.Reader) (string, error) {
 			if _, err := conn.Write(buf[:4+n]); err != nil {
 				break // over clamd's own size limit it answers and hangs up: read the answer
 			}
+		}
+		if readErr != nil && readErr != io.EOF {
+			return "", readErr // a part was not read: the answer would be about another file
 		}
 		if readErr != nil {
 			_, _ = conn.Write([]byte{0, 0, 0, 0})

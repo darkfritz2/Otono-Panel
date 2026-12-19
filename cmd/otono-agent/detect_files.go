@@ -57,19 +57,29 @@ const walkMaxDepth = 40
 // errWalkLimit stops a walk that met too many entries.
 var errWalkLimit = errors.New("too many files")
 
+// errWalkClosed: the names of a folder are there, the files are out of reach.
+var errWalkClosed = errors.New("the folder cannot be entered")
+
 // walkNoFollow calls fn for every regular file below root (an absolute path in an account
 // home), at most maxEntries entries and 40 levels deep. Symlinks are skipped.
 func walkNoFollow(root string, maxEntries int, fn func(walkEntry)) error {
-	return walkPruned(root, maxEntries, nil, fn)
+	return walkPruned(root, maxEntries, nil, nil, fn)
 }
 
-// walkPruned is walkNoFollow that skips every folder for which skip(rel) is true.
-func walkPruned(root string, maxEntries int, skip func(rel string) bool, fn func(walkEntry)) error {
+// walkPruned is walkNoFollow that skips every folder for which skip(rel) is true. closed (may be
+// nil) is told about folders whose files stay unseen although PHP of the account can run them
+// now (mode 0311: no list, but a known name opens) or after a chmod by their owner.
+func walkPruned(root string, maxEntries int, skip func(rel string) bool, closed func(rel string), fn func(walkEntry)) error {
 	dir, err := openSafe(root, unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return err
 	}
 	count := 0
+	tell := func(parent int, name, rel string, owner uint32) {
+		if closed != nil && (int(owner) == os.Geteuid() || unix.Faccessat(parent, name, unix.X_OK, unix.AT_EACCESS) == nil) {
+			closed(rel)
+		}
+	}
 	var walk func(fd int, rel string, depth int) error
 	walk = func(fd int, rel string, depth int) error {
 		names, err := readDirNames(fd)
@@ -81,7 +91,9 @@ func walkPruned(root string, maxEntries int, skip func(rel string) bool, fn func
 				return errWalkLimit
 			}
 			var st unix.Stat_t
-			if unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			if err := unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err == unix.EACCES {
+				return errWalkClosed // it may be listed, not entered: the same for every name
+			} else if err != nil {
 				continue
 			}
 			child := name
@@ -98,12 +110,18 @@ func walkPruned(root string, maxEntries int, skip func(rel string) bool, fn func
 				}
 				sub, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 				if err != nil {
+					if err != unix.ENOENT { // gone meanwhile
+						tell(fd, name, child, st.Uid)
+					}
 					continue
 				}
 				err = walk(sub, child, depth+1)
 				unix.Close(sub)
 				if err == errWalkLimit {
 					return err
+				}
+				if err != nil {
+					tell(fd, name, child, st.Uid)
 				}
 			}
 		}
@@ -389,7 +407,7 @@ func detectWPVerify(payload map[string]any) (map[string]any, error) {
 			return top != "wp-admin" && top != "wp-includes"
 		}
 	}
-	err = walkPruned(walkRoot, 100000, skip, func(e walkEntry) {
+	err = walkPruned(walkRoot, 100000, skip, nil, func(e walkEntry) {
 		if !phpExtRE.MatchString(e.name) || len(findings) >= 300 {
 			return
 		}

@@ -533,6 +533,9 @@ func setAntivirus(on bool) error {
 	if err := installScanner(clamPackages); err != nil {
 		return err
 	}
+	// AlertExceedsMax stays off: with it clamd calls every mail with a large or deeply packed
+	// attachment infected, and the milter below would refuse it. So clamd answers OK for a file
+	// it did not unpack to the end, to the malware scan too (docs/MALWARE.md).
 	if err := configLines("/etc/clamd.d/scan.conf", [][2]string{{"LocalSocket", clamdSock}, {"LocalSocketGroup", "virusgroup"}, {"LocalSocketMode", "660"}, {"ConcurrentDatabaseReload", "no"}}); err != nil {
 		return err
 	}

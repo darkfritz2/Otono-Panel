@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -71,7 +72,7 @@ func detectionActions(f detectionFinding) []string {
 		out = append(out, "trust-baseline") // its path is the plugin folder: nothing to quarantine
 	case (f.Rule == "plugin-changed" || f.Rule == "plugin-new-php") && f.AccountID > 0:
 		out = append(out, "quarantine", "restore", "trust-baseline")
-	case (f.Kind == "file" || f.Kind == "malware") && f.Rule != "scan-stopped" && f.AccountID > 0:
+	case (f.Kind == "file" || f.Kind == "malware") && !slices.Contains(detectsched.MalwareProblem, f.Rule) && f.AccountID > 0:
 		out = append(out, "quarantine", "restore")
 	case f.Rule == "webshell-hit" && f.AccountID > 0:
 		out = append(out, "quarantine", "restore", "block-ip")
