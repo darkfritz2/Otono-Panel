@@ -11,7 +11,9 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,8 +27,11 @@ const (
 )
 
 // pgQueryScript hands the SQL to the server as it is: \gexec sends a value, psql does not read it
-// for its own commands (\! would be a shell, \copy a file).
-const pgQueryScript = "\\getenv q OTONO_SQL\nSELECT :'q' \\gexec\n"
+// for its own commands (\! would be a shell, \copy a file). Before that it names its backend on
+// stderr, so that a query that outlives psql can be ended. printenv: \getenv needs version 15.
+const pgQueryScript = "SELECT pg_catalog.pg_backend_pid() AS pid \\gset\n\\warn " + pgBackendMark + ":pid\n\\set q `printenv OTONO_SQL`\nSELECT :'q' \\gexec\n"
+
+const pgBackendMark = "OTONO_BACKEND "
 
 const pgTablesSQL = `SELECT n.nspname AS "schema", c.relname AS "name",
 CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' WHEN 'f' THEN 'foreign table' ELSE 'table' END AS "kind",
@@ -43,6 +48,8 @@ var (
 	pgAdmin = func(sql string) (string, error) {
 		cmd := exec.Command("runuser", "-u", "postgres", "--", "psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1")
 		cmd.Dir = "/"
+		// Up to version 14 every role may make a function in "public"; a superuser must not call it.
+		cmd.Env = append(os.Environ(), "PGOPTIONS=-c search_path=pg_catalog")
 		cmd.Stdin = strings.NewReader(sql)
 		out, err := cmd.CombinedOutput()
 		return strings.TrimSpace(string(out)), err
@@ -54,8 +61,49 @@ var (
 	}
 )
 
-// postgresQuery is the op postgres.query {username, homeDir, name, databases: [{name, username}], sql}.
-// databases are all PostgreSQL databases of the account; without sql the answer is the tables.
+// pgRun runs the panel's own statements when only the outcome matters.
+func pgRun(sql string) error {
+	if out, err := pgAdmin(sql); err != nil {
+		return fmt.Errorf("postgresql: %s", pgMessage(out))
+	}
+	return nil
+}
+
+// pgOwnedBy: the database exists. It fails when its owner is another role than the panel's record
+// says, or a role that is no customer database's (a superuser, an account's query role).
+func pgOwnedBy(name, role string) (there bool, err error) {
+	if !pgName(name) || !pgName(role) {
+		return false, errors.New("invalid database or username")
+	}
+	out, err := pgAdmin(`SELECT r.rolname||' '||(r.rolsuper OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR COALESCE(shobj_description(r.oid,'pg_authid'),'')='` + pgRoleComment + `') FROM pg_database d JOIN pg_roles r ON r.oid=d.datdba WHERE d.datname='` + name + `';`)
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("postgresql: %s", pgMessage(out))
+	case out == "":
+		return false, nil
+	case out != role+" false":
+		return true, errors.New("the owner of this database is not the user the panel made for it")
+	}
+	return true, nil
+}
+
+// pgDatabaseList reads a payload's [{name, username}].
+func pgDatabaseList(raw any) (map[string]string, error) {
+	list, _ := raw.([]any)
+	owners := map[string]string{}
+	for _, item := range list {
+		db, _ := item.(map[string]any)
+		if !pgName(str(db, "name")) || !pgName(str(db, "username")) {
+			return nil, errors.New("invalid database")
+		}
+		owners[str(db, "name")] = str(db, "username")
+	}
+	return owners, nil
+}
+
+// postgresQuery is the op postgres.query {username, homeDir, name, databases: [{name, username}],
+// panelDatabases: [name], sql}. databases are all PostgreSQL databases of the account,
+// panelDatabases those of every account; without sql the answer is the tables.
 func postgresQuery(payload map[string]any) (map[string]any, error) {
 	username, name, sql := str(payload, "username"), str(payload, "name"), str(payload, "sql")
 	home, err := cleanManagedHome(str(payload, "homeDir"))
@@ -74,26 +122,30 @@ func postgresQuery(payload map[string]any) (map[string]any, error) {
 	if !fileExists("/usr/bin/psql") || !fileExists("/usr/bin/postgres") {
 		return nil, errors.New("PostgreSQL is not installed on this server")
 	}
-	list, _ := payload["databases"].([]any)
-	owners := map[string]string{}
-	for _, item := range list {
-		db, _ := item.(map[string]any)
-		if !pgName(str(db, "name")) || !pgName(str(db, "username")) {
-			return nil, errors.New("invalid database")
-		}
-		owners[str(db, "name")] = str(db, "username")
+	owners, err := pgDatabaseList(payload["databases"])
+	if err != nil {
+		return nil, err
 	}
 	if owners[name] == "" {
 		return nil, errors.New("this database is not the account's")
 	}
-	if err := pgAccountRole(username, name, owners); err != nil {
+	if err := pgAccountRole(username, name, owners, stringList(payload["panelDatabases"])); err != nil {
 		return nil, err
 	}
+	return pgRunQuery(username, home, name, sql)
+}
+
+// pgRunQuery runs the account's SQL as the account.
+func pgRunQuery(username, home, name, sql string) (map[string]any, error) {
 	// The limits stop an honest mistake. A query that lifts its own is cut after 40 seconds, with
 	// its client, and prlimit keeps a huge result from filling the server's memory.
-	env := []string{"OTONO_SQL=" + sql, "PGOPTIONS=-c statement_timeout=30s -c client_connection_check_interval=5s", "PGCLIENTENCODING=UTF8", "PGCONNECT_TIMEOUT=10"}
+	env := []string{"OTONO_SQL=" + sql, "PGOPTIONS=-c statement_timeout=30s", "PGCLIENTENCODING=UTF8", "PGCONNECT_TIMEOUT=10"}
 	stdout, stderr, err := pgAsUser(username, home, env, "prlimit", "--as=536870912", "psql", "-X", "--csv", "-v", "ON_ERROR_STOP=1", "-P", "null=NULL", "-U", username, "-d", name, "-f", "-")
+	stderr, backend := pgBackend(stderr)
 	if err != nil {
+		if backend > 0 { // the server goes on with a query whose psql is gone
+			_ = pgRun(fmt.Sprintf("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid=%d AND usename='%s';", backend, username))
+		}
 		if errors.Is(err, errRunTimeout) {
 			return nil, errors.New("the query took too long and was stopped")
 		}
@@ -109,12 +161,60 @@ func postgresQuery(payload map[string]any) (map[string]any, error) {
 	return map[string]any{"columns": columns, "rows": rows, "truncated": more, "notice": pgMessage(stderr)}, nil
 }
 
+// pgBackend takes pgQueryScript's line out of psql's messages. The first one counts: the query's
+// own messages come after it.
+func pgBackend(stderr string) (rest string, pid int) {
+	before, after, found := strings.Cut(stderr, pgBackendMark)
+	if !found {
+		return stderr, 0
+	}
+	number, after, _ := strings.Cut(after, "\n")
+	pid, _ = strconv.Atoi(strings.TrimSpace(number))
+	return before + after, pid
+}
+
 func pgName(name string) bool {
 	return databaseIdent(name) && len(name) <= 63 && name != "postgres" && !strings.HasPrefix(name, "template") && !strings.HasPrefix(name, "pg_")
 }
 
+// pgOtherRoles takes databases away from the query role of every account but username: after
+// Convert Addon Domain they are another account's. after ends open sessions and runs when the rest
+// is committed, so that none comes back.
+func pgOtherRoles(username string, owners map[string]string) (sql []string, after string) {
+	dbs, roles := []string{}, []string{}
+	for db, owner := range owners {
+		dbs, roles = append(dbs, "'"+db+"'"), append(roles, "'"+owner+"'")
+	}
+	in := strings.Join(dbs, ",")
+	other := ` AND u.rolname<>'` + username + `' AND COALESCE(shobj_description(u.oid,'pg_authid'),'')='` + pgRoleComment + `'`
+	return []string{
+		`SELECT format('REVOKE %I FROM %I', g.rolname, u.rolname) FROM pg_auth_members m JOIN pg_roles g ON g.oid=m.roleid JOIN pg_roles u ON u.oid=m.member WHERE g.rolname IN (` + strings.Join(roles, ",") + `)` + other + ` \gexec`,
+		`SELECT format('ALTER ROLE %I IN DATABASE %I RESET ALL', u.rolname, d.datname) FROM pg_db_role_setting s JOIN pg_roles u ON u.oid=s.setrole JOIN pg_database d ON d.oid=s.setdatabase WHERE d.datname IN (` + in + `)` + other + ` \gexec`,
+		// What it gave itself while it acted as the owner.
+		`SELECT DISTINCT format('REVOKE ALL ON DATABASE %I FROM %I CASCADE', d.datname, u.rolname) FROM pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) a JOIN pg_roles u ON u.oid=a.grantee WHERE d.datname IN (` + in + `)` + other + ` \gexec`,
+	}, `SELECT pg_terminate_backend(a.pid) FROM pg_stat_activity a JOIN pg_roles u ON u.oid=a.usesysid WHERE a.datname IN (` + in + `)` + other + `;`
+}
+
+// postgresRelease is the op postgres.release {username, databases: [{name, username}]}: the databases
+// belong to the account username now, and no other account's query role may open them.
+func postgresRelease(payload map[string]any) (map[string]any, error) {
+	username := str(payload, "username")
+	owners, err := pgDatabaseList(payload["databases"])
+	if err != nil || !usernameRE.MatchString(username) || len(owners) == 0 {
+		return nil, errors.New("invalid account or database")
+	}
+	pgRoleMu.Lock()
+	defer pgRoleMu.Unlock()
+	sql, after := pgOtherRoles(username, owners)
+	if err := pgRun("BEGIN;\n" + strings.Join(sql, "\n") + "\nCOMMIT;\n" + after); err != nil {
+		return nil, err
+	}
+	return map[string]any{"released": len(owners)}, nil
+}
+
 // pgAccountRole makes the account's role and sets what it may open: exactly these owners' databases.
-func pgAccountRole(username, name string, owners map[string]string) error {
+// panel are the databases the panel made, for every account.
+func pgAccountRole(username, name string, owners map[string]string, panel []string) error {
 	pgRoleMu.Lock()
 	defer pgRoleMu.Unlock()
 	if !pgName(username) {
@@ -136,15 +236,15 @@ func pgAccountRole(username, name string, owners map[string]string) error {
 	if err != nil {
 		return err
 	}
-	found := map[string]bool{}
+	found := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Fields(line)
 		if len(f) != 3 || f[2] != "false" || owners[f[0]] != f[1] {
 			continue
 		}
-		found[f[0]] = true
+		found[f[0]] = f[1]
 	}
-	if !found[name] {
+	if found[name] == "" {
 		return errors.New("this database is not there, or its owner is not the one the panel made")
 	}
 	// A role of this name that the panel did not make belongs to somebody else.
@@ -160,19 +260,28 @@ func pgAccountRole(username, name string, owners map[string]string) error {
 	default:
 		return errors.New("PostgreSQL has a role named " + username + " that the panel did not make")
 	}
+	closed := []string{"'" + name + "'"}
+	for _, db := range panel {
+		if pgName(db) {
+			closed = append(closed, "'"+db+"'")
+		}
+	}
+	others, after := pgOtherRoles(username, found)
+	sql = append(sql, others...)
 	sql = append(sql,
 		// Rights on databases that are no longer this account's.
 		fmt.Sprintf(`SELECT format('REVOKE %%I FROM %%I', g.rolname, u.rolname) FROM pg_auth_members m JOIN pg_roles g ON g.oid=m.roleid JOIN pg_roles u ON u.oid=m.member WHERE u.rolname='%s' AND g.rolname NOT IN (%s) \gexec`, username, strings.Join(roles, ",")),
 		// PostgreSQL lets every role connect to every database. Until now only owners could sign
-		// in; the account roles must not see another account's tables.
-		`SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', datname) FROM pg_database WHERE NOT datistemplate AND datname<>'postgres' AND (datacl IS NULL OR datacl::text LIKE '%{=%' OR datacl::text LIKE '%,=%') \gexec`)
-	for db := range found {
+		// in; the account roles must not see another account's tables. A database that the panel
+		// did not make keeps the rights its administrator gave it.
+		`SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', datname) FROM pg_database WHERE datname IN (`+strings.Join(closed, ",")+`) AND (datacl IS NULL OR datacl::text LIKE '%{=%' OR datacl::text LIKE '%,=%') \gexec`)
+	for db, owner := range found {
 		sql = append(sql,
-			fmt.Sprintf(`GRANT "%s" TO "%s";`, owners[db], username),
+			fmt.Sprintf(`GRANT "%s" TO "%s";`, owner, username),
 			// New tables belong to the database's own user, so that the app can use them.
-			fmt.Sprintf(`ALTER ROLE "%s" IN DATABASE "%s" SET role = '%s';`, username, db, owners[db]))
+			fmt.Sprintf(`ALTER ROLE "%s" IN DATABASE "%s" SET role = '%s';`, username, db, owner))
 	}
-	_, err = ask("rights", strings.Join(append(sql, "COMMIT;"), "\n"))
+	_, err = ask("rights", strings.Join(append(sql, "COMMIT;", after), "\n"))
 	return err
 }
 

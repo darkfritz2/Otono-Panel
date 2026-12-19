@@ -37,8 +37,8 @@ func (s *Server) postgresQuery(w http.ResponseWriter, r *http.Request) {
 		}
 		payload["sql"] = body.SQL
 	}
-	databases := []any{}
-	rows, err := s.Store.DB.Query("SELECT name,username FROM account_databases WHERE account_id=? AND engine='postgres' AND status='active'", accountID)
+	databases, panel := []any{}, []string{}
+	rows, err := s.Store.DB.Query("SELECT d.name,d.username,d.account_id=? AND d.status='active' FROM account_databases d JOIN accounts a ON a.id=d.account_id WHERE d.engine='postgres' AND a.node_id=(SELECT node_id FROM accounts WHERE id=?)", accountID, accountID)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -46,17 +46,21 @@ func (s *Server) postgresQuery(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	for rows.Next() {
 		var db, owner string
-		if err := rows.Scan(&db, &owner); err != nil {
+		var own bool
+		if err := rows.Scan(&db, &owner, &own); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
-		databases = append(databases, map[string]any{"name": db, "username": owner})
+		if own {
+			databases = append(databases, map[string]any{"name": db, "username": owner})
+		}
+		panel = append(panel, db)
 	}
 	if err := rows.Err(); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	payload["databases"] = databases
+	payload["databases"], payload["panelDatabases"] = databases, panel // panel: closed to other accounts' roles
 	result, err := s.Agent.Call(endpoint, "postgres.query", payload)
 	if err != nil {
 		writeError(w, 400, "query_failed", err.Error())

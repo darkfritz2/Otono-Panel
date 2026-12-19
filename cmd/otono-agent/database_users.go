@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -185,7 +184,13 @@ func databaseUser(payload map[string]any) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		hosts, err := s.userHosts(user)
+		// A user of this name that is not recorded for that server is somebody else's there:
+		// copyDBUser refuses then.
+		hosts := []string{}
+		ours, err := dbUserRecorded(s, user)
+		if err == nil && ours {
+			hosts, err = s.userHosts(user)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -448,8 +453,8 @@ func databaseRename(payload map[string]any) (map[string]any, error) {
 			fmt.Sprintf("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='%s'", name),
 			fmt.Sprintf(`ALTER DATABASE "%s" RENAME TO "%s"`, name, newName),
 		} {
-			if out, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", "-c", statement).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("postgresql: %s", strings.TrimSpace(string(out)))
+			if err := pgRun(statement + ";"); err != nil {
+				return nil, err
 			}
 		}
 		return map[string]any{"name": newName}, nil
@@ -555,16 +560,24 @@ func databaseRename(payload map[string]any) (map[string]any, error) {
 	if err := st.grant(s, newName); err != nil {
 		return fail(err)
 	}
+	// A warning ends the rename, and the new database is the one in use: with the saved file left,
+	// the next start of the agent would move the tables back.
+	warn := func(text string) (map[string]any, error) {
+		if err := os.Remove(saved); err != nil {
+			return nil, err
+		}
+		return map[string]any{"name": newName, "warning": text}, nil
+	}
 	// Only its views, routines and events are left; they have their copy. A table would stop this.
 	left, err := s.query("", fmt.Sprintf("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' AND TABLE_TYPE<>'VIEW';", name))
 	if err != nil || len(left) != 1 || left[0][0] != "0" {
-		return map[string]any{"name": newName, "warning": "the old database " + name + " still holds tables and was not removed"}, nil
+		return warn("the old database " + name + " still holds tables and was not removed")
 	}
 	if _, err := s.script("", "DROP DATABASE "+sqlIdent(name)+";"); err != nil {
-		return map[string]any{"name": newName, "warning": "the old, empty database " + name + " was not removed: " + err.Error()}, nil
+		return warn("the old, empty database " + name + " was not removed: " + err.Error())
 	}
 	if err := forgetDatabase(name); err != nil {
-		return nil, err
+		return warn("the old name " + name + " is still in the list of databases on other servers: " + err.Error())
 	}
 	_ = os.Remove(saved)
 	return map[string]any{"name": newName, "tables": len(tables)}, nil

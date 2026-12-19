@@ -35,10 +35,24 @@ func (m *mariadbUpgrade) isolated() (file, socket string) {
 	return filepath.Join(m.confDir, "zz-otono-upgrade.cnf"), filepath.Join(m.data, "otono-upgrade.sock")
 }
 
+// mariadbOpening is the step from which on the sites may write to the new version. Nothing goes
+// back by itself then: the old data does not have what they saved since.
+const mariadbOpening = "opening MariaDB to the sites"
+
+var errMariadbOpen = errors.New("MariaDB was open to the sites already")
+
 // manual is the way back by hand, in the order of rollback.
 func (m *mariadbUpgrade) manual(st mariadbUpgradeStatus) []string {
 	file, _ := m.isolated()
 	steps := []string{"systemctl stop otonod mariadb", "rm -f " + file}
+	if st.Step == mariadbOpening {
+		steps = []string{
+			"# First try to keep the new version: journalctl -u mariadb says what is wrong. When that is repaired:",
+			"rm -f " + file, "systemctl restart mariadb", "systemctl start otonod",
+			"# Only when it cannot be repaired, go back. Everything the sites saved since " + st.Opened + " is then only in " + st.Folder + "/data-failed: keep that folder.",
+			"systemctl stop otonod mariadb",
+		}
+	}
 	if fileExists(filepath.Join(st.Folder, "data")) { // otherwise the data folder is still the old one
 		steps = append(steps,
 			"dnf -y --disablerepo='*' --allowerasing install "+st.Folder+"/old/*.rpm",
@@ -82,7 +96,7 @@ func (m *mariadbUpgrade) apply() {
 		}
 		return ""
 	}
-	stopped, changed, err := m.change(st, step)
+	stopped, changed, err := m.change(st, step, func() { st.Opened = time.Now().UTC().Format(time.RFC3339) })
 	if err == nil {
 		note := panel()
 		if note == "" && !m.healthy() {
@@ -96,6 +110,11 @@ func (m *mariadbUpgrade) apply() {
 		return
 	}
 	log.Printf("problem: %v", err)
+	if errors.Is(err, errMariadbOpen) {
+		st.Manual = m.manual(st)
+		finish("failed", err.Error()+". Nothing was taken back, because the sites may have saved data since"+panel())
+		return
+	}
 	if stopped {
 		step("going back to MariaDB " + st.From)
 		if back := m.rollback(st, changed); back != nil {
@@ -113,8 +132,9 @@ func (m *mariadbUpgrade) apply() {
 }
 
 // change does the upgrade, to the point where the sites use the new version. stopped: MariaDB was
-// stopped. changed: the packages or the data may be different.
-func (m *mariadbUpgrade) change(st mariadbUpgradeStatus, step func(string)) (stopped, changed bool, err error) {
+// stopped. changed: the packages or the data may be different. opening runs just before the sites
+// can write; every error after it is an errMariadbOpen.
+func (m *mariadbUpgrade) change(st mariadbUpgradeStatus, step func(string), opening func()) (stopped, changed bool, err error) {
 	step("stopping the panel")
 	if out, err := m.run(3*time.Minute, "systemctl", "stop", "otonod"); err != nil {
 		return false, false, errors.New("stop the panel: " + lastLines(out, 2))
@@ -190,17 +210,22 @@ func (m *mariadbUpgrade) change(st mariadbUpgradeStatus, step func(string)) (sto
 	if err := errors.Join(m.verify(socket, st.To, tables), m.panelLogin(socket)); err != nil {
 		return true, true, err
 	}
-	step("opening MariaDB to the sites")
 	if err := m.stop(); err != nil {
 		return true, true, err
 	}
-	if err := os.Remove(file); err != nil {
-		return true, true, err
+	opening()
+	step(mariadbOpening) // on disk before the file goes: a reboot from here on starts an open server
+	err = os.Remove(file)
+	if err == nil {
+		err = m.start()
 	}
-	if err := m.start(); err != nil {
-		return true, true, err
+	if err == nil {
+		err = m.verify("", st.To, tables)
 	}
-	return true, true, m.verify("", st.To, tables)
+	if err != nil {
+		return true, true, fmt.Errorf("%w: %w", errMariadbOpen, err)
+	}
+	return true, true, nil
 }
 
 // stop waits for the process itself: systemd gives up after five minutes, and the full shutdown of
@@ -305,10 +330,8 @@ func (m *mariadbUpgrade) rollback(st mariadbUpgradeStatus, changed bool) error {
 	if err := m.start(); err != nil {
 		return err
 	}
-	if err := m.verify("", mariadbSeries(st.From), tables); err != nil {
-		return err
-	}
-	return os.RemoveAll(filepath.Join(st.Folder, "data-failed"))
+	// data-failed stays until the administrator deletes the copies.
+	return m.verify("", mariadbSeries(st.From), tables)
 }
 
 // dumpAllDatabases writes every database, the panel's own and the user table included.

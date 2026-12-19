@@ -283,6 +283,9 @@ func TestMariadbUpgradeGoesBack(t *testing.T) {
 			if f.did("systemctl start otonod") == -1 {
 				t.Error("the panel was not started")
 			}
+			if c.state == "rolled_back" && !fileExists(filepath.Join(st.Folder, "data-failed")) {
+				t.Error("data-failed was removed")
+			}
 			if fileExists(st.Folder) != (c.state == "rolled_back") {
 				t.Errorf("folder kept: %v", fileExists(st.Folder))
 			}
@@ -329,5 +332,38 @@ func TestMariadbDumpComplete(t *testing.T) {
 		if err := dumpComplete(file); (err == nil) != good {
 			t.Errorf("%q: %v", text, err)
 		}
+	}
+}
+
+// Once the sites can write, nothing goes back by itself: their new data is only in the new version.
+func TestMariadbUpgradeStaysOnceOpen(t *testing.T) {
+	for name, broken := range map[string]string{"start": "systemctl start mariadb", "version": "mariadb -N -B -e SELECT VERSION()"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeServer(t)
+			st := f.prepared(t)
+			file, _ := f.m.isolated()
+			f.m.run = func(d time.Duration, name string, args ...string) (string, error) {
+				// The system tables are done and the file that keeps the sites out is gone: the opening.
+				if name+" "+strings.Join(args, " ") == broken && f.did("mariadb-upgrade") != -1 && !fileExists(file) {
+					return "broken", errors.New("exit status 1")
+				}
+				return f.run(d, name, args...)
+			}
+			f.m.apply()
+			got, _ := f.m.readStatus()
+			manual := strings.Join(got.Manual, "\n")
+			if got.State != "failed" || got.Opened == "" || !strings.Contains(manual, got.Opened) || !strings.Contains(manual, "systemctl restart mariadb") {
+				t.Fatalf("%+v", got)
+			}
+			if f.version != "11.8.9" || f.content(t) != "new" || f.did("dnf -y --disablerepo=* --allowerasing install "+filepath.Join(st.Folder, "old")) != -1 {
+				t.Errorf("went back: version %s, data %s", f.version, f.content(t))
+			}
+			if f.did("systemctl start otonod") == -1 {
+				t.Error("the panel was not started")
+			}
+			if _, err := f.m.clean(); err == nil {
+				t.Error("the copies were removed")
+			}
+		})
 	}
 }

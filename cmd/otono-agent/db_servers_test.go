@@ -286,6 +286,30 @@ func TestRemoteDBServer(t *testing.T) {
 	if !canLogin(remote, "zzdbs_u2", "third-password-3", "zzdbs_one") || !canLogin(localDB, "zzdbs_u2", "third-password-3", "") {
 		t.Error("the password is not the same on both servers")
 	}
+	// A shared server: somebody else's user of this name is there.
+	if _, err := remote.script("", "CREATE USER 'zzdbs_u3'@'"+ip+"' IDENTIFIED BY 'stranger-password'; CREATE DATABASE zzdbs_there;"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dropDBUser("zzdbs_u3") }()
+	_, err = databaseUser(map[string]any{"action": "create", "username": "zzdbs_u3", "password": "own-password-33"})
+	must("user 3", err)
+	if _, err := databaseUser(map[string]any{"action": "grant", "username": "zzdbs_u3", "name": "zzdbs_one", "privileges": []any{"SELECT"}}); err == nil || !strings.Contains(err.Error(), "exists already") {
+		t.Errorf("rights for a stranger's user: %v", err)
+	}
+	if err := runRestoreGrants("GRANT USAGE ON *.* TO `zzdbs_u3`@`localhost` IDENTIFIED BY PASSWORD '*0123456789ABCDEF0123456789ABCDEF01234567';\nGRANT SELECT ON `zzdbs\\_one`.* TO `zzdbs_u3`@`localhost`;\n"); err == nil {
+		t.Error("a restore took over a stranger's user")
+	}
+	if canLogin(remote, "zzdbs_u3", "stranger-password", "zzdbs_one") || !canLogin(remote, "zzdbs_u3", "stranger-password", "") {
+		t.Error("the stranger's user has rights here, or another password")
+	}
+	// The panel's list names a database that was dropped meanwhile, and one that is there.
+	if _, err := dbServerSync(map[string]any{"servers": []any{def(nil)}, "databases": map[string]any{"zzdbs_dropped": 7.0, "zzdbs_there": 7.0}}); err != nil {
+		t.Fatal(err)
+	}
+	if reg, _ := readDBRegistry(); reg.Databases["zzdbs_dropped"] != 0 || reg.Databases["zzdbs_there"] != 7 {
+		t.Errorf("the registry after a sync: %v", reg.Databases)
+	}
+	must("forget", forgetDatabase("zzdbs_there"))
 	must("import", importSQL("zzdbs_one", "dump", strings.NewReader("CREATE TABLE a (id INT); INSERT INTO a VALUES (1),(2);\n")))
 	_, err = remote.script("zzdbs_one", "CREATE VIEW v AS SELECT COUNT(*) AS n FROM a;")
 	must("view", err)
@@ -336,6 +360,19 @@ func TestRemoteDBServer(t *testing.T) {
 	if s, _ := serverOf(app); s.id() != 7 || !canLogin(remote, appUser, appPass, app) {
 		t.Error("the app's database is not on the default server")
 	}
+
+	// What comes with a site of its own stays here: its settings name localhost.
+	defer dropNewDatabase("zzdbs_import", "")
+	if created, skipped := createRestoreDatabases([]string{"zzdbs_import"}, nil); len(created) != 1 {
+		t.Errorf("restore: %v", skipped)
+	}
+	if s, err := serverOf("zzdbs_import"); s != nil || err != nil || !databaseExists("zzdbs_import") {
+		t.Errorf("an imported database is on %v (%v)", s, err)
+	}
+	if note := databasePlaceNote([]string{"zzdbs_import", "zzdbs_two"}, true); !strings.Contains(note, "made on this server") || !strings.Contains(note, "zzdbs_two on "+ip) {
+		t.Errorf("note: %q", note)
+	}
+	dropNewDatabase("zzdbs_import", "")
 
 	// PHP as WordPress connects: the flags wpDatabaseTLS sets.
 	php := fmt.Sprintf(`$m=mysqli_init(); $ok=@mysqli_real_connect($m,getenv("H"),getenv("U"),getenv("P"),getenv("D"),%d,null,MYSQLI_CLIENT_SSL|MYSQLI_CLIENT_SSL_DONT_VERIFY_SERVER_CERT); echo $ok ? mysqli_fetch_row(mysqli_query($m,"SHOW STATUS LIKE 'Ssl_cipher'"))[1] : "failed ".mysqli_connect_error();`, port)

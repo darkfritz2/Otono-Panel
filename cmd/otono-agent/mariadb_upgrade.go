@@ -46,6 +46,7 @@ type mariadbUpgradeStatus struct {
 	To       string   `json:"to"`
 	Message  string   `json:"message"`
 	Manual   []string `json:"manual,omitempty"` // what to do by hand, one command or sentence each
+	Opened   string   `json:"opened,omitempty"` // since when the sites may write to the new version
 	Folder   string   `json:"folder"`           // the dump, the data copy and the packages
 	Kept     bool     `json:"kept"`             // the folder is there
 	Started  string   `json:"started"`

@@ -241,6 +241,7 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	databases, replacedDatabases, skippedDatabases := dumps.created, dumps.replaced, dumps.skipped
+	databaseNote := databasePlaceNote(slices.Concat(databases, replacedDatabases), otonoAccount == "")
 	databaseUsers := map[string]string{}
 	// The archive's own database users, with their password hashes (migration_cpanel.go);
 	// a database none of them may use gets a new user with a random password.
@@ -323,7 +324,7 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 		skipped = append(skipped, more...)
 		skipped = append(skipped, cpNotImported()...)
 	}
-	return map[string]any{"username": username, "home": home, "domain": domain, "restored": true, "databases": databases, "databaseUsers": databaseUsers, "extraDatabaseUsers": extraDatabaseUsers, "skippedDatabases": skippedDatabases, "replacedDatabases": replacedDatabases,
+	return map[string]any{"username": username, "home": home, "domain": domain, "restored": true, "databases": databases, "databaseUsers": databaseUsers, "extraDatabaseUsers": extraDatabaseUsers, "skippedDatabases": skippedDatabases, "replacedDatabases": replacedDatabases, "databaseNote": databaseNote,
 		"sites": sites, "mainPhpVersion": mainPHP, "phpDirectivesMoved": phpMoved, "certificates": certificates, "mailboxes": mailboxes, "forwarders": forwarders, "ftpLogins": ftpLogins, "oldHome": oldFTPHome, "autoresponders": autoresponders, "catchall": catchall, "contactEmail": cpContactEmail(source, username), "dnsRecords": zoneRecords, "serverIP": cpServerIP(source, username), "skipped": skipped}, nil
 }
 
@@ -695,7 +696,7 @@ var cpmoveSystemSchemas = map[string]bool{"mysql": true, "information_schema": t
 // databaseExists reports whether a database of that name exists. name has passed
 // databaseIdent. A failed query counts as "exists", so nothing is overwritten.
 func databaseExists(name string) bool {
-	s, err := targetDBServer(name)
+	s, err := serverOf(name)
 	if err != nil {
 		return true
 	}

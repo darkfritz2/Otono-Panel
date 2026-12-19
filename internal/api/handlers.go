@@ -1157,16 +1157,9 @@ func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 
 // databasePassword: POST /api/databases/{id}/password. Sets a new generated password.
 func (s *Server) databasePassword(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.accountScope(w, r, "databases")
+	// Active only: a database that could not be made may have the name of somebody else's user.
+	id, _, _, _, _, ok := s.ownDatabase(w, r)
 	if !ok {
-		return
-	}
-	id, ok := parseID(r)
-	if !ok {
-		writeError(w, 400, "invalid_id", "Invalid database")
-		return
-	}
-	if !s.ownedRow(w, scope, ownerDatabase, id) {
 		return
 	}
 	password := security.RandomToken(18)
@@ -1177,16 +1170,8 @@ func (s *Server) databasePassword(w http.ResponseWriter, r *http.Request) {
 // databaseRemote: PATCH /api/databases/{id}/remote. Sets the remote hosts. The grants are
 // made again, so the answer carries a new password.
 func (s *Server) databaseRemote(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.accountScope(w, r, "databases")
+	id, _, _, _, _, ok := s.ownDatabase(w, r)
 	if !ok {
-		return
-	}
-	id, ok := parseID(r)
-	if !ok {
-		writeError(w, 400, "invalid_id", "Invalid database")
-		return
-	}
-	if !s.ownedRow(w, scope, ownerDatabase, id) {
 		return
 	}
 	var body struct {

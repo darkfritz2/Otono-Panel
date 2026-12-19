@@ -77,15 +77,19 @@ func databaseCreate(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("unsupported charset")
 	}
 	if engine == "postgres" || engine == "postgresql" {
-		for _, statement := range []string{
-			fmt.Sprintf("CREATE ROLE \"%s\" LOGIN PASSWORD '%s'", username, password),
-			fmt.Sprintf("CREATE DATABASE \"%s\" OWNER \"%s\"", name, username),
-			// Otherwise every role may connect, the query page's account roles too (postgres_query.go).
-			fmt.Sprintf("REVOKE CONNECT ON DATABASE \"%s\" FROM PUBLIC", name),
-		} {
-			if out, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", "-c", statement).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("postgresql: %s", strings.TrimSpace(string(out)))
-			}
+		if !pgName(name) || !pgName(username) {
+			return nil, errors.New("invalid database or username")
+		}
+		if err := pgRun(fmt.Sprintf(`CREATE ROLE "%s" LOGIN PASSWORD '%s';`, username, password)); err != nil {
+			return nil, err
+		}
+		if err := pgRun(fmt.Sprintf(`CREATE DATABASE "%s" OWNER "%s";`, name, username)); err != nil {
+			_ = pgRun(fmt.Sprintf(`DROP ROLE "%s";`, username)) // made just above; databaseDelete drops only the owner of a database
+			return nil, err
+		}
+		// Otherwise every role may connect, the query page's account roles too (postgres_query.go).
+		if err := pgRun(fmt.Sprintf(`REVOKE CONNECT ON DATABASE "%s" FROM PUBLIC;`, name)); err != nil {
+			return nil, err
 		}
 		return map[string]any{"name": name, "username": username, "engine": "postgres", "created": true}, nil
 	}
@@ -126,12 +130,15 @@ func databaseDelete(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("invalid database or username")
 	}
 	if engine == "postgres" || engine == "postgresql" {
-		for _, statement := range []string{
-			fmt.Sprintf("DROP DATABASE IF EXISTS \"%s\"", name),
-			fmt.Sprintf("DROP ROLE IF EXISTS \"%s\"", username),
-		} {
-			if out, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", "-c", statement).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("postgresql: %s", strings.TrimSpace(string(out)))
+		// A database that was never made (the name of its role was taken) has no role to drop
+		// either: the role of that name is somebody else's.
+		there, err := pgOwnedBy(name, username)
+		if err != nil {
+			return nil, err
+		}
+		if there {
+			if err := pgRun(fmt.Sprintf("DROP DATABASE \"%s\";\nDROP ROLE \"%s\";", name, username)); err != nil {
+				return nil, err
 			}
 		}
 		return map[string]any{"name": name, "engine": "postgres", "deleted": true}, nil
@@ -157,6 +164,11 @@ func databaseDelete(payload map[string]any) (map[string]any, error) {
 		}
 		shared = shared || others > 0 && at.id() == s.id()
 		kept = kept || others > 0
+	}
+	if ours, err := dbUserRecorded(s, username); err != nil {
+		return nil, err
+	} else if !ours {
+		shared = true // somebody else's user of this name on that server: it stays
 	}
 	for _, host := range hosts {
 		if !shared {
@@ -201,9 +213,15 @@ func databasePassword(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("invalid database password request")
 	}
 	if engine == "postgres" || engine == "postgresql" {
-		sql := fmt.Sprintf("ALTER ROLE \"%s\" WITH PASSWORD '%s';", username, password)
-		if out, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", "-c", sql).CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("postgresql: %s", strings.TrimSpace(string(out)))
+		there, err := pgOwnedBy(name, username)
+		if err != nil {
+			return nil, err
+		}
+		if !there {
+			return nil, errors.New("the database does not exist")
+		}
+		if err := pgRun(fmt.Sprintf(`ALTER ROLE "%s" WITH PASSWORD '%s';`, username, password)); err != nil {
+			return nil, err
 		}
 		return map[string]any{"passwordChanged": true}, nil
 	}
@@ -316,9 +334,9 @@ func databaseStats(payload map[string]any) (map[string]any, error) {
 			continue
 		}
 		if engine == "postgres" || engine == "postgresql" {
-			if out, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-tAc", fmt.Sprintf("SELECT pg_database_size('%s')", name)).Output(); err == nil {
+			if out, err := pgAdmin(fmt.Sprintf("SELECT pg_database_size('%s');", name)); err == nil {
 				var bytes int64
-				fmt.Sscan(strings.TrimSpace(string(out)), &bytes)
+				fmt.Sscan(out, &bytes)
 				sizes[name] = float64(bytes) / 1024 / 1024
 			}
 		} else {

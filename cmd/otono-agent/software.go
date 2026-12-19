@@ -193,13 +193,14 @@ func createAppDatabase(username, prefix string) (string, string, string, error) 
 		return "", "", "", err
 	}
 	// The database first, on its own: when the name exists already, nothing is dropped.
-	if err := createEmptyDatabase(name); err != nil {
+	s, err := defaultDBServer()
+	if err == nil {
+		err = createDatabaseOn(s, name)
+	}
+	if err != nil {
 		return "", "", "", fmt.Errorf("database: %w", err)
 	}
-	s, err := serverOf(name)
-	if err == nil {
-		err = claimDatabase(s, name, name)
-	}
+	err = claimDatabase(s, name, name)
 	if err == nil {
 		account := "'" + name + "'@'" + s.userHost() + "'"
 		_, err = s.script("", fmt.Sprintf("CREATE USER %s IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON %s TO %s;", account, password, grantDB(name), account))
@@ -520,11 +521,13 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	if out, err := userRun(username, home, 30*time.Second, wpDatabaseScript, dbEnv, clone.php, "--", target); err != nil {
 		return fail(fmt.Errorf("staging config: %s", lastLines(out, 2)))
 	}
-	if err := wpDatabaseTLS(newServer, func(args ...string) error {
-		_, err := clone.wp(false, 30*time.Second, args...)
-		return err
-	}); err != nil {
-		return fail(err)
+	if newServer != nil || liveServer != nil { // both local: flags of the customer's own stay
+		if err := wpDatabaseTLS(newServer, func(args ...string) error {
+			_, err := clone.wp(false, 30*time.Second, args...)
+			return err
+		}); err != nil {
+			return fail(err)
+		}
 	}
 	// Database: exported with the live site's own credentials and loaded with the staging
 	// user's, as the account user, so the dump can only reach the new database.

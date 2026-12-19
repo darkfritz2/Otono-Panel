@@ -267,6 +267,9 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 		}
 		message += "; databases not imported (they exist here already unless it says why): " + strings.Join(names, ", ")
 	}
+	if note, _ := result["databaseNote"].(string); note != "" {
+		message += "; " + note
+	}
 	if notImported := w.importCPanelParts(endpoint, accountID, domain, result); len(notImported) > 0 {
 		message += "; not imported: " + strings.Join(notImported, "; ")
 		_ = w.Store.Audit(0, "system", "migration.not_imported", "migration", strconv.FormatInt(j.payload.MigrationID, 10), map[string]any{"items": notImported})

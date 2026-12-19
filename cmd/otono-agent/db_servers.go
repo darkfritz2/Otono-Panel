@@ -301,7 +301,7 @@ func serverOf(database string) (*dbServer, error) {
 	return reg.server(reg.Databases[database])
 }
 
-// defaultDBServer is where a database goes that comes from an installer, an import or a restore.
+// defaultDBServer is where an installer's database goes.
 func defaultDBServer() (*dbServer, error) {
 	reg, err := readDBRegistry()
 	if err != nil {
@@ -310,22 +310,28 @@ func defaultDBServer() (*dbServer, error) {
 	return reg.server(reg.Default)
 }
 
-// targetDBServer is where name is, or will be when it does not exist yet.
-func targetDBServer(name string) (*dbServer, error) {
+// databasePlaceNote says where imported or restored databases are, when the administrator may
+// expect them elsewhere. foreign: the site's settings come from another panel and name localhost.
+func databasePlaceNote(databases []string, foreign bool) string {
 	reg, err := readDBRegistry()
 	if err != nil {
-		return nil, err
+		return ""
 	}
-	if id, ok := reg.Databases[name]; ok {
-		return reg.server(id)
+	here, elsewhere, notes := false, []string{}, []string{}
+	for _, db := range databases {
+		if s, err := reg.server(reg.Databases[db]); err == nil && s != nil {
+			elsewhere = append(elsewhere, db+" on "+s.appHost())
+		} else {
+			here = true
+		}
 	}
-	if reg.Default == 0 {
-		return nil, nil
+	if here && reg.Default != 0 {
+		notes = append(notes, "the databases were made on this server, not on the server for new databases, because the site's settings name localhost; a site whose settings name another database server needs 127.0.0.1 there")
 	}
-	if here, err := localDB.hasDatabase(name); err != nil || here {
-		return nil, err
+	if foreign && len(elsewhere) > 0 {
+		notes = append(notes, "the site's settings must name the server of these databases: "+strings.Join(elsewhere, ", "))
 	}
-	return reg.server(reg.Default)
+	return strings.Join(notes, "; ")
 }
 
 // rememberDatabase records where a database is, and its user; before they are made, so that one
@@ -386,17 +392,21 @@ func claimDatabase(s *dbServer, database, user string) error {
 	return rememberDatabase(s, database, user)
 }
 
-// createEmptyDatabase makes a database for an import or a restore: where it was, or on the server
-// for new databases.
+// createEmptyDatabase makes a database for an import or a restore: where it was, otherwise here and
+// not on the server for new databases. The site that comes with it names localhost in its settings.
 func createEmptyDatabase(database string) error {
-	s, err := targetDBServer(database)
+	s, err := serverOf(database)
 	if err != nil {
 		return err
 	}
+	return createDatabaseOn(s, database)
+}
+
+func createDatabaseOn(s *dbServer, database string) error {
 	if err := claimDatabase(s, database, ""); err != nil {
 		return err
 	}
-	_, err = s.script("", "CREATE DATABASE "+sqlIdent(database)+" CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;")
+	_, err := s.script("", "CREATE DATABASE "+sqlIdent(database)+" CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;")
 	if err != nil {
 		if there, checked := s.hasDatabase(database); checked == nil && !there {
 			_ = forgetDatabase(database)
@@ -437,6 +447,9 @@ func dropNewDatabase(database, user string) {
 		return
 	}
 	script := "DROP DATABASE IF EXISTS " + sqlIdent(database) + ";"
+	if ours, err := dbUserRecorded(s, user); err != nil || !ours {
+		user = "" // the claim was refused: a user of this name there is somebody else's
+	}
 	if user != "" {
 		script += fmt.Sprintf(" DROP USER IF EXISTS '%s'@'%s';", user, s.userHost())
 	}
@@ -466,6 +479,16 @@ func dropDBUser(user string) error {
 	return nil
 }
 
+// dbUserRecorded: the panel made this user on s. On another server, a user that is not recorded
+// belongs to somebody else who uses that server. Here every name is the panel's.
+func dbUserRecorded(s *dbServer, user string) (bool, error) {
+	if s == nil {
+		return true, nil
+	}
+	reg, err := readDBRegistry()
+	return slices.Contains(reg.Users[user], s.ID), err
+}
+
 // userServers are the servers a database user may exist on: always the local one, first.
 func userServers(user string) ([]*dbServer, error) {
 	reg, err := readDBRegistry()
@@ -483,7 +506,7 @@ func userServers(user string) ([]*dbServer, error) {
 	return out, nil
 }
 
-// dbUserAnywhere: the user exists here, where the registry says, or on the default server.
+// dbUserAnywhere: the user exists here or where the registry says.
 func dbUserAnywhere(user string) (bool, error) {
 	if !databaseIdent(user) {
 		return false, errors.New("invalid user")
@@ -491,13 +514,6 @@ func dbUserAnywhere(user string) (bool, error) {
 	servers, err := userServers(user)
 	if err != nil {
 		return false, err
-	}
-	def, err := defaultDBServer()
-	if err != nil {
-		return false, err
-	}
-	if def != nil {
-		servers = append(servers, def)
 	}
 	for _, s := range servers {
 		if there, err := s.hasUser(user); err != nil || there {
@@ -606,6 +622,19 @@ func runRestoreGrants(script string) error {
 		}
 		if s != nil {
 			part = strings.NewReplacer("@`localhost`", "@`"+s.ClientHost+"`", "@'localhost'", "@'"+s.ClientHost+"'").Replace(part)
+		}
+		for _, user := range users[id] {
+			// The backup's statement would set the password of somebody else's user.
+			if ours, err := dbUserRecorded(s, user); err != nil {
+				return err
+			} else if ours {
+				continue
+			}
+			if there, err := s.hasUser(user); err != nil {
+				return err
+			} else if there {
+				return fmt.Errorf("a user named %s exists already on %s", user, s.Name)
+			}
 		}
 		if _, err := s.script("", part+"FLUSH PRIVILEGES;\n"); err != nil {
 			return err
@@ -804,6 +833,14 @@ func dbServerSync(payload map[string]any) (map[string]any, error) {
 	for name := range databases {
 		if _, known := reg.Databases[name]; !known && databaseIdent(name) {
 			if id := intValue(databases, name, 0); id > 0 {
+				// The panel's list may be older than a drop that just ended: only what is really
+				// there comes back. When the server does not answer the entry comes back too,
+				// because a database that is elsewhere must not be taken for a local one.
+				if s, err := reg.server(id); err == nil && !lost {
+					if there, err := s.hasDatabase(name); err == nil && !there {
+						continue
+					}
+				}
 				reg.Databases[name] = id
 			}
 		}
