@@ -384,70 +384,44 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeAccountAction(w, r, id, body.Action) {
 		return
 	}
+	if body.Action == "change_package" {
+		accountLimitsMu.Lock()
+		defer accountLimitsMu.Unlock()
+	}
 	if !s.resellerActionWithinLimits(w, r, id, body.Action, body.PackageID, body.QuotaMB, body.IPAddress) {
 		return
 	}
-	var username, home, domain, status string
-	if err := s.Store.DB.QueryRow("SELECT username,home_dir,domain,status FROM accounts WHERE id=?", id).Scan(&username, &home, &domain, &status); err != nil {
-		writeError(w, 404, "not_found", "Account not found")
-		return
+	a, denied := s.loadAccountRow(id)
+	if denied == nil {
+		denied = accountStateDenied(a, body.Action)
 	}
-	if (status == "terminated" && body.Action != "terminate") || status == "terminating" || status == "suspending" || status == "unsuspending" {
-		writeError(w, 409, "conflict", "Account operation is already in progress or terminated")
+	if denied != nil {
+		denied.write(w)
 		return
 	}
 	switch body.Action {
 	case "suspend", "unsuspend", "terminate":
-		pending := map[string]string{"suspend": "suspending", "unsuspend": "unsuspending", "terminate": "terminating"}[body.Action]
-		if body.Action == "unsuspend" {
-			if status != "suspended" {
-				writeError(w, 409, "conflict", "Account is not suspended")
-				return
-			}
-			var prevent bool
-			_ = s.Store.DB.QueryRow("SELECT prevent_unsuspend FROM accounts WHERE id=?", id).Scan(&prevent)
-			if prevent {
-				writeError(w, 409, "conflict", "Unsuspend protection is enabled")
-				return
-			}
-		}
-		if body.Action == "suspend" && status == "suspended" {
-			writeError(w, 409, "conflict", "Account is already suspended")
-			return
-		}
-		if reason := s.preHook(r, "pre.account."+body.Action, map[string]any{"accountId": id, "domain": domain, "username": username, "reason": body.Reason}); reason != "" {
-			writeError(w, 403, "hook_denied", reason)
-			return
-		}
-		if _, err := s.Store.DB.Exec(`UPDATE accounts SET status=?, suspend_reason=?, prevent_unsuspend=?, updated_at=UTC_TIMESTAMP(3) WHERE id=?`,
-			pending, body.Reason, body.PreventUnsuspend, id); err != nil {
-			writeError(w, 500, "internal_error", err.Error())
-			return
-		}
-		job := map[string]any{"accountId": id, "username": username, "homeDir": home, "domain": domain, "previousStatus": status}
-		detail := map[string]any{"reason": body.Reason}
+		var options map[string]any
 		if body.Action == "terminate" {
-			job["keepDns"], job["keepHome"] = body.KeepDNS, body.KeepHome
-			detail["keepDns"], detail["keepHome"], detail["backupFirst"] = body.KeepDNS, body.KeepHome, body.BackupFirst
+			options = map[string]any{"keepDns": body.KeepDNS, "keepHome": body.KeepHome}
 		}
-		if err := s.queueAccountJob("account."+body.Action, id, job, body.Action == "terminate" && body.BackupFirst); err != nil {
-			_, _ = s.Store.DB.Exec("UPDATE accounts SET status=? WHERE id=?", status, id)
-			writeError(w, 500, "internal_error", err.Error())
+		pending, denied := s.setAccountState(r, a, body.Action, body.Reason, body.PreventUnsuspend, options, body.Action == "terminate" && body.BackupFirst)
+		if denied != nil {
+			denied.write(w)
 			return
 		}
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account."+body.Action, "account", security.Itoa(id), detail)
 		writeJSON(w, 202, map[string]any{"status": pending})
 		return
 	case "change_package":
-		var packageName string
-		if err := s.Store.DB.QueryRow("SELECT name FROM packages WHERE id=?", body.PackageID).Scan(&packageName); err != nil {
-			writeError(w, 400, "invalid_package", "Package not found")
+		pkg, denied := s.packageByID(body.PackageID)
+		if denied == nil {
+			denied = s.queuePackageChange(r, a, pkg)
+		}
+		if denied != nil {
+			denied.write(w)
 			return
 		}
-		_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('account.package','queued',?)`,
-			fmt.Sprintf(`{"accountId":%d,"packageId":%d}`, id, body.PackageID))
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account.package.change", "account", security.Itoa(id), map[string]any{"package": packageName})
-		writeJSON(w, 202, map[string]any{"status": "queued", "package": packageName})
+		writeJSON(w, 202, map[string]any{"status": "queued", "package": pkg.Name})
 		return
 	case "change_quota":
 		if body.QuotaMB == nil || *body.QuotaMB < 0 {
@@ -475,20 +449,15 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"status": "updated", "featureListId": body.FeatureListID})
 		return
 	case "change_ip":
-		addr, err := netip.ParseAddr(strings.TrimSpace(body.IPAddress))
-		if err != nil {
-			writeError(w, 400, "validation_failed", "Invalid IP address")
+		ip, denied := parseAccountIP(body.IPAddress)
+		if denied == nil {
+			denied = s.queueIPChange(r, a, ip)
+		}
+		if denied != nil {
+			denied.write(w)
 			return
 		}
-		// shortcut: accounts are IPv4-only (A records, single nginx listen); add AAAA and dual listen before allowing v6.
-		if !addr.Is4() {
-			writeError(w, 400, "validation_failed", "Account IPs must be IPv4 for now")
-			return
-		}
-		_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('account.ip','queued',?)`,
-			fmt.Sprintf(`{"accountId":%d,"ipAddress":%q}`, id, addr.String()))
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account.ip.change", "account", security.Itoa(id), map[string]any{"ip": addr.String()})
-		writeJSON(w, 202, map[string]any{"status": "queued", "ipAddress": addr.String()})
+		writeJSON(w, 202, map[string]any{"status": "queued", "ipAddress": ip})
 		return
 	default:
 		writeError(w, 400, "invalid_action", "Unknown action")

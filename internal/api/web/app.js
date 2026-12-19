@@ -1521,6 +1521,7 @@ async function renderDashboard(content) {
 // ---- Admin: hosting accounts (/accounts) ---------------------------------------------------
 async function renderAccounts(content) {
   const [data, features] = await Promise.all([api('/api/accounts'), api('/api/feature-lists')]);
+  const { bulkAccounts } = await import('./bulk-accounts.js');
   const featureOptions = features.items.map((f) => ({ value: f.id, label: f.name }));
   content.innerHTML = head(
     'Accounts',
@@ -1529,6 +1530,7 @@ async function renderAccounts(content) {
   );
   content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Domain</th><th>User</th><th>Package</th><th>Server</th><th>Status</th><th></th></tr></thead><tbody>
     ${data.items.map((a) => `<tr><td><strong>${esc(a.domain)}</strong><div class="mono small muted">${esc(a.homeDir)}</div></td><td>${esc(a.username)}</td><td>${esc(a.package)}</td><td>${esc(a.node)}</td><td>${badge(a.status)}</td><td class="row-actions"><button class="btn sm primary" data-login="${a.id}" ${a.status === 'active' ? '' : 'disabled'} title="Open this account's panel">Log in</button> <select class="sm" data-account="${a.id}" aria-label="Actions for ${esc(a.domain)}"><option value="">Actions…</option>${ACCOUNT_ACTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No accounts.</td></tr>'}</tbody></table></div>`;
+  bulkAccounts(content, data.items, extraUI());
   document.getElementById('add-account').onclick = async () => {
     const [packages, nodes] = await Promise.all([api('/api/packages'), api('/api/nodes')]);
     openModal(
@@ -2083,12 +2085,14 @@ async function renderResellerPage(route, content) {
   if (route === 'security') return renderAccountPage('security', content);
   if (route === 'accounts') {
     const data = await api('/api/reseller/accounts');
+    const { bulkAccounts } = await import('./bulk-accounts.js');
     content.innerHTML = head(
       'My accounts',
       'Accounts owned by your reseller profile.',
       `<button class="btn primary" id="reseller-add-account">Create account</button>`,
     );
     content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Domain</th><th>User</th><th>Package</th><th>IP</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((a) => `<tr><td><strong>${esc(a.domain)}</strong></td><td>${esc(a.username)}</td><td>${esc(a.package)}</td><td class="mono">${esc(a.ipAddress)}</td><td>${badge(a.status)}</td><td><button class="btn sm" data-reseller-account="${a.id}">Manage</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No accounts.</td></tr>'}</tbody></table></div>`;
+    bulkAccounts(content, data.items, extraUI(), data.reseller);
     document.getElementById('reseller-add-account').onclick = async () => {
       const [packages, nodes, overview] = await Promise.all([
         api('/api/reseller/packages'),
