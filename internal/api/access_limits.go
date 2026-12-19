@@ -133,7 +133,11 @@ func (s *Server) mayKeepPMA(r *http.Request) bool {
 		return false
 	}
 	if grantOf(r) == nil {
-		return true
+		if user.Role != "account" {
+			return true
+		}
+		_, _, status, err := s.currentAccount(r)
+		return err == nil && status == "active"
 	}
 	g, err := s.subuserGrant(user.ID)
 	return err == nil && g.has("databases")
