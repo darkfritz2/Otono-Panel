@@ -50,14 +50,88 @@ type heldMessage struct {
 
 // boxtrapperDir holds one folder per held message, named by its token.
 func boxtrapperDir() string { return "/var/lib/otono/boxtrapper" }
-func boxtrapperEnabled(domain string) bool {
-	_, err := os.Stat(filepath.Join("/etc/otono/mail/boxtrapper", domain+".enabled"))
-	return err == nil
+
+var boxtrapperConfDir = "/etc/otono/mail/boxtrapper" // a variable for the tests
+
+func boxtrapperFlag(domain string) string  { return filepath.Join(boxtrapperConfDir, domain+".enabled") }
+func boxtrapperEnabled(domain string) bool { return fileExists(boxtrapperFlag(domain)) }
+
+// boxtrapperOn: at least one domain uses BoxTrapper.
+func boxtrapperOn() bool {
+	flags, _ := filepath.Glob(filepath.Join(boxtrapperConfDir, "*.enabled"))
+	return len(flags) > 0
+}
+
+// junkMarkOn: something besides mail filtering marks mail for the Junk folder (X-Otono-Folder):
+// mail by country, or BoxTrapper for a message whose sender cannot be challenged.
+func junkMarkOn() bool { return mailCountryJunkOn() || boxtrapperOn() }
+
+// setBoxtrapper turns BoxTrapper on or off for a domain, with the Junk rule it needs.
+func setBoxtrapper(domain string, on bool) error {
+	mailScanCfgMu.Lock()
+	defer mailScanCfgMu.Unlock()
+	if !on {
+		if err := os.Remove(boxtrapperFlag(domain)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := junkMarkSync(); err != nil { // BoxTrapper is off; a rule that stays does no harm
+			log.Printf("boxtrapper: %v", err)
+		}
+		return nil
+	}
+	was := boxtrapperEnabled(domain)
+	if err := os.MkdirAll(boxtrapperConfDir, 0750); err != nil {
+		return err
+	}
+	if err := os.WriteFile(boxtrapperFlag(domain), []byte("1\n"), 0640); err != nil {
+		return err
+	}
+	err := junkMarkSync()
+	if err != nil && !was {
+		_ = os.Remove(boxtrapperFlag(domain))
+		if err := headerChecksSetup(loadScanConfig().Enabled); err != nil { // added before the rule that failed
+			log.Printf("boxtrapper: header checks not put back: %v", err)
+		}
+	}
+	return err
+}
+
+// junkMarkSync adds the Junk rule when it is needed and missing, and removes it when nothing
+// needs it any more. The caller holds mailScanCfgMu.
+func junkMarkSync() error {
+	filtering := loadScanConfig().Enabled
+	need, have := filtering || junkMarkOn(), fileExists(mailScanDovecot)
+	if need && have {
+		checks, err := postconfValue("header_checks")
+		have = err == nil && strings.Contains(checks, mailScanHChecks)
+	}
+	if need == have {
+		return nil
+	}
+	if err := headerChecksSetup(filtering); err != nil { // first: a sender must not set the mark
+		return fmt.Errorf("postfix header checks: %w", err)
+	}
+	if err := junkFolderSetup(filtering); err != nil {
+		return fmt.Errorf("junk folder: %w", err)
+	}
+	return nil
+}
+
+// upgradeBoxtrapperJunk adds the rule for domains that had BoxTrapper on before it needed one.
+func upgradeBoxtrapperJunk() {
+	if !boxtrapperOn() {
+		return
+	}
+	mailScanCfgMu.Lock()
+	defer mailScanCfgMu.Unlock()
+	if err := junkMarkSync(); err != nil {
+		log.Printf("boxtrapper: %v", err)
+	}
 }
 
 // boxtrapperWhitelistPath: domain is validated by the callers (domainRE), so it is safe in a path.
 func boxtrapperWhitelistPath(domain string) string {
-	return filepath.Join("/etc/otono/mail/boxtrapper", domain+".whitelist")
+	return filepath.Join(boxtrapperConfDir, domain+".whitelist")
 }
 
 // boxtrapperWhitelisted reports whether sender (an envelope address, any case) is on

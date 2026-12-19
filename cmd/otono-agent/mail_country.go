@@ -186,7 +186,7 @@ func mailCountryApply(conf mailCountryConf) error {
 		return err
 	}
 	apply := func() error {
-		// Both belong to mail filtering too, and stay while either needs them (mailCountryJunkOn).
+		// Both belong to mail filtering too, and stay while anything needs them (junkMarkOn).
 		filtering := loadScanConfig().Enabled
 		if err := headerChecksSetup(filtering); err != nil { // first: a sender must not set the mark
 			return fmt.Errorf("postfix header checks: %w", err)

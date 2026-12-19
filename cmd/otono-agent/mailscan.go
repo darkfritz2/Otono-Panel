@@ -581,6 +581,9 @@ func stripHeader(message, name string) string {
 // was quarantined or deleted (nothing more to do). Otherwise out is what to deliver.
 // list: the recipient is a mailing list, which has no Junk folder: Junk becomes quarantine.
 func mailScanFilter(sender, recipient, domain, message, trusted string, list bool) (out string, result map[string]any, done bool) {
+	// A sender must not choose the folder, nor skip BoxTrapper's challenge with the mark. Postfix
+	// drops this header too, but only while its table is installed.
+	message = stripHeader(message, mailScanFolderH)
 	out = message
 	cfg := loadScanConfig()
 	if !cfg.Enabled || cfg.Broken {
@@ -609,7 +612,6 @@ func mailScanFilter(sender, recipient, domain, message, trusted string, list boo
 		scanLog(meta)
 		return message, nil, false
 	}
-	out = stripHeader(message, mailScanFolderH) // a sender must not choose the folder
 	verdict, action, reason := scanVerdict(cfg, domain, sender, meta.From, message, meta.Score, meta.Scored)
 	if msScored() && msInfected(message) {
 		verdict, action, reason = "virus", "quarantine", "virus found by MailScanner (attachment removed)"
@@ -1806,7 +1808,7 @@ func mailScanHousekeeping() {
 // mailbox's own filters and files X-Otono-Folder: Junk into Junk. It takes the first free
 // sieve_before setting, so a script the admin already has stays in place.
 func junkFolderSetup(on bool) error {
-	on = on || mailCountryJunkOn() // mail_country.go files mail in Junk too
+	on = on || junkMarkOn() // others file mail in Junk too (boxtrapper.go)
 	if !on {
 		if _, err := os.Stat(mailScanDovecot); err != nil {
 			return nil
@@ -1874,7 +1876,7 @@ func headerChecksSetup(on bool) error {
 	milterMu.Lock()
 	defer milterMu.Unlock()
 	hold := mailScannerEngine() // read under the lock: the table also carries MailScanner's hold line (mailscanner.go)
-	on = on || hold || mailCountryJunkOn()
+	on = on || hold || junkMarkOn()
 	entry := "regexp:" + mailScanHChecks
 	cur, err := postconfValue("header_checks")
 	if err != nil {

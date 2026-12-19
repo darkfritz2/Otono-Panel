@@ -688,14 +688,7 @@ func mailSecurity(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("invalid mail domain")
 	}
 	boxtrapper, _ := payload["boxtrapper"].(bool)
-	if err := os.MkdirAll("/etc/otono/mail/boxtrapper", 0750); err != nil {
-		return nil, err
-	}
-	if boxtrapper {
-		if err := os.WriteFile(filepath.Join("/etc/otono/mail/boxtrapper", domain+".enabled"), []byte("1\n"), 0640); err != nil {
-			return nil, err
-		}
-	} else if err := os.Remove(filepath.Join("/etc/otono/mail/boxtrapper", domain+".enabled")); err != nil && !os.IsNotExist(err) {
+	if err := setBoxtrapper(domain, boxtrapper); err != nil {
 		return nil, err
 	}
 	_ = os.Remove("/etc/otono/mail/mailscanner.enabled") // the old hook is gone (mailscanner.go is the engine)
