@@ -219,7 +219,7 @@ func (s *Server) createWordPress(w http.ResponseWriter, r *http.Request, account
 	if len(name) > 40 {
 		name = strings.TrimRight(name[:40], "-")
 	}
-	appURL := "http://" + domain + "/" + strings.TrimPrefix(body.Path, "public_html/")
+	appURL := "http://" + domain + strings.TrimSuffix("/"+strings.TrimPrefix(strings.TrimPrefix(body.Path, "public_html"), "/"), "/")
 	res, err := s.Store.DB.Exec(`INSERT INTO app_services(account_id,name,runtime,app_root,domain,url,status) VALUES (?,?, 'wordpress',?,?,?,'queued')`, accountID, name, body.Path, domain, appURL)
 	if err != nil {
 		writeError(w, 409, "conflict", "WordPress path already registered")

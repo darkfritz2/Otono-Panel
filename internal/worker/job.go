@@ -132,9 +132,10 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"webdisk.sync": (*Worker).jobWebDiskSync,
 
-	"wordpress.install": (*Worker).jobWordPressInstall,
-	"wordpress.staging": (*Worker).jobWordPressManage,
-	"wordpress.update":  (*Worker).jobWordPressManage,
+	"wordpress.extension": (*Worker).jobWordPressExtension,
+	"wordpress.install":   (*Worker).jobWordPressInstall,
+	"wordpress.staging":   (*Worker).jobWordPressManage,
+	"wordpress.update":    (*Worker).jobWordPressManage,
 }
 
 // jobPayload is the union of the fields of every job type; each handler reads its own.
