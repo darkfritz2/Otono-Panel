@@ -132,6 +132,11 @@ func postgresQuery(payload map[string]any) (map[string]any, error) {
 	if err := pgAccountRole(username, name, owners, stringList(payload["panelDatabases"])); err != nil {
 		return nil, err
 	}
+	return pgRunQuery(username, home, name, sql)
+}
+
+// pgRunQuery runs the account's SQL as the account.
+func pgRunQuery(username, home, name, sql string) (map[string]any, error) {
 	// The limits stop an honest mistake. A query that lifts its own is cut after 40 seconds, with
 	// its client, and prlimit keeps a huge result from filling the server's memory.
 	env := []string{"OTONO_SQL=" + sql, "PGOPTIONS=-c statement_timeout=30s", "PGCLIENTENCODING=UTF8", "PGCONNECT_TIMEOUT=10"}

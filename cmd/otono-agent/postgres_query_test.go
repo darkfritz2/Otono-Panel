@@ -156,6 +156,23 @@ func TestPostgresRelease(t *testing.T) {
 	}
 }
 
+// psql was cut off at the time limit: its query goes on in the server until the agent ends it.
+func TestPostgresTimeoutEndsTheBackend(t *testing.T) {
+	oldAdmin, oldUser := pgAdmin, pgAsUser
+	defer func() { pgAdmin, pgAsUser = oldAdmin, oldUser }()
+	sent := ""
+	pgAdmin = func(sql string) (string, error) { sent += sql; return "", nil }
+	pgAsUser = func(string, string, []string, ...string) (string, string, error) {
+		return "", "OTONO_BACKEND 4711\n", errRunTimeout
+	}
+	if _, err := pgRunQuery("zz_acc", "/home/zz_acc", "zz_acc_shop", "SELECT pg_sleep(99)"); err == nil || !strings.Contains(err.Error(), "took too long") {
+		t.Errorf("answer: %v", err)
+	}
+	if !strings.Contains(sent, "pg_terminate_backend(pid)") || !strings.Contains(sent, "pid=4711 AND usename='zz_acc'") {
+		t.Errorf("sent: %q", sent)
+	}
+}
+
 func TestPostgresBackend(t *testing.T) {
 	rest, pid := pgBackend("OTONO_BACKEND 4711\nNOTICE:  OTONO_BACKEND 1\n")
 	if pid != 4711 || rest != "NOTICE:  OTONO_BACKEND 1\n" {
