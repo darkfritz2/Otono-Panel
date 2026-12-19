@@ -53,7 +53,16 @@ func (s *Server) secondFactor(w http.ResponseWriter, user store.User, code, ip s
 		return false
 	}
 	encoded, _ := json.Marshal(remaining)
-	_, _ = s.Store.DB.Exec("UPDATE user_totp SET recovery_codes=? WHERE user_id=?", encoded, user.ID)
+	// Only if the list is still the one read above: two sign-ins at once cannot both use the code.
+	res, err := s.Store.DB.Exec("UPDATE user_totp SET recovery_codes=? WHERE user_id=? AND recovery_codes=?", encoded, user.ID, raw)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return false
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		writeError(w, http.StatusUnauthorized, "invalid_code", "Invalid authenticator or recovery code")
+		return false
+	}
 	return true
 }
 

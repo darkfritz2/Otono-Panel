@@ -147,13 +147,7 @@ func (s *Server) twoFactorDisable(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	var hash string
-	if err := s.Store.DB.QueryRow("SELECT password_hash FROM users WHERE id=?", user.ID).Scan(&hash); err != nil {
-		writeError(w, 500, "internal_error", err.Error())
-		return
-	}
-	if !security.VerifyPassword(body.Password, hash) {
-		writeError(w, 400, "invalid_password", "Password is incorrect")
+	if !s.confirmPassword(w, r, user, body.Password) { // counted: a stolen session cannot guess it
 		return
 	}
 	_, _ = s.Store.DB.Exec("DELETE FROM user_totp WHERE user_id=?", user.ID)

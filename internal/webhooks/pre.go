@@ -34,7 +34,8 @@ func Pre(db *sql.DB, event, actor string, data map[string]any) string {
 	// A "*" subscription is for notifications: only an explicit pre.* event blocks.
 	rows, err := db.Query(`SELECT id,url,secret,fail_closed FROM webhooks WHERE enabled=1 AND JSON_CONTAINS(events, JSON_QUOTE(?))`, event)
 	if err != nil {
-		return ""
+		// Not allowed unseen: one of the hooks may be there to refuse this.
+		return "the approval hooks could not be read; try again"
 	}
 	type hook struct {
 		id          int64

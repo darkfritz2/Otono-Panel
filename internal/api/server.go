@@ -892,7 +892,8 @@ func (s *Server) sessionFromRequest(r *http.Request) (*session, error) {
 	// Tweak setting: a session used from another address is ended (a stolen cookie is useless elsewhere).
 	// Sessions from before the column existed have no address and are not checked.
 	if sessionIP != "" && sessionIP != clientIP(r) && s.Store.TweakBool("security.bind_session_ip") {
-		_, _ = s.Store.DB.Exec("DELETE FROM sessions WHERE token_hash=?", hash)
+		// With the account panels it opened, as a sign-out does.
+		_, _ = s.Store.DB.Exec("DELETE FROM sessions WHERE token_hash=? OR parent_hash=?", hash, hash)
 		return nil, sql.ErrNoRows
 	}
 	_, _ = s.Store.DB.Exec("UPDATE sessions SET last_seen_at=UTC_TIMESTAMP(3) WHERE token_hash=?", hash)
@@ -1002,6 +1003,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	body.Username = strings.ToLower(strings.TrimSpace(body.Username))
 	ip := clientIP(r)
+	// login_failures.username holds 64 characters: a longer name would not be counted, so its
+	// tries would never lock the address.
+	if len(body.Username) > 64 {
+		body.Username = body.Username[:64]
+	}
 	if blocked := s.loginBlocked(ip, body.Username); blocked != "" {
 		// Not counted as a failure: retries during the block would extend it without end.
 		_ = s.Store.Audit(0, body.Username, "auth.blocked", "user", blocked, map[string]any{"ip": ip})

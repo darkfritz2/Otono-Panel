@@ -46,10 +46,8 @@ func (s *Server) rootTerminalSwitch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			u := currentUser(r)
-			var hash string
-			if err := s.Store.DB.QueryRow("SELECT password_hash FROM users WHERE id=?", u.ID).Scan(&hash); err != nil || !security.VerifyPassword(body.Password, hash) {
+			if !s.confirmPassword(w, r, u, body.Password) { // counted: a stolen session cannot guess it
 				_ = s.Store.Audit(u.ID, u.Username, "server.root_terminal.enable_denied", "node", security.Itoa(body.NodeID), map[string]any{"ip": clientIP(r), "reason": "password"})
-				writeError(w, 400, "invalid_password", "Password is incorrect")
 				return
 			}
 			op, payload = "root-terminal.enable", map[string]any{"code": body.Code, "minutes": body.Minutes}

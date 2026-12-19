@@ -1270,6 +1270,12 @@ func (s *Server) phpMyAdminSSO(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Every right on every database is more than any API token's scope: a token limited to
+	// databases could read the panel's own tables and make itself an administrator.
+	if scope == 0 && sessionFrom(r) == nil {
+		writeError(w, 403, "forbidden", "Sign in to the panel to open phpMyAdmin as administrator")
+		return
+	}
 	payload := map[string]any{"all": scope == 0, "owner": "u" + security.Itoa(currentUser(r).ID)}
 	if scope != 0 {
 		dbs := []string{}

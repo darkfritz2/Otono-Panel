@@ -73,6 +73,7 @@ func (s *Server) backupDownload(w http.ResponseWriter, r *http.Request, accountI
 				requested = append(requested, item)
 			}
 		}
+		extendWriteDeadline(w, 30*time.Minute) // building the archive outlasts the server's 60 s
 		result, err := s.Agent.Call(endpoint, "backup.partial", map[string]any{"path": snapshot, "components": requested})
 		if err != nil {
 			writeError(w, 502, "agent_error", err.Error())
@@ -94,7 +95,7 @@ func (s *Server) backupDownload(w http.ResponseWriter, r *http.Request, accountI
 	// The first one-byte read only learns the size, for Content-Length.
 	first, err := s.Agent.Call(endpoint, "backup.read", map[string]any{"path": path, "offset": 0, "limit": 1})
 	if err != nil {
-		writeError(w, 404, "not_found", err.Error())
+		writeError(w, 502, "agent_error", err.Error())
 		return
 	}
 	size, _ := first["size"].(float64)
@@ -104,6 +105,7 @@ func (s *Server) backupDownload(w http.ResponseWriter, r *http.Request, accountI
 	w.Header().Set("Content-Length", strconv.FormatInt(int64(size), 10))
 	offset := 0
 	for {
+		extendWriteDeadline(w, 2*time.Minute) // per chunk: a large backup takes longer than the server's 60 s
 		result, err := s.Agent.Call(endpoint, "backup.read", map[string]any{"path": path, "offset": offset, "limit": 1 << 20})
 		if err != nil {
 			return

@@ -460,8 +460,7 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	if !security.VerifyPassword(body.Current, hash) {
-		writeError(w, 400, "invalid_password", "Current password is incorrect")
+	if !s.confirmPassword(w, r, currentUser(r), body.Current) { // counted: a stolen session cannot guess it
 		return
 	}
 	if !security.StrongPassword(body.Password, currentUser(r).Username, "") {

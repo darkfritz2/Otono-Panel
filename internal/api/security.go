@@ -4,6 +4,7 @@ package api
 // address allowlist, and country policies from manual CIDRs, overrides and the GeoIP database.
 
 import (
+	"log"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -167,7 +168,9 @@ func (s *Server) loginBlocked(ip, username string) string {
 
 // recordFailure stores one failed sign-in. loginBlocked counts these rows.
 func (s *Server) recordFailure(ip, username, service string) {
-	_, _ = s.Store.DB.Exec("INSERT INTO login_failures(username,ip,service) VALUES (?,?,?)", username, ip, service)
+	if _, err := s.Store.DB.Exec("INSERT INTO login_failures(username,ip,service) VALUES (?,?,?)", username, ip, service); err != nil {
+		log.Printf("login failure not recorded: %v", err) // uncounted tries are never locked out
+	}
 }
 
 // bruteForce: GET /api/security/bruteforce. Settings, allowlist, country CIDRs and the current
