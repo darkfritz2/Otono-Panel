@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,7 +144,7 @@ func pmaSSO(payload map[string]any) (map[string]any, error) {
 	// One live sign-on per panel user: the previous one goes (its phpMyAdmin tab with it),
 	// so clicking again and again cannot fill mysql.user.
 	ownerFile := filepath.Join(pmaSSOOwners, owner)
-	_ = pmaSSODropLast(ownerFile)
+	_ = pmaSSODropLast(ownerFile) // one that could not be dropped stays in the file
 	user := pmaSSOPrefix + strconv.FormatInt(time.Now().Unix(), 16) + "_" + randomHexString(4)
 	password := randomHexString(24)
 	// Names passed databaseIdent (a-z, 0-9, _), and _ is a wildcard in a GRANT's database
@@ -166,8 +167,10 @@ func pmaSSO(payload map[string]any) (map[string]any, error) {
 		log.Printf("pma.sso: %s", strings.ReplaceAll(err.Error(), password, "***"))
 		return nil, errors.New("could not make the phpMyAdmin sign-on user")
 	}
-	_ = os.MkdirAll(pmaSSOOwners, 0700)
-	_ = os.WriteFile(ownerFile, []byte(fmt.Sprintf("%s %d\n", user, s.id())), 0600)
+	if err := pmaSSORemember(ownerFile, user, s.id()); err != nil {
+		s.dropSSOUser(user) // pmaSSOEnd could not close it
+		return nil, err
+	}
 	token := randomHexString(32)
 	signOn := map[string]any{"user": user, "password": password, "expires": time.Now().Add(pmaTokenTTL).Unix()}
 	if s != nil {
@@ -190,7 +193,20 @@ func pmaSSO(payload map[string]any) (map[string]any, error) {
 	return map[string]any{"token": token}, nil
 }
 
-// pmaSSODropLast drops the sign-on user named in a caller's file, if there is one.
+// pmaSSORemember adds a sign-on to its caller's file.
+func pmaSSORemember(ownerFile, user string, server int) error {
+	if err := os.MkdirAll(pmaSSOOwners, 0700); err != nil {
+		return err
+	}
+	left, err := os.ReadFile(ownerFile)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return writeFileAtomic(ownerFile, []byte(fmt.Sprintf("%s%s %d\n", left, user, server)), 0600)
+}
+
+// pmaSSODropLast drops the sign-on users named in a caller's file, one per line. One that cannot be
+// dropped (its server does not answer) stays there for the next try.
 func pmaSSODropLast(ownerFile string) error {
 	last, err := os.ReadFile(ownerFile)
 	if os.IsNotExist(err) {
@@ -199,23 +215,34 @@ func pmaSSODropLast(ownerFile string) error {
 	if err != nil {
 		return err
 	}
-	prev, id, _ := strings.Cut(strings.TrimSpace(string(last)), " ") // "name" or "name server"
-	if pmaSSOName(prev) {
+	reg, err := readDBRegistry()
+	if err != nil {
+		return err
+	}
+	left := ""
+	for _, line := range strings.Split(strings.TrimSpace(string(last)), "\n") {
+		prev, id, _ := strings.Cut(strings.TrimSpace(line), " ") // "name" or "name server"
 		n, _ := strconv.Atoi(id)
-		reg, err := readDBRegistry()
-		if err != nil {
-			return err
+		// A server the panel no longer has counts as gone: its login is not here any more.
+		if !pmaSSOName(prev) || n != 0 && !slices.ContainsFunc(reg.Servers, func(s dbServer) bool { return s.ID == n }) {
+			continue
 		}
 		at, err := reg.server(n)
-		if err != nil {
-			return err
+		if err == nil {
+			_, err = at.script("", fmt.Sprintf("DROP USER IF EXISTS '%[1]s'@'%[2]s'; KILL USER '%[1]s'@'%[2]s';", prev, at.userHost()))
 		}
-		if _, err := at.script("", fmt.Sprintf("DROP USER IF EXISTS '%[1]s'@'%[2]s'; KILL USER '%[1]s'@'%[2]s';", prev, at.userHost())); err != nil {
+		if err != nil {
 			log.Printf("pma.sso end: %v", err)
-			return errors.New("could not drop the phpMyAdmin sign-on user")
+			left += line + "\n"
 		}
 	}
-	return os.Remove(ownerFile)
+	if left == "" {
+		return os.Remove(ownerFile)
+	}
+	if err := writeFileAtomic(ownerFile, []byte(left), 0600); err != nil {
+		return err
+	}
+	return errors.New("could not drop the phpMyAdmin sign-on user")
 }
 
 // pmaSSOEnd closes a panel user's phpMyAdmin (payload {owner}): its database user goes, and

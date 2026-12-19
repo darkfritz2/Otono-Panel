@@ -109,4 +109,22 @@ func TestPMASSOEnd(t *testing.T) {
 	if _, err := pmaSSOEnd(map[string]any{"owner": "u2"}); err == nil || !fileExists(filepath.Join(dir, "u2")) {
 		t.Errorf("failed drop: error %v, owner file kept %v", err, fileExists(filepath.Join(dir, "u2")))
 	}
+	// The next sign-on does not make the panel forget it; one on a server that was removed is gone.
+	gone, next := "otono_sso_66ffe000_33333333", "otono_sso_66ffe000_44444444"
+	if err := pmaSSORemember(filepath.Join(dir, "u2"), gone, 9); err != nil {
+		t.Fatal(err)
+	}
+	_ = pmaSSODropLast(filepath.Join(dir, "u2"))
+	if err := pmaSSORemember(filepath.Join(dir, "u2"), next, 7); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := os.ReadFile(filepath.Join(dir, "u2")); string(kept) != "otono_sso_66ffe000_11111111\n"+next+" 7\n" {
+		t.Errorf("owner file: %q", kept)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mariadb"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pmaSSOEnd(map[string]any{"owner": "u2"}); err != nil || fileExists(filepath.Join(dir, "u2")) {
+		t.Errorf("both dropped: %v", err)
+	}
 }

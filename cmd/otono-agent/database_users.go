@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -196,6 +197,13 @@ func databaseUser(payload map[string]any) (map[string]any, error) {
 		}
 		if len(hosts) == 0 {
 			if len(wanted) == 0 {
+				grants, err := s.grants([]string{name})
+				if err != nil {
+					return nil, err
+				}
+				if slices.ContainsFunc(grants, func(g dbGrant) bool { return g.user == user }) {
+					return nil, errors.New("the rights stay: the panel has no record that it made the user " + user + " on the database's server; take them away there")
+				}
 				return map[string]any{"username": user, "name": name}, nil // no rights there either
 			}
 			if err := copyDBUser(s, user); err != nil {
@@ -566,6 +574,11 @@ func databaseRename(payload map[string]any) (map[string]any, error) {
 		if err := os.Remove(saved); err != nil {
 			return nil, err
 		}
+		// No row of the panel has the old name any more. In the list it would keep its server from
+		// being removed; a new database of that name is refused as long as this one is there.
+		if err := forgetDatabase(name); err != nil {
+			text += "; the old name is still in the list of databases on other servers: " + err.Error()
+		}
 		return map[string]any{"name": newName, "warning": text}, nil
 	}
 	// Only its views, routines and events are left; they have their copy. A table would stop this.
@@ -577,7 +590,7 @@ func databaseRename(payload map[string]any) (map[string]any, error) {
 		return warn("the old, empty database " + name + " was not removed: " + err.Error())
 	}
 	if err := forgetDatabase(name); err != nil {
-		return warn("the old name " + name + " is still in the list of databases on other servers: " + err.Error())
+		return warn("the old database " + name + " was removed")
 	}
 	_ = os.Remove(saved)
 	return map[string]any{"name": newName, "tables": len(tables)}, nil

@@ -515,6 +515,11 @@ func (w *Worker) convertAddon(jobID int64, raw []byte, step func(string, ...any)
 			fail(err)
 			return
 		}
+		// Before the records move: an agent that does not know this operation yet stops it here.
+		if err := w.convertReleasePostgres(src.endpoint, src.username, p.AccountID, p.Databases); err != nil {
+			fail(fmt.Errorf("check the PostgreSQL databases: %w", err))
+			return
+		}
 		mark("checked the copies against the source (files, sizes, mail, databases)")
 		if err := w.convertVenvs(src, dst, plan); err != nil {
 			fail(fmt.Errorf("python environments: %w", err))
@@ -546,7 +551,7 @@ func (w *Worker) convertAddon(jobID int64, raw []byte, step func(string, ...any)
 	} else if list, _ := res["dropped"].([]any); len(list) > 0 {
 		step("domain forwards between the two accounts ended: %v", list)
 	}
-	if err := w.convertReleasePostgres(src.endpoint, dst.username, p); err != nil {
+	if err := w.convertReleasePostgres(src.endpoint, dst.username, p.NewAccountID, p.Databases); err != nil {
 		fail(fmt.Errorf("take the moved PostgreSQL databases away from %s: %w", src.username, err))
 		return
 	}
@@ -779,13 +784,14 @@ func (w *Worker) convertCheckDatabases(endpoint string, ids []int64) error {
 	return nil
 }
 
-// convertReleasePostgres ends the source account's access to the moved PostgreSQL databases: its
-// query role (agent postgres_query.go) is a member of their owners. A retry repeats it.
-func (w *Worker) convertReleasePostgres(endpoint, username string, p convertPayload) error {
+// convertReleasePostgres ends every other account's access to those of the databases that are
+// PostgreSQL and this account's: after the move, the source account's query role (agent
+// postgres_query.go) is still a member of their owners. A retry repeats it.
+func (w *Worker) convertReleasePostgres(endpoint, username string, accountID int64, databases []int64) error {
 	list := []map[string]any{}
-	for _, id := range p.Databases {
+	for _, id := range databases {
 		var name, owner, engine string
-		err := w.Store.DB.QueryRow("SELECT name,username,engine FROM account_databases WHERE id=? AND account_id=?", id, p.NewAccountID).Scan(&name, &owner, &engine)
+		err := w.Store.DB.QueryRow("SELECT name,username,engine FROM account_databases WHERE id=? AND account_id=?", id, accountID).Scan(&name, &owner, &engine)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue // deleted in the new account before a retry
 		}
