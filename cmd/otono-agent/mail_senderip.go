@@ -255,10 +255,7 @@ func stripSenderIPBlock(master string) string {
 	for _, line := range strings.Split(master, "\n") {
 		t := strings.TrimSpace(line)
 		if t == senderIPMarker {
-			// The blank line written before the block goes with it, wherever the block now is.
-			if n := len(out); n > 0 && strings.TrimSpace(out[n-1]) == "" {
-				out = out[:n-1]
-			}
+			out = dropBlankTail(out)
 			continue
 		}
 		if strings.HasPrefix(line, senderIPPrefix) {

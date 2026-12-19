@@ -79,3 +79,24 @@ func TestParseSenderIPMap(t *testing.T) {
 		t.Fatal("missing map is not empty")
 	}
 }
+
+// The two blocks of master.cf are rewritten in turn: the file must not grow, and the blank
+// lines that older versions left go away.
+func TestMasterCfDoesNotGrow(t *testing.T) {
+	block := senderIPBlock(map[string]bool{"203.0.113.5": true}, nil)
+	round := func(master string) string {
+		master = strings.TrimRight(stripSenderIPBlock(master), "\n") + "\n\n" + block
+		return masterWithFilter(master, "no_address_mappings")
+	}
+	base := "smtp inet n - n - - smtpd\n\n# an admin's service\nx unix - - n - - smtp\n"
+	first := round(base)
+	if got := round(round(first)); got != first {
+		t.Errorf("master.cf changed:\n%q\nwant\n%q", got, first)
+	}
+	if got := round(strings.Replace(first, "\n\n"+senderIPMarker, strings.Repeat("\n", 30)+senderIPMarker, 1)); got != first {
+		t.Errorf("old blank lines stay:\n%q", got)
+	}
+	if !strings.HasPrefix(first, base) || strings.Contains(first, "\n\n\n") {
+		t.Errorf("unexpected file:\n%q", first)
+	}
+}

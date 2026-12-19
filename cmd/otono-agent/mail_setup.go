@@ -339,11 +339,31 @@ func ensureBoxtrapperTransport() error {
 	if err != nil {
 		return err
 	}
+	if err := writeFileAtomic("/etc/postfix/master.cf", []byte(masterWithFilter(string(master), reinjectOverrides())), 0644); err != nil {
+		return err
+	}
+	_ = os.Chmod("/etc/postfix/master.cf", 0644) // the agent's umask is 0077
+	if out, err := exec.Command("postconf", "-e", "content_filter=otono-boxtrapper").CombinedOutput(); err != nil {
+		return fmt.Errorf("content_filter: %s", strings.TrimSpace(string(out)))
+	}
+	// ${recipient} expands to one argument per recipient, and the filter reads only one.
+	if out, err := exec.Command("postconf", "-e", "otono-boxtrapper_destination_recipient_limit=1").CombinedOutput(); err != nil {
+		return fmt.Errorf("recipient limit: %s", strings.TrimSpace(string(out)))
+	}
+	if out, err := exec.Command("postfix", "check").CombinedOutput(); err != nil {
+		return fmt.Errorf("postfix check: %s", strings.TrimSpace(string(out)))
+	}
+	return reloadPostfix()
+}
+
+// masterWithFilter puts the filter's services at the end of master.cf, once.
+func masterWithFilter(master, overrides string) string {
 	lines := []string{}
 	skipContinuation := false
-	for _, line := range strings.Split(string(master), "\n") {
+	for _, line := range strings.Split(master, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "# Otono Panel v3 content filter and loop-free reinjection" {
+			lines = dropBlankTail(lines)
 			continue
 		} // re-added below once
 		if strings.Contains(trimmed, "otono-boxtrapper") || strings.Contains(trimmed, "otono-reinject") || strings.Contains(trimmed, "127.0.0.1:2525") {
@@ -361,27 +381,21 @@ func ensureBoxtrapperTransport() error {
 		// private/ socket: root and Postfix only. Postfix treats it as localhost[127.0.0.1] (mynetworks, milters).
 		"otono-reinject unix - - n - - smtpd\n" +
 		"  -o content_filter=\n" +
-		"  -o receive_override_options=" + reinjectOverrides() + "\n" +
+		"  -o receive_override_options=" + overrides + "\n" +
 		"  -o smtpd_recipient_restrictions=permit_mynetworks,reject\n" +
 		// Filtered or released mail must not meet the admin's checks for outside clients again.
 		"  -o smtpd_relay_restrictions=permit_mynetworks,reject\n" +
 		"  -o smtpd_client_restrictions=\n  -o smtpd_helo_restrictions=\n  -o smtpd_sender_restrictions=\n  -o smtpd_data_restrictions=\n"
-	updated := strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n\n" + addition
-	if err := writeFileAtomic("/etc/postfix/master.cf", []byte(updated), 0644); err != nil {
-		return err
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n\n" + addition
+}
+
+// dropBlankTail removes the blank lines written before a block of ours with the block.
+// Otherwise the two blocks of master.cf change places and leave one more at every rewrite.
+func dropBlankTail(lines []string) []string {
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
 	}
-	_ = os.Chmod("/etc/postfix/master.cf", 0644) // the agent's umask is 0077
-	if out, err := exec.Command("postconf", "-e", "content_filter=otono-boxtrapper").CombinedOutput(); err != nil {
-		return fmt.Errorf("content_filter: %s", strings.TrimSpace(string(out)))
-	}
-	// ${recipient} expands to one argument per recipient, and the filter reads only one.
-	if out, err := exec.Command("postconf", "-e", "otono-boxtrapper_destination_recipient_limit=1").CombinedOutput(); err != nil {
-		return fmt.Errorf("recipient limit: %s", strings.TrimSpace(string(out)))
-	}
-	if out, err := exec.Command("postfix", "check").CombinedOutput(); err != nil {
-		return fmt.Errorf("postfix check: %s", strings.TrimSpace(string(out)))
-	}
-	return reloadPostfix()
+	return lines
 }
 
 // vmailDomainDir makes /var/vmail/<domain> a folder of the mail user. The agent's umask (0077)
