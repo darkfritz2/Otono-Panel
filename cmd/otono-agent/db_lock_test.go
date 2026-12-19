@@ -105,9 +105,9 @@ func TestDatabaseLockRoles(t *testing.T) {
 	oldDir, oldAdmin := dbLockDir, pgAdmin
 	dbLockDir = t.TempDir()
 	defer func() { dbLockDir, pgAdmin = oldDir, oldAdmin }()
-	login := map[string]bool{"zz_one": true, "zz_two": false}
+	login := map[string]bool{"zz_one": true, "zz_two": false, "templateshop_db": true}
 	down := false
-	named := regexp.MustCompile(`["'](zz_[a-z]+)["']`)
+	named := regexp.MustCompile(`["'](zz_[a-z]+|templateshop_db)["']`)
 	pgAdmin = func(sql string) (string, error) {
 		if down {
 			return "down", errors.New("down")
@@ -128,10 +128,10 @@ func TestDatabaseLockRoles(t *testing.T) {
 		return "", nil
 	}
 	run := func(action string) error {
-		_, err := databaseLock(map[string]any{"account": "a8", "action": action, "roles": []any{"zz_one", "zz_two", "zz_gone"}})
+		_, err := databaseLock(map[string]any{"account": "a8", "action": action, "roles": []any{"zz_one", "zz_two", "zz_gone", "templateshop_db"}})
 		return err
 	}
-	if err := run("lock"); err != nil || login["zz_one"] {
+	if err := run("lock"); err != nil || login["zz_one"] || login["templateshop_db"] {
 		t.Fatalf("lock: %v %v", err, login)
 	}
 	down = true
@@ -139,7 +139,7 @@ func TestDatabaseLockRoles(t *testing.T) {
 		t.Error("no error while the server is down")
 	}
 	down = false
-	if err := run("unlock"); err != nil || !login["zz_one"] || login["zz_two"] {
+	if err := run("unlock"); err != nil || !login["zz_one"] || login["zz_two"] || !login["templateshop_db"] {
 		t.Errorf("unlock: %v %v", err, login)
 	}
 	if err := run("lock"); err != nil {
