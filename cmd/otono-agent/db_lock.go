@@ -86,7 +86,7 @@ func databaseLock(payload map[string]any) (map[string]any, error) {
 func (st *dbLockState) lock(path string, users, roles []string) error {
 	var failed []error
 	for _, user := range users {
-		if !databaseIdent(user) || systemDBUsers[user] {
+		if !databaseIdent(user) || systemDBUsers[user] || user == "roundcube" { // the webmail's own
 			failed = append(failed, errors.New("invalid database user"))
 			continue
 		}
@@ -125,34 +125,45 @@ func (st *dbLockState) lock(path string, users, roles []string) error {
 }
 
 func (st *dbLockState) lockOn(path string, s *dbServer, user string) error {
-	rows, err := s.query("", fmt.Sprintf("SELECT Host,COALESCE(JSON_VALUE(Priv,'$.account_locked'),0) FROM mysql.global_priv WHERE User='%s';", user))
+	out, err := s.scriptSoon(fmt.Sprintf("SELECT Host,COALESCE(JSON_VALUE(Priv,'$.account_locked'),0) FROM mysql.global_priv WHERE User='%s';", user))
 	if err != nil {
 		return err
 	}
-	for _, r := range rows {
-		host := r[0]
-		if !databaseHost(host) || len(r) != 2 {
-			return errors.New("unexpected host of a database user")
+	var failed []error
+	for _, row := range strings.Split(out, "\n") {
+		host, locked, _ := strings.Cut(row, "\t")
+		if row == "" || s != nil && host != s.userHost() { // the name at another host there is somebody else's
+			continue
 		}
-		if r[1] == "0" {
-			// Recorded first: a crash in between must not leave a user locked that nobody opens again.
-			entry := lockedDBUser{s.id(), user, host}
-			if !slices.Contains(st.Users, entry) {
-				st.Users = append(st.Users, entry)
-				if err := st.save(path); err != nil {
-					return err
-				}
-			}
-			if _, err := s.script("", fmt.Sprintf("ALTER USER '%s'@'%s' ACCOUNT LOCK;", user, host)); err != nil {
-				return err
+		if !databaseHost(host) {
+			failed = append(failed, fmt.Errorf("%s stays open for a host of an unexpected form", user))
+			continue
+		}
+		if locked == "1" {
+			continue
+		}
+		// Recorded first: a crash in between must not leave a user locked that nobody opens again.
+		entry := lockedDBUser{s.id(), user, host}
+		if !slices.Contains(st.Users, entry) {
+			st.Users = append(st.Users, entry)
+			if err := st.save(path); err != nil {
+				return errors.Join(append(failed, err)...)
 			}
 		}
-		// A lock refuses new sign-ins only.
-		if _, err := s.script("", fmt.Sprintf("KILL USER '%s'@'%s';", user, host)); err != nil {
-			return fmt.Errorf("the open connections of %s stay: %w", user, err)
+		if _, err := s.scriptSoon(fmt.Sprintf("ALTER USER '%s'@'%s' ACCOUNT LOCK;", user, host)); err != nil {
+			failed = append(failed, err)
 		}
 	}
-	return nil
+	// A lock refuses new sign-ins only. Here without a host: KILL compares it with the client's real
+	// address, so a user's '10.0.0.%' would end nothing.
+	kill := fmt.Sprintf("KILL USER '%s'", user)
+	if s != nil {
+		kill += fmt.Sprintf("@'%s'", s.userHost())
+	}
+	if _, err := s.scriptSoon(kill + ";"); err != nil {
+		failed = append(failed, fmt.Errorf("the open connections of %s stay: %w", user, err))
+	}
+	return errors.Join(failed...)
 }
 
 // unlock keeps in the record what could not be opened, for the next try.
@@ -170,7 +181,7 @@ func (st *dbLockState) unlock(path string) error {
 		}
 		s, err := reg.server(u.Server)
 		if err == nil {
-			_, err = s.script("", fmt.Sprintf("ALTER USER IF EXISTS '%s'@'%s' ACCOUNT UNLOCK;", u.User, u.Host))
+			_, err = s.scriptSoon(fmt.Sprintf("ALTER USER IF EXISTS '%s'@'%s' ACCOUNT UNLOCK;", u.User, u.Host))
 		}
 		if err != nil {
 			failed = append(failed, err)

@@ -75,6 +75,12 @@ func TestSuspendClosesPMALive(t *testing.T) {
 				}
 			}
 			if req.Op == "account.dblock" {
+				// What a panel restart at this moment would leave to do.
+				var waiting int
+				_ = st.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='account.dblock' AND status IN ('queued','running')").Scan(&waiting)
+				if waiting == 0 && req.Payload["action"] != "forget" {
+					t.Error("the locks change with no job that would finish them")
+				}
 				delete(req.Payload, "_job") // the worker adds its job number
 				raw, _ := json.Marshal(req.Payload)
 				locks = append(locks, string(raw))
@@ -151,6 +157,10 @@ func TestSuspendClosesPMALive(t *testing.T) {
 	const all = `,"roles":["zzone_p"],"users":["zzone_a","zzone_more"]`
 	if _, note := run("account.suspend"); note != "" {
 		t.Errorf("suspend: %q", note)
+	}
+	var left int
+	if err := st.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='account.dblock'").Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d jobs for locks that are made (%v)", left, err)
 	}
 	both("suspend")
 	lock("lock", all)

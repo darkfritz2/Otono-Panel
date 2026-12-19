@@ -164,7 +164,7 @@ func smtpRestrictions(c smtpChecks) string {
 		}
 	}
 	if c.Greylisting {
-		parts = append(parts, "check_policy_service inet:"+greylistAddr) // fails open: smtpd_policy_service_default_action
+		parts = append(parts, greylistPolicy)
 	}
 	// Only with the map in place: a main.cf naming a missing map stops smtpd on port 25.
 	if c.RejectHostname && hostnameMapPresent() {

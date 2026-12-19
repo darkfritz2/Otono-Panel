@@ -82,12 +82,12 @@ func TestPMASSOEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	for owner, user := range map[string]string{"u1": "otono_sso_66ffe000_0a1b2c3d", "u2": "otono_sso_66ffe000_11111111", "u3": "root"} {
+	for owner, user := range map[string]string{"u1": "otono_sso_66ffe000_0a1b2c3d", "u2": "otono_sso_66ffe000_11111111", "u3": "root", "u4": "otono_sso_66ffe000_22222222 9"} {
 		if err := os.WriteFile(filepath.Join(dir, owner), []byte(user+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, owner := range []string{"u1", "u1", "u3", "u9"} { // a second time, and nobody's, is no error
+	for _, owner := range []string{"u1", "u1", "u3", "u4", "u9"} { // a second time, a server that is gone and nobody's: no error
 		if _, err := pmaSSOEnd(map[string]any{"owner": owner}); err != nil {
 			t.Errorf("%s: %v", owner, err)
 		}

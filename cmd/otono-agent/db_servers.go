@@ -157,6 +157,14 @@ func (s *dbServer) script(database, script string) (string, error) {
 	return s.scriptCtx(context.Background(), database, script)
 }
 
+// scriptSoon is for short statements that hold up others: a server that accepts the connection and
+// then says nothing must not stop every job behind it.
+func (s *dbServer) scriptSoon(script string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return s.scriptCtx(ctx, "", script)
+}
+
 func (s *dbServer) scriptCtx(ctx context.Context, database, script string) (string, error) {
 	args := []string{"-N", "-B", "--binary-mode", "--sandbox", "--comments"}
 	if database != "" {
