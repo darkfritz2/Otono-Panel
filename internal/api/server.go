@@ -1006,7 +1006,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	// login_failures.username holds 64 characters: a longer name would not be counted, so its
 	// tries would never lock the address.
 	if len(body.Username) > 64 {
-		body.Username = body.Username[:64]
+		body.Username = strings.ToValidUTF8(body.Username[:64], "") // never half a character: that insert fails too
 	}
 	if blocked := s.loginBlocked(ip, body.Username); blocked != "" {
 		// Not counted as a failure: retries during the block would extend it without end.

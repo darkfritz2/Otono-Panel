@@ -373,6 +373,10 @@ func restoreArchiveHome(username, home, source string, copyHome func() error) er
 			return fmt.Errorf("home: %w", err)
 		}
 	} else if info, err := os.Stat(filepath.Join(source, "homedir")); err == nil && info.IsDir() {
+		// The folder is the user's before the unpacking (root may have made it just now).
+		if out, err := exec.Command("chown", "-h", username+":"+username, home).CombinedOutput(); err != nil {
+			return fmt.Errorf("chown home: %s", strings.TrimSpace(string(out)))
+		}
 		// Unpacked as the user, never written as root: on a restore over a live account the
 		// user could swap a folder for a link and have root write outside the home.
 		pack := exec.Command("tar", "-C", filepath.Join(source, "homedir"), "-cf", "-", ".")
@@ -391,6 +395,7 @@ func restoreArchiveHome(username, home, source string, copyHome func() error) er
 			return fmt.Errorf("home: %s", strings.TrimSpace(packErr.String()))
 		}
 		if err != nil {
+			// Also when the home holds a file the user may not replace: named here, not skipped.
 			return fmt.Errorf("home: %s", lastLines(unpackErr.String(), 2))
 		}
 		// The home keeps its mode: tar gave it the archive's (0700 when the archive has no

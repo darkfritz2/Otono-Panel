@@ -192,13 +192,15 @@ func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request, accountID 
 	var owner int64
 	var domain, kind string
 	var children, queued int
-	if err := s.Store.DB.QueryRow(`SELECT account_id,domain,site_type,(SELECT COUNT(*) FROM sites c WHERE c.parent_id=sites.id),
+	if err := s.Store.DB.QueryRow(`SELECT account_id,domain,IF(domain=(SELECT a.domain FROM accounts a WHERE a.id=sites.account_id),'main',''),(SELECT COUNT(*) FROM sites c WHERE c.parent_id=sites.id),
 		(SELECT COUNT(*) FROM jobs WHERE type='site.delete' AND status IN ('queued','running') AND CAST(JSON_VALUE(payload,'$.siteId') AS UNSIGNED)=sites.id)
 		FROM sites WHERE id=?`, id).Scan(&owner, &domain, &kind, &children, &queued); err != nil || (accountID > 0 && owner != accountID) {
 		writeError(w, 404, "not_found", "Domain not found")
 		return
 	}
 	// The main site goes with the account (terminate); without it the account has no vhost.
+	// By the account's domain, not site_type: that column's default is 'main' for every site
+	// an administrator adds on the Sites page.
 	if kind == "main" {
 		writeError(w, 409, "conflict", "The main domain of an account cannot be deleted")
 		return

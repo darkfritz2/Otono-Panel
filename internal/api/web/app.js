@@ -284,7 +284,10 @@ new MutationObserver(() => {
     (box.querySelector('input:not([type=hidden]), select, textarea, button') || box).focus();
 }).observe(modalEl, { attributes: true, attributeFilter: ['hidden'], childList: true });
 addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !modalEl.hidden && !event.defaultPrevented) modalClose();
+  // Not from a text box with content: Escape there would throw away what was typed.
+  if (event.key !== 'Escape' || modalEl.hidden || event.defaultPrevented) return;
+  if (event.target.closest?.('textarea, .CodeMirror') && modalEl.querySelector('textarea')?.value) return;
+  modalClose();
 });
 
 // xhrUpload sends one file as a multipart upload and reports its progress to the

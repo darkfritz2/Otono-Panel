@@ -58,8 +58,8 @@ func gpgKeys(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer gpgKill(username, home)
 	defer gpgBusy.Delete(username)
+	defer gpgKill(username, home) // runs first: the agent is stopped while the account is still marked busy
 	secret := map[string]bool{}
 	if out, err := gpgRun(username, home, "", time.Minute, "--with-colons", "--fixed-list-mode", "--list-secret-keys"); err == nil {
 		fpr := false
@@ -107,8 +107,8 @@ func gpgImport(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer gpgKill(username, home)
 	defer gpgBusy.Delete(username)
+	defer gpgKill(username, home) // runs first: the agent is stopped while the account is still marked busy
 	out, err := gpgRun(username, home, armored, time.Minute, "--import", "--import-options", "import-minimal")
 	if err != nil {
 		return nil, fmt.Errorf("import: %s", lastLines(out, 3))
@@ -141,8 +141,8 @@ func gpgGenerate(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer gpgKill(username, home)
 	defer gpgBusy.Delete(username)
+	defer gpgKill(username, home) // runs first: the agent is stopped while the account is still marked busy
 	// "default default": gpg's default algorithms (Ed25519/Curve25519, or RSA under a
 	// system crypto policy such as RHEL's).
 	// 50 s: under otonod's 60 s write timeout; keys take a few seconds.
@@ -164,8 +164,8 @@ func gpgExport(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer gpgKill(username, home)
 	defer gpgBusy.Delete(username)
+	defer gpgKill(username, home) // runs first: the agent is stopped while the account is still marked busy
 	// Public keys only: secret keys never leave the server through the panel.
 	out, err := gpgRun(username, home, "", time.Minute, "--armor", "--export", fingerprint)
 	if err != nil || !strings.Contains(out, "END PGP PUBLIC KEY BLOCK") {
@@ -184,8 +184,8 @@ func gpgDelete(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer gpgKill(username, home)
 	defer gpgBusy.Delete(username)
+	defer gpgKill(username, home) // runs first: the agent is stopped while the account is still marked busy
 	// --delete-secret-and-public-key needs the fingerprint in batch mode; it also removes a public-only key.
 	out, err := gpgRun(username, home, "", time.Minute, "--delete-secret-and-public-key", fingerprint)
 	if err != nil {

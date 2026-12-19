@@ -330,8 +330,9 @@ func pipeSet(username, path string) (string, error) {
 	if info, err := os.Lstat(bin); err != nil || !info.IsDir() {
 		return "", errors.New("~/bin is not a folder")
 	}
-	// Only the folder, never -R as root in a home (see mailHomeMkdir): the script made in it takes its label.
-	_ = exec.Command("restorecon", bin).Run() // restorecon never follows links
+	// As the user, never -R as root in a home (see mailHomeMkdir): scripts already there keep
+	// getting their label.
+	_, _ = userRun(username, home, time.Minute, "", nil, "restorecon", "-R", bin)
 	random := make([]byte, 12)
 	if _, err := rand.Read(random); err != nil {
 		return "", err

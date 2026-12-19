@@ -12,6 +12,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -226,6 +227,9 @@ func accountFolder(home, name string, mode os.FileMode) error {
 
 // accountState suspends (active false) or unsuspends an account: the home is closed
 // with mode 0 or opened again, and the password is locked or unlocked.
+// suspendedAppsDir holds, per suspended account, the app units that ran when it was suspended.
+const suspendedAppsDir = "/var/lib/otono/suspended-apps"
+
 func accountState(payload map[string]any, active bool) (map[string]any, error) {
 	username := str(payload, "username")
 	home := str(payload, "homeDir")
@@ -257,8 +261,15 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 	}
 	if active {
 		_ = exec.Command("usermod", "-U", username).Run()
-		for _, unit := range accountAppUnits(username) { // stopped by the suspend
-			_, _ = runFor(60*time.Second, "systemctl", "start", unit)
+		// The apps the suspend stopped, not those the customer had stopped before it.
+		stopped := filepath.Join(suspendedAppsDir, username)
+		if raw, err := os.ReadFile(stopped); err == nil {
+			for _, unit := range accountAppUnits(username) {
+				if slices.Contains(strings.Fields(string(raw)), unit) {
+					_, _ = runFor(60*time.Second, "systemctl", "start", unit)
+				}
+			}
+			_ = os.Remove(stopped)
 		}
 		if err := startWebdisk(username); err != nil {
 			log.Printf("unsuspend %s: %v", username, err)
@@ -267,8 +278,16 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 		_ = exec.Command("usermod", "-L", username).Run()
 		// What already runs as the user would go on, and could open the home again: its apps
 		// and every process end here, as for a move or a terminate.
+		running := []string{}
 		for _, unit := range accountAppUnits(username) {
+			if exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil {
+				running = append(running, unit)
+			}
 			_, _ = runFor(60*time.Second, "systemctl", "stop", unit)
+		}
+		// A second suspend of a suspended account must not forget the first one's list.
+		if _, err := os.Stat(filepath.Join(suspendedAppsDir, username)); err != nil && os.MkdirAll(suspendedAppsDir, 0700) == nil {
+			_ = os.WriteFile(filepath.Join(suspendedAppsDir, username), []byte(strings.Join(running, "\n")), 0600)
 		}
 		if _, uid, err := panelUser(username); err == nil {
 			_ = exec.Command("pkill", "-KILL", "-u", strconv.Itoa(uid)).Run()
