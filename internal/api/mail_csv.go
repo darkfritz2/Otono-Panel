@@ -170,14 +170,25 @@ func (s *Server) mailCSVImport(w http.ResponseWriter, r *http.Request) {
 	}
 	created := 0
 	if body.Create {
+		// The worker takes short jobs one by one: repeated imports would hold up every account.
+		var busy int
+		if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running') AND type IN ('mail.mailbox','mail.forwarder')
+			AND JSON_VALUE(payload,'$.csv')='1' AND JSON_VALUE(payload,'$.accountId')=?`, body.AccountID).Scan(&busy); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		if busy > 0 {
+			writeError(w, 409, "import_running", fmt.Sprintf("The last import is still running (%d lines left). Wait until it is done, then try again", busy))
+			return
+		}
 		for _, row := range rows {
 			if row.Error != "" {
 				continue
 			}
 			if kind == "mailboxes" {
-				s.createMailboxRow(r, row)
+				s.createMailboxRow(r, body.AccountID, row)
 			} else {
-				s.createForwarderRow(r, row)
+				s.createForwarderRow(r, body.AccountID, row)
 			}
 			if row.Created {
 				created++
@@ -320,7 +331,7 @@ func generatedMailPassword() string {
 	}
 }
 
-func (s *Server) createMailboxRow(r *http.Request, row *mailCSVRow) {
+func (s *Server) createMailboxRow(r *http.Request, accountID int64, row *mailCSVRow) {
 	password := row.password
 	if row.Generated {
 		password = generatedMailPassword()
@@ -338,7 +349,7 @@ func (s *Server) createMailboxRow(r *http.Request, row *mailCSVRow) {
 		return
 	}
 	id, _ := res.LastInsertId()
-	if s.queueJob("mail.mailbox", map[string]any{"mailboxId": id, "email": row.Address, "passwordHash": hash, "quotaMb": row.QuotaMB}) == 0 {
+	if s.queueJob("mail.mailbox", map[string]any{"accountId": accountID, "csv": 1, "mailboxId": id, "email": row.Address, "passwordHash": hash, "quotaMb": row.QuotaMB}) == 0 {
 		_, _ = s.Store.DB.Exec("DELETE FROM mailboxes WHERE id=?", id)
 		row.Error = "Could not queue the job"
 		return
@@ -350,14 +361,14 @@ func (s *Server) createMailboxRow(r *http.Request, row *mailCSVRow) {
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.mailbox.create", "mailbox", security.Itoa(id), map[string]any{"email": row.Address, "from": "csv"})
 }
 
-func (s *Server) createForwarderRow(r *http.Request, row *mailCSVRow) {
+func (s *Server) createForwarderRow(r *http.Request, accountID int64, row *mailCSVRow) {
 	res, err := s.Store.DB.Exec(`INSERT INTO mail_forwarders(domain_id,source,destination,status) VALUES (?,?,?,'pending')`, row.domainID, row.Address, row.Destination)
 	if err != nil {
 		row.Error = "Forwarder exists"
 		return
 	}
 	id, _ := res.LastInsertId()
-	if s.queueJob("mail.forwarder", map[string]any{"forwarderId": id, "source": row.Address, "destination": row.Destination}) == 0 {
+	if s.queueJob("mail.forwarder", map[string]any{"accountId": accountID, "csv": 1, "forwarderId": id, "source": row.Address, "destination": row.Destination}) == 0 {
 		_, _ = s.Store.DB.Exec("DELETE FROM mail_forwarders WHERE id=?", id)
 		row.Error = "Could not queue the job"
 		return
