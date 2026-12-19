@@ -154,7 +154,7 @@ func TestSuspendClosesPMALive(t *testing.T) {
 			t.Errorf("database users: %q, want %s", locks, want)
 		}
 	}
-	const all = `,"roles":["zzone_p"],"users":["zzone_a","zzone_more"]`
+	all := `,"hosts":[],"roles":["zzone_p"],"users":["zzone_a","zzone_more"]`
 	if _, note := run("account.suspend"); note != "" {
 		t.Errorf("suspend: %q", note)
 	}
@@ -174,6 +174,8 @@ func TestSuspendClosesPMALive(t *testing.T) {
 	mu.Lock()
 	locks = nil
 	mu.Unlock()
+	exec(`UPDATE account_databases SET remote_hosts='["203.0.113.5"]' WHERE id=?`, row) // as the API does
+	all = strings.Replace(all, "[]", `["203.0.113.5"]`, 1)
 	exec("INSERT INTO jobs(type,status,payload) VALUES ('database.remote','queued',JSON_OBJECT('databaseId',?,'password','x'))", row)
 	if err := w.processOne(); err != nil {
 		t.Fatal(err)
