@@ -132,7 +132,16 @@ func main() {
 			refreshUpdatedFPMs()
 		}
 	}()
-	go greylistListen(newGreylistStore())
+	greylists = newGreylistStore() // before both ports listen
+	go greylistListen(greylists)
+	go upgradeGreylistEntry()
+	if len(suspendedMailDomains()) > 0 { // accounts suspended before this locked their calendars
+		go func() {
+			if err := radicaleSuspendSync(); err != nil {
+				log.Printf("calendar logins of suspended accounts: %v", err)
+			}
+		}()
+	}
 	go sendLimitListen()
 	go ensurePolicySocket()
 	recoverMoves()

@@ -214,6 +214,14 @@ func mailCountryApply(conf mailCountryConf) error {
 			old = nil
 		}
 		_ = write(old)
+		// These two read the settings just put back.
+		filtering := loadScanConfig().Enabled
+		if err := headerChecksSetup(filtering); err != nil {
+			log.Printf("mail by country: header checks not put back: %v", err)
+		}
+		if err := junkFolderSetup(filtering); err != nil {
+			log.Printf("mail by country: Junk folder not put back: %v", err)
+		}
 		_ = exec.Command("postconf", "-e", "smtpd_recipient_restrictions="+before).Run()
 		_ = reloadPostfix()
 		return err

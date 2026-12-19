@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,7 +144,10 @@ func pmaSSO(payload map[string]any) (map[string]any, error) {
 	// One live sign-on per panel user: the previous one goes (its phpMyAdmin tab with it),
 	// so clicking again and again cannot fill mysql.user.
 	ownerFile := filepath.Join(pmaSSOOwners, owner)
-	_ = pmaSSODropLast(ownerFile)
+	// Still on record when it cannot go now: overwritten, a later suspend could not close it.
+	if err := pmaSSODropLast(ownerFile); err != nil {
+		return nil, err
+	}
 	user := pmaSSOPrefix + strconv.FormatInt(time.Now().Unix(), 16) + "_" + randomHexString(4)
 	password := randomHexString(24)
 	// Names passed databaseIdent (a-z, 0-9, _), and _ is a wildcard in a GRANT's database
@@ -205,6 +209,9 @@ func pmaSSODropLast(ownerFile string) error {
 	}
 	prev, id, _ := strings.Cut(strings.TrimSpace(string(last)), " ") // "name" or "name server"
 	n, _ := strconv.Atoi(id)
+	if n != 0 && !slices.ContainsFunc(reg.Servers, func(s dbServer) bool { return s.ID == n }) {
+		return os.Remove(ownerFile) // the server was taken out of the panel
+	}
 	s, err := reg.server(n)
 	if err != nil {
 		return err
@@ -337,7 +344,7 @@ func (s *dbServer) dropSSOUser(user string) error {
 	if !pmaSSOName(user) {
 		return nil
 	}
-	_, err := s.script("", fmt.Sprintf("DROP USER IF EXISTS '%[1]s'@'%[2]s'; KILL USER '%[1]s'@'%[2]s';", user, s.userHost()))
+	_, err := s.scriptSoon(fmt.Sprintf("DROP USER IF EXISTS '%[1]s'@'%[2]s'; KILL USER '%[1]s'@'%[2]s';", user, s.userHost()))
 	return err
 }
 

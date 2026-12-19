@@ -305,7 +305,14 @@ func filterMessage(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		if err := boxtrapperChallenge(sender, recipient, domain, token); err != nil {
-			return nil, err
+			// The sender's address may not exist (a web form's). Nobody can answer then: to Junk,
+			// and no held copy stays, or every retry of Postfix would add one.
+			log.Printf("boxtrapper: challenge to %s: %v", sender, err)
+			_ = os.RemoveAll(filepath.Join(boxtrapperDir(), token))
+			if err := deliverLocal(sender, recipient, mailScanFolderH+": Junk\n"+message); err != nil {
+				return nil, fmt.Errorf("delivery to Junk: %w", err)
+			}
+			return map[string]any{"action": "delivered-junk"}, nil
 		}
 		return map[string]any{"action": "challenged", "token": token}, nil
 	}

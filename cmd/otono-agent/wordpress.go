@@ -55,8 +55,13 @@ type wpSite struct {
 }
 
 // wpWait is how long the page waits for one change. otonod closes the answer after 60 s; what is
-// left covers putting an old wp-config.php back.
-const wpWait = 40 * time.Second
+// left covers wpCheckWait and putting an old wp-config.php back (10 s).
+const (
+	wpWait      = 35 * time.Second
+	wpCheckWait = 12 * time.Second // the look at the site after wp-config.php changed
+)
+
+var errWPSlow = errors.New("WordPress did not answer in time")
 
 // within cuts a time limit to what is left of the whole operation.
 func (s wpSite) within(limit time.Duration) time.Duration {
@@ -206,7 +211,7 @@ if ( 'info' === $in['action'] ) {
 		'coreUpdate'   => $core,
 		'siteUrl'      => (string) get_option( 'siteurl' ),
 		'home'         => (string) get_option( 'home' ),
-		'title'        => (string) get_option( 'blogname' ),
+		'title'        => wp_specialchars_decode( (string) get_option( 'blogname' ), ENT_QUOTES ), // stored escaped
 		'multisite'    => $multi,
 		'debug'        => $on( 'WP_DEBUG' ),
 		'debugDisplay' => $on( 'WP_DEBUG' ) && $on( 'WP_DEBUG_DISPLAY' ),
@@ -236,7 +241,8 @@ if ( 'login' === $in['action'] ) {
 		$say( array( 'error' => 'not an administrator of this site' ) );
 		return;
 	}
-	wp_set_password( $in['password'], $user->ID );
+	// wp-login.php checks the form's password with its quotes and backslashes escaped.
+	wp_set_password( wp_slash( $in['password'] ), $user->ID );
 	WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
 	$say( array( 'ok' => true ) );
 } elseif ( 'auto' === $in['action'] ) {
@@ -266,15 +272,10 @@ if ( 'login' === $in['action'] ) {
 	}
 	$say( array( 'ok' => true ) );
 } elseif ( 'moved' === $in['action'] ) { // a copy: both addresses become its own
-	// Folders set by hand would let the copy change the original's files.
-	foreach ( array( 'WP_CONTENT_DIR', 'WP_PLUGIN_DIR', 'WPMU_PLUGIN_DIR' ) as $name ) {
-		if ( defined( $name ) && 0 !== strpos( constant( $name ) . '/', rtrim( ABSPATH, '/' ) . '/' ) ) {
-			$say( array( 'error' => "wp-config.php sets $name to a folder outside the site, so the copy would share it" ) );
-			return;
-		}
-	}
 	$uploads = (string) get_option( 'upload_path' );
-	if ( 0 === strpos( $uploads . '/', $in['from'] . '/' ) ) {
+	if ( false !== strpos( $uploads, '..' ) ) { // it may lead back to the original's files
+		update_option( 'upload_path', '' );
+	} elseif ( 0 === strpos( $uploads . '/', $in['from'] . '/' ) ) {
 		update_option( 'upload_path', rtrim( ABSPATH, '/' ) . substr( $uploads, strlen( $in['from'] ) ) );
 	} elseif ( 0 === strpos( $uploads, '/' ) ) {
 		update_option( 'upload_path', '' ); // WordPress's own folder
@@ -360,12 +361,47 @@ func (s wpSite) wp(loaded bool, timeout time.Duration, args ...string) (string, 
 	timeout = s.within(timeout)
 	out, err := userRun(s.username, s.home, timeout, "", s.env(), s.command(loaded, args...)...)
 	if errors.Is(err, errRunTimeout) {
-		return out, fmt.Errorf("WordPress did not answer within %s", timeout)
+		return out, errWPSlow
 	}
 	if err != nil {
 		return out, errors.New(wpText(lastLines(out, 3), 400))
 	}
 	return out, nil
+}
+
+// wpFolderConstants are the folders wp-config.php may set by hand.
+var wpFolderConstants = []string{"WP_CONTENT_DIR", "WP_PLUGIN_DIR", "WPMU_PLUGIN_DIR", "UPLOADS"}
+
+// folderConstant reads one of wpFolderConstants, relative to the site, or "" when it is not set.
+// "config get" runs wp-config.php and the files it includes, but not WordPress, so nothing of that
+// folder is loaded ("config has" only searches the text). Any answer but these two is an error.
+func (s wpSite) folderConstant(name string) (string, error) {
+	out, err := s.wp(false, 10*time.Second, "config", "get", name, "--type=constant", "--format=json")
+	if err != nil {
+		if strings.Contains(out, "Error: The constant '"+name+"' is not defined in the ") {
+			return "", nil
+		}
+		return "", fmt.Errorf("wp-config.php could not be read: %w", err)
+	}
+	var folder string
+	found := false
+	for _, line := range strings.Split(out, "\n") { // PHP may print notices around the value
+		found = json.Unmarshal([]byte(line), &folder) == nil || found
+	}
+	if !found {
+		return "", fmt.Errorf("wp-config.php sets %s in an unusual way", name)
+	}
+	if name == "UPLOADS" { // the only one that is relative to the site
+		if folder == "" {
+			return "", nil
+		}
+		folder = filepath.Join(s.path, folder)
+	}
+	rel, inside := strings.CutPrefix(filepath.Clean(folder), s.path+"/")
+	if !inside {
+		return "", fmt.Errorf("wp-config.php sets %s to a folder outside the site, or as a full path (write it with ABSPATH): the copy would share it", name)
+	}
+	return rel, nil
 }
 
 // script runs wpScript with one request and reads its answer into out.
@@ -385,7 +421,7 @@ func (s wpSite) script(timeout time.Duration, request map[string]any, out any) e
 	answer, ok := wpAnswer(text, mark)
 	if !ok {
 		if errors.Is(err, errRunTimeout) {
-			return fmt.Errorf("WordPress did not answer within %s", timeout)
+			return errWPSlow
 		}
 		if _, hasPassword := request["password"]; hasPassword {
 			return errors.New("WordPress did not answer; open the site to see whether it works") // its output could repeat the request
@@ -738,8 +774,11 @@ func (s wpSite) setConfig(sets [][]string, check func(wpInfo) bool) error {
 		}
 	}
 	if err == nil {
+		// Its own time: with the rest of a slow change's, a good change would be taken back.
 		var info wpInfo
-		if info, err = s.info(15*time.Second, false); err == nil && !check(info) {
+		last := s
+		last.deadline = time.Now().Add(wpCheckWait)
+		if info, err = last.info(wpCheckWait, false); err == nil && !check(info) {
 			err = errors.New("wp-config.php sets this in an unusual way; change it there by hand")
 		}
 	}

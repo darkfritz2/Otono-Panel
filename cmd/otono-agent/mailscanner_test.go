@@ -134,7 +134,7 @@ func TestSMTPChecks(t *testing.T) {
 		}
 	}
 	got := smtpRestrictions(smtpChecks{Greylisting: true, RBLs: []string{"zen.spamhaus.org", "bad zone"}})
-	want := "permit_sasl_authenticated,reject_unauth_destination,reject_rbl_client zen.spamhaus.org=127.0.0.[2..11],check_policy_service inet:127.0.0.1:10023"
+	want := "permit_sasl_authenticated,reject_unauth_destination,reject_rbl_client zen.spamhaus.org=127.0.0.[2..11]," + greylistPolicy
 	if got != want {
 		t.Errorf("smtpRestrictions = %q", got)
 	}

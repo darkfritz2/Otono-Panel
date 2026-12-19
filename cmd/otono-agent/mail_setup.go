@@ -339,35 +339,7 @@ func ensureBoxtrapperTransport() error {
 	if err != nil {
 		return err
 	}
-	lines := []string{}
-	skipContinuation := false
-	for _, line := range strings.Split(string(master), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "# Otono Panel v3 content filter and loop-free reinjection" {
-			continue
-		} // re-added below once
-		if strings.Contains(trimmed, "otono-boxtrapper") || strings.Contains(trimmed, "otono-reinject") || strings.Contains(trimmed, "127.0.0.1:2525") {
-			skipContinuation = true
-			continue
-		}
-		if skipContinuation && strings.HasPrefix(trimmed, "-o ") {
-			continue
-		}
-		skipContinuation = false
-		lines = append(lines, line)
-	}
-	addition := "# Otono Panel v3 content filter and loop-free reinjection\n" +
-		"otono-boxtrapper unix - n n - - pipe flags=Rq user=otono argv=/usr/local/bin/otono-mailfilter ${sender} ${recipient} client=${client_address} helo=${client_helo} rdns=${client_hostname} sasl=${sasl_username}\n" +
-		// private/ socket: root and Postfix only. Postfix treats it as localhost[127.0.0.1] (mynetworks, milters).
-		"otono-reinject unix - - n - - smtpd\n" +
-		"  -o content_filter=\n" +
-		"  -o receive_override_options=" + reinjectOverrides() + "\n" +
-		"  -o smtpd_recipient_restrictions=permit_mynetworks,reject\n" +
-		// Filtered or released mail must not meet the admin's checks for outside clients again.
-		"  -o smtpd_relay_restrictions=permit_mynetworks,reject\n" +
-		"  -o smtpd_client_restrictions=\n  -o smtpd_helo_restrictions=\n  -o smtpd_sender_restrictions=\n  -o smtpd_data_restrictions=\n"
-	updated := strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n\n" + addition
-	if err := writeFileAtomic("/etc/postfix/master.cf", []byte(updated), 0644); err != nil {
+	if err := writeFileAtomic("/etc/postfix/master.cf", []byte(masterWithFilter(string(master), reinjectOverrides())), 0644); err != nil {
 		return err
 	}
 	_ = os.Chmod("/etc/postfix/master.cf", 0644) // the agent's umask is 0077
@@ -382,6 +354,58 @@ func ensureBoxtrapperTransport() error {
 		return fmt.Errorf("postfix check: %s", strings.TrimSpace(string(out)))
 	}
 	return reloadPostfix()
+}
+
+// masterWithFilter puts the filter's services at the end of master.cf, once.
+func masterWithFilter(master, overrides string) string {
+	lines := dropServices(master, filterMarker, func(service string) bool {
+		// 127.0.0.1:2525 is the listener of older versions.
+		return service == "otono-boxtrapper" || service == "otono-reinject" || service == "127.0.0.1:2525"
+	})
+	addition := filterMarker + "\n" +
+		"otono-boxtrapper unix - n n - - pipe flags=Rq user=otono argv=/usr/local/bin/otono-mailfilter ${sender} ${recipient} client=${client_address} helo=${client_helo} rdns=${client_hostname} sasl=${sasl_username}\n" +
+		// private/ socket: root and Postfix only. Postfix treats it as localhost[127.0.0.1] (mynetworks, milters).
+		"otono-reinject unix - - n - - smtpd\n" +
+		"  -o content_filter=\n" +
+		"  -o receive_override_options=" + overrides + "\n" +
+		"  -o smtpd_recipient_restrictions=permit_mynetworks,reject\n" +
+		// Filtered or released mail must not meet the admin's checks for outside clients again.
+		"  -o smtpd_relay_restrictions=permit_mynetworks,reject\n" +
+		"  -o smtpd_client_restrictions=\n  -o smtpd_helo_restrictions=\n  -o smtpd_sender_restrictions=\n  -o smtpd_data_restrictions=\n"
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n\n" + addition
+}
+
+const filterMarker = "# Otono Panel v3 content filter and loop-free reinjection"
+
+// dropServices returns master.cf's lines without a block of ours: its marker, the blank lines
+// before it, and the services whose name is ours. Anything else is the admin's and stays, also
+// a comment or an option that names one of our services.
+func dropServices(master, marker string, ours func(service string) bool) []string {
+	out := []string{}
+	skip := false
+	for _, line := range strings.Split(master, "\n") {
+		t := strings.TrimSpace(line)
+		switch {
+		case t == marker:
+			// All blank lines: the blocks of ours change places, and each would leave one behind.
+			for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+				out = out[:len(out)-1]
+			}
+			continue
+		case t == "" || t[0] == '#':
+			// Postfix ignores these, also between a service and its options.
+		case line[0] == ' ' || line[0] == '\t': // continues the service above
+			if skip {
+				continue
+			}
+		default:
+			if skip = ours(strings.Fields(line)[0]); skip {
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 // vmailDomainDir makes /var/vmail/<domain> a folder of the mail user. The agent's umask (0077)
