@@ -14,6 +14,7 @@
 // accounts are not trusted, and they choose many of these strings: domains, file names, mail
 // addresses, log lines.
 
+import { askCode, navAllowed, signInMessages } from './account-access.js';
 import { setLanguage } from './i18n.js';
 
 const app = document.getElementById('app');
@@ -664,6 +665,18 @@ function afterLogout() {
 }
 
 // ---- Sign-in screens ------------------------------------------------------------------------
+// openPanel: a good login returns the user and a fresh CSRF token; drop what the previous user left
+// in state.
+function openPanel(data) {
+  state.user = data.user;
+  state.csrf = data.csrf;
+  state.access = data.access;
+  state.accountFeatures = null;
+  state.accountUnavailable = null;
+  history.replaceState(null, '', '/dashboard');
+  renderShell();
+}
+
 function renderLogin(message = '') {
   modalClose(); // a dialog of the page before would stay on top
   activity.reset();
@@ -675,6 +688,7 @@ function renderLogin(message = '') {
     <div class="field"><label for="login-pass">Password</label><input id="login-pass" name="password" type="password" autocomplete="${fill ? 'current-password' : 'off'}" required></div>
     <div class="field"><label for="login-code">2FA / recovery code (if enabled)</label><input id="login-code" name="code" autocomplete="one-time-code"></div>
     <button class="btn primary" style="width:100%">Sign in</button>
+    ${state.brand?.oidc?.enabled ? `<a class="btn" style="display:block;text-align:center;margin-top:10px" href="/api/auth/oidc/start">Sign in with ${esc(state.brand.oidc.label || 'an external login')}</a>` : ''}
     ${tweak('security.password_reset_email', false) ? '<p class="small" style="text-align:center;margin-top:12px"><a href="#" id="forgot">Forgot your password?</a></p>' : ''}</form></div>`;
   const forgot = document.getElementById('forgot');
   if (forgot)
@@ -686,15 +700,7 @@ function renderLogin(message = '') {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.target).entries());
     try {
-      // A good login returns the user and a fresh CSRF token; drop what the previous user left in
-      // state.
-      const data = await api('/api/auth/login', { method: 'POST', body: JSON.stringify(values) });
-      state.user = data.user;
-      state.csrf = data.csrf;
-      state.accountFeatures = null;
-      state.accountUnavailable = null;
-      history.replaceState(null, '', '/dashboard');
-      renderShell();
+      openPanel(await api('/api/auth/login', { method: 'POST', body: JSON.stringify(values) }));
     } catch (error) {
       renderLogin(error.message);
     }
@@ -707,7 +713,7 @@ function renderReset(token = '', message = '') {
   modalClose();
   app.innerHTML = `<div class="login"><form class="login-card" id="reset"><div class="brand" style="color:var(--ink)">${brandMark()}</div>
     <h1 class="login-brand">${token ? 'Choose a new password' : 'Reset your password'}</h1>
-    <p class="login-sub">${token ? 'The link works once, for one hour.' : 'We e-mail a one-time link to the address on your account.'}</p>
+    <p class="login-sub">${token ? 'The link works once.' : 'We e-mail a one-time link to the address on your account.'}</p>
     ${message ? `<div class="alert">${esc(message)}</div>` : ''}
     ${
       token
@@ -919,6 +925,8 @@ const NAV = {
         ['crs', 'OWASP rule set', 'crs modsecurity rules'],
         ['geoip', 'GeoIP', 'country database'],
         ['2fa', 'Two-factor', '2fa totp authentication'],
+        ['identities', 'External login', 'sso link my login'],
+        ['oidc', 'Sign-in provider', 'sso openid connect oidc single sign-on'],
         ['passwordpolicy', 'Password policy', 'strength'],
       ],
     ],
@@ -970,6 +978,7 @@ const NAV = {
       'Security',
       [
         ['security', 'Password', 'change password'],
+        ['identities', 'External login', 'sso openid connect oidc single sign-on'],
         ['profile', 'Contact & language', 'email notices language'],
       ],
     ],
@@ -1036,7 +1045,10 @@ const NAV = {
         ['waf', 'WAF & malware', 'modsecurity scan'],
         ['ipblocker', 'IP blocker', 'deny block'],
         ['2fa', 'Two-factor', '2fa totp'],
+        ['users', 'People', 'users sub-users team access invite'],
+        ['apitokens', 'API tokens', 'api keys bearer'],
         ['security', 'Password', 'change password'],
+        ['identities', 'External login', 'sso openid connect oidc single sign-on'],
         ['profile', 'Contact & language', 'email notices language'],
       ],
     ],
@@ -1106,6 +1118,8 @@ const accountNavGate = {
   mailinglists: 'mailing_lists',
   emailtools: 'mail_accounts',
   nettools: 'network_tools',
+  users: 'subusers',
+  apitokens: 'api_tokens',
 };
 
 // The privilege a reseller needs for each page on its customers' accounts.
@@ -1114,6 +1128,16 @@ const resellerNavGate = { dns: 'manage_dns', dnsttl: 'manage_dns', ssl: 'manage_
 // currentNav: the NAV groups of the signed-in role. For an account, items of features that are
 // turned off are left out, and so are groups that become empty.
 function currentNav() {
+  return roleNav()
+    .map(([id, label, items]) => [
+      id,
+      label,
+      items.filter(([key]) => navAllowed(state.access, key) && (key !== 'identities' || state.brand?.oidc?.enabled)),
+    ])
+    .filter((g) => g[2].length);
+}
+
+function roleNav() {
   const role = state.user?.role === 'account' ? 'account' : state.user?.role === 'reseller' ? 'reseller' : 'admin';
   if (role === 'admin') return NAV.admin;
   if (role === 'reseller')
@@ -1183,8 +1207,13 @@ async function renderShell() {
   }
   if (state.user.role === 'reseller')
     state.resellerPrivileges = (await api('/api/reseller/overview').catch(() => ({}))).privileges || [];
-  const roleLabel =
-    state.user.role === 'account' ? 'Account' : state.user.role === 'reseller' ? 'Reseller' : 'Administrator';
+  const roleLabel = state.access
+    ? 'Account user'
+    : state.user.role === 'account'
+      ? 'Account'
+      : state.user.role === 'reseller'
+        ? 'Reseller'
+        : 'Administrator';
   app.innerHTML = `<div class="shell"><aside class="sidebar" id="sidebar"><div class="brand">${brandMark()}</div><nav class="nav-groups" aria-label="Main">
     ${currentNav()
       .map(([id, label, items]) =>
@@ -5678,7 +5707,7 @@ async function renderTokens(content) {
     'Scoped bearer tokens. Shown once at creation; stored only as SHA-256 hashes.',
     `<button class="btn primary" id="add-token">Create token</button>`,
   );
-  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Scopes</th><th>IP allowlist</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((t) => `<tr><td><strong>${esc(t.name)}</strong></td><td>${esc(t.scopes)}</td><td class="mono small">${esc(t.ipAllowlist || 'any')}</td><td class="small">${new Date(t.createdAt).toLocaleDateString()}</td><td class="small">${t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : 'never'}</td><td class="small">${t.expiresAt ? new Date(t.expiresAt).toLocaleDateString() : 'never'}</td><td>${t.revokedAt ? badge('revoked') : badge('active')}</td><td><button class="btn sm danger" data-revoke="${t.id}">Revoke</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No tokens.</td></tr>'}</tbody></table></div>`;
+  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Scopes</th><th>IP allowlist</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((t) => `<tr><td><strong>${esc(t.name)}</strong>${t.account ? `<div class="small muted">of account ${esc(t.account)}</div>` : ''}</td><td>${esc(t.scopes)}</td><td class="mono small">${esc(t.ipAllowlist || 'any')}</td><td class="small">${new Date(t.createdAt).toLocaleDateString()}</td><td class="small">${t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : 'never'}</td><td class="small">${t.expiresAt ? new Date(t.expiresAt).toLocaleDateString() : 'never'}</td><td>${t.revokedAt ? badge('revoked') : badge('active')}</td><td><button class="btn sm danger" data-revoke="${t.id}">Revoke</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No tokens.</td></tr>'}</tbody></table></div>`;
   document.getElementById('add-token').onclick = () =>
     openModal(
       'Create API token',
@@ -6907,16 +6936,22 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
   // The reset token stays in the hash: a browser never sends it to the server (logs, Referer).
   const reset = location.hash.match(/^#\/reset\/([A-Za-z0-9_-]{20,128})$/);
   if (reset) return renderReset(reset[1]);
+  // Back from the sign-in provider (#/signin/<result>).
+  const external = location.hash.match(/^#\/signin\/([a-z]{2,12})$/)?.[1];
+  if (external) history.replaceState(null, '', '/');
+  if (external === 'code') return askCode({ app, api, esc, brand: brandMark(), done: openPanel, login: renderLogin });
   // Old #/route links and bookmarks open the same page under its clean address.
   if (location.hash.startsWith('#/')) history.replaceState(null, '', '/' + location.hash.slice(2));
   try {
     const me = await api('/api/me');
     state.user = me.user;
     state.csrf = me.csrf;
-    if (location.pathname === '/') history.replaceState(null, '', '/dashboard');
+    state.access = me.access;
+    if (location.pathname === '/') history.replaceState(null, '', external ? '/identities' : '/dashboard');
     renderShell();
+    if (signInMessages[external]) toast(signInMessages[external]);
   } catch {
-    renderLogin();
+    renderLogin(signInMessages[external]);
   }
 })();
 

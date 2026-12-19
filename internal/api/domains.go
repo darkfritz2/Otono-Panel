@@ -148,7 +148,10 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request, accountID 
 		return
 	}
 	// Tweak setting: a chosen folder must sit inside ~/public_html (alias and redirect roots are not chosen).
-	if body.Path != "" && body.Type != "alias" && body.Type != "redirect" && s.Store.TweakBool("domains.docroot_in_public_html") && root != home+"/public_html" && !strings.HasPrefix(root, home+"/public_html/") {
+	// Always for an extra user or token without access to the files: a site over another folder would publish it.
+	g := grantOf(r)
+	inPublic := (g != nil && !g.full()) || s.Store.TweakBool("domains.docroot_in_public_html")
+	if body.Path != "" && body.Type != "alias" && body.Type != "redirect" && inPublic && root != home+"/public_html" && !strings.HasPrefix(root, home+"/public_html/") {
 		writeError(w, 400, "validation_failed", "The document root must be a folder inside public_html")
 		return
 	}

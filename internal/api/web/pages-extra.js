@@ -3393,4 +3393,8 @@ export const pages = {
   dnstemplate: async (content, ui) => (await import('./dns-certs.js')).dnsTemplate(content, ui),
   dnsttl: async (content, ui) => (await import('./dns-certs.js')).dnsTTL(content, ui),
   profile,
+  users: async (content, ui) => (await import('./account-access.js')).users(content, ui),
+  apitokens: async (content, ui) => (await import('./account-access.js')).apiTokens(content, ui),
+  identities: async (content, ui) => (await import('./account-access.js')).identities(content, ui),
+  oidc: async (content, ui) => (await import('./account-access.js')).signInProvider(content, ui),
 };

@@ -89,6 +89,11 @@ func (s *Server) createForwarder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if script, isPipe := strings.CutPrefix(body.Destination, "|"); isPipe {
+		// A program runs as the account's Linux user: the email area alone does not give that.
+		if g := grantOf(r); g != nil && !g.full() {
+			writeError(w, 403, "area_denied", "Only a user with access to files, applications, cron jobs, backups or the terminal can forward mail to a program")
+			return
+		}
 		// A pipe forwarder runs a program in the domain's account ~/bin as that account's
 		// user; the agent checks again against the user's real home (mail_pipe.go).
 		var username string
