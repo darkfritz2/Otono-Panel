@@ -124,6 +124,7 @@ func main() {
 	greylists = newGreylistStore() // before both ports listen
 	go greylistListen(greylists)
 	go upgradeGreylistEntry()
+	go upgradeBoxtrapperJunk()
 	if len(suspendedMailDomains()) > 0 { // accounts suspended before this locked their calendars
 		go func() {
 			if err := radicaleSuspendSync(); err != nil {

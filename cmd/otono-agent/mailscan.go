@@ -1806,7 +1806,7 @@ func mailScanHousekeeping() {
 // mailbox's own filters and files X-Otono-Folder: Junk into Junk. It takes the first free
 // sieve_before setting, so a script the admin already has stays in place.
 func junkFolderSetup(on bool) error {
-	on = on || mailCountryJunkOn() // mail_country.go files mail in Junk too
+	on = on || junkMarkOn() // others file mail in Junk too (boxtrapper.go)
 	if !on {
 		if _, err := os.Stat(mailScanDovecot); err != nil {
 			return nil
@@ -1874,7 +1874,7 @@ func headerChecksSetup(on bool) error {
 	milterMu.Lock()
 	defer milterMu.Unlock()
 	hold := mailScannerEngine() // read under the lock: the table also carries MailScanner's hold line (mailscanner.go)
-	on = on || hold || mailCountryJunkOn()
+	on = on || hold || junkMarkOn()
 	entry := "regexp:" + mailScanHChecks
 	cur, err := postconfValue("header_checks")
 	if err != nil {

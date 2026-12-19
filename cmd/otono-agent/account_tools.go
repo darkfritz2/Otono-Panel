@@ -278,6 +278,10 @@ func mailDomainDelete(payload map[string]any) (map[string]any, error) {
 	if !domainRE.MatchString(domain) {
 		return nil, errors.New("invalid mail domain")
 	}
+	// Before the lock below. A domain of this name added later must not start with BoxTrapper on.
+	if err := setBoxtrapper(domain, false); err != nil {
+		return nil, err
+	}
 	forwarderMu.Lock() // otono-aliases and the pipe forwarders (mail_pipe.go)
 	defer forwarderMu.Unlock()
 	suffix := "@" + domain
