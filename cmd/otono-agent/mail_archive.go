@@ -176,6 +176,12 @@ func mailArchiveCopy(payload map[string]any, sender, recipient, message string) 
 	if len(conf) == 0 {
 		return
 	}
+	// The original is already delivered: a crash here would make Postfix deliver it again.
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("mail archive: %v (message not copied)", r)
+		}
+	}()
 	from, to := mailArchiveOrigin(payload, sender, message), recipient[strings.LastIndex(recipient, "@")+1:]
 	for _, target := range mailArchiveTargets(conf, from, to) {
 		if mailDomainSuspended(target[0]) { // its home is closed
