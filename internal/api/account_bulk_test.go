@@ -77,6 +77,19 @@ func bulkRun(p *bulkPlan, accounts map[int64]accountRow, broken int64) (map[int6
 	return out, applied, results
 }
 
+func TestActionErrorHidesServerErrors(t *testing.T) {
+	w := httptest.NewRecorder()
+	internalError(errors.New("secret detail of the database")).write(w)
+	if w.Code != 500 || strings.Contains(w.Body.String(), "secret") {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
+	errPackageNotFound.write(w)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "Package not found") {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
 func TestBulkMixedResults(t *testing.T) {
 	accounts := map[int64]accountRow{
 		1: {Domain: "a.test", Status: "active"},
@@ -322,6 +335,51 @@ func TestBulkAccountsLive(t *testing.T) {
 	}
 	if code, body, _ := post(anna, s.bulkAccounts, 0, map[string]any{"action": "change_package", "packageId": bobs, "ids": []int64{a3}}); code != 400 || strings.Contains(body, "zzbob_own") {
 		t.Fatalf("other reseller's package: %d %s", code, body)
+	}
+
+	// One batch at a time per user; a dry run is always possible.
+	bulkRunning.Store(anna.ID, true)
+	if code, body, _ := post(anna, s.bulkAccounts, 0, map[string]any{"action": "suspend", "ids": []int64{a3}}); code != 409 || jobs("account.suspend") != 0 {
+		t.Fatalf("second batch at once: %d %s", code, body)
+	}
+	if code, _, _ := post(anna, s.bulkAccounts, 0, map[string]any{"action": "suspend", "ids": []int64{a3}, "dryRun": true}); code != 200 {
+		t.Fatalf("dry run meanwhile: %d", code)
+	}
+	bulkRunning.Delete(anna.ID)
+
+	// An account whose cleanup is not finished still counts.
+	insert("UPDATE accounts SET status='terminated' WHERE id=?", a3)
+	if r, err := s.resellerByUser(anna.ID); err != nil || r.DiskUsedMB != 250 || r.AccountCount != 3 {
+		t.Fatalf("usage with a terminated account: %+v %v", r, err)
+	}
+	insert("UPDATE accounts SET status='active' WHERE id=?", a3)
+
+	// Retrying a failed package change checks the limits again; 250 of 250 MB are used.
+	failed := insert(`INSERT INTO jobs(type,status,payload) VALUES ('account.package','failed',JSON_OBJECT('accountId',?,'packageId',?))`, a3, gold)
+	if code, body, _ := post(admin, s.retryJob, failed, map[string]any{}); code != 409 || !strings.Contains(body, "disk limit") || jobs("account.package") != 2 {
+		t.Fatalf("retry over the limit: %d %s", code, body)
+	}
+	insert("UPDATE resellers SET max_disk_mb=300 WHERE id=?", annaID)
+	if code, body, _ := post(admin, s.retryJob, failed, map[string]any{}); code != 200 || jobs("account.package") != 3 {
+		t.Fatalf("retry that fits: %d %s", code, body)
+	}
+	insert("UPDATE resellers SET max_disk_mb=250 WHERE id=?", annaID)
+	insert("DELETE FROM jobs WHERE id=?", failed)
+	failed = insert(`INSERT INTO jobs(type,status,payload) VALUES ('account.package','failed',JSON_OBJECT('accountId',?,'packageId',?))`, free, gold)
+	if code, body, _ := post(admin, s.retryJob, failed, map[string]any{}); code != 200 {
+		t.Fatalf("retry of the administrator's account: %d %s", code, body)
+	}
+	insert("DELETE FROM jobs WHERE id=?", failed)
+
+	// Usage that cannot be read is an error without database text, never "0 used".
+	insert("RENAME TABLE jobs TO zz_jobs")
+	listCode, listBody, _ := post(admin, s.listResellers, 0, map[string]any{})
+	insert("RENAME TABLE zz_jobs TO jobs")
+	if listCode != 500 || strings.Contains(listBody, "jobs") || strings.Contains(listBody, "zzanna") {
+		t.Fatalf("resellers without usage: %d %s", listCode, listBody)
+	}
+	if code, body, _ := post(admin, s.listResellers, 0, map[string]any{}); code != 200 || !strings.Contains(body, "zzanna") {
+		t.Fatalf("resellers: %d %s", code, body)
 	}
 
 	// Only an administrator changes owners; bob has room for one more.

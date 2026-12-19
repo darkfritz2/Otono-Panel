@@ -32,14 +32,20 @@ const (
 // two requests at once must not both take the last of it. Only otonod writes these rows.
 var accountLimitsMu sync.Mutex
 
+// bulkRunning holds the users with a batch at work: one at a time each, so parallel batches
+// cannot flood a blocking webhook.
+var bulkRunning sync.Map
+
 // resellerUsageSQL: accounts, disk and bandwidth a reseller uses. A package change that is still
 // queued counts with the larger of both packages, so its room cannot be given away meanwhile.
+// A terminated account counts too: its row only stays while its cleanup left something on the
+// server, and is gone once terminating it again finishes.
 const resellerUsageSQL = `SELECT COUNT(*),COALESCE(SUM(GREATEST(p.disk_mb,COALESCE(q.disk_mb,0))),0),COALESCE(SUM(GREATEST(p.bandwidth_mb,COALESCE(q.bandwidth_mb,0))),0)
 	FROM accounts a JOIN packages p ON p.id=a.package_id
 	LEFT JOIN (SELECT CAST(JSON_VALUE(j.payload,'$.accountId') AS UNSIGNED) AS account_id,MAX(n.disk_mb) AS disk_mb,MAX(n.bandwidth_mb) AS bandwidth_mb
 		FROM jobs j JOIN packages n ON n.id=CAST(JSON_VALUE(j.payload,'$.packageId') AS UNSIGNED)
 		WHERE j.type='account.package' AND j.status IN ('queued','running') GROUP BY 1) q ON q.account_id=a.id
-	WHERE a.reseller_id=? AND a.status<>'terminated'`
+	WHERE a.reseller_id=?`
 
 // actionError is a refusal: the HTTP status and error code of a single action, and the reason
 // shown for one account of a batch.
@@ -48,7 +54,16 @@ type actionError struct {
 	Code, Message string
 }
 
-func (e *actionError) write(w http.ResponseWriter) { writeError(w, e.Status, e.Code, e.Message) }
+// write answers with the refusal. The text of a server error is for the log only: it may name
+// tables or values of the database, and resellers get these answers too.
+func (e *actionError) write(w http.ResponseWriter) {
+	message := e.Message
+	if e.Status == 500 {
+		log.Printf("account action: %s", e.Message)
+		message = "Something went wrong on the server; please try again"
+	}
+	writeError(w, e.Status, e.Code, message)
+}
 
 func internalError(err error) *actionError { return &actionError{500, "internal_error", err.Error()} }
 
@@ -207,18 +222,30 @@ func (s *Server) packageByID(id int64) (store.Package, *actionError) {
 	return p, nil
 }
 
+func (s *Server) resellerByID(id int64) (store.Reseller, *actionError) {
+	var userID int64
+	err := s.Store.DB.QueryRow("SELECT user_id FROM resellers WHERE id=?", id).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.Reseller{}, &actionError{404, "not_found", "Reseller not found"}
+	}
+	if err != nil {
+		return store.Reseller{}, internalError(err)
+	}
+	reseller, err := s.resellerByUser(userID)
+	if err != nil {
+		return reseller, internalError(err)
+	}
+	return reseller, nil
+}
+
 // newOwner loads the reseller that is to get accounts; nil for 0, the administrator.
 func (s *Server) newOwner(id int64) (*store.Reseller, *actionError) {
 	if id == 0 {
 		return nil, nil
 	}
-	var userID int64
-	if err := s.Store.DB.QueryRow("SELECT user_id FROM resellers WHERE id=?", id).Scan(&userID); err != nil {
-		return nil, &actionError{404, "not_found", "Reseller not found"}
-	}
-	reseller, err := s.resellerByUser(userID)
-	if err != nil {
-		return nil, internalError(err)
+	reseller, denied := s.resellerByID(id)
+	if denied != nil {
+		return nil, denied
 	}
 	if reseller.Status != "active" {
 		return nil, &actionError{409, "conflict", "Reseller is not active"}
@@ -236,6 +263,28 @@ func (s *Server) resellerPackagePending(resellerID int64) *actionError {
 		return &actionError{409, "conflict", "Another package change is still running; try again in a moment"}
 	}
 	return nil
+}
+
+// retryPackageDenied: a failed package change no longer counts in the reseller's usage, so its
+// room may be gone by the time an administrator retries it. The caller holds accountLimitsMu.
+func (s *Server) retryPackageDenied(jobID int64) *actionError {
+	var accountID, packageID int64
+	if err := s.Store.DB.QueryRow("SELECT COALESCE(JSON_VALUE(payload,'$.accountId'),0),COALESCE(JSON_VALUE(payload,'$.packageId'),0) FROM jobs WHERE id=?", jobID).Scan(&accountID, &packageID); err != nil {
+		return internalError(err)
+	}
+	a, denied := s.loadAccountRow(accountID)
+	if denied != nil || a.ResellerID == 0 {
+		return denied
+	}
+	pkg, denied := s.packageByID(packageID)
+	if denied != nil {
+		return denied
+	}
+	reseller, denied := s.resellerByID(a.ResellerID)
+	if denied != nil {
+		return denied
+	}
+	return resellerPackageDenied(reseller, a, pkg)
 }
 
 // ---- writes: the caller has done the checks ----
@@ -526,6 +575,13 @@ func (s *Server) bulkAccounts(w http.ResponseWriter, r *http.Request) {
 	if denied := body.invalid(); denied != nil {
 		denied.write(w)
 		return
+	}
+	if !body.DryRun {
+		if _, running := bulkRunning.LoadOrStore(user.ID, true); running {
+			writeError(w, 409, "conflict", "Your last change of many accounts is still running; try again when it is done")
+			return
+		}
+		defer bulkRunning.Delete(user.ID)
 	}
 	if body.Action == "change_package" || body.Action == "change_owner" {
 		accountLimitsMu.Lock()
