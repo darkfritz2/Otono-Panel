@@ -101,3 +101,15 @@ func TestLSWSRealXML(t *testing.T) {
 		t.Fatal("edits missing")
 	}
 }
+
+func TestLSWSRelease(t *testing.T) {
+	version, url, err := lswsRelease("LSWS=6.3.8\nLSWS_STABLE=6.3.8 BUILD 5\nPHP-LSAPI=8.6.1\n")
+	if err != nil || version != "6.3.8" || url != "https://www.litespeedtech.com/packages/6.0/lsws-6.3.8-ent-x86_64-linux.tar.gz" {
+		t.Fatalf("got %q %q %v", version, url, err)
+	}
+	for _, bad := range []string{"", "<html>LSWS=6.3.8\n", "LSWS=\n", "LSWS=6.3.8/../x\n", "LSWS=6.3.8 BUILD 5\n", "LSWS_STABLE=6.3.8\n"} {
+		if _, _, err := lswsRelease(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
