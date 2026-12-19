@@ -68,7 +68,7 @@ func securityAdvisor(map[string]any) (map[string]any, error) {
 	if out, _ := runFor(5*time.Second, "systemctl", "is-active", "firewalld"); out != "active" {
 		add("firewall", "high", "The firewall is not running", "firewalld is "+out+".", "Start and enable firewalld.")
 	}
-	sql := func(q string) string { out, _ := runFor(10*time.Second, "mysql", "-N", "-B", "-e", q); return out }
+	sql := func(q string) string { out, _ := runFor(10*time.Second, "mariadb", "-N", "-B", "-e", q); return out }
 	if bind := sql("SELECT @@bind_address"); bind != "" && bind != "127.0.0.1" && bind != "localhost" && bind != "::1" {
 		add("mariadb_bind", "medium", "MariaDB listens on "+bind, "The database port is reachable from the network unless the firewall blocks it.", "Bind MariaDB to 127.0.0.1 unless remote access is needed.")
 	}
@@ -240,7 +240,7 @@ func mariadbTuning(payload map[string]any) (map[string]any, error) {
 		names = append(names, "'"+key+"'")
 	}
 	sort.Strings(names)
-	out, err := runFor(10*time.Second, "mysql", "-N", "-B", "-e", "SHOW GLOBAL VARIABLES WHERE Variable_name IN ("+strings.Join(names, ",")+")")
+	out, err := runFor(10*time.Second, "mariadb", "-N", "-B", "-e", "SHOW GLOBAL VARIABLES WHERE Variable_name IN ("+strings.Join(names, ",")+")")
 	if err != nil {
 		return nil, fmt.Errorf("read MariaDB variables: %s", out)
 	}

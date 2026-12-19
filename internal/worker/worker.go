@@ -74,7 +74,7 @@ func (w *Worker) updateSettled() bool {
 	}
 	status, _ := result["status"].(map[string]any)
 	state, _ := status["state"].(string)
-	return state != "applying"
+	return state != "applying" && result["mariadbUpgrading"] != true
 }
 
 // Start cleans up after a restart, queues the one-time catch-up jobs, and starts the
@@ -150,6 +150,7 @@ func (w *Worker) Start(ctx context.Context) {
 		updateHandedOff.Store(false)
 	}()
 	go func() {
+		w.syncDatabaseServers() // before the first job: it must know on which server a database is
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		var lastMovePoll time.Time

@@ -78,21 +78,20 @@ func importSQLFile(database, path string) error {
 
 // importSQL is importSQLFile for a dump that is being read; name is for messages.
 func importSQL(database, name string, dump io.Reader) error {
-	if !databaseIdent(database) {
+	if !detectDBAllowed(database) {
 		return errors.New("invalid database name")
+	}
+	s, err := serverOf(database)
+	if err != nil {
+		return err
 	}
 	user := "otono_imp_" + randomAgentPassword()[:12]
 	password := randomAgentPassword()
-	create := exec.Command("mysql", "-uroot")
-	create.Stdin = strings.NewReader(fmt.Sprintf("CREATE USER '%s'@'localhost' IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON %s TO '%s'@'localhost';", user, password, grantDB(database), user))
-	if out, err := create.CombinedOutput(); err != nil {
-		return fmt.Errorf("create import user: %s", strings.TrimSpace(string(out)))
+	account := "'" + user + "'@'" + s.userHost() + "'"
+	if _, err := s.script("", fmt.Sprintf("CREATE USER %s IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON %s TO %s;", account, password, grantDB(database), account)); err != nil {
+		return fmt.Errorf("create import user: %w", err)
 	}
-	defer func() {
-		drop := exec.Command("mysql", "-uroot")
-		drop.Stdin = strings.NewReader(fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost'", user))
-		_ = drop.Run()
-	}()
+	defer func() { _, _ = s.script("", "DROP USER IF EXISTS "+account+";") }()
 	defaults, err := os.CreateTemp("/var/lib/otono-agent", "mysql-import-*.cnf")
 	if err != nil {
 		return err
@@ -101,14 +100,14 @@ func importSQL(database, name string, dump io.Reader) error {
 	defaults.Close()
 	defer os.Remove(defaultsPath)
 	_ = os.Chmod(defaultsPath, 0600)
-	if err := os.WriteFile(defaultsPath, []byte("[client]\nuser="+user+"\npassword="+password+"\n"), 0600); err != nil {
+	if err := os.WriteFile(defaultsPath, []byte(s.conf(user, password)), 0600); err != nil {
 		return err
 	}
 	// --binary-mode turns off client commands such as \! (shell) anywhere in the dump; the
 	// line-start check above misses them in the middle of a line. --sandbox refuses the
 	// rest (source, system), and --local-infile=0 stops LOAD DATA LOCAL INFILE from reading
 	// root's files (this client runs as root) into the user's table.
-	cmd := exec.Command("mysql", "--defaults-extra-file="+defaultsPath, "--binary-mode", "--sandbox", "--local-infile=0", database)
+	cmd := exec.Command("mariadb", s.defaultsArg(defaultsPath), "--binary-mode", "--sandbox", "--local-infile=0", database)
 	cmd.Stdin, cmd.WaitDelay = dump, 5*time.Second
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("import %s: %s", name, strings.TrimSpace(string(out)+" "+err.Error()))

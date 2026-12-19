@@ -18,7 +18,7 @@ const maxDatabaseUsers = 100
 
 // accountName builds "<account user>_<suffix>" for a database or a database user, and refuses a
 // name that could be another account's: "_" is allowed in user names, so bob's "x_app" would be
-// the "app" of the account bob_x.
+// the "app" of the account bob_x, and bob's "x" the PostgreSQL role of that account itself.
 func (s *Server) accountName(accountID int64, suffix string, limit int) (string, error) {
 	suffix = strings.ToLower(strings.TrimSpace(suffix))
 	if suffix == "" || !isSafeName(suffix) {
@@ -30,7 +30,7 @@ func (s *Server) accountName(accountID int64, suffix string, limit int) (string,
 	}
 	name := username + "_" + suffix
 	var other int
-	if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM (SELECT username FROM accounts UNION SELECT username FROM account_former_names) n WHERE LENGTH(username)>LENGTH(?) AND LEFT(?,LENGTH(username)+1)=CONCAT(username,'_')`, username, name).Scan(&other); err != nil || other > 0 {
+	if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM (SELECT username FROM accounts UNION SELECT username FROM account_former_names) n WHERE username=? OR LENGTH(username)>LENGTH(?) AND LEFT(?,LENGTH(username)+1)=CONCAT(username,'_')`, name, username, name).Scan(&other); err != nil || other > 0 {
 		return "", errors.New("This name belongs to another account: choose another one")
 	}
 	if len(name) > limit {

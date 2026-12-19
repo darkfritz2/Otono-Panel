@@ -11,6 +11,7 @@ func TestCertificateError(t *testing.T) {
 		"certbot: Detail: Error creating new order :: too many certificates (5) already issued for this exact set of domains":                                                          "rate limit was reached for a.ro",
 		"certbot:\n  Type:   dns\n  Detail: DNS problem: NXDOMAIN looking up A for a.ro":                                                                                               "has no DNS record",
 		"certificate does not cover a.ro: x509": "does not fit a.ro",
+		"the certificate authority https://ca.lan/d cannot be used: the ACME directory does not answer: connection refused": "the chosen certificate authority cannot be used",
 	} {
 		got := certificateError("a.ro", raw)
 		if !strings.Contains(got, want) {

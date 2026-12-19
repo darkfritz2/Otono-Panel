@@ -344,10 +344,15 @@ func (s *Server) reservedUsername(username string) bool {
 	case "backups", "nginx", "apache", "nobody", "lswrkr":
 		return true
 	}
-	// The old name of a renamed account (migration 087).
-	var former int
-	err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM account_former_names WHERE username=?", username).Scan(&former)
-	return err != nil || former > 0
+	// The old name of a renamed account (migration 087), or another account's database user: the
+	// account's own PostgreSQL role (agent postgres_query.go) would have its name. An account that
+	// came from cPanel may have a database user named like itself.
+	var taken int
+	err := s.Store.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM account_former_names WHERE username=?)
+		+(SELECT COUNT(*) FROM (SELECT account_id,username FROM account_databases UNION ALL SELECT account_id,name FROM account_databases
+			UNION ALL SELECT account_id,username FROM account_database_users UNION ALL SELECT account_id,db_user FROM app_services) d
+			JOIN accounts a ON a.id=d.account_id WHERE d.username=? AND a.username<>d.username)`, username, username).Scan(&taken)
+	return err != nil || taken > 0
 }
 
 // reservedAccountName refuses user names whose /home folder the panel keeps for itself

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -61,15 +62,24 @@ func detectDBAllowed(db string) bool {
 	case "mysql", "information_schema", "performance_schema", "sys", "roundcube", "phpmyadmin", "otono_v3", "nimbus_v3":
 		return false
 	}
-	return true
+	own, err := panelDBName() // the panel may be installed with another database name
+	return err != nil || db != own
+}
+
+// detectFile is the login file of otono_detect on a server.
+func (s *dbServer) detectFile() string {
+	if s == nil {
+		return detectDBDefaults
+	}
+	return filepath.Join(dbServersDir, fmt.Sprintf("detect-%d.cnf", s.ID))
 }
 
 // ensureDetectUser creates otono_detect with a random password the first time.
-func ensureDetectUser() error {
-	if info, err := os.Lstat(detectDBDefaults); err == nil && info.Mode().IsRegular() {
+func ensureDetectUser(s *dbServer) error {
+	if info, err := os.Lstat(s.detectFile()); err == nil && info.Mode().IsRegular() {
 		// The file alone is not enough: a restored or reset MariaDB may have lost the user.
-		out, err := exec.Command("mysql", "-uroot", "-N", "-B", "-e", "SELECT COUNT(*) FROM mysql.user WHERE User='otono_detect' AND Host='localhost'").Output()
-		if err == nil && strings.TrimSpace(string(out)) == "1" {
+		n, err := s.count("SELECT COUNT(*) FROM mysql.user WHERE User='otono_detect' AND Host='" + s.userHost() + "';")
+		if err == nil && n == 1 {
 			return nil
 		}
 	}
@@ -77,27 +87,29 @@ func ensureDetectUser() error {
 	if err != nil {
 		return err
 	}
-	stmt := fmt.Sprintf("CREATE USER IF NOT EXISTS 'otono_detect'@'localhost' IDENTIFIED BY '%s'; ALTER USER 'otono_detect'@'localhost' IDENTIFIED BY '%s';", secret, secret)
-	// On stdin: a command line is readable by every local user in /proc.
-	cmd := exec.Command("mysql", "-uroot")
-	cmd.Stdin = strings.NewReader(stmt)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("detection database user: %s", lastLines(string(out), 2))
+	stmt := fmt.Sprintf("CREATE USER IF NOT EXISTS 'otono_detect'@'%[2]s' IDENTIFIED BY '%[1]s'; ALTER USER 'otono_detect'@'%[2]s' IDENTIFIED BY '%[1]s';", secret, s.userHost())
+	if _, err := s.script("", stmt); err != nil {
+		return fmt.Errorf("detection database user: %w", err)
 	}
-	return os.WriteFile(detectDBDefaults, []byte("[client]\nuser=otono_detect\npassword="+secret+"\n"), 0600)
+	return os.WriteFile(s.detectFile(), []byte(s.conf("otono_detect", secret)), 0600)
 }
 
 // withGrant runs fn while otono_detect holds privs on target (`db`.* or `db`.`table`).
-func withGrant(privs, target string, fn func() error) error {
-	if err := ensureDetectUser(); err != nil {
+func withGrant(db, privs, target string, fn func() error) error {
+	s, err := serverOf(db)
+	if err != nil {
 		return err
 	}
-	if out, err := exec.Command("mysql", "-uroot", "-e", "GRANT "+privs+" ON "+target+" TO 'otono_detect'@'localhost'").CombinedOutput(); err != nil {
-		return fmt.Errorf("grant: %s", lastLines(string(out), 2))
+	if err := ensureDetectUser(s); err != nil {
+		return err
+	}
+	user := "'otono_detect'@'" + s.userHost() + "';"
+	if _, err := s.script("", "GRANT "+privs+" ON "+target+" TO "+user); err != nil {
+		return fmt.Errorf("grant: %w", err)
 	}
 	defer func() {
-		if out, err := exec.Command("mysql", "-uroot", "-e", "REVOKE "+privs+" ON "+target+" FROM 'otono_detect'@'localhost'").CombinedOutput(); err != nil {
-			fmt.Fprintf(os.Stderr, "detect: revoke on %s failed: %s\n", target, lastLines(string(out), 2))
+		if _, err := s.script("", "REVOKE "+privs+" ON "+target+" FROM "+user); err != nil {
+			fmt.Fprintf(os.Stderr, "detect: revoke on %s failed: %v\n", target, err)
 		}
 	}()
 	return fn()
@@ -106,11 +118,15 @@ func withGrant(privs, target string, fn func() error) error {
 // detectQuery runs one statement as otono_detect in database db and returns the rows.
 // readOnly sessions cannot change anything; every statement stops after 10 seconds.
 func detectQuery(db, query string, readOnly bool) ([][]string, error) {
+	s, err := serverOf(db)
+	if err != nil {
+		return nil, err
+	}
 	prefix := "SET SESSION max_statement_time=10; "
 	if readOnly {
 		prefix += "SET SESSION TRANSACTION READ ONLY; "
 	}
-	cmd := exec.Command("mysql", "--defaults-extra-file="+detectDBDefaults, "-N", "-B", "--default-character-set=utf8mb4", "--database="+db, "-e", prefix+query)
+	cmd := exec.Command("mariadb", s.defaultsArg(s.detectFile()), "-N", "-B", "--default-character-set=utf8mb4", "--database="+db, "-e", prefix+query)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &capped{&stdout, 4 << 20}, &capped{&stderr, 64 << 10}
 	done := make(chan error, 1)
@@ -300,7 +316,7 @@ func detectDB(payload map[string]any) (map[string]any, error) {
 			continue
 		}
 		var apps []dbApp
-		err := withGrant("SELECT", grantDB(db), func() error {
+		err := withGrant(db, "SELECT", grantDB(db), func() error {
 			// Only the tables the applications are found by: a database with thousands of
 			// tables must not push them past the limit.
 			rows, err := detectQuery(db, "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' AND ("+
@@ -379,7 +395,7 @@ func detectWPAdmin(payload map[string]any) (map[string]any, error) {
 	table := sqlIdent(userPrefix + "usermeta")
 	where := fmt.Sprintf(" WHERE user_id=%d AND meta_key='%scapabilities'", userID, prefix)
 	result := map[string]any{}
-	err := withGrant("SELECT, UPDATE, DELETE", sqlIdent(db)+"."+table, func() error {
+	err := withGrant(db, "SELECT, UPDATE, DELETE", sqlIdent(db)+"."+table, func() error {
 		kind, err := detectQuery(db, "SELECT table_type FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='"+userPrefix+"usermeta'", true)
 		if err != nil {
 			return err
@@ -445,7 +461,7 @@ func detectShopAdmin(db, tableName, flag, key string, userID int, action string)
 	defer detectDBMu.Unlock()
 	table := sqlIdent(tableName)
 	where := fmt.Sprintf(" WHERE %s=%d", sqlIdent(key), userID)
-	err := withGrant("SELECT, UPDATE", sqlIdent(db)+"."+table, func() error {
+	err := withGrant(db, "SELECT, UPDATE", sqlIdent(db)+"."+table, func() error {
 		kind, err := detectQuery(db, "SELECT table_type FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='"+tableName+"'", true)
 		if err != nil {
 			return err

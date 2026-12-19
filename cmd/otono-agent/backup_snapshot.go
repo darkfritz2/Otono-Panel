@@ -6,6 +6,7 @@ package main
 // and optionally an encrypted copy. The restore is here too.
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -347,12 +348,16 @@ func dumpDatabases(payload map[string]any, parts string) error {
 		if !databaseIdent(name) {
 			continue
 		}
+		s, err := serverOf(name)
+		if err != nil {
+			return err
+		}
 		jobStep(payload, "saving database %s", name)
 		file, err := os.Create(filepath.Join(parts, "mysql", name+".sql"))
 		if err != nil {
 			return err
 		}
-		cmd := exec.Command("mysqldump", "--single-transaction", "--routines", "--events", name)
+		cmd := s.command(context.Background(), "mariadb-dump", "--single-transaction", "--routines", "--events", name)
 		cmd.Stdout = file
 		err = cmd.Run()
 		file.Close()
@@ -373,15 +378,23 @@ func dumpGrants(payload map[string]any, parts string) {
 		if !databaseIdent(user) {
 			continue
 		}
-		// --raw: otherwise the client doubles the backslash of an escaped "_" (see grantsScript).
-		out, err := exec.Command("mysql", "-uroot", "-N", "-B", "--raw", "-e", fmt.Sprintf("SHOW GRANTS FOR '%s'@'localhost'", user)).Output()
+		servers, err := userServers(user)
 		if err != nil {
 			continue
 		}
-		// SHOW GRANTS prints statements without a terminator; the restore runs them as a script.
-		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			if line = strings.TrimSpace(line); line != "" {
-				grants.WriteString(strings.TrimSuffix(line, ";") + ";\n")
+		for _, s := range servers {
+			// --raw: otherwise the client doubles the backslash of an escaped "_" (see grantsScript).
+			out, err := s.command(context.Background(), "mariadb", "-N", "-B", "--raw", "-e", fmt.Sprintf("SHOW GRANTS FOR '%s'@'%s'", user, s.userHost())).Output()
+			if err != nil {
+				continue
+			}
+			// Always localhost in a backup: the restore puts in the host of the server it goes to.
+			text := strings.ReplaceAll(string(out), "@`"+s.userHost()+"`", "@`localhost`")
+			// SHOW GRANTS prints statements without a terminator; the restore runs them as a script.
+			for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+				if line = strings.TrimSpace(line); line != "" {
+					grants.WriteString(strings.TrimSuffix(line, ";") + ";\n")
+				}
 			}
 		}
 	}
@@ -841,13 +854,11 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 		}
 		script := grantsScript(string(raw))
 		if recreate {
-			script, createdUsers, skippedUsers = filterRestoreGrants(script, createdDBs, mysqlUserExists)
+			script, createdUsers, skippedUsers = filterRestoreGrants(script, createdDBs, dbUserAnywhere)
 		}
 		if script != "" {
-			cmd := exec.Command("mysql", "-uroot")
-			cmd.Stdin = strings.NewReader(script)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("restore grants: %s", strings.TrimSpace(string(out)))
+			if err := runRestoreGrants(script); err != nil {
+				return nil, fmt.Errorf("restore grants: %w", err)
 			}
 		}
 	}
@@ -883,6 +894,9 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 			skipped = append(skipped, "database "+db+" (exists already)")
 		}
 		skipped = append(skipped, skippedUsers...)
+		if note := databasePlaceNote(restored, false); note != "" {
+			skipped = append(skipped, note)
+		}
 		result["databaseUsersCreated"] = createdUsers
 	}
 	if warning, _ := filesResult["warning"].(string); warning != "" {

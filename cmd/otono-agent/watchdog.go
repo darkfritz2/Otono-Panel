@@ -115,7 +115,7 @@ func watchdogLoop() {
 func watchdogTick(now time.Time) {
 	ignored := watchdogIgnored()
 	for _, service := range watchdogServices() {
-		if ignored[service] {
+		if ignored[service] || service == "mariadb" && mariadbUpgrading() {
 			continue
 		}
 		enabled, active, result := serviceState(service)

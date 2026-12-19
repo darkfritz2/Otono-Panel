@@ -72,12 +72,13 @@ func TestDatabaseRights(t *testing.T) {
 
 // TestPMASSOEnd: only the caller's own sign-on user is dropped, and only a name pmaSSO makes.
 func TestPMASSOEnd(t *testing.T) {
+	testRegistry(t)
 	dir := t.TempDir()
 	old := pmaSSOOwners
 	pmaSSOOwners = dir
 	defer func() { pmaSSOOwners = old }()
 	out := filepath.Join(dir, "sql")
-	if err := os.WriteFile(filepath.Join(dir, "mysql"), []byte("#!/bin/sh\necho \"$3\" >> "+out+"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "mariadb"), []byte("#!/bin/sh\nread -r sql; echo \"$sql\" >> "+out+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
@@ -94,7 +95,7 @@ func TestPMASSOEnd(t *testing.T) {
 	if _, err := pmaSSOEnd(map[string]any{"owner": "../u2"}); err == nil {
 		t.Error("a path as owner is accepted")
 	}
-	if sql, _ := os.ReadFile(out); string(sql) != "DROP USER IF EXISTS 'otono_sso_66ffe000_0a1b2c3d'@'localhost'; KILL USER 'otono_sso_66ffe000_0a1b2c3d'@'localhost'\n" {
+	if sql, _ := os.ReadFile(out); string(sql) != "DROP USER IF EXISTS 'otono_sso_66ffe000_0a1b2c3d'@'localhost'; KILL USER 'otono_sso_66ffe000_0a1b2c3d'@'localhost';\n" {
 		t.Errorf("sent to mysql: %q", sql)
 	}
 }
