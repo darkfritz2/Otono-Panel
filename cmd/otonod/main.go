@@ -7,11 +7,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -35,6 +37,13 @@ import (
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "api" { // `otono api ...` (cli.go)
 		os.Exit(runCLI(os.Args[2:]))
+	}
+	// Anything else must not go on as a second control plane next to the running one. "otono" is the
+	// name for the command line (a link to this program), the service is "otonod".
+	if len(os.Args) > 1 || filepath.Base(os.Args[0]) == "otono" {
+		fmt.Fprintln(os.Stderr, "usage: otono api [-X METHOD] [-user NAME] PATH [JSON | -]\n"+
+			"systemd starts the panel itself, without arguments: systemctl status otonod")
+		os.Exit(2)
 	}
 	log.SetFlags(log.LstdFlags | log.LUTC)
 	cfg := config.Load()
