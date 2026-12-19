@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"otonopanel/v3/internal/security"
 )
 
 // ensureVmail creates the vmail user (uid and gid 5000) and /var/vmail, the store of every mailbox.
@@ -437,7 +439,7 @@ func mailMailbox(payload map[string]any) (map[string]any, error) {
 	hash := []byte("{CRYPT}" + imported + "\n")
 	davHash := imported // Radicale gets the same hash (radicale.go)
 	if imported == "" {
-		crypted, err := sha512Crypt(password) // not doveadm pw -p: argv is readable in /proc
+		crypted, err := security.SHA512Crypt(password) // not doveadm pw -p: argv is readable in /proc
 		if err != nil {
 			return nil, err
 		}
@@ -566,7 +568,8 @@ func mailForwarder(payload map[string]any) (map[string]any, error) {
 	if err := writeMailFile(path, strings.Join(lines, "\n")+"\n"); err != nil {
 		return nil, err
 	}
-	refreshCatchall() // a domain forwarded here gains or loses this address
+	// A domain forwarded here gains or loses this address.
+	refreshCatchall()
 	if _, err := refreshSuspendAliases(); err != nil { // a new forwarder of a suspended domain stays blocked
 		return nil, err
 	}

@@ -121,16 +121,20 @@ func (s *Server) underLimitFor(w http.ResponseWriter, accountID int64, column, c
 
 // underLimit runs countQuery with args; the last arg is the account id (or a mail domain id for max_email).
 func (s *Server) underLimit(w http.ResponseWriter, column, countQuery string, args ...any) bool {
-	var used, max int
+	if used, max := s.limitUsage(column, countQuery, args...); max > 0 && used >= max {
+		writeError(w, 400, "limit_reached", "Package limit reached: "+column)
+		return false
+	}
+	return true
+}
+
+// limitUsage returns what underLimit compares: the number in use and the package limit.
+func (s *Server) limitUsage(column, countQuery string, args ...any) (used, max int) {
 	_ = s.Store.DB.QueryRow(countQuery, args[0]).Scan(&used)
 	accountQuery := `SELECT p.` + column + ` FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?`
 	if len(args) == 1 {
 		accountQuery = `SELECT p.` + column + ` FROM mail_domains d JOIN accounts a ON a.id=d.account_id JOIN packages p ON p.id=a.package_id WHERE d.id=?`
 	}
 	_ = s.Store.DB.QueryRow(accountQuery, args[len(args)-1]).Scan(&max)
-	if max > 0 && used >= max {
-		writeError(w, 400, "limit_reached", "Package limit reached: "+column)
-		return false
-	}
-	return true
+	return used, max
 }

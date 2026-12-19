@@ -66,20 +66,29 @@ func (s *Server) updateMailboxQuota(w http.ResponseWriter, r *http.Request) {
 // account home (agent mail_home.go), so it shares that space with the sites; an unlimited
 // mailbox is refused when the package has a disk limit.
 func (s *Server) mailQuotaFits(w http.ResponseWriter, accountID, mailboxID int64, quotaMB int) bool {
-	var limit, others int64
-	if err := s.Store.DB.QueryRow(`SELECT p.disk_mb FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?`, accountID).Scan(&limit); err != nil || limit == 0 {
-		return true
-	}
-	if quotaMB == 0 {
-		writeError(w, 400, "validation_failed", fmt.Sprintf("Set a mailbox quota: the account has %d MB of disk space in all", limit))
-		return false
-	}
-	_ = s.Store.DB.QueryRow(`SELECT COALESCE(SUM(b.quota_mb),0) FROM mailboxes b JOIN mail_domains m ON m.id=b.domain_id WHERE m.account_id=? AND b.id<>?`, accountID, mailboxID).Scan(&others)
-	if others+int64(quotaMB) > limit {
-		writeError(w, 400, "validation_failed", fmt.Sprintf("Mailbox quotas would total %d MB; the account has %d MB of disk space (%d MB already given to other mailboxes)", others+int64(quotaMB), limit, others))
+	if problem := s.mailQuotaProblem(accountID, mailboxID, 0, quotaMB); problem != "" {
+		writeError(w, 400, "validation_failed", problem)
 		return false
 	}
 	return true
+}
+
+// mailQuotaProblem is the check of mailQuotaFits, as a message for the customer ("" when the
+// quota fits). alsoMB is added to the quotas in use: mailboxes about to be created (a CSV file).
+func (s *Server) mailQuotaProblem(accountID, mailboxID, alsoMB int64, quotaMB int) string {
+	var limit, others int64
+	if err := s.Store.DB.QueryRow(`SELECT p.disk_mb FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?`, accountID).Scan(&limit); err != nil || limit == 0 {
+		return ""
+	}
+	if quotaMB == 0 {
+		return fmt.Sprintf("Set a mailbox quota: the account has %d MB of disk space in all", limit)
+	}
+	_ = s.Store.DB.QueryRow(`SELECT COALESCE(SUM(b.quota_mb),0) FROM mailboxes b JOIN mail_domains m ON m.id=b.domain_id WHERE m.account_id=? AND b.id<>?`, accountID, mailboxID).Scan(&others)
+	others += alsoMB
+	if others+int64(quotaMB) > limit {
+		return fmt.Sprintf("Mailbox quotas would total %d MB; the account has %d MB of disk space (%d MB already given to other mailboxes)", others+int64(quotaMB), limit, others)
+	}
+	return ""
 }
 
 // getMailTLS: which certificates mail uses. They are picked by name from the panel's own

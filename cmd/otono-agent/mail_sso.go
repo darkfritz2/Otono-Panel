@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"otonopanel/v3/internal/security"
 )
 
 const (
@@ -76,7 +78,7 @@ func mailSSO(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		secret := hex.EncodeToString(raw)
-		hash, err := sha512Crypt(secret) // not doveadm pw -p: argv is readable in /proc
+		hash, err := security.SHA512Crypt(secret) // not doveadm pw -p: argv is readable in /proc
 		if err != nil {
 			return nil, err
 		}
