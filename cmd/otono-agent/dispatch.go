@@ -430,6 +430,12 @@ func dispatch(req request) (map[string]any, error) {
 		return sslHostname(req.Payload)
 	case "ssl.selfsigned":
 		return sslSelfSigned(req.Payload)
+	case "ssl.csr.create": // csr.go
+		return csrCreate(req.Payload)
+	case "ssl.csr.delete":
+		return csrDelete(req.Payload)
+	case "ssl.acme.check": // acme_authority.go
+		return acmeCheck(req.Payload)
 	case "ssl.issue", "ssl.install":
 		issue := sslInstall
 		if req.Op == "ssl.issue" {

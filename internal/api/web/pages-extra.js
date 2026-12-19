@@ -3390,5 +3390,7 @@ export const pages = {
   emailtools: emailTools,
   sitesettings: siteSettings,
   monitor: async (content, ui) => (await import('./monitor.js')).monitor(content, ui),
+  dnstemplate: async (content, ui) => (await import('./dns-certs.js')).dnsTemplate(content, ui),
+  dnsttl: async (content, ui) => (await import('./dns-certs.js')).dnsTTL(content, ui),
   profile,
 };

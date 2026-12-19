@@ -494,10 +494,11 @@ func sslHostname(payload map[string]any) (map[string]any, error) {
 		email = "hostmaster@" + host
 	}
 	staging, _ := payload["staging"].(bool)
-	ca, err := acmeServerArgsFor(payload, staging, hostCertFile)
+	ca, removeEAB, err := acmeServerArgsFor(payload, staging, hostCertFile)
 	if err != nil {
 		return nil, err
 	}
+	defer removeEAB()
 	if err := ensureACMERoot(); err != nil {
 		return nil, err
 	}
