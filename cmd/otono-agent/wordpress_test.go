@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -310,7 +312,9 @@ function _maybe_update_plugins() {}
 function _maybe_update_themes() {}
 function get_core_updates() { return array( (object) array( 'response' => 'upgrade', 'version' => '9.9' ) ); }
 function get_bloginfo( $k ) { return '9.8'; }
-function wp_set_password( $p, $id ) { global $state; $state['passwordOf'] = $id; save(); }
+function wp_slash( $v ) { return addslashes( $v ); }
+function wp_specialchars_decode( $v, $q ) { return htmlspecialchars_decode( $v, $q ); }
+function wp_set_password( $p, $id ) { global $state; $state['passwordOf'] = $id; $state['passwordHash'] = hash( 'sha256', $p ); save(); }
 class WP_Session_Tokens { static function get_instance( $id ) { return new self(); } function destroy_all() { global $state; $state['signedOut'] = true; save(); } }
 switch ( 'eval' === $args[0] || 'search-replace' === $args[0] ? $args[0] : $args[0] . ' ' . $args[1] ) {
 	case 'eval':
@@ -378,7 +382,7 @@ func TestWordPressSite(t *testing.T) {
 		home + "/public_html/with space/wp-includes/version.php": version,
 		home + "/public_html/with space/wp-config.php":           config,
 		home + "/public_html/zz-bare/wp-includes/version.php":    version, // never set up
-		site + "/state.json": `{"multisite":false,"options":{"siteurl":"https://zz.test/zz-site","home":"https://zz.test/zz-site","blogname":"ZZ <b>","stylesheet":"child","template":"base"},
+		site + "/state.json": `{"multisite":false,"options":{"siteurl":"https://zz.test/zz-site","home":"https://zz.test/zz-site","blogname":"ZZ &lt;b&gt;","stylesheet":"child","template":"base"},
 			"users":[{"ID":7,"user_login":"admin","display_name":"A","user_email":"a@zz.test","roles":["administrator"]},{"ID":8,"user_login":"r","display_name":"R","user_email":"r@zz.test","roles":["subscriber"]}],
 			"plugins":{"shop/main.php":{"Name":"Shop","Version":"1"},"pay/main.php":{"Name":"Pay","Version":"1","RequiresPlugins":"shop"},"lost/main.php":{"Name":"Lost","Version":"1","RequiresPlugins":"missing"}},
 			"active":["shop/main.php","pay/main.php"],"themes":{"base":{"Name":"Base","Version":"1"},"child":{"Name":"Child","Version":"1"},"spare":{"Name":"Spare","Version":"1"}},
@@ -459,12 +463,15 @@ func TestWordPressSite(t *testing.T) {
 		t.Error("fresh is not on")
 	}
 
-	typed := "zz " + randomHexString(8)
+	secret := randomHexString(8)
+	typed := `zz'"\ ` + secret
 	refused("not an administrator", "password", map[string]any{"userId": 8, "password": typed})
 	refused("12 to 200", "password", map[string]any{"userId": 7, "password": "short"})
 	works("password", map[string]any{"userId": 7, "password": typed})
-	if state := read("state.json"); !strings.Contains(state, `"passwordOf":7,"signedOut":true`) || strings.Contains(read("calls.log"), typed) {
+	if state := read("state.json"); !strings.Contains(state, `"passwordOf":7`) || !strings.Contains(state, `"signedOut":true`) || strings.Contains(read("calls.log"), secret) {
 		t.Error("the password was not set, or is in a command line")
+	} else if sum := sha256.Sum256([]byte(strings.NewReplacer(`\`, `\\`, `'`, `\'`, `"`, `\"`).Replace(typed))); !strings.Contains(state, hex.EncodeToString(sum[:])) {
+		t.Error("wp-login.php would refuse this password: it compares the escaped form")
 	}
 
 	works("debug", map[string]any{"enable": true})
