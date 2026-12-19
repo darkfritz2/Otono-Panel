@@ -45,7 +45,7 @@ func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Store.DB.Query(`SELECT a.id,a.user_id,a.package_id,a.node_id,COALESCE(a.feature_list_id,0),a.domain,a.username,u.email,a.home_dir,a.status,
 		a.suspend_reason,a.prevent_unsuspend,a.disk_used_mb,a.bandwidth_used_mb,a.notes,a.created_at,p.name,n.name,COALESCE(f.name,''),
 		a.provisioned_at,a.provision_error,a.ip_address,a.quota_override_mb,a.quota_enforced,a.quota_note,a.suspended_at,a.terminated_at,
-		a.reseller_id,COALESCE(r.company,'')
+		a.reseller_id,COALESCE(r.company,''),EXISTS(SELECT 1 FROM sites s WHERE s.account_id=a.id AND s.site_type='addon')
 		FROM accounts a JOIN users u ON u.id=a.user_id JOIN packages p ON p.id=a.package_id JOIN nodes n ON n.id=a.node_id
 		LEFT JOIN feature_lists f ON f.id=a.feature_list_id LEFT JOIN resellers r ON r.id=a.reseller_id ORDER BY a.id DESC`)
 	if err != nil {
@@ -62,7 +62,7 @@ func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
 		var quotaEnforced int
 		if err := rows.Scan(&a.ID, &a.UserID, &a.PackageID, &a.NodeID, &a.FeatureListID, &a.Domain, &a.Username, &a.OwnerEmail, &a.HomeDir,
 			&a.Status, &a.SuspendReason, &prevent, &a.DiskUsedMB, &a.BandwidthUsedMB, &a.Notes, &a.CreatedAt, &a.Package, &a.Node, &a.FeatureList,
-			&provisioned, &a.ProvisionError, &a.IPAddress, &quota, &quotaEnforced, &a.QuotaNote, &suspended, &terminated, &resellerID, &a.Reseller); err != nil {
+			&provisioned, &a.ProvisionError, &a.IPAddress, &quota, &quotaEnforced, &a.QuotaNote, &suspended, &terminated, &resellerID, &a.Reseller, &a.HasAddons); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}

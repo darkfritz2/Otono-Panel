@@ -102,6 +102,7 @@ type Account struct {
 	ProvisionedAt    *time.Time `json:"provisionedAt,omitempty"`
 	ProvisionError   string     `json:"provisionError,omitempty"`
 	CreatedAt        time.Time  `json:"createdAt"`
+	HasAddons        bool       `json:"hasAddons,omitempty"` // only in the accounts list
 }
 
 type Feature struct {

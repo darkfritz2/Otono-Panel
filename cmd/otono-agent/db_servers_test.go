@@ -302,6 +302,24 @@ func TestRemoteDBServer(t *testing.T) {
 	if canLogin(remote, "zzdbs_u3", "stranger-password", "zzdbs_one") || !canLogin(remote, "zzdbs_u3", "stranger-password", "") {
 		t.Error("the stranger's user has rights here, or another password")
 	}
+	archive := t.TempDir()
+	must("archive", os.WriteFile(filepath.Join(archive, "mysql.sql"), []byte("GRANT USAGE ON *.* TO 'zzdbs_u3'@'localhost' IDENTIFIED BY PASSWORD '*0123456789ABCDEF0123456789ABCDEF01234567';\nGRANT SELECT ON `zzdbs\\_one`.* TO 'zzdbs_u3'@'localhost';\n"), 0600))
+	_, err = localDB.script("", "DROP USER 'zzdbs_u3'@'localhost';")
+	must("drop user 3", err)
+	if users, _, skipped := cpDatabaseUsers(archive, "zzdbs", []string{"zzdbs_one"}); len(users) != 0 || len(skipped) != 1 || !strings.Contains(skipped[0], "exists already on the server") {
+		t.Errorf("a cPanel import and a stranger's user: %v %q", users, skipped)
+	}
+	if !canLogin(remote, "zzdbs_u3", "stranger-password", "") {
+		t.Error("the import dropped the stranger's user")
+	}
+	// Rights of a user without a record (a lost list) are not reported as taken away.
+	_, err = remote.script("", "GRANT SELECT ON `zzdbs\\_one`.* TO 'zzdbs_u3'@'"+ip+"';")
+	must("rights", err)
+	if _, err := databaseUser(map[string]any{"action": "grant", "username": "zzdbs_u3", "name": "zzdbs_one", "privileges": []any{}}); err == nil {
+		t.Error("rights that stay were reported as taken away")
+	}
+	_, err = remote.script("", "DROP USER 'zzdbs_u3'@'"+ip+"';")
+	must("drop the stranger", err)
 	// The panel's list names a database that was dropped meanwhile, and one that is there.
 	if _, err := dbServerSync(map[string]any{"servers": []any{def(nil)}, "databases": map[string]any{"zzdbs_dropped": 7.0, "zzdbs_there": 7.0}}); err != nil {
 		t.Fatal(err)
@@ -371,6 +389,14 @@ func TestRemoteDBServer(t *testing.T) {
 	}
 	if note := databasePlaceNote([]string{"zzdbs_import", "zzdbs_two"}, true); !strings.Contains(note, "made on this server") || !strings.Contains(note, "zzdbs_two on "+ip) {
 		t.Errorf("note: %q", note)
+	}
+	// Also when new databases go here: the account may have had it on another server before.
+	must("local default", changeDBRegistry(func(reg *dbRegistry) error { reg.Default = 0; return nil }))
+	if note := databasePlaceNote([]string{"zzdbs_import"}, false); !strings.Contains(note, "made on this server") {
+		t.Errorf("note with a local default: %q", note)
+	}
+	if note := databasePlaceNote([]string{"zzdbs_two"}, false); note != "" {
+		t.Errorf("note for a database on its own server: %q", note)
 	}
 	dropNewDatabase("zzdbs_import", "")
 

@@ -1240,7 +1240,7 @@ async function accountTools(content, ui) {
       (accounts.items || []).filter((a) => a.status !== 'terminated'),
       ['Account', 'Domain', 'Home', ''],
       (a) =>
-        `<tr><td>${esc(a.username)}</td><td>${esc(a.domain)}</td><td class="mono small">${esc(a.homeDir || '')}</td><td style="white-space:nowrap"><button class="btn sm" data-owner="${a.id}">Change owner</button> <button class="btn sm" data-move="${a.id}">Move home</button> <button class="btn sm" data-convert="${a.id}">Convert addon</button> <button class="btn sm" data-username="${a.id}">Change user name</button> <button class="btn sm" data-maindomain="${a.id}">Change main domain</button></td></tr>`,
+        `<tr><td>${esc(a.username)}</td><td>${esc(a.domain)}</td><td class="mono small">${esc(a.homeDir || '')}</td><td style="white-space:nowrap"><button class="btn sm" data-owner="${a.id}">Change owner</button> <button class="btn sm" data-move="${a.id}">Move home</button> ${a.hasAddons ? `<button class="btn sm" data-convert="${a.id}">Convert addon</button> ` : ''}<button class="btn sm" data-username="${a.id}">Change user name</button> <button class="btn sm" data-maindomain="${a.id}">Change main domain</button></td></tr>`,
       'No accounts.',
     ),
   );
@@ -1317,7 +1317,8 @@ async function convertAddonDialog(ui, id) {
   const addons = (info.addons || []).filter((a) => !a.error);
   if (!addons.length) {
     const why = (info.addons || []).map((a) => `${a.domain}: ${a.error}`).join('; ');
-    ui.toast(why ? `No addon domain can be converted (${why})` : 'This account has no addon domain');
+    if (why) ui.toast(`No addon domain can be converted (${why})`);
+    else ui.renderPage(); // the last one went since the page was opened
     return;
   }
   const ticks = (name, list, label) =>
@@ -3396,9 +3397,9 @@ export const pages = {
   emailtools: emailTools,
   sitesettings: siteSettings,
   monitor: async (content, ui) => (await import('./monitor.js')).monitor(content, ui),
-  malware: async (content, ui) => (await import('./malware-scan.js')).malwareScan(content, ui),
   wordpress: async (content, ui) => (await import('./wordpress.js')).wordpress(content, ui),
   webpages: async (content, ui) => (await import('./web-pages.js')).webPages(content, ui),
+  malware: async (content, ui) => (await import('./malware-scan.js')).malwareScan(content, ui),
   dnstemplate: async (content, ui) => (await import('./dns-certs.js')).dnsTemplate(content, ui),
   dnsttl: async (content, ui) => (await import('./dns-certs.js')).dnsTTL(content, ui),
   dbservers: async (content, ui) => (await import('./databases.js')).databaseServers(content, ui),

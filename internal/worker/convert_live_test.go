@@ -51,7 +51,8 @@ func TestConvertReleasePostgresLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	asked := make(chan string, 4)
+	asked, answer := make(chan string, 4), make(chan string, 4)
+	answer <- `{"ok":true,"result":{}}`
 	go func() {
 		for {
 			c, err := listener.Accept()
@@ -60,12 +61,12 @@ func TestConvertReleasePostgresLive(t *testing.T) {
 			}
 			line, _ := bufio.NewReader(c).ReadString('\n')
 			asked <- line
-			_, _ = c.Write([]byte(`{"ok":true,"result":{}}` + "\n"))
+			_, _ = c.Write([]byte(<-answer + "\n"))
 			c.Close()
 		}
 	}()
 	w := &Worker{Store: st}
-	if err := w.convertReleasePostgres("unix://"+socket, "zzconv", convertPayload{NewAccountID: aid, Databases: append(ids, 999999)}); err != nil {
+	if err := w.convertReleasePostgres("unix://"+socket, "zzconv", aid, append(ids, 999999)); err != nil {
 		t.Fatal(err)
 	}
 	var req struct {
@@ -80,5 +81,10 @@ func TestConvertReleasePostgresLive(t *testing.T) {
 	}
 	if req.Op != "postgres.release" || req.Payload.Username != "zzconv" || len(req.Payload.Databases) != 1 || req.Payload.Databases[0].Name != "zzold_pg" {
 		t.Errorf("%+v", req)
+	}
+	// An older agent: the conversion asks this before the records move, and stops.
+	answer <- `{"ok":false,"error":"operation \"postgres.release\" is not allowed"}`
+	if err := w.convertReleasePostgres("unix://"+socket, "zzconv", aid, ids); err == nil {
+		t.Error("an agent without the operation was not noticed")
 	}
 }

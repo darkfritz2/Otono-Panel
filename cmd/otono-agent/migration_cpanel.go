@@ -364,22 +364,39 @@ func cpDatabaseUsers(source, username string, created []string) (primary map[str
 			continue
 		}
 		groups, err := groupByServer(dbs)
+		newOn := []*dbServer{}
 		for _, g := range groups {
 			if err != nil {
 				break
 			}
+			// The registry knows only the panel's users there: another one is somebody else's.
+			there := false
+			if there, err = g.server.hasUser(name); err == nil && there {
+				err = errors.New("exists already on the server of " + strings.Join(g.names, ", "))
+			}
+			if err != nil {
+				break
+			}
 			account := "'" + name + "'@'" + g.server.userHost() + "'"
-			statements := []string{fmt.Sprintf("CREATE USER %s IDENTIFIED BY PASSWORD '%s';", account, u.hash)}
+			statements := []string{}
 			for _, db := range g.names {
 				// "_" is a wildcard in a GRANT's database name: escaped, it names this database only.
 				statements = append(statements, fmt.Sprintf("GRANT %s ON `%s`.* TO %s;", u.grants[db], strings.ReplaceAll(db, "_", `\_`), account))
 			}
-			if err = rememberDBUser(g.server, name, true); err == nil {
-				_, err = g.server.script("", strings.Join(statements, "\n")+"\nFLUSH PRIVILEGES;\n")
+			if err = rememberDBUser(g.server, name, true); err != nil {
+				break
 			}
+			if _, err = g.server.script("", fmt.Sprintf("CREATE USER %s IDENTIFIED BY PASSWORD '%s';", account, u.hash)); err != nil {
+				_ = rememberDBUser(g.server, name, false)
+				break
+			}
+			newOn = append(newOn, g.server)
+			_, err = g.server.script("", strings.Join(statements, "\n")+"\nFLUSH PRIVILEGES;\n")
 		}
 		if err != nil {
-			_ = dropDBUser(name) // a half-made user would block the next try as "exists already"
+			for _, s := range newOn { // a half-made user would block the next try as "exists already"
+				_ = s.dropUser(name)
+			}
 			skipped = append(skipped, "database user "+name+" ("+lastLines(err.Error(), 1)+")")
 			continue
 		}
