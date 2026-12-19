@@ -90,7 +90,7 @@ func (s *Server) listAccountTokens(w http.ResponseWriter, r *http.Request) {
 				"createdAt": created, "lastUsedAt": timeOrNil(lastUsed), "expiresAt": timeOrNil(expires), "expired": expired})
 		}
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "areas": tokenAreas(), "max": maxAccountTokens})
+	writeJSON(w, 200, map[string]any{"items": items, "areas": tokenAreas(), "max": maxAccountTokens, "askPassword": s.passwordNeeded(r)})
 }
 
 func timeOrNil(t sql.NullTime) any {
@@ -100,7 +100,7 @@ func timeOrNil(t sql.NullTime) any {
 	return t.Time
 }
 
-// createAccountToken: POST /api/account/tokens {name, areas, readOnly, days, ipAllowlist}. The answer
+// createAccountToken: POST /api/account/tokens {name, areas, readOnly, days, ipAllowlist, currentPassword}. The answer
 // shows the token once.
 func (s *Server) createAccountToken(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := s.accountOwner(w, r, "api_tokens")
@@ -113,6 +113,8 @@ func (s *Server) createAccountToken(w http.ResponseWriter, r *http.Request) {
 		ReadOnly    bool     `json:"readOnly"`
 		Days        int      `json:"days"`
 		IPAllowlist []string `json:"ipAllowlist"`
+		// The owner's own password.
+		CurrentPassword string `json:"currentPassword"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -134,6 +136,9 @@ func (s *Server) createAccountToken(w http.ResponseWriter, r *http.Request) {
 	ips, ok := cleanIPList(body.IPAllowlist)
 	if !ok {
 		writeError(w, 400, "validation_failed", "Allowed addresses must be up to 20 IP addresses or ranges such as 203.0.113.0/24")
+		return
+	}
+	if !s.confirmOwner(w, r, body.CurrentPassword) {
 		return
 	}
 	token := "otono_" + security.RandomToken(32)

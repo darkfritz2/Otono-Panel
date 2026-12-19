@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -44,5 +46,34 @@ func TestPMAWithBlock(t *testing.T) {
 	}
 	if _, ok := pmaWithBlock(base + pmaBlockStart + "\n$x = 1;\n"); ok {
 		t.Fatal("a block without its end marker was rewritten")
+	}
+}
+
+// TestPMASSOEnd: only the caller's own sign-on user is dropped, and only a name pmaSSO makes.
+func TestPMASSOEnd(t *testing.T) {
+	dir := t.TempDir()
+	old := pmaSSOOwners
+	pmaSSOOwners = dir
+	defer func() { pmaSSOOwners = old }()
+	out := filepath.Join(dir, "sql")
+	if err := os.WriteFile(filepath.Join(dir, "mysql"), []byte("#!/bin/sh\necho \"$3\" >> "+out+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for owner, user := range map[string]string{"u1": "otono_sso_66ffe000_0a1b2c3d", "u2": "otono_sso_66ffe000_11111111", "u3": "root"} {
+		if err := os.WriteFile(filepath.Join(dir, owner), []byte(user+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, owner := range []string{"u1", "u1", "u3", "u9"} { // a second time, and nobody's, is no error
+		if _, err := pmaSSOEnd(map[string]any{"owner": owner}); err != nil {
+			t.Errorf("%s: %v", owner, err)
+		}
+	}
+	if _, err := pmaSSOEnd(map[string]any{"owner": "../u2"}); err == nil {
+		t.Error("a path as owner is accepted")
+	}
+	if sql, _ := os.ReadFile(out); string(sql) != "DROP USER IF EXISTS 'otono_sso_66ffe000_0a1b2c3d'@'localhost'\n" {
+		t.Errorf("sent to mysql: %q", sql)
 	}
 }

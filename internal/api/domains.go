@@ -111,6 +111,11 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request, accountID 
 		writeError(w, 400, "limit_reached", "Package domain limit reached")
 		return
 	}
+	ownFolder := lacksFiles(r) && (body.Type == "addon" || body.Type == "subdomain")
+	if ownFolder && body.Path != "" {
+		areaDenied(w, "Your access does not include the choice of a folder: leave it empty for a new folder in public_html")
+		return
+	}
 	root := body.Path
 	parentID := int64(0)
 	switch body.Type {
@@ -148,12 +153,23 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request, accountID 
 		return
 	}
 	// Tweak setting: a chosen folder must sit inside ~/public_html (alias and redirect roots are not chosen).
-	// Always for an extra user or token without access to the files: a site over another folder would publish it.
-	g := grantOf(r)
-	inPublic := (g != nil && !g.full()) || s.Store.TweakBool("domains.docroot_in_public_html")
+	inPublic := s.Store.TweakBool("domains.docroot_in_public_html")
 	if body.Path != "" && body.Type != "alias" && body.Type != "redirect" && inPublic && root != home+"/public_html" && !strings.HasPrefix(root, home+"/public_html/") {
 		writeError(w, 400, "validation_failed", "The document root must be a folder inside public_html")
 		return
+	}
+	// A site over a folder with files would show them without the password or the rules in the
+	// .htaccess of the folders above it: whoever has no access to the files gets a new folder.
+	if ownFolder {
+		free, err := s.folderFree(accountID, path.Base(root))
+		if err != nil {
+			writeError(w, 502, "agent_error", "The folder of the new site could not be checked")
+			return
+		}
+		if !free {
+			areaDenied(w, "The folder public_html/"+path.Base(root)+" already exists and has files in it: ask the account owner to add this domain")
+			return
+		}
 	}
 	res, err := s.Store.DB.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status,site_type,parent_id,redirect_to)
 		SELECT ?,node_id,?,?,?,?,?, 'pending',?,?,? FROM accounts WHERE id=?`, accountID, body.Domain, body.Type, root, "8.3", body.Engine, body.Type, parentID, body.RedirectTo, accountID)

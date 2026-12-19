@@ -60,10 +60,10 @@ func (s *Server) listAccountUsers(w http.ResponseWriter, r *http.Request) {
 		items = append(items, map[string]any{"id": id, "username": username, "email": email, "active": status == "active", "name": name,
 			"areas": (&accountGrant{areas: areaSet(areas)}).areaList(), "twoFactor": twoFactor, "linkOpen": linkOpen, "createdAt": created, "lastLoginAt": timeOrNil(lastLogin)})
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "areas": accessAreas, "max": maxAccountUsers, "suffix": "@" + currentUser(r).Username})
+	writeJSON(w, 200, map[string]any{"items": items, "areas": accessAreas, "max": maxAccountUsers, "suffix": "@" + currentUser(r).Username, "askPassword": s.passwordNeeded(r)})
 }
 
-// createAccountUser: POST /api/account/users {login, name, email, areas, password}. Without a
+// createAccountUser: POST /api/account/users {login, name, email, areas, password, currentPassword}. Without a
 // password the answer has a one-time link for the person to choose one.
 func (s *Server) createAccountUser(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := s.accountOwner(w, r, "subusers")
@@ -76,6 +76,8 @@ func (s *Server) createAccountUser(w http.ResponseWriter, r *http.Request) {
 		Email    string   `json:"email"`
 		Areas    []string `json:"areas"`
 		Password string   `json:"password"`
+		// The owner's own password.
+		CurrentPassword string `json:"currentPassword"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -112,6 +114,9 @@ func (s *Server) createAccountUser(w http.ResponseWriter, r *http.Request) {
 	hash, err := security.HashPassword(password)
 	if err != nil {
 		writeError(w, 500, "internal_error", "The user could not be saved")
+		return
+	}
+	if !s.confirmOwner(w, r, body.CurrentPassword) {
 		return
 	}
 	id, status, code, message := s.insertAccountUser(accountID, username, body.Email, hash, mustChange, body.Name, areas)
@@ -152,9 +157,9 @@ func (s *Server) insertAccountUser(accountID int64, username, email, hash string
 	if count >= maxAccountUsers {
 		return 0, 409, "limit_reached", "An account can have 25 extra users"
 	}
-	res, err := tx.Exec("INSERT INTO users(username,email,password_hash,role,status,must_change_password) VALUES (?,?,?,'subuser','active',?)", username, email, hash, mustChange)
+	res, err := tx.Exec("INSERT INTO users(username,email,password_hash,role,status,must_change_password,email_scope) VALUES (?,?,?,'subuser','active',?,?)", username, email, hash, mustChange, accountID)
 	if isUnique(err) {
-		return 0, 409, "conflict", "This login name or e-mail address is already used"
+		return 0, 409, "conflict", "This account already has a person with this login name or e-mail address"
 	}
 	if err != nil {
 		return fail()
@@ -209,8 +214,8 @@ func (s *Server) ownAccountUser(w http.ResponseWriter, r *http.Request, accountI
 	return u, ok
 }
 
-// updateAccountUser: PATCH /api/account/users/{id} {name, areas, active, password}; a field that is
-// left out stays. Disabling and a new password end the user's sessions at once.
+// updateAccountUser: PATCH /api/account/users/{id} {name, areas, active, password, currentPassword}; a
+// field that is left out stays. Everything that gives access needs the owner's password. Disabling and a new password end the user's sessions at once.
 func (s *Server) updateAccountUser(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := s.accountOwner(w, r, "subusers")
 	if !ok {
@@ -225,6 +230,8 @@ func (s *Server) updateAccountUser(w http.ResponseWriter, r *http.Request) {
 		Areas    *[]string `json:"areas"`
 		Active   *bool     `json:"active"`
 		Password *string   `json:"password"`
+		// The owner's own password.
+		CurrentPassword string `json:"currentPassword"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -264,6 +271,9 @@ func (s *Server) updateAccountUser(w http.ResponseWriter, r *http.Request) {
 		}
 		changes["newPassword"] = true
 	}
+	if (areas != nil || hash != "" || (body.Active != nil && *body.Active)) && !s.confirmOwner(w, r, body.CurrentPassword) {
+		return
+	}
 	ok = true
 	run := func(query string, args ...any) {
 		if ok {
@@ -291,6 +301,9 @@ func (s *Server) updateAccountUser(w http.ResponseWriter, r *http.Request) {
 	if body.Areas != nil {
 		raw, _ := json.Marshal(areas)
 		run("UPDATE subuser_accounts SET permissions=? WHERE user_id=? AND account_id=?", string(raw), u.id, accountID)
+		if !areaSet(areas)["databases"] {
+			s.endPMA(u.id)
+		}
 	}
 	if body.Active != nil && *body.Active {
 		run("UPDATE users SET status='active' WHERE id=? AND role='subuser'", u.id)
@@ -318,11 +331,12 @@ func (s *Server) deleteAccountUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", "The user could not be deleted")
 		return
 	}
+	s.endPMA(u.id)
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account.user.delete", "user", security.Itoa(u.id), map[string]any{"user": u.username, "ip": clientIP(r)})
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// accountUserLink: POST /api/account/users/{id}/link. A new one-time link; earlier ones stop working.
+// accountUserLink: POST /api/account/users/{id}/link {currentPassword}. A new one-time link; earlier ones stop working.
 // The password in use stays until the link is used.
 func (s *Server) accountUserLink(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := s.accountOwner(w, r, "subusers")
@@ -335,6 +349,12 @@ func (s *Server) accountUserLink(w http.ResponseWriter, r *http.Request) {
 	}
 	if u.status != "active" {
 		writeError(w, 409, "user_disabled", "Enable the user first")
+		return
+	}
+	var body struct {
+		CurrentPassword string `json:"currentPassword"` // the owner's own password
+	}
+	if !decode(w, r, &body) || !s.confirmOwner(w, r, body.CurrentPassword) {
 		return
 	}
 	link, mailed, err := s.inviteUser(u.id, u.username, u.email, clientIP(r))

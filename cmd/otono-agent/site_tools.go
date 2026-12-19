@@ -187,6 +187,10 @@ func renderHtaccess(kind string, settings map[string]any) ([]string, map[string]
 				if !htExtRE.MatchString(e) {
 					return nil, nil, fmt.Errorf("invalid extension %q", e)
 				}
+				// A type for .php can make LiteSpeed show the source, passwords included.
+				if webPHPExtRE.MatchString(e) {
+					return nil, nil, fmt.Errorf("the .%s extension runs PHP and cannot be remapped", e)
+				}
 				exts = append(exts, "."+e)
 			}
 			if !htMimeTypeRE.MatchString(t) || len(exts) == 0 {

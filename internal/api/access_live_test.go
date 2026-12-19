@@ -235,7 +235,7 @@ func TestLiveAccountUsers(t *testing.T) {
 	other := l.signedIn("zztwo", testPassword)
 
 	// Made with a one-time link: no password works until the person chose one.
-	made := owner.want(201, "POST", "/api/account/users", map[string]any{"login": "Jane", "name": "Jane Roe", "email": "jane@outside.example", "areas": []string{"dns"}})
+	made := owner.want(201, "POST", "/api/account/users", map[string]any{"currentPassword": testPassword, "login": "Jane", "name": "Jane Roe", "email": "jane@outside.example", "areas": []string{"dns"}})
 	link, _ := made["passwordLink"].(string)
 	if made["username"] != "jane@zzone" || made["mailed"] != true || !strings.HasPrefix(link, "https://panel.test:2083/#/reset/") {
 		t.Fatalf("new user: %v", made)
@@ -265,12 +265,12 @@ func TestLiveAccountUsers(t *testing.T) {
 	jane.walkRoutes("dns")
 	user := "/api/account/users/" + idOf(made)
 	for _, area := range []string{"mail", "databases", "websites", "stats", "files", "backups", "apps", "cron", "terminal"} {
-		owner.want(200, "PATCH", user, map[string]any{"areas": []string{area}})
+		owner.want(200, "PATCH", user, map[string]any{"currentPassword": testPassword, "areas": []string{area}})
 		jane.walkRoutes(area)
 	}
 
 	// The feature list stays above the areas.
-	owner.want(200, "PATCH", user, map[string]any{"areas": []string{"dns", "mail"}})
+	owner.want(200, "PATCH", user, map[string]any{"currentPassword": testPassword, "areas": []string{"dns", "mail"}})
 	l.exec("UPDATE feature_items SET enabled=0 WHERE feature_key='forwarders'")
 	if status, out := jane.call("GET", "/api/mail/forwarders", nil); status != 403 || errorCode(out) != "feature_disabled" {
 		t.Errorf("a switched-off feature: %d %v", status, out)
@@ -283,8 +283,8 @@ func TestLiveAccountUsers(t *testing.T) {
 		t.Errorf("a pipe forwarder from the email area: %d %v", status, out)
 	}
 	// The websites area does not publish another folder of the home.
-	owner.want(200, "PATCH", user, map[string]any{"areas": []string{"websites"}})
-	if status, out := jane.call("POST", "/api/account/domains", map[string]any{"type": "addon", "domain": "zz-new.test", "path": ".ssh"}); status != 400 || !strings.Contains(toText(out), "public_html") {
+	owner.want(200, "PATCH", user, map[string]any{"currentPassword": testPassword, "areas": []string{"websites"}})
+	if status, out := jane.call("POST", "/api/account/domains", map[string]any{"type": "addon", "domain": "zz-new.test", "path": ".ssh"}); status != 403 || errorCode(out) != "area_denied" {
 		t.Errorf("a site over .ssh from the websites area: %d %v", status, out)
 	}
 
@@ -328,7 +328,7 @@ func TestLiveAccountUsers(t *testing.T) {
 	if l.browser().login("jane@zzone", testPassword) != 401 {
 		t.Error("a disabled user can sign in")
 	}
-	owner.want(200, "PATCH", user, map[string]any{"active": true})
+	owner.want(200, "PATCH", user, map[string]any{"currentPassword": testPassword, "active": true})
 
 	// Each of these stops the person on the next request.
 	for what, change := range map[string][2]string{
@@ -349,7 +349,7 @@ func TestLiveAccountUsers(t *testing.T) {
 
 	// A password set by the owner ends the sessions and must be changed.
 	jane = l.signedIn("jane@zzone", testPassword)
-	owner.want(200, "PATCH", user, map[string]any{"password": testPassword + "2"})
+	owner.want(200, "PATCH", user, map[string]any{"currentPassword": testPassword, "password": testPassword + "2"})
 	jane.want(401, "GET", "/api/me", nil)
 	jane = l.signedIn("jane@zzone", testPassword+"2")
 	if _, out := jane.call("GET", "/api/account/overview", nil); errorCode(out) != "password_change_required" {
@@ -388,7 +388,7 @@ func TestLiveAccountTokens(t *testing.T) {
 	owner, other := l.signedIn("zzone", testPassword), l.signedIn("zztwo", testPassword)
 	create := func(body map[string]any) (string, string) {
 		t.Helper()
-		body["days"] = 30
+		body["days"], body["currentPassword"] = 30, testPassword
 		out := owner.want(201, "POST", "/api/account/tokens", body)
 		return idOf(out), out["token"].(string)
 	}
@@ -500,7 +500,7 @@ func TestLiveMailboxExposed(t *testing.T) {
 		}
 	}
 	check("nobody else", "me@zzone.test", false)
-	made := owner.want(201, "POST", "/api/account/users", map[string]any{"login": "jane", "email": "jane@zzone.test", "areas": []string{"stats"}})
+	made := owner.want(201, "POST", "/api/account/users", map[string]any{"currentPassword": testPassword, "login": "jane", "email": "jane@zzone.test", "areas": []string{"stats"}})
 	check("a user of the statistics", "me@zzone.test", false)
 	for _, area := range []string{"mail", "dns", "files", "terminal"} {
 		l.exec("UPDATE subuser_accounts SET permissions=? WHERE account_id=?", `["`+area+`"]`, accountID)
@@ -511,7 +511,7 @@ func TestLiveMailboxExposed(t *testing.T) {
 	}
 	l.exec("UPDATE users SET status='disabled' WHERE id=?", idOf(made))
 	check("a disabled user", "me@zzone.test", false)
-	owner.want(201, "POST", "/api/account/tokens", map[string]any{"name": "t", "areas": []string{"stats", "mail"}, "days": 5})
+	owner.want(201, "POST", "/api/account/tokens", map[string]any{"currentPassword": testPassword, "name": "t", "areas": []string{"stats", "mail"}, "days": 5})
 	check("a token of mail", "me@zzone.test", true)
 	l.exec("UPDATE api_tokens SET revoked_at=UTC_TIMESTAMP(3)")
 	check("a revoked token", "me@zzone.test", false)

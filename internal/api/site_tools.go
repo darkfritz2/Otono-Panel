@@ -62,6 +62,17 @@ func (s *Server) siteHtaccess(w http.ResponseWriter, r *http.Request) {
 		if kind == "mime" && refuseProgramTypes(w, r, body.Settings) {
 			return
 		}
+		if lacksFiles(r) {
+			if mode, _ := body.Settings["mode"].(string); kind == "indexes" && mode != "" && mode != "default" && mode != "none" {
+				areaDenied(w, "Your access does not include showing the list of files in a folder to visitors")
+				return
+			}
+			// Rewrite rules in a folder replace those of the folders above it, also the ones that deny access.
+			if kind == "hotlink" && strings.Trim(r.URL.Query().Get("subdir"), "/ ") != "" {
+				areaDenied(w, "Your access includes hotlink protection of the whole site only")
+				return
+			}
+		}
 		payload["settings"] = body.Settings
 	}
 	result, err := s.Agent.Call(endpoint, "site.htaccess", payload)

@@ -33,7 +33,7 @@ var accessAreas = []accessArea{
 	{Key: "mail", Label: "Email", Help: "Mailboxes, forwarders, filters, mailing lists and spam settings. Can open and read every mailbox."},
 	{Key: "databases", Label: "Databases", Help: "Databases, their users and phpMyAdmin. Can change everything a site stores, its own logins too."},
 	{Key: "dns", Label: "DNS", Help: "DNS records. Can send the visitors and the mail of a domain elsewhere."},
-	{Key: "websites", Label: "Domains and websites", Help: "Domains, certificates, PHP settings, cache, error pages and site protection."},
+	{Key: "websites", Label: "Domains and websites", Help: "Domains, certificates, PHP settings, error pages and site protection. Can send visitors elsewhere, show own pages with scripts on a site, and delete a site's settings."},
 	{Key: "stats", Label: "Statistics", Help: "Visitors, resource use, disk use and error logs."},
 	{Key: "files", Label: "Files", Help: "File manager, FTP accounts, Web Disk and protected folders.", Full: true},
 	{Key: "backups", Label: "Backups", Help: "Make, download and restore backups of everything.", Full: true},
@@ -122,8 +122,7 @@ var programTypeRE = regexp.MustCompile(`(?i)php|x-httpd|lsapi|cgi`)
 // extension to a program: LiteSpeed runs a type such as application/x-httpd-php, and an error page
 // holds whatever its author writes. settings is the decoded request. True: refused and answered.
 func refuseProgramTypes(w http.ResponseWriter, r *http.Request, settings any) bool {
-	g := grantOf(r)
-	if g == nil || g.full() {
+	if !lacksFiles(r) {
 		return false
 	}
 	if raw, err := json.Marshal(settings); err == nil && !programTypeRE.Match(raw) {
