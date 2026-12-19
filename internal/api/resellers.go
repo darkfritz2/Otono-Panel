@@ -388,9 +388,8 @@ func (s *Server) listResellers(w http.ResponseWriter, r *http.Request) {
 		var raw []byte
 		if rows.Scan(&r.ID, &r.UserID, &r.Username, &r.Email, &r.Company, &r.Status, &r.MaxAccounts, &r.MaxDiskMB, &r.MaxBandwidthMB, &r.Nameserver1, &r.Nameserver2, &raw) == nil {
 			_ = json.Unmarshal(raw, &r.Privileges)
-			// An error must not show as "nothing used".
 			if err := s.Store.DB.QueryRow(resellerUsageSQL, r.ID).Scan(&r.AccountCount, &r.DiskUsedMB, &r.BandwidthUsedMB); err != nil {
-				internalError(err).write(w)
+				writeError(w, 500, "internal_error", "Reseller usage: "+err.Error()) // not "0 used"
 				return
 			}
 			rowsIP, _ := s.Store.DB.Query("SELECT ip_address FROM reseller_ips WHERE reseller_id=? ORDER BY ip_address", r.ID)
