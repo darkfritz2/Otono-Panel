@@ -325,6 +325,10 @@ func imgOne(t imgTask, dir, out *os.Root, name string) (imgResult, error) {
 		if imgAnimated(bufio.NewReader(head)) {
 			return r, errors.New("an animated GIF: only still pictures can be changed")
 		}
+	case "png": // Go reads the first frame only: the others would be lost without a word
+		if imgAnimatedPNG(bufio.NewReader(head)) {
+			return r, errors.New("an animated PNG: only still pictures can be changed")
+		}
 	}
 	w, h := conf.Width, conf.Height
 	if turn >= 5 { // on its side: the limits are for the picture as it is seen
@@ -557,6 +561,28 @@ func imgOrientation(r io.Reader) int {
 	return 1
 }
 
+// imgAnimatedPNG reports whether a PNG has the animation chunk, which stands before the pixels.
+func imgAnimatedPNG(r *bufio.Reader) bool {
+	if _, err := r.Discard(8); err != nil {
+		return false
+	}
+	for {
+		var chunk [8]byte // length and type
+		if _, err := io.ReadFull(r, chunk[:]); err != nil {
+			return false
+		}
+		switch string(chunk[4:]) {
+		case "acTL":
+			return true
+		case "IDAT":
+			return false
+		}
+		if _, err := io.CopyN(io.Discard, r, int64(binary.BigEndian.Uint32(chunk[:4]))+4); err != nil { // 4: the checksum
+			return false
+		}
+	}
+}
+
 // imgAnimated reports whether a GIF has more than one picture. It walks the blocks and decodes
 // none: gif.DecodeAll would keep every frame in memory.
 func imgAnimated(r *bufio.Reader) bool {
@@ -641,7 +667,7 @@ func imgWrite(root *os.Root, name string, replace bool, mode fs.FileMode, write 
 		return 0, err
 	}
 	temp := ".otono-img-" + suffix[:12]
-	f, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	f, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return 0, err
 	}
@@ -660,10 +686,11 @@ func imgWrite(root *os.Root, name string, replace bool, mode fs.FileMode, write 
 	if err != nil {
 		return 0, err
 	}
+	// The mode of the original, also for a copy: a private picture has no public thumbnail.
+	if err := root.Chmod(temp, mode); err != nil {
+		return 0, err
+	}
 	if replace {
-		if err := root.Chmod(temp, mode); err != nil {
-			return 0, err
-		}
 		return size, root.Rename(temp, name)
 	}
 	if err := root.Link(temp, name); errors.Is(err, fs.ErrExist) {

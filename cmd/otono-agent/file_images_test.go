@@ -302,3 +302,28 @@ func TestImagesCheck(t *testing.T) {
 		t.Error("a good task was refused")
 	}
 }
+
+// An animated PNG is refused, and a copy of a private picture stays private.
+func TestImagesAnimatedPNGAndMode(t *testing.T) {
+	still := pngOf(halves(40, 40))
+	chunk := append([]byte("acTL"), 0, 0, 0, 2, 0, 0, 0, 0)
+	moving := append([]byte{}, still[:33]...) // the signature and IHDR
+	moving = append(moving, 0, 0, 0, 8)
+	moving = append(moving, chunk...)
+	moving = binary.BigEndian.AppendUint32(moving, crc32.ChecksumIEEE(chunk))
+	moving = append(moving, still[33:]...)
+	dir, report := imgTest(t, imgTask{Action: "resize", Width: 20, Height: 20, Replace: true}, map[string][]byte{"moving.png": moving})
+	if r := report["moving.png"]; r.Output != "" || !strings.Contains(r.Reason, "animated") {
+		t.Errorf("animated: %+v", r)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, "moving.png")); !bytes.Equal(raw, moving) {
+		t.Error("the animated picture was changed")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "private.png"), still, 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := imgAgain(t, filepath.Dir(dir), imgTask{Action: "resize", Width: 20, Height: 20, Names: []string{"private.png"}})["private.png"]
+	if info, err := os.Stat(filepath.Join(dir, r.Output)); err != nil || r.Output == "" || info.Mode().Perm() != 0600 {
+		t.Errorf("copy of a private picture: %+v %v", r, err)
+	}
+}
