@@ -99,7 +99,8 @@ func scopeRun(options []string, dir string, timeout time.Duration, env []string,
 	scope := "otono-sw-" + suffix[:12] + ".scope"
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	full := append([]string{"--scope", "--quiet", "--collect", "--unit=" + scope}, options...)
+	// Without a description systemd writes the whole command line, scripts included, to the journal.
+	full := append([]string{"--scope", "--quiet", "--collect", "--unit=" + scope, "--description=Otono Panel command"}, options...)
 	cmd := exec.CommandContext(ctx, "systemd-run", append(append(full, "--"), args...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
