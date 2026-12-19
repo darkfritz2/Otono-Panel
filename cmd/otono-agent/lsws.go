@@ -45,15 +45,13 @@ import (
 )
 
 const (
-	lswsVersion = "6.3.8"
-	lswsTarball = "https://www.litespeedtech.com/packages/6.0/lsws-" + lswsVersion + "-ent-x86_64-linux.tar.gz"
-	// sha256 of the tarball above, checked before the installer runs as root.
-	lswsTarballSHA256 = "9f534161a60aa4f3d28dc59315a9f16a0a1fb4df099017c91cff005d8daaf292"
-	lswsTrialURL      = "https://license.litespeedtech.com/reseller/trial.key"
-	lswsXML           = phprt.LSWSRoot + "/conf/httpd_config.xml"
-	lswsAdminXML      = phprt.LSWSRoot + "/admin/conf/admin_config.xml"
-	lswsErrorLog      = phprt.LSWSRoot + "/logs/error.log"
-	lswsInstallDir    = "/var/lib/otono/lsws-install"
+	// The current release, as LiteSpeed's own installer (get.litespeed.sh) reads it.
+	lswsLatestURL  = "https://update.litespeedtech.com/ws/latest.php"
+	lswsTrialURL   = "https://license.litespeedtech.com/reseller/trial.key"
+	lswsXML        = phprt.LSWSRoot + "/conf/httpd_config.xml"
+	lswsAdminXML   = phprt.LSWSRoot + "/admin/conf/admin_config.xml"
+	lswsErrorLog   = phprt.LSWSRoot + "/logs/error.log"
+	lswsInstallDir = "/var/lib/otono/lsws-install"
 	// Until the stack switch LiteSpeed would answer on 2080/2443 next to Apache; the switch
 	// sets 0 (LiteSpeed takes Apache's ports) and a switch away sets it back.
 	lswsPortOffset = 2000
@@ -61,6 +59,18 @@ const (
 
 // lswsSerialRE: LiteSpeed serials are letters, digits and + / = - (no spaces or quotes).
 var lswsSerialRE = regexp.MustCompile(`^[A-Za-z0-9+/=-]{12,64}$`)
+
+// lswsLatestRE: the first line of lswsLatestURL. The version goes into a URL and a path.
+var lswsLatestRE = regexp.MustCompile(`^LSWS=(([0-9]{1,2})\.[0-9]{1,3}(?:\.[0-9]{1,3}){0,2})\r?\n`)
+
+// lswsRelease returns the version named in LiteSpeed's release list and its download URL.
+func lswsRelease(latest string) (version, url string, err error) {
+	m := lswsLatestRE.FindStringSubmatch(latest)
+	if m == nil {
+		return "", "", errors.New("LiteSpeed's release list names no version")
+	}
+	return m[1], "https://www.litespeedtech.com/packages/" + m[2] + ".0/lsws-" + m[1] + "-ent-x86_64-linux.tar.gz", nil
+}
 
 // lswsMu serialises installs and changes to httpd_config.xml.
 var lswsMu sync.Mutex
@@ -439,7 +449,7 @@ func lswsPlaceLicence(dir, serial string, trial bool) error {
 	return os.WriteFile(filepath.Join(dir, "serial.no"), []byte(serial+"\n"), 0600)
 }
 
-// lswsInstall downloads the pinned release, runs its installer in control-panel (Apache
+// lswsInstall downloads LiteSpeed's current release, runs its installer in control-panel (Apache
 // configuration) mode next to Apache, then locks it down: not started at boot, console on
 // loopback, PHP suEXEC on, symlinks checked, no automatic package downloads.
 func lswsInstall(serial string, trial bool) error {
@@ -460,18 +470,36 @@ func lswsInstall(serial string, trial bool) error {
 	}
 	defer os.RemoveAll(lswsInstallDir) // holds the serial
 	tarball := filepath.Join(lswsInstallDir, "lsws.tgz")
-	lswsProgress.step("downloading LiteSpeed %s", lswsVersion)
-	if err := lswsFetch(lswsTarball, tarball); err != nil {
+	lswsProgress.step("asking LiteSpeed for the current version")
+	list := filepath.Join(lswsInstallDir, "latest")
+	if err := lswsFetch(lswsLatestURL, list); err != nil {
 		return err
 	}
-	if sum, err := fileSHA256(tarball); err != nil || sum != lswsTarballSHA256 {
-		return errors.New("the LiteSpeed download does not match the pinned checksum")
+	latest, err := os.ReadFile(list)
+	if err != nil {
+		return err
 	}
-	lswsProgress.step("checksum matches; unpacking")
+	version, url, err := lswsRelease(string(latest))
+	if err != nil {
+		return err
+	}
+	lswsProgress.step("downloading LiteSpeed %s", version)
+	if err := lswsFetch(url, tarball); err != nil {
+		return err
+	}
+	// LiteSpeed publishes no checksum or signature and republishes a release under the same
+	// name, so a pinned hash breaks every install. HTTPS to litespeedtech.com is the check
+	// (owner's decision); the hash is logged so an install can be traced to its build.
+	sum, err := fileSHA256(tarball)
+	if err != nil {
+		return err
+	}
+	log.Printf("LiteSpeed Enterprise %s downloaded, sha256 %s", version, sum)
+	lswsProgress.step("downloaded, sha256 %s; unpacking", sum)
 	if out, err := runFor(2*time.Minute, "tar", "-xzf", tarball, "-C", lswsInstallDir); err != nil {
 		return fmt.Errorf("unpack: %s", lastLines(out, 1))
 	}
-	src := filepath.Join(lswsInstallDir, "lsws-"+lswsVersion)
+	src := filepath.Join(lswsInstallDir, "lsws-"+version)
 	if !fileExists(filepath.Join(src, "install.sh")) {
 		return errors.New("the download has no installer")
 	}
@@ -800,7 +828,7 @@ func lswsOp(payload map[string]any) (map[string]any, error) {
 		lswsTask.Unlock()
 		task["log"] = lswsProgress.snapshot()["log"]
 		result := map[string]any{"installed": lswsInstalled(), "running": lswsInstalled() && serviceActive(olsUnit),
-			"version": lswsVersion, "olsInstalled": olsInstalled(), "versions": lswsInstalledVersions(), "task": task,
+			"olsInstalled": olsInstalled(), "versions": lswsInstalledVersions(), "task": task,
 			"product": litespeedProduct(), "productVersion": litespeedVersion(), "productRunning": litespeedProduct() != "" && serviceActive(olsUnit)}
 		if lswsInstalled() {
 			result["licensed"] = lswsLicensed()
