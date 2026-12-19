@@ -950,6 +950,9 @@ func (w *Worker) convertRows(p convertPayload, plan ConvertPlan, srcHome, newHom
 		AND (c.domain=s.domain OR c.domain LIKE CONCAT('%.',s.domain)))`, append([]any{dst, src, dst}, args...)...); err != nil {
 		return err
 	}
+	if _, err := tx.Exec("UPDATE certificate_requests SET account_id=? WHERE account_id=? AND domain IN ("+in+")", append([]any{dst, src}, args...)...); err != nil {
+		return err
+	}
 	// Apps of the plan: their folder follows the copy (the units switch after the commit).
 	for _, a := range plan.Apps {
 		res, err := tx.Exec("UPDATE app_services SET account_id=?, app_root=? WHERE id=? AND account_id=?", dst, a.NewRoot, a.ID, src)

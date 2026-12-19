@@ -1,10 +1,6 @@
 package api
 
-// The records a new DNS zone starts with.
-
-import (
-	"strings"
-)
+// The name servers of a new DNS zone. Its records come from the template (dns_template.go).
 
 // zoneNameservers are the name servers of a new zone: the reseller's own (reseller nil for an
 // administrator's account), else the server's (Server > Hostname & resolvers), else ns1 and ns2
@@ -55,28 +51,3 @@ func (s *Server) serverNameservers() []string {
 }
 
 const nameserversKey = "dns.nameservers"
-
-// starterRecords are {name, type, content, priority} of a new zone, without those Tweak settings
-// turned off (newZoneRecords). A name server inside the domain gets its address here: without it
-// named-checkzone refuses the zone.
-func starterRecords(domain, ip string, nameservers []string) [][4]any {
-	address := addressType(ip)
-	records := [][4]any{}
-	for _, ns := range nameservers {
-		records = append(records, [4]any{"@", "NS", ns, 0})
-	}
-	for _, ns := range nameservers {
-		if name, inside := strings.CutSuffix(ns, "."+domain); inside && name != "mail" {
-			records = append(records, [4]any{name, address, ip, 0})
-		}
-	}
-	return append(records, [][4]any{
-		{"@", address, ip, 0},
-		{"www", "CNAME", domain, 0},
-		{"mail", address, ip, 0},
-		{"@", "MX", "mail." + domain, 10},
-		{"autoconfig", "CNAME", "mail." + domain, 0},
-		{"autodiscover", "CNAME", "mail." + domain, 0},
-		{"@", "TXT", "v=spf1 a mx ~all", 0},
-	}...)
-}

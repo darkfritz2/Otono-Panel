@@ -343,14 +343,6 @@ func resellerPackageFits(reseller store.Reseller, diskMB, bandwidthMB int64) boo
 	return !(reseller.MaxDiskMB > 0 && diskMB <= 0) && !(reseller.MaxBandwidthMB > 0 && bandwidthMB <= 0)
 }
 
-// resellerPackageAllowed reports whether a reseller may assign the package: global
-// packages and the reseller's own.
-func (s *Server) resellerPackageAllowed(resellerID, packageID int64) bool {
-	var n int
-	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM packages WHERE id=? AND (reseller_id IS NULL OR reseller_id=?)", packageID, resellerID).Scan(&n)
-	return n > 0
-}
-
 // resellerActionWithinLimits keeps reseller changes inside what the admin delegated:
 // packages they may use, their disk budget, and their IP pool. Admins pass through.
 func (s *Server) resellerActionWithinLimits(w http.ResponseWriter, r *http.Request, accountID int64, action string, packageID int64, quotaMB *int64, ip string) bool {
@@ -362,47 +354,33 @@ func (s *Server) resellerActionWithinLimits(w http.ResponseWriter, r *http.Reque
 		writeError(w, 403, "forbidden", "Reseller profile required")
 		return false
 	}
-	var currentDisk int64
-	_ = s.Store.DB.QueryRow("SELECT p.disk_mb FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?", accountID).Scan(&currentDisk)
+	a, denied := s.loadAccountRow(accountID)
+	if denied != nil {
+		denied.write(w)
+		return false
+	}
 	switch action {
 	case "change_package":
-		if !s.resellerPackageAllowed(reseller.ID, packageID) {
-			writeError(w, 400, "invalid_package", "Package not found")
-			return false
+		// Usage counts a queued change with the larger package; still, allow one at a time.
+		denied = s.resellerPackagePending(reseller.ID)
+		var pkg store.Package
+		if denied == nil {
+			pkg, denied = s.packageByID(packageID)
 		}
-		// Usage counts packages already applied; a queued change is not in the sum yet, so allow one at a time.
-		var pending int
-		_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM jobs j JOIN accounts a ON a.id=JSON_VALUE(j.payload,'$.accountId') WHERE j.type='account.package' AND j.status IN ('queued','running') AND a.reseller_id=?`, reseller.ID).Scan(&pending)
-		if pending > 0 {
-			writeError(w, 409, "conflict", "Another package change is still running; try again in a moment")
-			return false
-		}
-		var newDisk, newBW, curBW int64
-		_ = s.Store.DB.QueryRow("SELECT disk_mb,bandwidth_mb FROM packages WHERE id=?", packageID).Scan(&newDisk, &newBW)
-		if !resellerPackageFits(reseller, newDisk, newBW) {
-			writeError(w, 400, "limit_reached", "Unlimited packages are not available under a limited reseller")
-			return false
-		}
-		_ = s.Store.DB.QueryRow("SELECT p.bandwidth_mb FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?", accountID).Scan(&curBW)
-		if reseller.MaxDiskMB > 0 && reseller.DiskUsedMB-currentDisk+newDisk > reseller.MaxDiskMB {
-			writeError(w, 409, "limit_reached", "Reseller disk limit would be exceeded")
-			return false
-		}
-		if reseller.MaxBandwidthMB > 0 && reseller.BandwidthUsedMB-curBW+newBW > reseller.MaxBandwidthMB {
-			writeError(w, 409, "limit_reached", "Reseller bandwidth limit would be exceeded")
-			return false
+		if denied == nil {
+			denied = resellerPackageDenied(reseller, a, pkg)
 		}
 	case "change_quota":
 		// The package defines the reseller's budget, so a quota may only lower it.
-		if quotaMB != nil && (*quotaMB == 0 || *quotaMB > currentDisk) {
-			writeError(w, 400, "limit_reached", fmt.Sprintf("Quota must be between 1 and %d MB (the package disk size)", currentDisk))
-			return false
+		if quotaMB != nil && (*quotaMB == 0 || *quotaMB > a.DiskMB) {
+			denied = &actionError{400, "limit_reached", fmt.Sprintf("Quota must be between 1 and %d MB (the package disk size)", a.DiskMB)}
 		}
 	case "change_ip":
-		if !containsString(reseller.IPs, strings.TrimSpace(ip)) {
-			writeError(w, 400, "invalid_ip", "Select an IP delegated to this reseller")
-			return false
-		}
+		denied = resellerIPDenied(reseller, strings.TrimSpace(ip))
+	}
+	if denied != nil {
+		denied.write(w)
+		return false
 	}
 	return true
 }
@@ -448,7 +426,7 @@ func (s *Server) branding(w http.ResponseWriter, r *http.Request) {
 	get := func(key string) string { v, _ := s.Store.Setting(key, "").(string); return v }
 	w.Header().Set("Cache-Control", "no-cache")
 	// tweaks: the few Tweak settings the login page and every role need (store.Tweak.Public).
-	writeJSON(w, 200, map[string]any{"name": get("branding.name"), "color": get("branding.color"), "logo": get("branding.logo"), "tweaks": s.Store.PublicTweaks()})
+	writeJSON(w, 200, map[string]any{"name": get("branding.name"), "color": get("branding.color"), "logo": get("branding.logo"), "tweaks": s.Store.PublicTweaks(), "oidc": s.oidcPublic()})
 }
 
 // notificationSettings: GET/PATCH /api/notifications/settings (admin) {events:{key:bool}, from}

@@ -24,6 +24,7 @@ var publicRoutes = map[string]bool{
 	"GET /api/health": true, "POST /api/auth/login": true, "POST /api/auth/password-reset": true,
 	"POST /api/auth/password-reset/confirm": true, "GET /api/auth/sso": true, "POST /api/auth/logout": true,
 	"GET /api/branding": true, "GET /api/i18n": true, "GET /api/i18n/{code}": true, "GET /": true, "GET /favicon.svg": true,
+	"GET /api/auth/oidc/start": true, "GET /api/auth/oidc/callback": true, "POST /api/auth/oidc/finish": true,
 	"GET /mail/config-v1.1.xml": true, "POST /autodiscover/autodiscover.xml": true,
 }
 
@@ -33,6 +34,7 @@ var selfRoutes = map[string]bool{
 	"GET /api/me": true, "GET /api/me/contact": true, "PUT /api/me/contact": true, "GET /api/me/language": true,
 	"PUT /api/me/language": true, "GET /api/2fa": true, "POST /api/2fa/setup": true, "POST /api/2fa/enable": true,
 	"POST /api/2fa/disable": true, "POST /api/account/password": true, "GET /api/security/password-policy/me": true,
+	"GET /api/me/identities": true, "POST /api/me/identities": true, "DELETE /api/me/identities/{id}": true,
 }
 
 func TestEveryRouteReachesRoleGuard(t *testing.T) {

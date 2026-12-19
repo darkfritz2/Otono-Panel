@@ -19,15 +19,16 @@ import (
 )
 
 // currentAccount returns the hosting account of the signed-in user: the account the user
-// owns, or else the account a sub-user belongs to. Terminated accounts do not count.
+// owns, or the one an extra user or API token belongs to. Terminated accounts do not count.
 func (s *Server) currentAccount(r *http.Request) (int64, string, string, error) {
 	var id int64
 	var domain, status string
-	err := s.Store.DB.QueryRow("SELECT id,domain,status FROM accounts WHERE user_id=? AND status<>'terminated' ORDER BY id LIMIT 1", currentUser(r).ID).Scan(&id, &domain, &status)
-	if err != nil {
-		err = s.Store.DB.QueryRow(`SELECT a.id,a.domain,a.status FROM subuser_accounts s JOIN accounts a ON a.id=s.account_id
-			WHERE s.user_id=? AND a.status<>'terminated' LIMIT 1`, currentUser(r).ID).Scan(&id, &domain, &status)
+	// An extra user or a token: the one account of its grant.
+	if g := grantOf(r); g != nil {
+		err := s.Store.DB.QueryRow("SELECT id,domain,status FROM accounts WHERE id=? AND status='active'", g.accountID).Scan(&id, &domain, &status)
+		return id, domain, status, err
 	}
+	err := s.Store.DB.QueryRow("SELECT id,domain,status FROM accounts WHERE user_id=? AND status<>'terminated' ORDER BY id LIMIT 1", currentUser(r).ID).Scan(&id, &domain, &status)
 	return id, domain, status, err
 }
 
@@ -42,7 +43,7 @@ func (s *Server) accountOverview(w http.ResponseWriter, r *http.Request) {
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM sites WHERE account_id=?", accountID).Scan(&sites)
 	_ = s.Store.DB.QueryRow(databaseCountQuery, accountID).Scan(&databases)
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM backups WHERE account_id=?", accountID).Scan(&backups)
-	features, _ := s.effectiveFeatures(accountID)
+	features, _ := s.visibleFeatures(r, accountID)
 	out := map[string]any{"accountId": accountID, "domain": domain, "status": status, "features": features, "counts": map[string]int{"sites": sites, "databases": databases, "backups": backups}}
 	if s.Store.TweakBool("ui.stats_inodes") {
 		if n, max, ok := s.accountInodes(accountID); ok {
@@ -106,7 +107,7 @@ func (s *Server) accountFeatureList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "no_account", "No account")
 		return
 	}
-	features, err := s.effectiveFeatures(accountID)
+	features, err := s.visibleFeatures(r, accountID)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

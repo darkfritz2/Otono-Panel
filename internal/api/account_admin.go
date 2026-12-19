@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/store"
 )
 
 // changeAccountOwner hands an account to another reseller, or to the administrator
@@ -25,66 +26,25 @@ func (s *Server) changeAccountOwner(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	var current, packageOwner int64
-	var ip, username string
-	var diskMB, bandwidthMB int64
-	if err := s.Store.DB.QueryRow(`SELECT COALESCE(a.reseller_id,0),COALESCE(p.reseller_id,0),COALESCE(a.ip_address,''),a.username,p.disk_mb,p.bandwidth_mb
-		FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=? AND a.status<>'terminated'`, id).Scan(&current, &packageOwner, &ip, &username, &diskMB, &bandwidthMB); err != nil {
-		writeError(w, 404, "not_found", "Account not found")
+	accountLimitsMu.Lock()
+	defer accountLimitsMu.Unlock()
+	a, denied := s.loadAccountRow(id)
+	if denied == nil && a.Status == "terminated" {
+		denied = errAccountNotFound
+	}
+	if denied == nil && body.ResellerID != a.ResellerID {
+		var owner *store.Reseller
+		if owner, denied = s.newOwner(body.ResellerID); denied == nil {
+			denied = ownerChangeDenied(a, owner)
+		}
+		if denied == nil {
+			denied = s.setAccountOwner(r, a, body.ResellerID)
+		}
+	}
+	if denied != nil {
+		denied.write(w)
 		return
 	}
-	if body.ResellerID == current {
-		writeJSON(w, 200, map[string]any{"ok": true, "resellerId": current})
-		return
-	}
-	if body.ResellerID != 0 {
-		var userID int64
-		if err := s.Store.DB.QueryRow("SELECT user_id FROM resellers WHERE id=?", body.ResellerID).Scan(&userID); err != nil {
-			writeError(w, 404, "not_found", "Reseller not found")
-			return
-		}
-		reseller, err := s.resellerByUser(userID)
-		if err != nil {
-			writeError(w, 500, "internal_error", err.Error())
-			return
-		}
-		if reseller.Status != "active" {
-			writeError(w, 409, "conflict", "Reseller is not active")
-			return
-		}
-		if packageOwner != 0 && packageOwner != reseller.ID {
-			writeError(w, 409, "conflict", "The account's package belongs to another reseller; change the package first")
-			return
-		}
-		if !resellerPackageFits(reseller, diskMB, bandwidthMB) {
-			writeError(w, 409, "limit_reached", "Unlimited packages are not available under a limited reseller")
-			return
-		}
-		if reseller.MaxAccounts > 0 && reseller.AccountCount >= reseller.MaxAccounts {
-			writeError(w, 409, "limit_reached", "Reseller account limit reached")
-			return
-		}
-		if reseller.MaxDiskMB > 0 && reseller.DiskUsedMB+diskMB > reseller.MaxDiskMB {
-			writeError(w, 409, "limit_reached", "Reseller disk limit would be exceeded")
-			return
-		}
-		if reseller.MaxBandwidthMB > 0 && reseller.BandwidthUsedMB+bandwidthMB > reseller.MaxBandwidthMB {
-			writeError(w, 409, "limit_reached", "Reseller bandwidth limit would be exceeded")
-			return
-		}
-		if !containsString(reseller.IPs, ip) {
-			writeError(w, 409, "invalid_ip", "The account's IP "+ip+" is not delegated to this reseller; delegate it or change the account IP first")
-			return
-		}
-	} else if packageOwner != 0 {
-		writeError(w, 409, "conflict", "The account's package belongs to a reseller; change the package first")
-		return
-	}
-	if _, err := s.Store.DB.Exec("UPDATE accounts SET reseller_id=? WHERE id=?", nullID(body.ResellerID), id); err != nil {
-		writeError(w, 500, "internal_error", err.Error())
-		return
-	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account.owner.change", "account", security.Itoa(id), map[string]any{"username": username, "from": current, "to": body.ResellerID})
 	writeJSON(w, 200, map[string]any{"ok": true, "resellerId": body.ResellerID})
 }
 

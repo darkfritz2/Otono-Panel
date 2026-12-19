@@ -94,6 +94,9 @@ func (s *Server) siteMimeTypes(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
+	if refuseProgramTypes(w, r, body.MimeTypes) {
+		return
+	}
 	if len(body.MimeTypes) > 50 || len(body.Handlers) > 50 {
 		writeError(w, 400, "validation_failed", "At most 50 MIME types and 50 handlers")
 		return

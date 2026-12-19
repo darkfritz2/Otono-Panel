@@ -35,7 +35,10 @@ func (s *Server) resellerByUser(userID int64) (store.Reseller, error) {
 		return r, err
 	}
 	_ = json.Unmarshal(raw, &r.Privileges)
-	_ = s.Store.DB.QueryRow("SELECT COUNT(*),COALESCE(SUM(p.disk_mb),0),COALESCE(SUM(p.bandwidth_mb),0) FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.reseller_id=? AND a.status<>'terminated'", r.ID).Scan(&r.AccountCount, &r.DiskUsedMB, &r.BandwidthUsedMB)
+	// An error must not read as "nothing used": every limit would pass.
+	if err := s.Store.DB.QueryRow(resellerUsageSQL, r.ID).Scan(&r.AccountCount, &r.DiskUsedMB, &r.BandwidthUsedMB); err != nil {
+		return r, err
+	}
 	rows, _ := s.Store.DB.Query("SELECT ip_address FROM reseller_ips WHERE reseller_id=? ORDER BY ip_address", r.ID)
 	if rows != nil {
 		defer rows.Close()
@@ -233,6 +236,8 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", "Password hashing failed")
 		return
 	}
+	accountLimitsMu.Lock() // a package change being queued must be in the usage counted below
+	defer accountLimitsMu.Unlock()
 	tx, err := s.Store.DB.Begin()
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
@@ -253,7 +258,7 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 	var accounts int
 	var disk, bandwidth int64
 	if err = tx.QueryRow("SELECT id FROM resellers WHERE id=? FOR UPDATE", reseller.ID).Scan(&reseller.ID); err == nil {
-		err = tx.QueryRow(`SELECT COUNT(*),COALESCE(SUM(p.disk_mb),0),COALESCE(SUM(p.bandwidth_mb),0) FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.reseller_id=?`, reseller.ID).Scan(&accounts, &disk, &bandwidth)
+		err = tx.QueryRow(resellerUsageSQL, reseller.ID).Scan(&accounts, &disk, &bandwidth)
 	}
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
@@ -294,8 +299,8 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	zoneID, _ := zoneRes.LastInsertId()
-	for _, record := range s.newZoneRecords(starterRecords(body.Domain, addr.String(), nameservers)) {
-		if _, err := tx.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`, zoneID, record[0], record[1], record[2], store.DefaultDNSTTL, record[3]); err != nil {
+	for _, record := range s.newZoneRecords(body.Domain, addr.String(), nameservers) {
+		if _, err := tx.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`, zoneID, record.Name, record.Type, record.Content, record.TTL, record.Priority); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
@@ -334,17 +339,12 @@ func (s *Server) authorizeAccountAction(w http.ResponseWriter, r *http.Request, 
 		return false
 	}
 	var owner sql.NullInt64
-	if err := s.Store.DB.QueryRow("SELECT reseller_id FROM accounts WHERE id=?", accountID).Scan(&owner); err != nil || !owner.Valid || owner.Int64 != reseller.ID {
-		writeError(w, 404, "not_found", "Account not found")
-		return false
+	denied := errAccountNotFound
+	if err := s.Store.DB.QueryRow("SELECT reseller_id FROM accounts WHERE id=?", accountID).Scan(&owner); err == nil {
+		denied = resellerMayAct(reseller, owner.Int64, action)
 	}
-	required := map[string]string{"suspend": "suspend_accounts", "unsuspend": "suspend_accounts", "terminate": "terminate_accounts", "change_package": "create_accounts", "change_quota": "create_accounts", "change_ip": "create_accounts", "force_password": "suspend_accounts"}[action]
-	if required == "" {
-		writeError(w, 403, "forbidden", "Unknown action")
-		return false
-	}
-	if !hasPrivilege(reseller, required) {
-		writeError(w, 403, "forbidden", required+" privilege required")
+	if denied != nil {
+		denied.write(w)
 		return false
 	}
 	return true
@@ -388,7 +388,7 @@ func (s *Server) listResellers(w http.ResponseWriter, r *http.Request) {
 		var raw []byte
 		if rows.Scan(&r.ID, &r.UserID, &r.Username, &r.Email, &r.Company, &r.Status, &r.MaxAccounts, &r.MaxDiskMB, &r.MaxBandwidthMB, &r.Nameserver1, &r.Nameserver2, &raw) == nil {
 			_ = json.Unmarshal(raw, &r.Privileges)
-			_ = s.Store.DB.QueryRow("SELECT COUNT(*),COALESCE(SUM(p.disk_mb),0),COALESCE(SUM(p.bandwidth_mb),0) FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.reseller_id=? AND a.status<>'terminated'", r.ID).Scan(&r.AccountCount, &r.DiskUsedMB, &r.BandwidthUsedMB)
+			_ = s.Store.DB.QueryRow(resellerUsageSQL, r.ID).Scan(&r.AccountCount, &r.DiskUsedMB, &r.BandwidthUsedMB)
 			rowsIP, _ := s.Store.DB.Query("SELECT ip_address FROM reseller_ips WHERE reseller_id=? ORDER BY ip_address", r.ID)
 			if rowsIP != nil {
 				for rowsIP.Next() {

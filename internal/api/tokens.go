@@ -1,7 +1,8 @@
 package api
 
 // API tokens: administrators create Bearer tokens with scopes, an optional IP allowlist and
-// an optional lifetime. middleware (server.go) checks them on each request.
+// an optional lifetime. middleware (server.go) checks them on each request. The tokens of an
+// account user are in account_tokens.go.
 
 import (
 	"database/sql"
@@ -75,7 +76,8 @@ func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query(`SELECT id,name,scopes,ip_allowlist,created_at,last_used_at,expires_at,revoked_at FROM api_tokens ORDER BY id DESC`)
+	rows, err := s.Store.DB.Query(`SELECT t.id,t.name,t.scopes,t.ip_allowlist,t.created_at,t.last_used_at,t.expires_at,t.revoked_at,COALESCE(a.username,'')
+		FROM api_tokens t LEFT JOIN accounts a ON a.id=t.account_id ORDER BY t.id DESC`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -84,11 +86,11 @@ func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
 	items := []map[string]any{}
 	for rows.Next() {
 		var id int64
-		var name, scopes, ipAllow string
+		var name, scopes, ipAllow, account string
 		var created time.Time
 		var lastUsed, expires, revoked sql.NullTime
-		if rows.Scan(&id, &name, &scopes, &ipAllow, &created, &lastUsed, &expires, &revoked) == nil {
-			items = append(items, map[string]any{"id": id, "name": name, "scopes": scopes, "ipAllowlist": ipAllow, "createdAt": created, "lastUsedAt": lastUsed.Time, "expiresAt": expires.Time, "revokedAt": revoked.Time})
+		if rows.Scan(&id, &name, &scopes, &ipAllow, &created, &lastUsed, &expires, &revoked, &account) == nil {
+			items = append(items, map[string]any{"id": id, "name": name, "scopes": scopes, "ipAllowlist": ipAllow, "createdAt": created, "lastUsedAt": lastUsed.Time, "expiresAt": expires.Time, "revokedAt": revoked.Time, "account": account})
 		}
 	}
 	writeJSON(w, 200, map[string]any{"items": items})
