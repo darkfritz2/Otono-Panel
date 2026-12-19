@@ -67,8 +67,15 @@ func (s *Server) getAutoSSL(w http.ResponseWriter, r *http.Request) {
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM certificates WHERE status='active'").Scan(&active)
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM certificates WHERE status='pending'").Scan(&pending)
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM certificates WHERE status='active' AND not_after < DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 30 DAY)").Scan(&expiring)
+	// An authority saved before acme_authorities that ConvertACMEAuthority could not move: -1, not 0
+	// (Let's Encrypt), so a client that sends back what it read does not erase it.
+	if authorityID == 0 && legacyCA != "" {
+		authorityID = -1
+	} else {
+		legacyCA = ""
+	}
 	writeJSON(w, 200, map[string]any{"enabled": enabled != 0, "email": email, "staging": staging != 0, "renewDays": renewDays, "challenge": challenge, "lastRun": lastRun.Time, "lastResult": lastResult, "active": active, "pending": pending, "expiring": expiring,
-		"authorityId": authorityID, "legacyAuthority": authorityID == 0 && legacyCA != ""}) // legacy: not yet moved to acme_authorities
+		"authorityId": authorityID, "legacyDirectory": legacyCA})
 }
 
 // eabValueRE is the base64/base64url alphabet of ACME external account binding values.
@@ -85,7 +92,7 @@ func validACMEDirectory(v string) bool {
 }
 
 // saveAutoSSL validates and stores the AutoSSL settings. authorityId is the certificate authority
-// (0: Let's Encrypt); without it the authority stays. The fields that used to describe one here
+// (0: Let's Encrypt); without it, or with -1, the authority stays. The fields that used to describe one here
 // moved to /api/ssl/authorities and are refused, so an old client does not think they were saved.
 func (s *Server) saveAutoSSL(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
@@ -105,6 +112,9 @@ func (s *Server) saveAutoSSL(w http.ResponseWriter, r *http.Request) {
 	if body.AcmeDirectory != "" || body.EabKid != "" || body.EabHmac != "" {
 		writeError(w, 400, "validation_failed", "Add the certificate authority at /api/ssl/authorities and send its id as authorityId")
 		return
+	}
+	if body.AuthorityID != nil && *body.AuthorityID == -1 {
+		body.AuthorityID = nil
 	}
 	if body.AuthorityID != nil && !s.acmeAuthorityExists(*body.AuthorityID) {
 		writeError(w, 400, "validation_failed", "Certificate authority not found")

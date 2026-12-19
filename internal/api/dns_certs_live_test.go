@@ -206,6 +206,15 @@ func TestDNSCertsLive(t *testing.T) {
 	if ca, err := st.DefaultACMEAuthority(); err != nil || ca.EABHmac != "plain-value" {
 		t.Error("before the move:", ca, err)
 	}
+	// Not moved yet (the move failed): reading the settings and saving them back keeps it.
+	read := call(admin, s.getAutoSSL, "GET", 0, nil, 200)
+	if read["authorityId"] != -1.0 || read["legacyDirectory"] != "https://old.example.net/d" || strings.Contains(read["raw"].(string), "plain-value") {
+		t.Errorf("settings before the move: %v", read["raw"])
+	}
+	call(admin, s.saveAutoSSL, "PATCH", 0, map[string]any{"enabled": true, "renewDays": 30, "authorityId": read["authorityId"]}, 200)
+	if ca, err := st.DefaultACMEAuthority(); err != nil || ca != (store.ACMEAuthority{Directory: "https://old.example.net/d", EABKid: "kid", EABHmac: "plain-value"}) {
+		t.Error("saving the settings lost the authority:", ca, err)
+	}
 	for range 2 {
 		if err := st.ConvertACMEAuthority(); err != nil {
 			t.Fatal(err)

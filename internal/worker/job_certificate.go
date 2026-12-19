@@ -176,6 +176,9 @@ func certificateError(domain, raw string) string {
 	}
 	var reason string
 	switch {
+	// First: the agent refused the authority itself, so a "timeout" in it is not about the domain.
+	case strings.Contains(low, "the certificate authority ") && strings.Contains(low, " cannot be used: "):
+		reason = "No certificate for " + domain + ": the chosen certificate authority cannot be used. An administrator can correct it or choose another under SSL/TLS."
 	case strings.Contains(low, "ratelimited") || strings.Contains(low, "rate limit") || strings.Contains(low, "too many certificates") || strings.Contains(low, "too many failed authorizations"):
 		reason = "The certificate authority's rate limit was reached for " + domain + ". Try again later (Let's Encrypt allows a new try after up to a week)."
 	case strings.Contains(low, "nxdomain") || strings.Contains(low, "no valid a records") || strings.Contains(low, "no valid ip addresses") || strings.Contains(low, "dns problem"):
