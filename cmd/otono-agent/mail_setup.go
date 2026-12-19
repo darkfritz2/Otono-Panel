@@ -358,25 +358,11 @@ func ensureBoxtrapperTransport() error {
 
 // masterWithFilter puts the filter's services at the end of master.cf, once.
 func masterWithFilter(master, overrides string) string {
-	lines := []string{}
-	skipContinuation := false
-	for _, line := range strings.Split(master, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "# Otono Panel v3 content filter and loop-free reinjection" {
-			lines = dropBlankTail(lines)
-			continue
-		} // re-added below once
-		if strings.Contains(trimmed, "otono-boxtrapper") || strings.Contains(trimmed, "otono-reinject") || strings.Contains(trimmed, "127.0.0.1:2525") {
-			skipContinuation = true
-			continue
-		}
-		if skipContinuation && strings.HasPrefix(trimmed, "-o ") {
-			continue
-		}
-		skipContinuation = false
-		lines = append(lines, line)
-	}
-	addition := "# Otono Panel v3 content filter and loop-free reinjection\n" +
+	lines := dropServices(master, filterMarker, func(service string) bool {
+		// 127.0.0.1:2525 is the listener of older versions.
+		return service == "otono-boxtrapper" || service == "otono-reinject" || service == "127.0.0.1:2525"
+	})
+	addition := filterMarker + "\n" +
 		"otono-boxtrapper unix - n n - - pipe flags=Rq user=otono argv=/usr/local/bin/otono-mailfilter ${sender} ${recipient} client=${client_address} helo=${client_helo} rdns=${client_hostname} sasl=${sasl_username}\n" +
 		// private/ socket: root and Postfix only. Postfix treats it as localhost[127.0.0.1] (mynetworks, milters).
 		"otono-reinject unix - - n - - smtpd\n" +
@@ -389,13 +375,37 @@ func masterWithFilter(master, overrides string) string {
 	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n\n" + addition
 }
 
-// dropBlankTail removes the blank lines written before a block of ours with the block.
-// Otherwise the two blocks of master.cf change places and leave one more at every rewrite.
-func dropBlankTail(lines []string) []string {
-	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
-		lines = lines[:len(lines)-1]
+const filterMarker = "# Otono Panel v3 content filter and loop-free reinjection"
+
+// dropServices returns master.cf's lines without a block of ours: its marker, the blank lines
+// before it, and the services whose name is ours. Anything else is the admin's and stays, also
+// a comment or an option that names one of our services.
+func dropServices(master, marker string, ours func(service string) bool) []string {
+	out := []string{}
+	skip := false
+	for _, line := range strings.Split(master, "\n") {
+		t := strings.TrimSpace(line)
+		switch {
+		case t == marker:
+			// All blank lines: the blocks of ours change places, and each would leave one behind.
+			for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+				out = out[:len(out)-1]
+			}
+			continue
+		case t == "" || t[0] == '#':
+			// Postfix ignores these, also between a service and its options.
+		case line[0] == ' ' || line[0] == '\t': // continues the service above
+			if skip {
+				continue
+			}
+		default:
+			if skip = ours(strings.Fields(line)[0]); skip {
+				continue
+			}
+		}
+		out = append(out, line)
 	}
-	return lines
+	return out
 }
 
 // vmailDomainDir makes /var/vmail/<domain> a folder of the mail user. The agent's umask (0077)

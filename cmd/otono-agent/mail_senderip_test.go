@@ -100,3 +100,23 @@ func TestMasterCfDoesNotGrow(t *testing.T) {
 		t.Errorf("unexpected file:\n%q", first)
 	}
 }
+
+// Only the panel's own services go from master.cf; an admin's line that names one of them stays.
+func TestMasterCfKeepsAdminLines(t *testing.T) {
+	admin := "# was otono-boxtrapper, otono-reinject and 127.0.0.1:2525, see otono-ip-x\n" +
+		"submission inet n - n - - smtpd\n  -o content_filter=otono-boxtrapper\n  -o smtpd_sasl_auth_enable=yes\n" +
+		"relay2525 unix - - n - - smtp\n  -o relayhost=127.0.0.1:2525\n  -o smtp_helo_name=x\n"
+	ours := "127.0.0.1:2525 inet n - n - - smtpd\n\n  -o content_filter=\n# note\n  -o mynetworks=127.0.0.0/8\n" +
+		"otono-ip-203-0-113-5 unix - - n - - smtp\n  -o smtp_bind_address=203.0.113.5\n"
+	last := "last unix - - n - - smtp\n  -o smtp_tls_security_level=may\n"
+	got := stripSenderIPBlock(masterWithFilter(admin+ours+last, "no_address_mappings"))
+	filter := masterWithFilter("", "no_address_mappings")
+	if want := admin + "\n# note\n" + last + "\n" + strings.TrimLeft(filter, "\n"); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	// The filter alone, with the other block behind it.
+	after := masterWithFilter(filter+"\n"+senderIPMarker+"\n"+last, "no_address_mappings")
+	if want := "\n" + senderIPMarker + "\n" + last + "\n" + strings.TrimLeft(filter, "\n"); strings.TrimLeft(after, "\n") != strings.TrimLeft(want, "\n") {
+		t.Errorf("got\n%s\nwant\n%s", after, want)
+	}
+}

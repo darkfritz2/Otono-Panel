@@ -248,27 +248,10 @@ func senderIPBlock(ips map[string]bool, helo map[string]string) string {
 	return b.String()
 }
 
-// stripSenderIPBlock removes the marker and every otono-ip-* service with its -o lines.
+// stripSenderIPBlock removes the marker and every otono-ip-* service with its options.
 func stripSenderIPBlock(master string) string {
-	out := []string{}
-	skip := false
-	for _, line := range strings.Split(master, "\n") {
-		t := strings.TrimSpace(line)
-		if t == senderIPMarker {
-			out = dropBlankTail(out)
-			continue
-		}
-		if strings.HasPrefix(line, senderIPPrefix) {
-			skip = true
-			continue
-		}
-		if skip && line != t && strings.HasPrefix(t, "-o ") {
-			continue
-		}
-		skip = false
-		out = append(out, line)
-	}
-	return strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n"
+	lines := dropServices(master, senderIPMarker, func(service string) bool { return strings.HasPrefix(service, senderIPPrefix) })
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n"
 }
 
 // heloNames greets with an address's reverse name, but only one that resolves back to the
