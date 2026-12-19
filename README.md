@@ -163,6 +163,7 @@ docs/FILE_MANAGER.md         account-scoped file browser and editor
 docs/ISOLATION.md            cgroup v2 limits and SSH SFTP jail
 docs/REMOTE_NODES.md         mTLS agents and node-routed jobs
 docs/API_WHMCS.md            scoped API tokens and WHMCS actions
+docs/ACCOUNT_ACCESS.md       extra users and API tokens of an account, external login (OpenID Connect)
 docs/FEATURES.md            feature lists, package defaults and account overrides
 docs/METRICS.md             node metrics, monitoring thresholds and events
 docs/FIREWALL_2FA.md        firewalld/CSF firewall and TOTP 2FA

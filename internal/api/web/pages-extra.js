@@ -3391,4 +3391,8 @@ export const pages = {
   sitesettings: siteSettings,
   monitor: async (content, ui) => (await import('./monitor.js')).monitor(content, ui),
   profile,
+  users: async (content, ui) => (await import('./account-access.js')).users(content, ui),
+  apitokens: async (content, ui) => (await import('./account-access.js')).apiTokens(content, ui),
+  identities: async (content, ui) => (await import('./account-access.js')).identities(content, ui),
+  oidc: async (content, ui) => (await import('./account-access.js')).signInProvider(content, ui),
 };
