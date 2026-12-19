@@ -256,9 +256,16 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 			dbUser = dbUser[:32]
 		}
 		password := randomAgentPassword()
-		sql := fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED BY '%s'; ALTER USER '%s'@'localhost' IDENTIFIED BY '%s'; GRANT ALL PRIVILEGES ON %s TO '%s'@'localhost'; FLUSH PRIVILEGES;", dbUser, password, dbUser, password, grantDB(db), dbUser)
-		if out, err := exec.Command("mysql", "-uroot", "-e", sql).CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("database user %s: %s", db, strings.TrimSpace(string(out)))
+		s, err := serverOf(db)
+		if err == nil {
+			err = claimDatabase(s, db, dbUser)
+		}
+		if err == nil {
+			account := "'" + dbUser + "'@'" + s.userHost() + "'"
+			_, err = s.script("", fmt.Sprintf("CREATE USER IF NOT EXISTS %[1]s IDENTIFIED BY '%[2]s'; ALTER USER %[1]s IDENTIFIED BY '%[2]s'; GRANT ALL PRIVILEGES ON %[3]s TO %[1]s; FLUSH PRIVILEGES;", account, password, grantDB(db)))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("database user %s: %w", db, err)
 		}
 		databaseUsers[db] = dbUser
 	}
@@ -433,7 +440,10 @@ func importArchiveDatabases(source, otonoAccount string, ownedDatabases []string
 			// The account's own database: its dump replaces it (created again if it was
 			// dropped meanwhile). The home is restored already, so a failing dump is
 			// reported and the rest goes on.
-			err := exec.Command("mysql", "-uroot", "-e", "CREATE DATABASE IF NOT EXISTS `"+db+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci").Run()
+			var err error
+			if !databaseExists(db) {
+				err = createEmptyDatabase(db)
+			}
 			if err == nil {
 				err = importDump(db, sqlPath)
 			}
@@ -448,13 +458,13 @@ func importArchiveDatabases(source, otonoAccount string, ownedDatabases []string
 			result.skipped = append(result.skipped, db)
 			continue
 		}
-		if out, err := exec.Command("mysql", "-uroot", "-e", "CREATE DATABASE `"+db+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci").CombinedOutput(); err != nil {
-			return result, fmt.Errorf("create database %s: %s", db, strings.TrimSpace(string(out)))
+		if err := createEmptyDatabase(db); err != nil {
+			return result, fmt.Errorf("create database %s: %w", db, err)
 		}
 		if err := importDump(db, sqlPath); err != nil {
 			// Made just above and half filled: it would block the next try as "exists already".
 			// The rest of the account goes on, and the message names the database.
-			_ = exec.Command("mysql", "-uroot", "-e", "DROP DATABASE IF EXISTS `"+db+"`").Run()
+			dropNewDatabase(db, "")
 			result.skipped = append(result.skipped, db+" (import failed: "+lastLines(err.Error(), 1)+")")
 			continue
 		}
@@ -685,6 +695,10 @@ var cpmoveSystemSchemas = map[string]bool{"mysql": true, "information_schema": t
 // databaseExists reports whether a database of that name exists. name has passed
 // databaseIdent. A failed query counts as "exists", so nothing is overwritten.
 func databaseExists(name string) bool {
-	out, err := exec.Command("mysql", "-uroot", "-N", "-e", "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+name+"'").Output()
-	return err != nil || strings.TrimSpace(string(out)) != "0"
+	s, err := targetDBServer(name)
+	if err != nil {
+		return true
+	}
+	there, err := s.hasDatabase(name)
+	return err != nil || there
 }

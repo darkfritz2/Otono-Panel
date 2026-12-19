@@ -49,9 +49,9 @@ func (w *Worker) nextJobQuery() (string, error) {
 	// behind it keep moving, but no new long one starts, or the update would never get its turn.
 	slotsBusy := len(longJobSlots) == cap(longJobSlots)
 	if len(longJobSlots) > 0 {
-		sameAccountRunning += ` AND q.type<>'panel.update'`
+		sameAccountRunning += ` AND q.type NOT IN ('panel.update','mariadb.upgrade')`
 		var update int
-		if err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='panel.update' AND status='queued'").Scan(&update); err != nil {
+		if err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type IN ('panel.update','mariadb.upgrade') AND status='queued'").Scan(&update); err != nil {
 			return "", err
 		}
 		slotsBusy = slotsBusy || update > 0

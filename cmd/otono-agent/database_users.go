@@ -25,50 +25,14 @@ var dbPrivileges = []struct{ name, column string }{
 	{"ALTER ROUTINE", "Alter_routine_priv"}, {"EXECUTE", "Execute_priv"}, {"EVENT", "Event_priv"}, {"TRIGGER", "Trigger_priv"},
 }
 
-// mysqlScript runs SQL as root. It goes in through stdin: arguments show in the process list, and
-// some of it holds passwords.
-func mysqlScript(database, script string) (string, error) {
-	args := []string{"-uroot", "-N", "-B", "--binary-mode", "--sandbox", "--comments"}
-	if database != "" {
-		args = append(args, database)
-	}
-	cmd := exec.Command("mysql", args...)
-	cmd.Stdin = strings.NewReader(script)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("mysql: %s", strings.TrimSpace(stderr.String()))
-	}
-	return strings.TrimRight(string(out), "\n"), nil
-}
-
-// dbQuery returns the rows of a query: fields by tab, with the client's escapes taken back.
-func dbQuery(database, query string) ([][]string, error) {
-	out, err := mysqlScript(database, query)
-	if err != nil || out == "" {
-		return nil, err
-	}
-	unescape := strings.NewReplacer(`\\`, `\`, `\n`, "\n", `\t`, "\t", `\0`, "\x00")
-	rows := [][]string{}
-	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Split(line, "\t")
-		for i := range fields {
-			fields[i] = unescape.Replace(fields[i])
-		}
-		rows = append(rows, fields)
-	}
-	return rows, nil
-}
-
 // dbGrant is the rights of one user@host on one database.
 type dbGrant struct {
 	user, host, pattern string // pattern: the name as mysql.db has it, "_" escaped or not
 	privileges          []string
 }
 
-// dbGrants reads who has rights on these databases.
-func dbGrants(databases []string) ([]dbGrant, error) {
+// grants reads who has rights on these databases of one server.
+func (s *dbServer) grants(databases []string) ([]dbGrant, error) {
 	if len(databases) == 0 {
 		return nil, nil
 	}
@@ -83,7 +47,7 @@ func dbGrants(databases []string) ([]dbGrant, error) {
 	for _, p := range dbPrivileges {
 		columns = append(columns, fmt.Sprintf("IF(%s='Y','%s',NULL)", p.column, p.name))
 	}
-	rows, err := dbQuery("mysql", "SELECT User,Host,Db,CONCAT_WS(',',"+strings.Join(columns, ",")+") FROM mysql.db WHERE REPLACE(Db,'\\\\','') IN ("+strings.Join(names, ",")+") ORDER BY User,Host;")
+	rows, err := s.query("mysql", "SELECT User,Host,Db,CONCAT_WS(',',"+strings.Join(columns, ",")+") FROM mysql.db WHERE REPLACE(Db,'\\\\','') IN ("+strings.Join(names, ",")+") ORDER BY User,Host;")
 	if err != nil {
 		return nil, err
 	}
@@ -119,9 +83,17 @@ func privilegeList(wanted []string) (string, error) {
 // databaseUsers is the op database.users: the rights on the databases, by user. A user with the
 // same rights from several hosts is one entry.
 func databaseUsers(payload map[string]any) (map[string]any, error) {
-	grants, err := dbGrants(stringList(payload["databases"]))
+	groups, err := groupByServer(stringList(payload["databases"]))
 	if err != nil {
 		return nil, err
+	}
+	grants := []dbGrant{}
+	for _, g := range groups {
+		more, err := g.server.grants(g.names)
+		if err != nil {
+			return nil, err
+		}
+		grants = append(grants, more...)
 	}
 	out := map[string]map[string][]string{}
 	for _, g := range grants {
@@ -137,9 +109,36 @@ func databaseUsers(payload map[string]any) (map[string]any, error) {
 	return map[string]any{"grants": out, "privileges": all}, nil
 }
 
-// dbUserHosts are the hosts a user exists for.
-func dbUserHosts(user string) ([]string, error) {
-	rows, err := dbQuery("", fmt.Sprintf("SELECT Host FROM mysql.user WHERE User='%s' ORDER BY Host;", user))
+// setDBUserPassword changes a user's password on every server and for every host it has.
+func setDBUserPassword(user, password string) error {
+	servers, err := userServers(user)
+	if err != nil {
+		return err
+	}
+	scripts := map[*dbServer]string{}
+	for _, s := range servers { // all of them are asked before the first one changes
+		hosts, err := s.userHosts(user)
+		if err != nil {
+			return err
+		}
+		for _, host := range hosts {
+			scripts[s] += fmt.Sprintf("ALTER USER '%s'@'%s' IDENTIFIED BY '%s';\n", user, host, password)
+		}
+	}
+	if len(scripts) == 0 {
+		return errors.New("the database user does not exist")
+	}
+	for s, script := range scripts {
+		if _, err := s.script("", script); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// userHosts are the hosts a user exists for on one server.
+func (s *dbServer) userHosts(user string) ([]string, error) {
+	rows, err := s.query("", fmt.Sprintf("SELECT Host FROM mysql.user WHERE User='%s' ORDER BY Host;", user))
 	if err != nil {
 		return nil, err
 	}
@@ -166,23 +165,12 @@ func databaseUser(payload map[string]any) (map[string]any, error) {
 			return nil, errors.New("invalid database password")
 		}
 		if str(payload, "action") == "create" {
-			// No IF NOT EXISTS: an existing user may be another account's or a service's.
-			_, err := mysqlScript("", fmt.Sprintf("CREATE USER '%s'@'localhost' IDENTIFIED BY '%s';", user, password))
+			// No IF NOT EXISTS: an existing user may be another account's or a service's. It starts
+			// here and goes to another server with its first right on a database there.
+			_, err := localDB.script("", fmt.Sprintf("CREATE USER '%s'@'localhost' IDENTIFIED BY '%s';", user, password))
 			return map[string]any{"username": user}, err
 		}
-		hosts, err := dbUserHosts(user)
-		if err != nil {
-			return nil, err
-		}
-		if len(hosts) == 0 {
-			return nil, errors.New("the database user does not exist")
-		}
-		script := ""
-		for _, host := range hosts {
-			script += fmt.Sprintf("ALTER USER '%s'@'%s' IDENTIFIED BY '%s';\n", user, host, password)
-		}
-		_, err = mysqlScript("", script)
-		return map[string]any{"username": user}, err
+		return map[string]any{"username": user}, setDBUserPassword(user, password)
 	case "grant":
 		name := str(payload, "name")
 		if !databaseIdent(name) || !detectDBAllowed(name) {
@@ -193,14 +181,24 @@ func databaseUser(payload map[string]any) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		hosts, err := dbUserHosts(user)
+		s, err := serverOf(name)
+		if err != nil {
+			return nil, err
+		}
+		hosts, err := s.userHosts(user)
 		if err != nil {
 			return nil, err
 		}
 		if len(hosts) == 0 {
-			return nil, errors.New("the database user does not exist")
+			if len(wanted) == 0 {
+				return map[string]any{"username": user, "name": name}, nil // no rights there either
+			}
+			if err := copyDBUser(s, user); err != nil {
+				return nil, err
+			}
+			hosts = []string{s.userHost()}
 		}
-		grants, err := dbGrants([]string{name})
+		grants, err := s.grants([]string{name})
 		if err != nil {
 			return nil, err
 		}
@@ -215,7 +213,7 @@ func databaseUser(payload map[string]any) (map[string]any, error) {
 				script += fmt.Sprintf("GRANT %s ON %s TO '%s'@'%s';\n", privileges, grantDB(name), user, host)
 			}
 		}
-		_, err = mysqlScript("", script)
+		_, err = s.script("", script)
 		return map[string]any{"username": user, "name": name}, err
 	}
 	return nil, errors.New("invalid action")
@@ -239,7 +237,7 @@ func grantsSafe(grants []dbGrant) error {
 type dbProgram struct{ kind, name, mode, create string }
 
 // dbPrograms reads everything of a database that is not a table. RENAME TABLE moves none of it.
-func dbPrograms(db string) ([]dbProgram, error) {
+func dbPrograms(s *dbServer, db string) ([]dbProgram, error) {
 	out := []dbProgram{}
 	for _, k := range []struct {
 		kind, list   string
@@ -251,13 +249,13 @@ func dbPrograms(db string) ([]dbProgram, error) {
 		{"TRIGGER", "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='%s' ORDER BY EVENT_OBJECT_TABLE,ACTION_ORDER", 1, 2},
 		{"EVENT", "SELECT EVENT_NAME FROM information_schema.EVENTS WHERE EVENT_SCHEMA='%s'", 1, 3},
 	} {
-		rows, err := dbQuery("", fmt.Sprintf(k.list, db)+";")
+		rows, err := s.query("", fmt.Sprintf(k.list, db)+";")
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
 			// In the database itself, so the statement does not name it.
-			shown, err := dbQuery(db, "SHOW CREATE "+k.kind+" "+sqlIdent(r[0])+";")
+			shown, err := s.query(db, "SHOW CREATE "+k.kind+" "+sqlIdent(r[0])+";")
 			if err != nil {
 				return nil, err
 			}
@@ -280,14 +278,14 @@ func dbPrograms(db string) ([]dbProgram, error) {
 // They run as root, because a program keeps its own definer. Each text is one statement the server
 // has accepted before, read in the same sql_mode, and the delimiter is random: nothing in it can
 // start a second statement.
-func createPrograms(db string, programs []dbProgram) error {
+func createPrograms(s *dbServer, db string, programs []dbProgram) error {
 	for len(programs) > 0 {
 		var failed []dbProgram
 		var last error
 		for _, p := range programs {
 			delimiter := randomAgentPassword()[:14] // the client cuts a longer one
 			script := fmt.Sprintf("SET SESSION sql_mode='%s';\nDELIMITER %s\n%s\n%s\n", strings.ReplaceAll(p.mode, "'", ""), delimiter, p.create, delimiter)
-			if _, err := mysqlScript(db, script); err != nil {
+			if _, err := s.script(db, script); err != nil {
 				failed, last = append(failed, p), fmt.Errorf("%s %s: %w", strings.ToLower(p.kind), p.name, err)
 			}
 		}
@@ -313,7 +311,7 @@ func dbRenamePath(name string) string {
 	return filepath.Join("/var/lib/otono-agent", "rename-"+name+".json")
 }
 
-func (st dbRenameState) grant(db string) error {
+func (st dbRenameState) grant(s *dbServer, db string) error {
 	script := ""
 	for _, g := range st.Grants {
 		list, err := privilegeList(strings.Split(g[2], ","))
@@ -322,7 +320,7 @@ func (st dbRenameState) grant(db string) error {
 		}
 		script += fmt.Sprintf("GRANT %s ON %s TO '%s'@'%s';\n", list, grantDB(db), g[0], g[1])
 	}
-	_, err := mysqlScript("", script)
+	_, err := s.script("", script)
 	return err
 }
 
@@ -334,11 +332,11 @@ func (st dbRenameState) triggers() []dbProgram {
 	return out
 }
 
-func dbTables(db string) ([][]string, error) {
-	return dbQuery("", fmt.Sprintf("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' AND TABLE_TYPE<>'VIEW';", db))
+func dbTables(s *dbServer, db string) ([][]string, error) {
+	return s.query("", fmt.Sprintf("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' AND TABLE_TYPE<>'VIEW';", db))
 }
 
-func moveTables(tables [][]string, from, to string) error {
+func moveTables(s *dbServer, tables [][]string, from, to string) error {
 	if len(tables) == 0 {
 		return nil
 	}
@@ -346,16 +344,16 @@ func moveTables(tables [][]string, from, to string) error {
 	for _, t := range tables {
 		parts = append(parts, fmt.Sprintf("%s.%s TO %s.%s", sqlIdent(from), sqlIdent(t[0]), sqlIdent(to), sqlIdent(t[0])))
 	}
-	_, err := mysqlScript("", "RENAME TABLE "+strings.Join(parts, ", ")+";") // all or none
+	_, err := s.script("", "RENAME TABLE "+strings.Join(parts, ", ")+";") // all or none
 	return err
 }
 
-func dropTriggers(db string, triggers []dbProgram) error {
+func dropTriggers(s *dbServer, db string, triggers []dbProgram) error {
 	script := ""
 	for _, p := range triggers {
 		script += "DROP TRIGGER IF EXISTS " + sqlIdent(p.name) + ";\n"
 	}
-	_, err := mysqlScript(db, script)
+	_, err := s.script(db, script)
 	return err
 }
 
@@ -370,7 +368,11 @@ func undoRename(path string) error {
 	if err := json.Unmarshal(raw, &st); err != nil || !databaseIdent(st.Name) || !databaseIdent(st.NewName) {
 		return fmt.Errorf("%s is damaged", path)
 	}
-	schemas, err := dbQuery("", fmt.Sprintf("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ('%s','%s');", st.Name, st.NewName))
+	s, err := serverOf(st.Name)
+	if err != nil {
+		return err
+	}
+	schemas, err := s.query("", fmt.Sprintf("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ('%s','%s');", st.Name, st.NewName))
 	if err != nil {
 		return err
 	}
@@ -379,30 +381,36 @@ func undoRename(path string) error {
 		have[r[0]] = true
 	}
 	if !have[st.Name] {
+		if err := forgetDatabase(st.Name); err != nil {
+			return err
+		}
 		return os.Remove(path)
 	}
 	if have[st.NewName] {
-		tables, err := dbTables(st.NewName)
+		tables, err := dbTables(s, st.NewName)
 		if err == nil {
-			err = dropTriggers(st.NewName, st.triggers())
+			err = dropTriggers(s, st.NewName, st.triggers())
 		}
 		if err == nil {
-			err = moveTables(tables, st.NewName, st.Name)
+			err = moveTables(s, tables, st.NewName, st.Name)
 		}
 		if err == nil {
-			_, err = mysqlScript("", "DROP DATABASE "+sqlIdent(st.NewName)+";")
+			_, err = s.script("", "DROP DATABASE "+sqlIdent(st.NewName)+";")
 		}
 		if err != nil {
 			return err
 		}
 	}
-	if err := dropTriggers(st.Name, st.triggers()); err != nil {
+	if err := dropTriggers(s, st.Name, st.triggers()); err != nil {
 		return err
 	}
-	if err := createPrograms(st.Name, st.triggers()); err != nil {
+	if err := createPrograms(s, st.Name, st.triggers()); err != nil {
 		return err
 	}
-	if err := st.grant(st.Name); err != nil {
+	if err := st.grant(s, st.Name); err != nil {
+		return err
+	}
+	if err := forgetDatabase(st.NewName); err != nil {
 		return err
 	}
 	return os.Remove(path)
@@ -451,7 +459,19 @@ func databaseRename(payload map[string]any) (map[string]any, error) {
 			return nil, fmt.Errorf("an earlier rename of this database was cut off and cannot be taken back: %w", err)
 		}
 	}
-	schemas, err := dbQuery("", fmt.Sprintf("SELECT SCHEMA_NAME,DEFAULT_CHARACTER_SET_NAME,DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ('%s','%s');", name, newName))
+	// After a rename only the new name is known: the job may run again after a panel restart.
+	reg, err := readDBRegistry()
+	if err != nil {
+		return nil, err
+	}
+	if reg.Databases[name] == 0 && reg.Databases[newName] != 0 {
+		return map[string]any{"name": newName}, nil
+	}
+	s, err := reg.server(reg.Databases[name])
+	if err != nil {
+		return nil, err
+	}
+	schemas, err := s.query("", fmt.Sprintf("SELECT SCHEMA_NAME,DEFAULT_CHARACTER_SET_NAME,DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ('%s','%s');", name, newName))
 	if err != nil {
 		return nil, err
 	}
@@ -461,14 +481,14 @@ func databaseRename(payload map[string]any) (map[string]any, error) {
 	if len(schemas) != 1 {
 		return nil, errors.New("the database does not exist, or the new name is taken")
 	}
-	grants, err := dbGrants([]string{name})
+	grants, err := s.grants([]string{name})
 	if err == nil {
 		err = grantsSafe(grants)
 	}
 	if err != nil {
 		return nil, err
 	}
-	programs, err := dbPrograms(name)
+	programs, err := dbPrograms(s, name)
 	if err != nil {
 		return nil, err
 	}
@@ -482,6 +502,9 @@ func databaseRename(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	triggers := st.triggers()
+	if err := claimDatabase(s, newName, ""); err != nil {
+		return nil, err
+	}
 	raw, err := json.Marshal(st)
 	if err == nil {
 		err = writeFileAtomic(saved, raw, 0600)
@@ -493,8 +516,8 @@ func databaseRename(payload map[string]any) (map[string]any, error) {
 	for _, g := range grants {
 		revoke += revokeSQL(g)
 	}
-	if _, err := mysqlScript("", revoke); err != nil {
-		if st.grant(name) == nil {
+	if _, err := s.script("", revoke); err != nil {
+		if st.grant(s, name) == nil && forgetDatabase(newName) == nil {
 			_ = os.Remove(saved)
 		}
 		return nil, err
@@ -507,38 +530,41 @@ func databaseRename(payload map[string]any) (map[string]any, error) {
 		return nil, cause
 	}
 	// An open connection keeps the rights of its current database: end it.
-	if busy, err := dbQuery("", fmt.Sprintf("SELECT ID FROM information_schema.PROCESSLIST WHERE DB='%s';", name)); err == nil {
+	if busy, err := s.query("", fmt.Sprintf("SELECT ID FROM information_schema.PROCESSLIST WHERE DB='%s';", name)); err == nil {
 		for _, r := range busy {
-			_, _ = mysqlScript("", "KILL "+r[0]+";")
+			_, _ = s.script("", "KILL "+r[0]+";")
 		}
 	}
 	// Read after nobody can add one any more.
-	tables, err := dbTables(name)
+	tables, err := dbTables(s, name)
 	if err != nil {
 		return fail(err)
 	}
-	if _, err := mysqlScript("", fmt.Sprintf("CREATE DATABASE %s CHARACTER SET %s COLLATE %s;", sqlIdent(newName), schemas[0][1], schemas[0][2])); err != nil {
+	if _, err := s.script("", fmt.Sprintf("CREATE DATABASE %s CHARACTER SET %s COLLATE %s;", sqlIdent(newName), schemas[0][1], schemas[0][2])); err != nil {
 		return fail(err)
 	}
-	if err := dropTriggers(name, triggers); err != nil { // a table with triggers does not move
+	if err := dropTriggers(s, name, triggers); err != nil { // a table with triggers does not move
 		return fail(err)
 	}
-	if err := moveTables(tables, name, newName); err != nil {
+	if err := moveTables(s, tables, name, newName); err != nil {
 		return fail(err)
 	}
-	if err := createPrograms(newName, programs); err != nil {
+	if err := createPrograms(s, newName, programs); err != nil {
 		return fail(err)
 	}
-	if err := st.grant(newName); err != nil {
+	if err := st.grant(s, newName); err != nil {
 		return fail(err)
 	}
 	// Only its views, routines and events are left; they have their copy. A table would stop this.
-	left, err := dbQuery("", fmt.Sprintf("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' AND TABLE_TYPE<>'VIEW';", name))
+	left, err := s.query("", fmt.Sprintf("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' AND TABLE_TYPE<>'VIEW';", name))
 	if err != nil || len(left) != 1 || left[0][0] != "0" {
 		return map[string]any{"name": newName, "warning": "the old database " + name + " still holds tables and was not removed"}, nil
 	}
-	if _, err := mysqlScript("", "DROP DATABASE "+sqlIdent(name)+";"); err != nil {
+	if _, err := s.script("", "DROP DATABASE "+sqlIdent(name)+";"); err != nil {
 		return map[string]any{"name": newName, "warning": "the old, empty database " + name + " was not removed: " + err.Error()}, nil
+	}
+	if err := forgetDatabase(name); err != nil {
+		return nil, err
 	}
 	_ = os.Remove(saved)
 	return map[string]any{"name": newName, "tables": len(tables)}, nil
@@ -552,13 +578,17 @@ func databaseRepair(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("invalid database name")
 	}
 	repair, _ := payload["repair"].(bool)
-	rows, err := dbQuery("", fmt.Sprintf("SELECT TABLE_NAME,COALESCE(ENGINE,'') FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' AND TABLE_TYPE<>'VIEW' ORDER BY TABLE_NAME;", name))
+	s, err := serverOf(name)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.query("", fmt.Sprintf("SELECT TABLE_NAME,COALESCE(ENGINE,'') FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' AND TABLE_TYPE<>'VIEW' ORDER BY TABLE_NAME;", name))
 	if err != nil {
 		return nil, err
 	}
 	problems := []string{}
 	run := func(verb, table string) {
-		result, err := dbQuery("", verb+" TABLE "+sqlIdent(name)+"."+sqlIdent(table)+";")
+		result, err := s.query("", verb+" TABLE "+sqlIdent(name)+"."+sqlIdent(table)+";")
 		if err != nil {
 			problems = append(problems, table+": "+err.Error())
 		}

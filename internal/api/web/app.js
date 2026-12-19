@@ -894,6 +894,8 @@ const NAV = {
       'Databases',
       [
         ['databases', 'Databases', 'mysql mariadb postgresql phpmyadmin remote sql'],
+        ['dbservers', 'Database servers', 'mysql mariadb remote server upgrade version'],
+        ['postgres', 'PostgreSQL', 'postgres tables query sql'],
         ['mariadb', 'MariaDB tuning', 'my.cnf innodb configuration sql'],
       ],
     ],
@@ -1041,7 +1043,14 @@ const NAV = {
         ],
       ],
     ],
-    ['databases', 'Databases', [['databases', 'Databases', 'mysql mariadb phpmyadmin']]],
+    [
+      'databases',
+      'Databases',
+      [
+        ['databases', 'Databases', 'mysql mariadb phpmyadmin'],
+        ['postgres', 'PostgreSQL', 'postgres tables query sql'],
+      ],
+    ],
     [
       'files',
       'Files',
@@ -1113,6 +1122,7 @@ const accountFeatureKey = {
   diskusage: 'disk_usage',
   logs: 'metrics',
   ssh: 'ssh_access',
+  postgres: 'databases',
 };
 
 // Feature key that decides whether an account sees each sidebar item. Only a feature set to false
@@ -3869,9 +3879,9 @@ async function renderDatabases(content) {
   content.innerHTML = head(
     'Databases',
     'MariaDB/MySQL and PostgreSQL databases, remote grants.',
-    `${isAdmin() ? '<button class="btn" id="remote-mysql">Remote MySQL</button> ' : ''}<button class="btn primary" id="add-db">Create database</button> ${pma.installed ? '<button class="btn" id="pma-sso">phpMyAdmin</button>' : ''}`,
+    `${isAdmin() ? '<button class="btn" id="remote-mysql">Remote MySQL</button> ' : ''}<button class="btn primary" id="add-db">Create database</button> ${pma.installed ? (data.servers.length ? data.servers : [{ id: 0, host: 'localhost' }]).map((s) => `<button class="btn" data-pma="${esc(s.id)}">phpMyAdmin${data.servers.length > 1 ? `: ${esc(s.name || s.host)}` : ''}</button>`).join(' ') : ''}`,
   );
-  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Database</th><th>User</th><th>Account</th><th>Engine</th><th>Charset</th><th>Size</th><th>Remote</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((d) => `<tr><td class="mono">${esc(d.name)}</td><td class="mono">${esc(d.username)}</td><td>${esc(d.account)}</td><td>${esc(d.engine)}</td><td>${esc(d.charset || 'utf8mb4')}</td><td>${stats.sizes?.[d.name] !== undefined ? stats.sizes[d.name] + ' MB' : '—'}</td><td class="small">${esc((d.remoteHosts || []).join(', ') || 'local')}</td><td>${badge(d.status)}</td><td><button class="btn sm" data-db-pass="${d.id}">Password</button> <button class="btn sm" data-db-remote="${d.id}">Remote</button> ${d.status === 'active' ? `<button class="btn sm" data-db-rename="${d.id}">Rename</button>` : ''} ${d.status === 'active' && d.engine !== 'postgres' ? `<button class="btn sm" data-db-repair="${d.id}">Check</button>` : ''} <button class="btn sm danger" data-delete-db="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="9" class="muted">No databases.</td></tr>'}</tbody></table></div><div id="db-users" style="margin-top:20px"></div>`;
+  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Database</th><th>User</th><th>Account</th><th>Engine</th><th>Host for your app</th><th>Charset</th><th>Size</th><th>Remote</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((d) => `<tr><td class="mono">${esc(d.name)}</td><td class="mono">${esc(d.username)}</td><td>${esc(d.account)}</td><td>${esc(d.engine)}</td><td class="mono small">${esc(d.host)}${d.tls ? '<div class="muted">with TLS</div>' : ''}</td><td>${esc(d.charset || 'utf8mb4')}</td><td>${stats.sizes?.[d.name] !== undefined ? stats.sizes[d.name] + ' MB' : '—'}</td><td class="small">${esc((d.remoteHosts || []).join(', ') || 'local')}</td><td>${badge(d.status)}</td><td><button class="btn sm" data-db-pass="${d.id}">Password</button> <button class="btn sm" data-db-remote="${d.id}">Remote</button> ${d.status === 'active' ? `<button class="btn sm" data-db-rename="${d.id}">Rename</button>` : ''} ${d.status === 'active' && d.engine !== 'postgres' ? `<button class="btn sm" data-db-repair="${d.id}">Check</button>` : ''} <button class="btn sm danger" data-delete-db="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="10" class="muted">No databases.</td></tr>'}</tbody></table></div><div id="db-users" style="margin-top:20px"></div>`;
   databaseUsersCard(document.getElementById('db-users'), isAdmin() ? accounts.items : []);
   if (isAdmin())
     document.getElementById('remote-mysql').onclick = async () => {
@@ -3892,12 +3902,13 @@ async function renderDatabases(content) {
     };
   // phpMyAdmin single sign-on: the tab opens at once (a popup blocker allows it during the
   // click) and is sent to the one-time URL once the panel has made it.
-  const pmaButton = document.getElementById('pma-sso');
-  if (pmaButton)
+  content.querySelectorAll('[data-pma]').forEach((pmaButton) => {
     pmaButton.onclick = async () => {
       const tab = window.open('about:blank', '_blank');
       try {
-        const { url } = await api('/api/databases/phpmyadmin/sso', { method: 'POST' });
+        const { url } = await api(`/api/databases/phpmyadmin/sso?server=${encodeURIComponent(pmaButton.dataset.pma)}`, {
+          method: 'POST',
+        });
         if (tab) {
           tab.opener = null;
           tab.location = url;
@@ -3907,6 +3918,7 @@ async function renderDatabases(content) {
         toast(error.message);
       }
     };
+  });
   document.getElementById('add-db').onclick = () =>
     openModal(
       'Create database',
@@ -3929,6 +3941,16 @@ async function renderDatabases(content) {
           { value: 'utf8', label: 'utf8' },
           { value: 'latin1', label: 'latin1' },
         ]) +
+        (isAdmin() && data.servers.length > 1
+          ? field(
+              'serverId',
+              'Server (MariaDB)',
+              data.servers.find((s) => s.default)?.id ?? 0,
+              'text',
+              true,
+              data.servers.map((s) => ({ value: s.id, label: s.name || "The panel's own server" })),
+            )
+          : '') +
         field('remoteHosts', 'Remote hosts (comma separated)', '', 'text', false),
       async (v) => {
         const r = await api('/api/databases', {
@@ -3936,6 +3958,7 @@ async function renderDatabases(content) {
           body: JSON.stringify({
             ...v,
             accountId: Number(v.accountId),
+            serverId: v.serverId === undefined || v.engine === 'postgres' ? undefined : Number(v.serverId),
             remoteHosts: v.remoteHosts
               .split(',')
               .map((x) => x.trim())

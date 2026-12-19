@@ -404,8 +404,27 @@ func accountConvertDBCheck(payload map[string]any) (map[string]any, error) {
 		}
 		return nil
 	}
-	mysql := func(q string) func(string) *exec.Cmd {
-		return func(list string) *exec.Cmd { return exec.Command("mysql", "-uroot", "-N", "-e", fmt.Sprintf(q, list)) }
+	for _, name := range myDBs {
+		s, err := serverOf(name)
+		if err != nil {
+			return nil, err
+		}
+		there, err := s.hasDatabase(name)
+		if err != nil {
+			return nil, err
+		}
+		if !there {
+			missing = append(missing, "database "+name)
+		}
+	}
+	for _, user := range myUsers {
+		there, err := dbUserAnywhere(user)
+		if err != nil {
+			return nil, err
+		}
+		if !there {
+			missing = append(missing, "database user "+user)
+		}
 	}
 	psql := func(q string) func(string) *exec.Cmd {
 		return func(list string) *exec.Cmd {
@@ -417,8 +436,7 @@ func accountConvertDBCheck(payload map[string]any) (map[string]any, error) {
 		names []string
 		cmd   func(string) *exec.Cmd
 	}{
-		{"database", myDBs, mysql("SELECT schema_name FROM information_schema.schemata WHERE schema_name IN (%s)")},
-		{"database user", myUsers, mysql("SELECT DISTINCT User FROM mysql.user WHERE User IN (%s)")},
+
 		{"database", pgDBs, psql("SELECT datname FROM pg_database WHERE datname IN (%s)")},
 		{"database user", pgUsers, psql("SELECT rolname FROM pg_roles WHERE rolname IN (%s)")},
 	} {
