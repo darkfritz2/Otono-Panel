@@ -284,8 +284,9 @@ if ( 'config' === $args[0] ) {
 	if ( 'get' === $args[1] ) { // as the real one: it runs the file, "has" only searches it
 		echo "noise\n";
 		require $config;
+		fwrite( STDERR, str_repeat( 'PHP Deprecated: a long notice. ', 30 ) . "\n" );
 		defined( $args[2] ) || stop( "The constant '{$args[2]}' is not defined in the 'wp-config.php' file." );
-		echo json_encode( constant( $args[2] ) ), "\n";
+		echo json_encode( constant( $args[2] ) ), "\nPHP Deprecated: at the end\n";
 		exit( 0 );
 	}
 	$value = in_array( '--raw', $flags, true ) ? $args[3] : var_export( $args[3], true );

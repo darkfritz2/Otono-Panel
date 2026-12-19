@@ -378,13 +378,17 @@ var wpFolderConstants = []string{"WP_CONTENT_DIR", "WP_PLUGIN_DIR", "WPMU_PLUGIN
 func (s wpSite) folderConstant(name string) (string, error) {
 	out, err := s.wp(false, 10*time.Second, "config", "get", name, "--type=constant", "--format=json")
 	if err != nil {
-		if strings.Contains(err.Error(), "The constant '"+name+"' is not defined in the ") {
+		if strings.Contains(out, "Error: The constant '"+name+"' is not defined in the ") {
 			return "", nil
 		}
 		return "", fmt.Errorf("wp-config.php could not be read: %w", err)
 	}
 	var folder string
-	if json.Unmarshal([]byte(lastLines(out, 1)), &folder) != nil {
+	found := false
+	for _, line := range strings.Split(out, "\n") { // PHP may print notices around the value
+		found = json.Unmarshal([]byte(line), &folder) == nil || found
+	}
+	if !found {
 		return "", fmt.Errorf("wp-config.php sets %s in an unusual way", name)
 	}
 	if name == "UPLOADS" { // the only one that is relative to the site
