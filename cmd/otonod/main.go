@@ -135,6 +135,9 @@ func main() {
 		} else if n > 0 {
 			log.Printf("2FA secrets: %d encrypted", n)
 		}
+		if err := db.ConvertACMEAuthority(); err != nil {
+			log.Printf("ACME certificate authority: %v", err)
+		}
 	}()
 
 	// Remote agents use the mTLS material stored with their node row. Without a full

@@ -4,6 +4,7 @@ package worker
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -34,14 +35,19 @@ func (w *Worker) jobAutoSSLScan(j *job) {
 // jobSSLHostname gets the certificate of the server's own host name.
 func (w *Worker) jobSSLHostname(j *job) {
 	// The mail hostname's certificate, from the server-wide CA settings (mail_tls.go in the agent).
-	var endpoint, email, directory, kid, hmac string
+	var endpoint, email string
 	var staging int
 	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
-	_ = w.Store.DB.QueryRow("SELECT email,staging,acme_directory,eab_kid,eab_hmac FROM ssl_settings WHERE id=1").Scan(&email, &staging, &directory, &kid, &hmac)
-	result, err := w.Agent.Call(endpoint, "ssl.hostname", map[string]any{"email": email, "staging": staging != 0, "server": directory, "eabKid": kid, "eabHmac": hmac, "keyType": w.Store.TweakString("ssl.acme_key_type")})
+	_ = w.Store.DB.QueryRow("SELECT email,staging FROM ssl_settings WHERE id=1").Scan(&email, &staging)
+	ca, err := w.Store.DefaultACMEAuthority()
+	if err != nil {
+		j.fail(err.Error())
+		return
+	}
+	result, err := w.Agent.Call(endpoint, "ssl.hostname", map[string]any{"email": email, "staging": staging != 0, "server": ca.Directory, "eabKid": ca.EABKid, "eabHmac": ca.EABHmac, "keyType": w.Store.TweakString("ssl.acme_key_type")})
 	if err != nil {
 		j.fail(err.Error())
 		return
@@ -54,12 +60,16 @@ func (w *Worker) jobSSLHostname(j *job) {
 func (w *Worker) jobSSLCertificate(j *job) {
 	var accountID int64
 	var domain, home, endpoint string
-	if err := w.Store.DB.QueryRow(`SELECT a.id,c.domain,a.home_dir,n.endpoint FROM certificates c JOIN accounts a ON a.id=c.account_id JOIN nodes n ON n.id=a.node_id WHERE c.id=?`, j.payload.CertificateID).Scan(&accountID, &domain, &home, &endpoint); err != nil {
+	var authority sql.NullInt64
+	if err := w.Store.DB.QueryRow(`SELECT a.id,c.domain,a.home_dir,n.endpoint,c.authority_id FROM certificates c JOIN accounts a ON a.id=c.account_id JOIN nodes n ON n.id=a.node_id WHERE c.id=?`, j.payload.CertificateID).Scan(&accountID, &domain, &home, &endpoint, &authority); err != nil {
 		j.fail(err.Error())
 		return
 	}
 	op := j.kind
 	args := map[string]any{"domain": domain}
+	var request struct {
+		RequestID int64 `json:"requestId"`
+	}
 	if j.kind == "ssl.issue" {
 		// The http-01 web root is the site's own document root: an addon domain is not served
 		// from public_html. A name without a site of its own keeps public_html.
@@ -77,14 +87,33 @@ func (w *Worker) jobSSLCertificate(j *job) {
 		args["email"] = j.payload.Email
 		args["staging"] = j.payload.Staging
 		args["challenge"] = j.payload.Challenge
-		// The CA is server-wide (SSL/TLS settings), never taken from the job payload.
-		var directory, kid, hmac string
-		_ = w.Store.DB.QueryRow("SELECT acme_directory,eab_kid,eab_hmac FROM ssl_settings WHERE id=1").Scan(&directory, &kid, &hmac)
-		args["server"], args["eabKid"], args["eabHmac"] = directory, kid, hmac
+		// The CA is the one chosen for the certificate, else the server-wide one (SSL/TLS
+		// settings), never taken from the job payload.
+		ca, err := w.Store.DefaultACMEAuthority()
+		if authority.Valid {
+			ca, err = w.Store.ACMEAuthority(authority.Int64)
+		}
+		if err != nil {
+			_, _ = w.Store.DB.Exec("UPDATE certificates SET status='failed', error=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?", certificateError(domain, err.Error()), j.payload.CertificateID)
+			j.fail(err.Error())
+			return
+		}
+		args["server"], args["eabKid"], args["eabHmac"], args["authorityChosen"] = ca.Directory, ca.EABKid, ca.EABHmac, authority.Valid
 		args["keyType"] = w.Store.TweakString("ssl.acme_key_type")
 	} else {
 		args["certificate"] = j.payload.Certificate
 		args["privateKey"] = j.payload.PrivateKey
+		// A certificate for a request: the agent has the key, the panel only knows its name.
+		_ = json.Unmarshal(j.raw, &request)
+		if request.RequestID > 0 {
+			var keyName string
+			if err := w.Store.DB.QueryRow("SELECT key_name FROM certificate_requests WHERE id=? AND account_id=?", request.RequestID, accountID).Scan(&keyName); err != nil {
+				_, _ = w.Store.DB.Exec("UPDATE certificates SET status='failed', error='The certificate request was deleted.', finished_at=UTC_TIMESTAMP(3) WHERE id=?", j.payload.CertificateID)
+				j.fail("certificate request: " + err.Error())
+				return
+			}
+			args["requestKey"] = keyName
+		}
 	}
 	result, err := w.Agent.Call(endpoint, op, args)
 	if err != nil {
@@ -100,6 +129,9 @@ func (w *Worker) jobSSLCertificate(j *job) {
 	}
 	_, _ = w.Store.DB.Exec(`UPDATE certificates SET status='active', error='', issuer=?, not_after=?, certificate_path=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?`,
 		result["issuer"], notAfter, result["certificatePath"], j.payload.CertificateID)
+	if request.RequestID > 0 {
+		_, _ = w.Store.DB.Exec("UPDATE certificate_requests SET installed_at=UTC_TIMESTAMP(3) WHERE id=?", request.RequestID)
+	}
 	_ = w.Store.Audit(0, "system", j.kind+".completed", "certificate", strconv.FormatInt(j.payload.CertificateID, 10), map[string]any{"domain": domain})
 	j.done()
 }

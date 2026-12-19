@@ -55,6 +55,19 @@ func sslInstallLocked(payload map[string]any) (map[string]any, error) {
 	if !domainRE.MatchString(domain) {
 		return nil, errors.New("invalid domain")
 	}
+	// A certificate made from a certificate request: its key is on this server (csr.go).
+	fromRequest := str(payload, "requestKey") != ""
+	if fromRequest {
+		path, err := csrKeyPath(str(payload, "requestKey"))
+		if err != nil {
+			return nil, err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, errors.New("the private key of this certificate request is no longer on the server")
+		}
+		keyPEM = string(raw)
+	}
 	if certPEM == "" || keyPEM == "" || !strings.Contains(certPEM, "BEGIN CERTIFICATE") || !strings.Contains(keyPEM, "PRIVATE KEY") {
 		return nil, errors.New("certificate and private key are required")
 	}
@@ -76,6 +89,9 @@ func sslInstallLocked(payload map[string]any) (map[string]any, error) {
 	}
 	if err := leaf.VerifyHostname(domain); err != nil {
 		return nil, fmt.Errorf("certificate does not cover %s: %w", domain, err)
+	}
+	if now := time.Now(); fromRequest && (now.Before(leaf.NotBefore) || now.After(leaf.NotAfter)) {
+		return nil, errors.New("the certificate is expired or not valid yet")
 	}
 	sslDir := "/etc/otono/ssl"
 	if err := os.MkdirAll(sslDir, 0700); err != nil {
@@ -172,15 +188,26 @@ func sslIssue(payload map[string]any) (map[string]any, error) {
 		withMail = append(append([]string{}, args...), "-d", mailName)
 	}
 	// --cert-name keeps /etc/letsencrypt/live/<domain> when the names change; --expand adds mail.<domain> to an older one.
-	tail := []string{"--cert-name", domain, "--expand", "--non-interactive", "--agree-tos", "-m", email, "--keep-until-expiring"}
-	ca, err := acmeServerArgsFor(payload, staging, domain)
+	tail := []string{"--cert-name", domain, "--expand", "--non-interactive", "--agree-tos", "-m", email}
+	ca, removeEAB, err := acmeServerArgsFor(payload, staging, domain)
 	if err != nil {
 		return nil, err
+	}
+	defer removeEAB()
+	// A certificate authority chosen for this certificate replaces a valid one of another: certbot
+	// would keep that until it is due.
+	chosen, _ := payload["authorityChosen"].(bool)
+	renewal, renewalErr := os.ReadFile("/etc/letsencrypt/renewal/" + domain + ".conf")
+	newCA := chosen && renewalErr == nil && !sameACMEServer(string(renewal), str(payload, "server"))
+	if newCA {
+		tail = append(tail, "--force-renewal")
+	} else {
+		tail = append(tail, "--keep-until-expiring")
 	}
 	// A certificate not yet due that already has every name stays: a name set that differs from
 	// the lineage's (mail name not checkable this time, dns-01) would otherwise reissue and drop it.
 	live := "/etc/letsencrypt/live/" + domain + "/"
-	if pair, err := tls.LoadX509KeyPair(live+"fullchain.pem", live+"privkey.pem"); err == nil {
+	if pair, err := tls.LoadX509KeyPair(live+"fullchain.pem", live+"privkey.pem"); err == nil && !newCA {
 		if leaf, err := x509.ParseCertificate(pair.Certificate[0]); err == nil && time.Until(leaf.NotAfter) > 30*24*time.Hour &&
 			leaf.VerifyHostname(domain) == nil && (mailName == "" || leaf.VerifyHostname(mailName) == nil) {
 			certPEM, _ := os.ReadFile(live + "fullchain.pem")
@@ -269,7 +296,8 @@ func sslIssueInstall(domain string) (map[string]any, error) {
 // certbot rejects --staging together with --server.
 // acmeServerArgsFor adds the key type (Tweak settings) for a certificate lineage that does not
 // exist yet; an existing one keeps its type, which certbot would not change without asking.
-func acmeServerArgsFor(payload map[string]any, staging bool, certName string) ([]string, error) {
+// The returned function removes the file with the CA's account binding: call it after certbot.
+func acmeServerArgsFor(payload map[string]any, staging bool, certName string) ([]string, func(), error) {
 	var keyArgs []string
 	if kt := str(payload, "keyType"); (kt == "ecdsa" || kt == "rsa") && certName != "" && !fileExists("/etc/letsencrypt/renewal/"+certName+".conf") {
 		keyArgs = []string{"--key-type", kt}
@@ -280,19 +308,17 @@ func acmeServerArgsFor(payload map[string]any, staging bool, certName string) ([
 	server := str(payload, "server")
 	if server == "" {
 		if staging || os.Getenv("OTONO_ACME_STAGING") == "1" {
-			return append(keyArgs, "--staging"), nil
+			return append(keyArgs, "--staging"), func() {}, nil
 		}
-		return keyArgs, nil
+		return keyArgs, func() {}, nil
 	}
-	if !strings.HasPrefix(server, "https://") || strings.ContainsAny(server, " \t\r\n") {
-		return nil, errors.New("invalid ACME directory URL")
+	// Checked again at every use: the name may point elsewhere than when it was saved.
+	if err := checkACMEDirectory(server); err != nil {
+		return nil, nil, err
 	}
-	args := append(keyArgs, "--server", server)
-	if kid, hmac := str(payload, "eabKid"), str(payload, "eabHmac"); kid != "" && hmac != "" {
-		if strings.HasPrefix(kid, "-") || strings.HasPrefix(hmac, "-") {
-			return nil, errors.New("invalid EAB credentials")
-		}
-		args = append(args, "--eab-kid", kid, "--eab-hmac-key", hmac)
+	eab, remove, err := eabConfig(str(payload, "eabKid"), str(payload, "eabHmac"))
+	if err != nil {
+		return nil, nil, err
 	}
-	return args, nil
+	return append(append(keyArgs, "--server", server), eab...), remove, nil
 }
