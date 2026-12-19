@@ -26,6 +26,8 @@ func TestMailRepairContent(t *testing.T) {
 		{"dovecot.index.log", "password=x\n", false},
 		{"dovecot-uidlist", "3 V1700000000 N5 G1a\n1 :1.host\n", true},
 		{"dovecot-uidlist", "root:$6$x\n", false},
+		{"dovecot-uidvalidity", "6766a1b2", true},
+		{"dovecot-uidvalidity", "6766a1b2 secret", false},
 		{"subscriptions", "V\t2\n\nSent\n", true},
 		{"maildirsize", "1000S,0C\n12 1\n", true},
 	} {

@@ -200,7 +200,8 @@ func mailArchiveCopy(payload map[string]any, sender, recipient, message string) 
 func mailArchiveListCopy(payload map[string]any, sender, to, message string) bool {
 	client, _ := payload["client"].(map[string]any)
 	uid, ok := pickupUID(message)
-	return ok && uid == 0 && str(client, "address") == "" && strings.HasSuffix(sender, "@"+to) && listForBounce(sender) != nil
+	return ok && uid == 0 && str(client, "address") == "" && strings.HasSuffix(sender, "@"+to) && listForBounce(sender) != nil &&
+		!strings.Contains(headerBlock(message), resubmitHeader) // mail kept for a suspended account, with any sender
 }
 
 func mailArchiveQueue(job mailArchiveJob) {

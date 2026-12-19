@@ -118,10 +118,11 @@ var (
 	mailHeaderRE = regexp.MustCompile(`(?i)^(return-path|received|from|to|subject|date|message-id|delivered-to|mime-version):`)
 	// What Dovecot's own text files start with.
 	mailControlREs = map[string]*regexp.Regexp{
-		"dovecot-uidlist":  regexp.MustCompile(`^(3 V[0-9]|1 [0-9]+ [0-9]+\n)`),
-		"dovecot-keywords": regexp.MustCompile(`^[0-9]+ \S+\n`),
-		"subscriptions":    regexp.MustCompile(`^V\t[0-9]+\n`),
-		"maildirsize":      regexp.MustCompile(`^([0-9]+[SC],?)+\n`),
+		"dovecot-uidlist":     regexp.MustCompile(`^(3 V[0-9]|1 [0-9]+ [0-9]+\n)`),
+		"dovecot-uidvalidity": regexp.MustCompile(`^[0-9a-f]{8}\n?$`),
+		"dovecot-keywords":    regexp.MustCompile(`^[0-9]+ \S+\n`),
+		"subscriptions":       regexp.MustCompile(`^V\t[0-9]+\n`),
+		"maildirsize":         regexp.MustCompile(`^([0-9]+[SC],?)+\n`),
 	}
 )
 

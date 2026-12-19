@@ -27,9 +27,9 @@ func TestServerOwner(t *testing.T) {
 func TestIsPermanent(t *testing.T) {
 	for line, want := range map[string]bool{
 		`{"ok":false,"error":"reinject: 550 5.1.1 \u003cx@a.test\u003e: Recipient address rejected: User unknown in virtual mailbox table"}`: true,
-		`{"ok":false,"error":"reinject: 451 4.3.0 temporary lookup failure"}`:  false,
-		`{"ok":false,"error":"reinject: 554 5.7.1 access denied"}`:              false,
-		`{"ok":false,"error":"dial unix: connect: no such file or directory"}`: false,
+		`{"ok":false,"error":"reinject: 451 4.3.0 temporary lookup failure"}`:                                                                false,
+		`{"ok":false,"error":"reinject: 554 5.7.1 access denied"}`:                                                                           false,
+		`{"ok":false,"error":"dial unix: connect: no such file or directory"}`:                                                               false,
 	} {
 		if isPermanent(line) != want {
 			t.Errorf("%s: want %v", line, want)

@@ -109,10 +109,9 @@ func (g *greylistStore) save() {
 }
 
 // greylistEnabled: the flag file that applySMTPChecks writes while greylisting is on.
-func greylistEnabled() bool {
-	_, err := os.Stat("/etc/otono/mail/greylist.enabled")
-	return err == nil
-}
+func greylistEnabled() bool { return fileExists(greylistFlag) }
+
+var greylistFlag = "/etc/otono/mail/greylist.enabled" // a variable for the tests
 
 var greylistConns = make(chan struct{}, greylistConnsMax)
 
@@ -141,7 +140,7 @@ func upgradeGreylistEntry() {
 	}
 }
 
-// greylistListen serves the port a main.cf of before greylistPolicy names: only Postfix's smtpd may ask (any other
+// greylistListen serves the port a main.cf of before greylistPolicy names. Only Postfix's smtpd may ask (any other
 // local user could fill the store or learn who mails whom), at most greylistConnsMax at once.
 func greylistListen(store *greylistStore) {
 	listener := policyListener(greylistAddr)
