@@ -32,10 +32,6 @@ const (
 // two requests at once must not both take the last of it. Only otonod writes these rows.
 var accountLimitsMu sync.Mutex
 
-// bulkRunning holds the users with a batch at work: one at a time each, so parallel batches
-// cannot flood a blocking webhook.
-var bulkRunning sync.Map
-
 // resellerUsageSQL: accounts, disk and bandwidth a reseller uses. A package change that is still
 // queued counts with the larger of both packages, so its room cannot be given away meanwhile.
 // A terminated account counts too: its row only stays while its cleanup left something on the
@@ -54,18 +50,17 @@ type actionError struct {
 	Code, Message string
 }
 
-// write answers with the refusal. The text of a server error is for the log only: it may name
-// tables or values of the database, and resellers get these answers too.
-func (e *actionError) write(w http.ResponseWriter) {
-	message := e.Message
-	if e.Status == 500 {
-		log.Printf("account action: %s", e.Message)
-		message = "Something went wrong on the server; please try again"
-	}
-	writeError(w, e.Status, e.Code, message)
+func (e *actionError) write(w http.ResponseWriter) { writeError(w, e.Status, e.Code, e.Message) }
+
+// internalError keeps the database's own words in the log: a reseller sees these refusals too.
+func internalError(err error) *actionError {
+	log.Printf("account action: %v", err)
+	return &actionError{500, "internal_error", "The server could not do this; the reason is in the panel's log"}
 }
 
-func internalError(err error) *actionError { return &actionError{500, "internal_error", err.Error()} }
+// bulkRunning holds the users with a batch that is still running. Blocking webhooks can make one
+// take minutes, so a user gets one at a time.
+var bulkRunning sync.Map
 
 // accountRow is what the checks need to know of one account.
 type accountRow struct {
@@ -577,7 +572,7 @@ func (s *Server) bulkAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !body.DryRun {
-		if _, running := bulkRunning.LoadOrStore(user.ID, true); running {
+		if _, busy := bulkRunning.LoadOrStore(user.ID, true); busy {
 			writeError(w, 409, "conflict", "Your last change of many accounts is still running; try again when it is done")
 			return
 		}

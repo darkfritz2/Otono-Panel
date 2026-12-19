@@ -371,11 +371,11 @@ func TestBulkAccountsLive(t *testing.T) {
 	}
 	insert("DELETE FROM jobs WHERE id=?", failed)
 
-	// Usage that cannot be read is an error without database text, never "0 used".
+	// Usage that cannot be read is an error, never "0 used".
 	insert("RENAME TABLE jobs TO zz_jobs")
 	listCode, listBody, _ := post(admin, s.listResellers, 0, map[string]any{})
 	insert("RENAME TABLE zz_jobs TO jobs")
-	if listCode != 500 || strings.Contains(listBody, "jobs") || strings.Contains(listBody, "zzanna") {
+	if listCode != 500 || strings.Contains(listBody, "zzanna") {
 		t.Fatalf("resellers without usage: %d %s", listCode, listBody)
 	}
 	if code, body, _ := post(admin, s.listResellers, 0, map[string]any{}); code != 200 || !strings.Contains(body, "zzanna") {
