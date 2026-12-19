@@ -68,6 +68,11 @@ func main() {
 		webdiskServe(os.Args[2])
 		return
 	}
+	// The malware scanner runs as the account user (malware_scan.go).
+	if len(os.Args) == 2 && os.Args[1] == "malware-scan" {
+		malwareScanChild()
+		return
+	}
 	// The gateway from Apache to the apps of accounts, as an unprivileged user (app_site.go).
 	if len(os.Args) == 2 && os.Args[1] == "app-gate" {
 		appGateServe()

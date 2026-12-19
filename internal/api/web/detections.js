@@ -7,7 +7,7 @@ const checkLabels = {
   mail: 'Outgoing mail',
   weblog: 'Access logs',
   database: 'Databases',
-  files: 'Files and malware',
+  files: 'Files',
   cloak: 'Cloaking',
 };
 const actionLabels = {
@@ -24,7 +24,7 @@ const actionLabels = {
 // What each reaction does, shown before it runs.
 const actionConfirm = {
   kill: 'Kill this process now (SIGKILL)? Only if it is still the same process.',
-  quarantine: "Move this file into the account's ~/.otono-quarantine folder? It can be restored from here.",
+  quarantine: 'Move this file to the quarantine, outside the account? It can be restored from here.',
   restore: 'Move the quarantined file back to where it was?',
   'hold-mail':
     "Put the account's queued messages on hold (by sender domain)? New mail is not stopped. Release them from here or the mail queue.",
@@ -44,7 +44,7 @@ const kinds = {
   weblog: 'Access logs',
   db: 'Databases',
   file: 'Files',
-  malware: 'Malware (ClamAV)',
+  malware: 'Malware',
   cloak: 'Cloaking',
 };
 
@@ -128,7 +128,7 @@ export async function detections(content, ui) {
         .map(([k, l]) => option(k, l, kind))
         .join('')}</select></div></div>
       <div class="table-wrap"><table><thead><tr><th>Severity</th><th>Finding</th><th>Account / site</th><th>Last seen</th><th>Status</th><th></th></tr></thead><tbody>${findingRows}</tbody></table></div></div>
-    <div class="card" style="margin-top:14px"><h2>Checks</h2><p class="small muted">Processes every 5 minutes, mail and access logs every hour, databases and files (with the latest ClamAV scan) daily between 02:00 and 06:00 UTC.</p>
+    <div class="card" style="margin-top:14px"><h2>Checks</h2><p class="small muted">Processes every 5 minutes, mail and access logs every hour, databases and files daily between 02:00 and 06:00 UTC. Malware scans have their own schedule on the Malware scanner page.</p>
       <div class="table-wrap"><table><thead><tr><th>Check</th><th>Server</th><th>Last run</th><th>Error</th><th></th></tr></thead><tbody>${runRows}</tbody></table></div>
       <label class="small"><input type="checkbox" id="det-cloak" ${d.cloak ? 'checked' : ''}> Cloaking check: once a day, fetch every site's home page as a browser and as Googlebot (from this server) and compare. It runs the site's own code, as any visit does.</label></div>`;
 

@@ -3390,5 +3390,6 @@ export const pages = {
   emailtools: emailTools,
   sitesettings: siteSettings,
   monitor: async (content, ui) => (await import('./monitor.js')).monitor(content, ui),
+  malware: async (content, ui) => (await import('./malware-scan.js')).malwareScan(content, ui),
   profile,
 };

@@ -98,8 +98,14 @@ func dispatch(req request) (map[string]any, error) {
 		return terminalRoot(req.Payload)
 	case "root-terminal.status", "root-terminal.enable", "root-terminal.disable":
 		return rootTerminalOp(req.Op, req.Payload)
-	case "security.scan":
-		return securityScan(req.Payload)
+	case "malware.scan": // malware_scan.go, docs/MALWARE.md
+		return malwareScan(req.Payload)
+	case "malware.file":
+		return malwareFile(req.Payload)
+	case "malware.wpinfo":
+		return malwareWPInfo(req.Payload)
+	case "malware.watch":
+		return malwareWatch(req.Payload)
 	case "mail.queue":
 		return mailQueue(req.Payload)
 	case "mail.tracking":

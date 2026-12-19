@@ -1,10 +1,11 @@
 // Package detectsched runs the site-compromise detections (docs/DETECTIONS.md): it calls
 // the agents' detect.* operations, keeps the findings registry (detection_findings) and
 // notifies the administrator of new critical findings. Nothing here reacts on its own:
-// every reaction is an administrator's click (internal/api/detections.go).
+// every reaction is an administrator's click (internal/api/detections.go). The one exception
+// is the automatic quarantine of the malware scans (malware.go), off until switched on.
 //
 // Schedule: processes every 5 minutes; mail and access logs every hour; databases, files
-// (with ClamAV results) and the optional cloaking check once a day. Each check runs at most
+// and the optional cloaking check once a day. Each check runs at most
 // once at a time; the slow ones run off the ticker goroutine.
 package detectsched
 
@@ -47,6 +48,7 @@ type Finding struct {
 	Kind, Rule, Severity      string
 	Title, Key                string // Key identifies the finding across runs (never a pid)
 	Details                   map[string]any
+	Quiet                     bool // no message to the administrator: a summary follows
 }
 
 // Fingerprint is the stable identity of a finding.
@@ -64,26 +66,29 @@ func nullID(id int64) any {
 
 // Record stores or refreshes a finding. A resolved finding seen again is open again; an
 // ignored or false-positive one keeps its status. New and reopened critical findings
-// notify the administrator.
-func Record(db *sql.DB, f Finding) {
+// notify the administrator. It returns whether the finding is new or open again.
+func Record(db *sql.DB, f Finding) bool {
 	f.Title = Truncate(f.Title, 250)
 	details, _ := json.Marshal(f.Details)
 	fp := f.Fingerprint()
 	var before, beforeSeverity string
 	_ = db.QueryRow("SELECT status,severity FROM detection_findings WHERE fingerprint=?", fp).Scan(&before, &beforeSeverity)
+	// The daily files check and the malware scan update the same file findings: a part only one
+	// of them knows (the checksum the ignore list and the quarantine go by) is kept.
 	// resolved_at is set before status: MariaDB assigns left to right.
 	_, err := db.Exec(`INSERT INTO detection_findings(fingerprint,node_id,account_id,site_id,kind,rule,severity,title,details)
-		VALUES (?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE severity=VALUES(severity),title=VALUES(title),details=VALUES(details),
+		VALUES (?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE severity=VALUES(severity),title=VALUES(title),
+		details=IF(kind='file',JSON_MERGE_PATCH(COALESCE(details,'{}'),VALUES(details)),VALUES(details)),
 		last_seen=UTC_TIMESTAMP(3),seen_count=seen_count+1,resolved_at=IF(status='resolved',NULL,resolved_at),status=IF(status='resolved','open',status)`,
 		fp, nullID(f.NodeID), nullID(f.AccountID), nullID(f.SiteID), f.Kind, f.Rule, f.Severity, f.Title, details)
 	if err != nil {
 		log.Printf("detections: record %s/%s: %v", f.Kind, f.Rule, err)
-		return
+		return false
 	}
 	// A new or reopened critical finding, or one that just became critical. Ignored and
 	// false-positive findings stay quiet.
 	fresh := before == "" || before == "resolved" || (before == "open" && beforeSeverity != "critical")
-	if f.Severity == "critical" && fresh && notifyAllowed(f.AccountID, f.Rule) {
+	if f.Severity == "critical" && fresh && !f.Quiet && notifyAllowed(f.AccountID, f.Rule) {
 		var where string
 		_ = db.QueryRow("SELECT COALESCE((SELECT username FROM accounts WHERE id=?),'')", f.AccountID).Scan(&where)
 		if where != "" {
@@ -92,6 +97,7 @@ func Record(db *sql.DB, f Finding) {
 		notify.Admin(db, "security_detection", "Detection: "+f.Title+where,
 			fmt.Sprintf("%s%s\n\nRule: %s\nSee Security > Detections. Nothing has been changed: reactions are up to you.", f.Title, where, f.Rule))
 	}
+	return before == "" || before == "resolved"
 }
 
 // Truncate cuts s to at most n bytes without splitting a UTF-8 character: the column is
@@ -236,7 +242,7 @@ func Run(db *sql.DB, check string) bool {
 		// user or held mail stays restorable for as long as it stays undone.
 		_, _ = db.Exec(`DELETE FROM detection_findings WHERE status='resolved' AND resolved_at < UTC_TIMESTAMP() - INTERVAL 90 DAY
 			AND NOT EXISTS (SELECT 1 FROM detection_events e WHERE e.finding_id=detection_findings.id AND e.ok=1 AND e.undone_at IS NULL
-				AND e.action IN ('quarantine','disable-admin','hold-mail'))`)
+				AND e.action IN ('quarantine','clean','repair','disable-admin','hold-mail'))`)
 	}
 	return true
 }
@@ -262,6 +268,7 @@ func due(db *sql.DB, check string) bool {
 // Start runs the schedule. The daily checks run at night and never in the panel's first
 // 15 minutes, so a restart does not start them all at once.
 func Start(ctx context.Context, db *sql.DB) {
+	startMalware(ctx, db)
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()

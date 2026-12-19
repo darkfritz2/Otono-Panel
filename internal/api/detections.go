@@ -358,21 +358,25 @@ func (s *Server) runDetectionAction(r *http.Request, f detectionFinding, action,
 		}
 		return map[string]any{"pid": f.Details["pid"]}, 0, nil
 	case "quarantine":
-		// A webshell hit's "path" is the URL; the file on disk is "file".
-		path := str("path")
-		if f.Rule == "webshell-hit" {
-			path = str("file")
-		}
-		if path == "" {
-			return nil, 409, errors.New("no file to quarantine")
-		}
-		result, err := s.Agent.Call(endpoint, "detect.quarantine", map[string]any{"username": username, "homeDir": home, "action": "quarantine", "path": path})
+		// The quarantine outside the home (docs/MALWARE.md). It finishes the finding.
+		result, err := detectsched.MalwareTake(s.Store.DB, f.ID, "quarantine", currentUser(r).Username, "admin")
 		if err != nil {
 			return nil, 502, err
 		}
-		_, _ = s.Store.DB.Exec("UPDATE detection_findings SET status='resolved',resolved_at=UTC_TIMESTAMP(3),note='file quarantined' WHERE id=?", f.ID)
 		return result, 0, nil
 	case "restore":
+		var itemID int64
+		if s.Store.DB.QueryRow("SELECT id FROM malware_quarantine WHERE finding_id=? AND status='kept' ORDER BY id DESC LIMIT 1", f.ID).Scan(&itemID) == nil {
+			item, err := detectsched.LoadQuarantineItem(s.Store.DB, itemID)
+			if err == nil {
+				err = detectsched.MalwareEnd(s.Store.DB, item, "restore", currentUser(r).Username)
+			}
+			if err != nil {
+				return nil, 502, err
+			}
+			return map[string]any{"path": item.Path}, 0, nil
+		}
+		// Files from before that quarantine existed are in the account's ~/.otono-quarantine.
 		eventID, saved, ok := s.lastUndoable(f.ID, "quarantine")
 		if !ok {
 			return nil, 409, errors.New("nothing quarantined to restore")
