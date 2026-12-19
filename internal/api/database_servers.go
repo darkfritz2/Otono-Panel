@@ -111,6 +111,8 @@ func (s *Server) databaseServer(w http.ResponseWriter, r *http.Request) {
 		s.saveDatabaseServer(w, r, id)
 		return
 	}
+	// An app removed with its database leaves its entry until the next look at the agent's list.
+	_, _ = worker.SyncDatabaseServers(s.Store, s.Agent)
 	var name string
 	var used int
 	if err := s.Store.DB.QueryRow("SELECT name,(SELECT COUNT(*) FROM database_locations WHERE server_id=s.id) FROM database_servers s WHERE id=?", id).Scan(&name, &used); err != nil {
@@ -122,7 +124,7 @@ func (s *Server) databaseServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Inside a transaction: when the agent still knows databases there, the row stays.
-	if err := s.changeDatabaseServers(func(tx *sql.Tx) error {
+	if err := s.changeDatabaseServers(new(int64), func(tx *sql.Tx) error {
 		_, err := tx.Exec("DELETE FROM database_servers WHERE id=?", id)
 		return err
 	}); err != nil {
@@ -182,7 +184,7 @@ func (s *Server) saveDatabaseServer(w http.ResponseWriter, r *http.Request, id i
 		writeError(w, 400, "connection_failed", err.Error())
 		return
 	}
-	err = s.changeDatabaseServers(func(tx *sql.Tx) error {
+	err = s.changeDatabaseServers(&id, func(tx *sql.Tx) error {
 		if id == 0 {
 			res, err := tx.Exec("INSERT INTO database_servers(name,host,port,username,tls,ca) VALUES (?,?,?,?,?,?)", body.Name, body.Host, body.Port, body.User, body.TLS, body.CA)
 			if err != nil {
@@ -213,8 +215,9 @@ func (s *Server) saveDatabaseServer(w http.ResponseWriter, r *http.Request, id i
 }
 
 // changeDatabaseServers changes the table, then gives the agents the new list; when the panel's
-// agent refuses it, the rows go back.
-func (s *Server) changeDatabaseServers(change func(*sql.Tx) error) error {
+// agent refuses it, the rows go back. id is the server that must answer (0: none, change may set
+// it): another one that is down must not stop the administrator from moving away from it.
+func (s *Server) changeDatabaseServers(id *int64, change func(*sql.Tx) error) error {
 	before, err := s.databaseServerRows()
 	if err != nil {
 		return err
@@ -231,10 +234,8 @@ func (s *Server) changeDatabaseServers(change func(*sql.Tx) error) error {
 		return err
 	}
 	problems, err := worker.SyncDatabaseServers(s.Store, s.Agent)
-	if err == nil {
-		for _, text := range problems {
-			err = errors.New(text)
-		}
+	if text := problems[strconv.FormatInt(*id, 10)]; err == nil && text != "" {
+		err = errors.New(text)
 	}
 	if err != nil {
 		if back := s.restoreDatabaseServers(before); back != nil {
@@ -335,7 +336,7 @@ func (s *Server) defaultDatabaseServer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.changeDatabaseServers(func(tx *sql.Tx) error {
+	if err := s.changeDatabaseServers(&body.ID, func(tx *sql.Tx) error {
 		_, err := tx.Exec("UPDATE database_servers SET is_default=(id=?)", body.ID)
 		return err
 	}); err != nil {

@@ -142,7 +142,7 @@ async function versionCard(box, ui, refresh = false) {
           : '<p class="small">The enabled repositories offer no newer version.</p>'
       : '') +
     ((d.missing || []).length
-      ? `<p class="small muted">MariaDB ${d.missing.map(esc).join(', ')} : supported too, but in no enabled repository. The panel adds no repository: you would have to enable one that brings it as a package beside the installed version.</p>`
+      ? `<p class="small muted">MariaDB ${d.missing.map(esc).join(', ')} gets updates too, but no enabled repository has it. The panel adds no repository: you would have to enable one that brings it as a package beside the installed version.</p>`
       : '') +
     (last
       ? `<details ${['failed', 'interrupted'].includes(last.state) ? 'open' : ''}><summary class="small">Last upgrade, ${esc(last.from)} to ${esc(last.to)}: <span class="badge ${cls}">${esc(word || last.state)}</span> ${new Date(last.finished || last.started).toLocaleString()}</summary><p class="small">${esc(last.message || last.step)}</p>${(last.manual || []).length ? `<p class="small"><strong>Do this as root, in this order:</strong></p><pre class="mono small">${esc(last.manual.join('\n'))}</pre>` : ''}${last.kept ? `<p class="small">The dump and the old data are in <span class="mono">${esc(last.folder)}</span>.</p>${['ok', 'rolled_back'].includes(last.state) && !d.running ? '<button class="btn sm danger" id="mdb-clean">Delete these copies</button>' : ''}` : ''}${d.log ? `<pre class="mono small" style="max-height:240px;overflow:auto">${esc(d.log)}</pre>` : ''}</details>`

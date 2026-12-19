@@ -165,7 +165,7 @@ func (m *mariadbUpgrade) offers(current string, refresh bool) ([]map[string]any,
 	if !refresh {
 		args = append([]string{"--cacheonly"}, args...)
 	}
-	out, err := m.run(3*time.Minute, "dnf", args...)
+	out, err := m.run(50*time.Second, "dnf", args...) // the panel answers a browser within 60 seconds
 	if err != nil {
 		return nil, errors.New(lastLines(out, 2))
 	}
