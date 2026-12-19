@@ -49,7 +49,7 @@ func (st dbLockState) save(path string) error {
 	return writeFileAtomic(path, raw, 0600)
 }
 
-// databaseLock is the op account.dblock: {account: "a<panel id>", action, users, roles}. The panel's id
+// databaseLock is the op account.dblock: {account: "a<panel id>", action, users, roles, hosts}. The panel's id
 // and not the user name, which a rename changes between the two. Action lock closes the named MariaDB
 // users and PostgreSQL roles and ends their connections, unlock opens what lock closed, and forget
 // drops the record of a terminated account. All may be repeated.
@@ -71,7 +71,7 @@ func databaseLock(payload map[string]any) (map[string]any, error) {
 	}
 	switch str(payload, "action") {
 	case "lock":
-		err = st.lock(path, stringList(payload["users"]), stringList(payload["roles"]))
+		err = st.lock(path, stringList(payload["users"]), stringList(payload["roles"]), stringList(payload["hosts"]))
 	case "unlock":
 		err = st.unlock(path)
 	case "forget":
@@ -83,7 +83,7 @@ func databaseLock(payload map[string]any) (map[string]any, error) {
 }
 
 // lock goes on after a failure: a server that does not answer must not leave the others open.
-func (st *dbLockState) lock(path string, users, roles []string) error {
+func (st *dbLockState) lock(path string, users, roles, hosts []string) error {
 	var failed []error
 	for _, user := range users {
 		if !databaseIdent(user) || systemDBUsers[user] || user == "roundcube" { // the webmail's own
@@ -96,7 +96,7 @@ func (st *dbLockState) lock(path string, users, roles []string) error {
 			continue
 		}
 		for _, s := range servers {
-			if err := st.lockOn(path, s, user); err != nil {
+			if err := st.lockOn(path, s, user, hosts); err != nil {
 				failed = append(failed, err)
 			}
 		}
@@ -124,15 +124,21 @@ func (st *dbLockState) lock(path string, users, roles []string) error {
 	return errors.Join(failed...)
 }
 
-func (st *dbLockState) lockOn(path string, s *dbServer, user string) error {
+// lockOn locks the user for every host here. On another server only for the hosts the panel gave it:
+// this server and the remote hosts of the account's databases. The name at another host there is
+// somebody else's.
+func (st *dbLockState) lockOn(path string, s *dbServer, user string, hosts []string) error {
 	out, err := s.scriptSoon(fmt.Sprintf("SELECT Host,COALESCE(JSON_VALUE(Priv,'$.account_locked'),0) FROM mysql.global_priv WHERE User='%s';", user))
 	if err != nil {
 		return err
 	}
+	for i := range hosts {
+		hosts[i] = strings.ToLower(strings.TrimSpace(hosts[i])) // as MariaDB stores them
+	}
 	var failed []error
 	for _, row := range strings.Split(out, "\n") {
 		host, locked, _ := strings.Cut(row, "\t")
-		if row == "" || s != nil && host != s.userHost() { // the name at another host there is somebody else's
+		if row == "" || s != nil && host != s.userHost() && !slices.Contains(hosts, host) {
 			continue
 		}
 		if !databaseHost(host) {
@@ -156,11 +162,18 @@ func (st *dbLockState) lockOn(path string, s *dbServer, user string) error {
 	}
 	// A lock refuses new sign-ins only. Here without a host: KILL compares it with the client's real
 	// address, so a user's '10.0.0.%' would end nothing.
-	kill := fmt.Sprintf("KILL USER '%s'", user)
+	// shortcut: on another server a connection from a host given as a pattern ends on its own only;
+	// match the process list against the pattern when that is too late.
+	kill := fmt.Sprintf("KILL USER '%s';", user)
 	if s != nil {
-		kill += fmt.Sprintf("@'%s'", s.userHost())
+		kill = fmt.Sprintf("KILL USER '%s'@'%s';", user, s.userHost())
+		for _, host := range hosts {
+			if databaseHost(host) && !strings.ContainsAny(host, "%_") && host != s.userHost() {
+				kill += fmt.Sprintf(" KILL USER '%s'@'%s';", user, host)
+			}
+		}
 	}
-	if _, err := s.scriptSoon(kill + ";"); err != nil {
+	if _, err := s.scriptSoon(kill); err != nil {
 		failed = append(failed, fmt.Errorf("the open connections of %s stay: %w", user, err))
 	}
 	return errors.Join(failed...)
