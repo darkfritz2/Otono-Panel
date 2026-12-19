@@ -169,6 +169,7 @@ func main() {
 		time.Sleep(5 * time.Minute)
 		for {
 			mailScanHousekeeping()
+			mailArchiveClean()
 			time.Sleep(time.Hour)
 		}
 	}()

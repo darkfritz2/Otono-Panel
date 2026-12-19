@@ -59,6 +59,7 @@ export async function emailTools(content, ui, ctx) {
   await Promise.all([
     slot(content, ui, 'Forward a whole domain', (el, again) => domainForward(el, ui, ctx, again)),
     slot(content, ui, 'Add from a CSV file', (el) => csvImport(el, ui, ctx)),
+    slot(content, ui, 'Mail archive', (el, again) => archive(el, ui, ctx, again)),
   ]);
 }
 
@@ -206,5 +207,89 @@ async function csvImport(el, ui, ctx) {
       }
       ui.toast(`${r.created} created`);
     });
+  });
+}
+
+// ---- Mail archive per domain -----------------------------------------------------------------
+async function archive(el, ui, ctx, again) {
+  const { esc } = ui;
+  const ids = new Set(ctx.domains.map((d) => d.id));
+  const items = (await ui.api('/api/mail/archives')).items.filter((d) => ids.has(d.id));
+  const kinds = (a) =>
+    [a.incoming && 'incoming', a.outgoing && 'outgoing', a.internal && 'internal'].filter(Boolean).join(', ');
+  el.innerHTML = card(
+    'Mail archive',
+    `<p class="small muted">Keeps a copy of a domain's mail in a mailbox of its own, which you open like any other. The copies count in your disk space and are deleted after the number of days you choose. If the archive is full, new copies are left out; your mail itself always arrives.</p>${table(
+      esc,
+      ['Domain', 'Copies', 'Kept', 'Size', ''],
+      items,
+      (d) => {
+        const a = d.archive;
+        const state = !a
+          ? '<span class="muted">off</span>'
+          : `${esc(kinds(a) || 'none, old copies stay until they expire')}${a.status === 'active' ? '' : ` ${ui.badge(a.status)}`}${a.problem ? `<div class="small"><span class="badge warn">Problem</span> ${esc(a.problem)}</div>` : ''}`;
+        return `<tr><td class="mono small">${esc(d.domain)}</td><td class="small">${state}</td><td class="small">${a ? `${a.days} days` : ''}</td><td class="small">${a ? (a.quotaMb ? `${a.quotaMb} MB` : 'no limit') : ''}</td><td style="white-space:nowrap"><button class="btn sm" data-ar-set="${d.id}">${a ? 'Change' : 'Turn on'}</button>${a && a.status === 'active' ? ` <button class="btn sm primary" data-ar-open="${a.mailboxId}">Open</button>` : ''}${a ? ` <button class="btn sm danger" data-ar-del="${a.mailboxId}" data-email="${esc(a.email)}">Delete</button>` : ''}</td></tr>`;
+      },
+      'No mail domains.',
+    )}`,
+  );
+  const tick = (name, label, on) =>
+    `<label class="small" style="display:block;margin:6px 0"><input type="checkbox" name="${name}" ${on ? 'checked' : ''}> ${label}</label>`;
+  el.querySelectorAll('[data-ar-set]').forEach((b) => {
+    const d = items.find((x) => String(x.id) === b.dataset.arSet);
+    const a = d.archive || { incoming: true, outgoing: true, internal: true, days: 365 };
+    b.onclick = () =>
+      ui.openModal(
+        'Mail archive',
+        d.domain,
+        tick('incoming', 'Mail that comes in from elsewhere', a.incoming) +
+          tick('outgoing', 'Mail sent to other domains', a.outgoing) +
+          tick('internal', 'Mail between mailboxes of this domain', a.internal) +
+          ui.field('days', 'Keep the copies for (days)', a.days, 'number') +
+          (d.archive
+            ? '<p class="small muted">Change the size with the Quota button of the archive mailbox on the Email accounts page.</p>'
+            : ui.field('quotaMb', 'Size of the archive (MB)', 1000, 'number')),
+        async (v) => {
+          await ui.api(
+            `/api/mail/domains/${d.id}/archive`,
+            j('PUT', {
+              incoming: !!v.incoming,
+              outgoing: !!v.outgoing,
+              internal: !!v.internal,
+              days: Number(v.days),
+              quotaMb: Number(v.quotaMb || 0),
+            }),
+          );
+          ui.toast('Archive saved');
+          await again();
+        },
+      );
+  });
+  el.querySelectorAll('[data-ar-open]').forEach((b) => {
+    b.onclick = async () => {
+      const tab = window.open('', '_blank'); // on the click itself, so popup blockers allow it
+      try {
+        const r = await ui.api(`/api/mail/mailboxes/${b.dataset.arOpen}/webmail`, { method: 'POST' });
+        if (tab) {
+          tab.opener = null;
+          tab.location = r.url;
+        } else location.href = r.url;
+      } catch (e) {
+        if (tab) tab.close();
+        ui.toast(e.message);
+      }
+    };
+  });
+  el.querySelectorAll('[data-ar-del]').forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm(`Delete the archive ${b.dataset.email} with every copy in it? This cannot be undone.`)) return;
+      try {
+        await ui.api(`/api/mail/mailboxes/${b.dataset.arDel}`, { method: 'DELETE' });
+        ui.toast('Archive deletion queued');
+        await again();
+      } catch (e) {
+        ui.toast(e.message);
+      }
+    };
   });
 }

@@ -507,8 +507,10 @@ func mailMailbox(payload map[string]any) (map[string]any, error) {
 	if quota := intValue(payload, "quotaMb", 0); quota > 0 {
 		_ = mailUpdateQuotaLine(email, quota)
 	}
-	if err := appendMailLine("/etc/postfix/otono-mailboxes", email+" "+domain+"/"+local+"/"); err != nil {
-		return nil, err
+	if !isMailArchive(email) { // an archive takes no mail from Postfix
+		if err := appendMailLine("/etc/postfix/otono-mailboxes", email+" "+domain+"/"+local+"/"); err != nil {
+			return nil, err
+		}
 	}
 	refreshCatchall() // before the reload: texthash maps are read at daemon start
 	if err := mailReload(); err != nil {

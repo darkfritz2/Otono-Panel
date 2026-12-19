@@ -223,6 +223,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/mail/domain-forwards", s.mailDomainForwards)
 	mux.HandleFunc("PUT /api/mail/domains/{id}/forward", s.setMailDomainForward)
 	mux.HandleFunc("POST /api/mail/import/{kind}", s.mailCSVImport)
+	mux.HandleFunc("GET /api/mail/archives", s.listMailArchives)
+	mux.HandleFunc("PUT /api/mail/domains/{id}/archive", s.setMailArchive)
 	// Public mail client autoconfig (no session): reached via autoconfig./autodiscover.<domain>.
 	mux.HandleFunc("GET /mail/config-v1.1.xml", s.mailAutoconfig)
 	mux.HandleFunc("POST /autodiscover/autodiscover.xml", s.mailAutodiscover)

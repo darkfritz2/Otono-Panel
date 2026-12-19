@@ -381,6 +381,8 @@ func flushSuspendSpool(user string) (int, error) {
 				left++
 				continue
 			}
+		} else {
+			mailArchiveCopy(nil, m.Sender, m.Recipient, m.body()) // a resubmitted one passes the filter
 		}
 		_ = os.Remove(path)
 	}

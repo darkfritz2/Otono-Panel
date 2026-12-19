@@ -129,10 +129,10 @@ func validEnvelopeRecipient(value string) bool {
 	return err == nil && addr.Zone() == "" && addr.Is6() == v6 && !addr.Is4In6()
 }
 
-// mailFilter is the mail.filter op: one message for one recipient (Postfix calls the shim
+// filterMessage does the work of the mail.filter op (mailFilter, mail_archive.go): one message for one recipient (Postfix calls the shim
 // once per recipient). The reply's action says what was done with it. On an error the shim
 // defers the message, or bounces it for the few errors it lists as permanent.
-func mailFilter(payload map[string]any) (map[string]any, error) {
+func filterMessage(payload map[string]any) (map[string]any, error) {
 	sender := strings.ToLower(str(payload, "sender"))
 	recipient := strings.ToLower(str(payload, "recipient"))
 	message := str(payload, "message")
@@ -440,6 +440,7 @@ func boxtrapperVerify(token, sender string) error {
 			return err
 		}
 	}
+	mailArchiveCopy(nil, meta.Sender, meta.Recipient, string(message))
 	_ = os.RemoveAll(dir)
 	return nil
 }

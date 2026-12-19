@@ -289,6 +289,7 @@ func mailDomainDelete(payload map[string]any) (map[string]any, error) {
 	removeDomainLists(domain)
 	unholdMailboxGone(suffix)
 	dmarcForget(domain)
+	mailArchiveForget(domain)
 	radicaleDelete(suffix) // the domain's calendar logins and their calendars
 	dropDomain := func() error {
 		mailUsersMu.Lock()
