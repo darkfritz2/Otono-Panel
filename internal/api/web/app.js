@@ -258,18 +258,35 @@ function modalClose() {
   modalEl.innerHTML = '';
 }
 
-// A click on the backdrop, outside the dialog, closes it.
+// A click on the backdrop, outside the dialog, closes it. The press must start there too: selecting
+// text in a field and letting go over the backdrop is not a click on it.
+let modalPressed = null;
+modalEl.addEventListener('mousedown', (event) => (modalPressed = event.target));
 modalEl.addEventListener('click', (event) => {
-  if (event.target === modalEl) modalClose();
+  if (event.target === modalEl && modalPressed === modalEl) modalClose();
+});
+// Every dialog, however it was built: named for screen readers, focus moved in and given back, and
+// closed with Escape.
+let modalOpener = null;
+new MutationObserver(() => {
+  if (modalEl.hidden) {
+    if (modalOpener?.isConnected) modalOpener.focus();
+    modalOpener = null;
+    return;
+  }
+  const box = modalEl.querySelector('.modal');
+  if (!box || box.getAttribute('role')) return;
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.setAttribute('aria-label', box.querySelector('h2')?.textContent || 'Dialog');
+  modalOpener ||= document.activeElement;
+  if (!box.contains(document.activeElement))
+    (box.querySelector('input:not([type=hidden]), select, textarea, button') || box).focus();
+}).observe(modalEl, { attributes: true, attributeFilter: ['hidden'], childList: true });
+addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !modalEl.hidden && !event.defaultPrevented) modalClose();
 });
 
-// openModal: show a form dialog. title and subtitle are escaped here. bodyHtml is inserted as it
-// is, so the caller builds it with field() and esc(). onSubmit receives the form values as an
-// object.
-//
-// The dialog closes when onSubmit resolves. When onSubmit throws, the message is shown and the
-// dialog stays open. A dialog that onSubmit opens itself (to show a one-time secret) stays open:
-// only this form's own dialog is closed.
 // xhrUpload sends one file as a multipart upload and reports its progress to the
 // <progress id="upload-progress"> of the open dialog. XMLHttpRequest, not fetch: only it
 // reports upload progress. The browser sets the multipart Content-Type with its boundary;
@@ -385,6 +402,13 @@ async function restoreUploadedArchive(archivePath) {
 const uploadProgressHtml =
   '<progress id="upload-progress" max="100" value="0" style="width:100%" hidden aria-label="Upload progress"></progress>';
 
+// openModal: show a form dialog. title and subtitle are escaped here. bodyHtml is inserted as it
+// is, so the caller builds it with field() and esc(). onSubmit receives the form values as an
+// object.
+//
+// The dialog closes when onSubmit resolves. When onSubmit throws, the message is shown and the
+// dialog stays open. A dialog that onSubmit opens itself (to show a one-time secret) stays open:
+// only this form's own dialog is closed.
 // submitLabel names the action ("Issue", "Upload"); the default is Save.
 function openModal(title, subtitle, bodyHtml, onSubmit, submitLabel = 'Save') {
   modalEl.innerHTML = `<div class="modal"><h2>${esc(title)}</h2><p class="sub">${esc(subtitle || '')}</p>
@@ -462,11 +486,6 @@ async function terminateModal(a, reason) {
   };
 }
 
-// codeEditor turns a textarea in the open dialog into a CodeMirror 5 editor (vendor/, loaded on
-// first use as a classic script: it is a UMD build that sets window.CodeMirror) with line
-// numbers and colours chosen from the file name. It returns null, leaving the textarea, when
-// the editor cannot load. CodeMirror draws text as text, never as HTML.
-let codeMirrorLoad = null;
 // restoreByDate: pick a backup by its date, browse its home folder, tick files, folders and
 // databases, and restore only those (POST /api/account/backups/{id}/restore with a body).
 function restoreByDate(backups) {
@@ -515,7 +534,7 @@ function restoreByDate(backups) {
       .map((it) => {
         const path = dir ? `${dir}/${it.name}` : it.name;
         const name = it.type === 'dir' ? `<a href="#" data-rbd-dir="${esc(path)}">${esc(it.name)}/</a>` : esc(it.name);
-        return `<tr><td><input type="checkbox" data-rbd-path="${esc(path)}" ${chosen.has(path) ? 'checked' : ''}></td><td class="mono small">${name}</td><td class="small">${it.type === 'dir' ? '' : esc(fmt(it.size))}</td><td class="mono small">${esc(it.mode)}</td><td class="small">${esc(new Date(it.modified).toLocaleString())}</td></tr>`;
+        return `<tr><td><input type="checkbox" aria-label="Select ${esc(it.name)}" data-rbd-path="${esc(path)}" ${chosen.has(path) ? 'checked' : ''}></td><td class="mono small">${name}</td><td class="small">${it.type === 'dir' ? '' : esc(fmt(it.size))}</td><td class="mono small">${esc(it.mode)}</td><td class="small">${esc(new Date(it.modified).toLocaleString())}</td></tr>`;
       })
       .join('');
     const dbs = dir
@@ -561,6 +580,11 @@ function restoreByDate(backups) {
   load();
 }
 
+// codeEditor turns a textarea in the open dialog into a CodeMirror 5 editor (vendor/, loaded on
+// first use as a classic script: it is a UMD build that sets window.CodeMirror) with line
+// numbers and colours chosen from the file name. It returns null, leaving the textarea, when
+// the editor cannot load. CodeMirror draws text as text, never as HTML.
+let codeMirrorLoad = null;
 async function codeEditor(textarea, name) {
   if (!document.getElementById('cm-css'))
     document.head.insertAdjacentHTML(
@@ -643,13 +667,17 @@ async function codeEditor(textarea, name) {
 
 // field: one labelled form control, with every part escaped. options (a list of {value, label})
 // makes a <select>; type 'textarea' makes a <textarea>.
+let fieldCount = 0;
 function field(name, label, value = '', type = 'text', required = true, options = null) {
+  // A number in the id: two forms on one page may use the same field name.
+  const id = `f-${esc(name)}-${++fieldCount}`;
+  const open = `<div class="field"><label for="${id}">${esc(label)}</label>`;
   if (options) {
-    return `<div class="field"><label>${esc(label)}</label><select name="${esc(name)}">${options.map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(value) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>`;
+    return `${open}<select id="${id}" name="${esc(name)}">${options.map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(value) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>`;
   }
   if (type === 'textarea')
-    return `<div class="field"><label>${esc(label)}</label><textarea name="${esc(name)}" rows="4" ${required ? 'required' : ''}>${esc(value)}</textarea></div>`;
-  return `<div class="field"><label>${esc(label)}</label><input name="${esc(name)}" type="${esc(type)}" value="${esc(value)}" ${required ? 'required' : ''}></div>`;
+    return `${open}<textarea id="${id}" name="${esc(name)}" rows="4" ${required ? 'required' : ''}>${esc(value)}</textarea></div>`;
+  return `${open}<input id="${id}" name="${esc(name)}" type="${esc(type)}" value="${esc(value)}" ${required ? 'required' : ''}></div>`;
 }
 
 // tweak: a public Tweak setting (GET /api/branding .tweaks), with a fallback before it loads.
@@ -669,6 +697,9 @@ function afterLogout() {
 // openPanel: a good login returns the user and a fresh CSRF token; drop what the previous user left
 // in state.
 function openPanel(data) {
+  // Nothing of the user before: no picked account, search text or cached list.
+  for (const key of Object.keys(state)) if (key !== 'brand') delete state[key];
+  Object.assign(state, { route: '', data: {} });
   state.user = data.user;
   state.csrf = data.csrf;
   state.access = data.access;
@@ -1510,7 +1541,14 @@ async function renderPage() {
 
 // Pages for features added after the main screens live in pages-extra.js, loaded on first use.
 let extraPages = null;
-const extraUI = () => ({ api, head, field, openModal, toast, esc, badge, renderPage, state, selectSearch });
+const extraUI = () => ({ api, head, field, openModal, toast, esc, badge, renderPage, renderSoon, state, selectSearch });
+
+// renderSoon: draw the page again after a background step on the server, unless the user has gone
+// to another page by then (a redraw there would empty a form they are typing in).
+function renderSoon(ms) {
+  const route = state.route;
+  setTimeout(() => state.route === route && renderPage(), ms);
+}
 
 // renderRoute: choose the function that draws a route. A page in pages-extra.js wins when the route
 // is in the user's sidebar. Then come the account pages, the reseller pages and, last, the
@@ -1520,55 +1558,53 @@ async function renderRoute(route, content) {
     extraPages ||= (await import('./pages-extra.js')).pages;
     if (extraPages[route]) return extraPages[route](content, extraUI());
   }
-  {
-    if (state.user.role === 'account') return renderAccountPage(route, content);
-    if (state.user.role === 'reseller') return renderResellerPage(route, content);
-    if (route === 'dashboard') return renderDashboard(content);
-    if (route === 'accounts') return renderAccounts(content);
-    if (route === 'resellers') return renderResellers(content);
-    if (route === 'packages') return renderPackages(content);
-    if (route === 'nodes') return renderNodes(content);
-    if (route === 'metrics') return renderMetrics(content);
-    if (route === 'migrations') return renderMigrations(content);
-    if (route === 'firewall') return renderFirewall(content);
-    if (route === '2fa') return renderTwoFactor(content);
-    if (route === 'php') return renderPHP(content);
-    if (route === 'serveradmin') return renderServerAdmin(content, 'all');
-    if (['networking', 'services', 'dnscluster', 'bandwidth', 'emailusers'].includes(route))
-      return renderServerAdmin(content, route);
-    if (route === 'restore') return renderBackups(content, 'restore');
-    if (route === 'shellaccess') return renderShellAccess(content);
-    if (route === 'terminal') return renderAdminTerminal(content);
-    if (route === 'apps') return renderApps(content);
-    if (route === 'git') return renderGit(content);
-    if (route === 'cron') return renderCron(content);
-    if (route === 'stats') return renderStats(content);
-    if (route === 'dns') return renderDNS(content);
-    if (route === 'mailqueue') return renderMailQueue(content);
-    if (route === 'mailtracking') return renderMailTracking(content);
-    if (route === 'waf') return renderWAF(content);
-    if (route === 'databases') return renderDatabases(content);
-    if (route === 'backups') return renderBackups(content);
-    if (route === 'certificates') return renderCertificates(content);
-    if (route === 'jobs') return renderJobs(content);
-    if (route === 'ipblocker') return renderIPBlocker(content);
-    if (route === 'security') return renderSecurity(content);
-    if (route === 'geoip') return renderGeoIP(content);
-    if (route === 'layout') return renderLayout(content);
-    if (route === 'tokens') return renderTokens(content);
-    if (route === 'features') return renderFeatures(content);
-    if (route === 'audit') return renderAudit(content);
-    if (route === 'settings') return renderSettings(content);
-    if (route === 'advisor') return renderAdvisor(content);
-    if (route === 'passwordpolicy') return renderPasswordPolicy(content);
-    if (route === 'mariadb') return renderMariaDB(content);
-    if (route === 'crs') return renderCRS(content);
-    if (route === 'branding') return renderBranding(content);
-    if (route === 'notifications') return renderNotifications(content);
-    if (route === 'software') return renderSoftware(content);
-    if (route === 'phpstack') return renderPHPStack(content);
-    content.innerHTML = head('Not found', route);
-  }
+  if (state.user.role === 'account') return renderAccountPage(route, content);
+  if (state.user.role === 'reseller') return renderResellerPage(route, content);
+  if (route === 'dashboard') return renderDashboard(content);
+  if (route === 'accounts') return renderAccounts(content);
+  if (route === 'resellers') return renderResellers(content);
+  if (route === 'packages') return renderPackages(content);
+  if (route === 'nodes') return renderNodes(content);
+  if (route === 'metrics') return renderMetrics(content);
+  if (route === 'migrations') return renderMigrations(content);
+  if (route === 'firewall') return renderFirewall(content);
+  if (route === '2fa') return renderTwoFactor(content);
+  if (route === 'php') return renderPHP(content);
+  if (route === 'serveradmin') return renderServerAdmin(content, 'all');
+  if (['networking', 'services', 'dnscluster', 'bandwidth', 'emailusers'].includes(route))
+    return renderServerAdmin(content, route);
+  if (route === 'restore') return renderBackups(content, 'restore');
+  if (route === 'shellaccess') return renderShellAccess(content);
+  if (route === 'terminal') return renderAdminTerminal(content);
+  if (route === 'apps') return renderApps(content);
+  if (route === 'git') return renderGit(content);
+  if (route === 'cron') return renderCron(content);
+  if (route === 'stats') return renderStats(content);
+  if (route === 'dns') return renderDNS(content);
+  if (route === 'mailqueue') return renderMailQueue(content);
+  if (route === 'mailtracking') return renderMailTracking(content);
+  if (route === 'waf') return renderWAF(content);
+  if (route === 'databases') return renderDatabases(content);
+  if (route === 'backups') return renderBackups(content);
+  if (route === 'certificates') return renderCertificates(content);
+  if (route === 'jobs') return renderJobs(content);
+  if (route === 'ipblocker') return renderIPBlocker(content);
+  if (route === 'security') return renderSecurity(content);
+  if (route === 'geoip') return renderGeoIP(content);
+  if (route === 'layout') return renderLayout(content);
+  if (route === 'tokens') return renderTokens(content);
+  if (route === 'features') return renderFeatures(content);
+  if (route === 'audit') return renderAudit(content);
+  if (route === 'settings') return renderSettings(content);
+  if (route === 'advisor') return renderAdvisor(content);
+  if (route === 'passwordpolicy') return renderPasswordPolicy(content);
+  if (route === 'mariadb') return renderMariaDB(content);
+  if (route === 'crs') return renderCRS(content);
+  if (route === 'branding') return renderBranding(content);
+  if (route === 'notifications') return renderNotifications(content);
+  if (route === 'software') return renderSoftware(content);
+  if (route === 'phpstack') return renderPHPStack(content);
+  content.innerHTML = head('Not found', route);
 }
 
 // ---- Admin: dashboard (/dashboard) ---------------------------------------------------------
@@ -2490,6 +2526,7 @@ async function renderPackages(content) {
     (b) =>
       (b.onclick = async () => {
         try {
+          if (!confirm('Delete this package?')) return;
           await api(`/api/packages/${b.dataset.deletePackage}`, { method: 'DELETE' });
           toast('Deleted');
           renderPage();
@@ -2557,6 +2594,7 @@ async function renderNodes(content) {
     (b) =>
       (b.onclick = async () => {
         try {
+          if (!confirm('Remove this server from the panel?')) return;
           await api(`/api/nodes/${b.dataset.deleteNode}`, { method: 'DELETE' });
           toast('Removed');
           renderPage();
@@ -2672,7 +2710,7 @@ function fmFormatHtml(source) {
 //
 // File and folder names come from the account. They are escaped in the list and are sent to the API
 // only inside JSON bodies or through encodeURIComponent. Viewing never renders a file as a page on
-// the panel's origin: text goes into a read-only editor, pictures into an <img> from a blob.
+// the panel's origin: text goes into a read-only editor, pictures into an <img> that loads the download address.
 const fmArchiveRE = /\.(zip|tar|tar\.gz|tgz|tar\.bz2|tbz2?|gz|bz2)$/i;
 // View shows these in the browser's own player; everything else as read-only text (at most 2 MB).
 // SVG is shown as text: as a picture it would need its own type, and its code is what one edits.
@@ -3355,7 +3393,7 @@ async function renderPHPStack(content) {
   const avail = (h) => {
     const vs = ((st.available || {})[h] || []).filter((v) => !has(v, h));
     return vs.length
-      ? `<select id="stack-pick-${h}">${vs.map((v) => `<option value="${esc(v)}">PHP ${esc(v)}</option>`).join('')}</select> <button class="btn sm" data-stack="install" data-pick="${h}" data-h="${h}">Install</button>`
+      ? `<select id="stack-pick-${esc(h)}">${vs.map((v) => `<option value="${esc(v)}">PHP ${esc(v)}</option>`).join('')}</select> <button class="btn sm" data-stack="install" data-pick="${esc(h)}" data-h="${esc(h)}">Install</button>`
       : '<span class="small muted">none</span>';
   };
   content.innerHTML =
@@ -3689,7 +3727,7 @@ async function renderFirewall(content) {
           toast(action === 'confirm' ? 'CSF kept' : 'Started');
           // Install and switch run in the background on the server; wait a moment before reading
           // the state again.
-          setTimeout(() => renderPage(), action === 'confirm' ? 0 : 3000);
+          renderSoon(action === 'confirm' ? 0 : 3000);
         } catch (e) {
           toast(e.message);
           el.disabled = false;
@@ -3727,7 +3765,7 @@ async function renderFirewall(content) {
         await api('/api/firewall/fail2ban', { method: 'POST', body: JSON.stringify(body) });
         toast(body.action === 'enable' ? 'Started' : 'Done');
         // Turning on runs in the background on the server; read the state again a moment later.
-        setTimeout(() => renderPage(), body.action === 'enable' ? 3000 : 0);
+        renderSoon(body.action === 'enable' ? 3000 : 0);
       } catch (e) {
         toast(e.message);
         el.disabled = false;
@@ -4626,6 +4664,7 @@ async function renderMail(content) {
   content.querySelectorAll('[data-del-forwarder]').forEach(
     (b) =>
       (b.onclick = async () => {
+        if (!confirm('Remove this forwarder?')) return;
         await api(`/api/mail/forwarders/${b.dataset.delForwarder}`, { method: 'DELETE' });
         toast('Removed');
         renderPage();
@@ -4696,6 +4735,7 @@ async function renderMail(content) {
   content.querySelectorAll('[data-del-filter]').forEach(
     (b) =>
       (b.onclick = async () => {
+        if (!confirm('Remove this mail filter?')) return;
         await api(`/api/mail/filters/${b.dataset.delFilter}`, { method: 'DELETE' });
         toast('Removed');
         renderPage();
@@ -4774,6 +4814,7 @@ async function renderDNS(content) {
     detail.querySelectorAll('[data-del-record]').forEach(
       (d) =>
         (d.onclick = async () => {
+          if (!confirm('Delete this DNS record?')) return;
           await api(`/api/dns/records/${d.dataset.delRecord}`, { method: 'DELETE' });
           toast('Record deleted');
           renderPage();
@@ -5858,7 +5899,7 @@ async function renderServerAdmin(content, section = 'all') {
     content.innerHTML += `<div class="card" style="margin-bottom:14px"><h2>Hostname</h2><p class="small muted">Current: <span class="mono">${esc(network.fqdn || network.hostname || '')}</span>. Use a fully qualified name that resolves to this server, such as <span class="mono">server.example.com</span>. Mail uses it in HELO and as the sender domain for system mail.</p><div style="display:flex;gap:8px;align-items:end"><label class="small" style="flex:1">New hostname<input id="net-hostname" value="${esc(network.fqdn || network.hostname || '')}"></label><button class="btn primary" id="save-hostname">Change hostname</button></div></div>
     <div class="grid cols-2" style="margin-bottom:14px"><div class="card"><h2>Resolvers</h2><p class="small muted">DNS servers this server uses for lookups.</p><label class="small">Resolvers (comma separated)<input id="net-resolvers" value="${esc((network.resolvers || []).join(', '))}"></label><button class="btn sm" id="save-resolvers">Save resolvers</button></div><div class="card"><h2>Nameservers</h2><p class="small muted">Given to new DNS zones; existing zones keep theirs, and a reseller’s own come first. Leave empty for ns1 and ns2 of each domain.</p><label class="small">Nameservers<input id="net-ns" value="${esc((network.nameservers || []).join(', '))}"></label><button class="btn sm" id="save-ns">Save nameservers</button></div></div>`;
   if (want('services'))
-    content.innerHTML += `<div class="card"><h2>Services</h2><div class="table-wrap"><table><thead><tr><th>Unit</th><th>Active</th><th></th></tr></thead><tbody>${(services.items || []).map((s) => `<tr><td class="mono small">${esc(s.name)}</td><td>${badge(s.active)}</td><td><button class="btn sm" data-service-restart="${s.name}">Restart</button></td></tr>`).join('')}</tbody></table></div></div>`;
+    content.innerHTML += `<div class="card"><h2>Services</h2><div class="table-wrap"><table><thead><tr><th>Unit</th><th>Active</th><th></th></tr></thead><tbody>${(services.items || []).map((s) => `<tr><td class="mono small">${esc(s.name)}</td><td>${badge(s.active)}</td><td><button class="btn sm" data-service-restart="${esc(s.name)}">Restart</button></td></tr>`).join('')}</tbody></table></div></div>`;
   if (want('services'))
     content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Processes</h2><div class="table-wrap"><table><thead><tr><th>PID</th><th>User</th><th>CPU</th><th>Mem</th><th>Command</th><th></th></tr></thead><tbody>${(
       processes.items || []
@@ -5878,6 +5919,7 @@ async function renderServerAdmin(content, section = 'all') {
   document.querySelectorAll('[data-service-restart]').forEach(
     (b) =>
       (b.onclick = async () => {
+        if (!confirm(`Restart ${b.dataset.serviceRestart}?`)) return;
         await api('/api/server/services', {
           method: 'POST',
           body: JSON.stringify({ unit: b.dataset.serviceRestart, action: 'restart' }),
@@ -5959,6 +6001,7 @@ async function renderServerAdmin(content, section = 'all') {
   document.querySelectorAll('[data-ip-delete]').forEach(
     (b) =>
       (b.onclick = async () => {
+        if (!confirm('Remove this IP address?')) return;
         await api(`/api/server/ips/${b.dataset.ipDelete}`, { method: 'DELETE' });
         toast('IP removed');
         renderPage();
@@ -6001,6 +6044,7 @@ async function renderServerAdmin(content, section = 'all') {
   document.querySelectorAll('[data-cluster-delete]').forEach(
     (b) =>
       (b.onclick = async () => {
+        if (!confirm('Remove this DNS cluster peer?')) return;
         await api(`/api/server/dns-clusters/${b.dataset.clusterDelete}`, { method: 'DELETE' });
         toast('Peer removed');
         renderPage();
@@ -6184,7 +6228,7 @@ async function renderApps(content) {
           .sort((x, y) => x.domain.localeCompare(y.domain))
           .map((a) => `<option value="${a.id}" ${a.id === accountId ? 'selected' : ''}>${esc(a.domain)}</option>`)
           .join('')}</select></label>`
-  }<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Name</th><th>Runtime</th><th>Port / URL</th><th>Status</th><th>Command / Error</th><th></th></tr></thead><tbody>${(data.items || []).map((a) => `<tr><td><strong>${esc(a.name)}</strong><div class="mono small">${esc(a.appRoot)}</div></td><td>${esc(a.runtime)}</td><td>${a.port || ''}${a.url ? `<div class="small"><a href="${esc(a.url)}" target="_blank">${esc(a.url)}</a></div>` : ''}</td><td>${badge(a.status)}</td><td class="mono small">${esc(a.lastError || a.command)}</td><td>${a.port ? `<button class="btn sm" data-app-domain="${a.id}">Domain</button> ` : ''}<button class="btn sm" data-app-action="restart" data-app-id="${a.id}">Restart</button> <button class="btn sm danger" data-app-action="delete" data-app-id="${a.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No applications.</td></tr>'}</tbody></table></div></div>`;
+  }<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Name</th><th>Runtime</th><th>Port / URL</th><th>Status</th><th>Command / Error</th><th></th></tr></thead><tbody>${(data.items || []).map((a) => `<tr><td><strong>${esc(a.name)}</strong><div class="mono small">${esc(a.appRoot)}</div></td><td>${esc(a.runtime)}</td><td>${a.port || ''}${a.url ? `<div class="small">${/^https?:\/\//i.test(a.url) ? `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.url)}</a>` : esc(a.url)}</div>` : ''}</td><td>${badge(a.status)}</td><td class="mono small">${esc(a.lastError || a.command)}</td><td>${a.port ? `<button class="btn sm" data-app-domain="${a.id}">Domain</button> ` : ''}<button class="btn sm" data-app-action="restart" data-app-id="${a.id}">Restart</button> <button class="btn sm danger" data-app-action="delete" data-app-id="${a.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No applications.</td></tr>'}</tbody></table></div></div>`;
   if (!isAccount) {
     const sel = document.getElementById('apps-account');
     sel.onchange = (e) => {
@@ -6322,6 +6366,7 @@ async function renderGit(content) {
   content.querySelectorAll('[data-git-delete]').forEach(
     (b) =>
       (b.onclick = async () => {
+        if (!confirm('Remove this deployment?')) return;
         await api(`${base}/${b.dataset.gitDelete}?accountId=${accountId}`, { method: 'DELETE' });
         toast('Deployment removed');
         renderPage();
@@ -6563,7 +6608,13 @@ async function renderCron(content) {
   content.querySelectorAll('[data-del-cron]').forEach(
     (b) =>
       (b.onclick = async () => {
-        await api(`${base}/${b.dataset.delCron}?accountId=${accountId}`, { method: 'DELETE' });
+        // The line goes along: the agent refuses when the crontab changed since this page was drawn.
+        const line = (data.lines || []).find((l) => String(l.index) === b.dataset.delCron)?.line || '';
+        if (!confirm(`Delete this cron job?\n\n${line}`)) return;
+        await api(`${base}/${b.dataset.delCron}?accountId=${accountId}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ line }),
+        });
         toast('Cron job deleted');
         renderPage();
       }),
@@ -6612,6 +6663,7 @@ async function renderIPBlocker(content) {
   content.querySelectorAll('[data-del-ipblock]').forEach(
     (b) =>
       (b.onclick = async () => {
+        if (!confirm('Remove this block?')) return;
         await api(`${base}/${b.dataset.delIpblock}?accountId=${accountId}`, { method: 'DELETE' });
         toast('Block removed');
         renderPage();
@@ -6674,6 +6726,7 @@ async function renderSecurity(content) {
   content.querySelectorAll('[data-del-allow]').forEach(
     (b) =>
       (b.onclick = async () => {
+        if (!confirm('Remove this address from the allowlist?')) return;
         await api(`/api/security/allowlist/${b.dataset.delAllow}`, { method: 'DELETE' });
         toast('Removed');
         renderPage();
@@ -6692,6 +6745,7 @@ async function renderSecurity(content) {
   content.querySelectorAll('[data-del-country]').forEach(
     (b) =>
       (b.onclick = async () => {
+        if (!confirm('Remove this country range?')) return;
         await api(`/api/security/countries/cidr/${b.dataset.delCountry}`, { method: 'DELETE' });
         toast('Country CIDR removed');
         renderPage();
@@ -6772,6 +6826,7 @@ async function renderGeoIP(content) {
   content.querySelectorAll('[data-del-override]').forEach(
     (b) =>
       (b.onclick = async () => {
+        if (!confirm('Remove this override?')) return;
         await api(`/api/geoip/overrides/${b.dataset.delOverride}`, { method: 'DELETE' });
         toast('Override removed');
         renderPage();
@@ -6814,6 +6869,7 @@ async function renderFeatures(content) {
     (b) =>
       (b.onclick = async () => {
         try {
+          if (!confirm('Delete this feature list?')) return;
           await api(`/api/feature-lists/${b.dataset.deleteFeature}`, { method: 'DELETE' });
           toast('Feature list deleted');
           renderPage();
@@ -7399,7 +7455,7 @@ async function renderSSHKeys(content) {
   );
 }
 
-// ---- Phase 3: admin tools ----------------------------------------------------------
+// ---- Admin tools --------------------------------------------------------------------
 
 // forcePassword: make the owner of an account choose a new password at their next request.
 async function forcePassword(a) {
@@ -7632,7 +7688,7 @@ async function renderResellerPackages(content) {
   );
 }
 
-// ---- Phase 4: branding, notifications, software ---------------------------------------
+// ---- Branding, notifications, software -------------------------------------------------
 
 // brandMark: the logo, or the first letter of the name, followed by the panel name. Name and logo
 // address are escaped.

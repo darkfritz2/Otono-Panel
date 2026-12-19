@@ -189,7 +189,9 @@ async function versionCard(box, ui, refresh = false) {
     await ui.api('/api/server/mariadb-upgrade/copies', { method: 'DELETE' });
     versionCard(box, ui);
   });
-  if (waiting || d.running) setTimeout(() => box.isConnected && versionCard(box, ui), 10000);
+  // One refresh chain per card: a button that redraws the card must not start a second one.
+  clearTimeout(box.refreshTimer);
+  if (waiting || d.running) box.refreshTimer = setTimeout(() => box.isConnected && versionCard(box, ui), 10000);
 }
 
 // ---- PostgreSQL: tables and queries (/postgres, administrators and accounts) ----------------

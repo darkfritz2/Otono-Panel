@@ -156,7 +156,15 @@ async function securityCenter(content, ui) {
     ui.toast('Rules applied');
     ui.renderPage();
   };
-  each(content, 'ha-del', (i) => putRules(ha.rules.filter((_, n) => n !== Number(i))));
+  each(content, 'ha-del', async (i) => {
+    const gone = ha.rules[Number(i)];
+    if (!confirm('Remove this host access rule?')) return;
+    // From the server's list, not this page's copy: a rule added elsewhere since then stays.
+    const now = (await ui.api('/api/security/host-access')).rules || [];
+    const at = now.findIndex((r) => JSON.stringify(r) === JSON.stringify(gone));
+    if (at < 0) throw new Error('The rules changed: reload the page');
+    await putRules(now.filter((_, n) => n !== at));
+  });
   on('ha-add', () =>
     ui.openModal(
       'Add host access rule',
@@ -332,7 +340,9 @@ async function osUpdatesCard(box, ui) {
       return undefined;
     return send(action).catch((e) => ui.toast(e.message));
   });
-  if (d.running) setTimeout(() => box.isConnected && osUpdatesCard(box, ui), 5000);
+  // One refresh chain per card: a button that redraws the card must not start a second one.
+  clearTimeout(box.refreshTimer);
+  if (d.running) box.refreshTimer = setTimeout(() => box.isConnected && osUpdatesCard(box, ui), 5000);
 }
 
 // ---- Admin: server configuration (time, updates, skeleton, service configs, PHP-FPM) -------
@@ -682,7 +692,7 @@ async function serverConfigPage(content, ui, section) {
         ...j({ action: lsws.installed ? 'licence' : 'install', serial: serial.trim(), trial }),
       });
       ui.toast(lsws.installed ? 'Licence replaced' : 'Started: the install takes a few minutes');
-      setTimeout(() => ui.renderPage(), lsws.installed ? 500 : 4000);
+      ui.renderSoon(lsws.installed ? 500 : 4000);
     } finally {
       el.disabled = false;
     }
@@ -720,9 +730,13 @@ async function serverConfigPage(content, ui, section) {
     )
       return;
     el.disabled = true;
-    await ui.api('/api/server/webstack', { method: 'POST', ...j({ stack: v }) });
-    ui.toast('Started: this can take several minutes');
-    setTimeout(() => ui.renderPage(), 4000);
+    try {
+      await ui.api('/api/server/webstack', { method: 'POST', ...j({ stack: v }) });
+      ui.toast('Started: this can take several minutes');
+      ui.renderSoon(4000);
+    } finally {
+      el.disabled = false;
+    }
   });
   // While the LiteSpeed install runs, its log follows the agent; the page is drawn again at the end.
   if (lsws?.task?.busy) {
@@ -758,9 +772,13 @@ async function serverConfigPage(content, ui, section) {
     const [key, state] = v.split('|');
     if (state === 'off' && !confirm('Turn this scanner off? Incoming mail is no longer checked by it.')) return;
     el.disabled = true;
-    await ui.api('/api/mail/scanners', { method: 'POST', ...j({ [key]: state === 'on' }) });
-    ui.toast('Started: this can take several minutes');
-    setTimeout(() => ui.renderPage(), 4000);
+    try {
+      await ui.api('/api/mail/scanners', { method: 'POST', ...j({ [key]: state === 'on' }) });
+      ui.toast('Started: this can take several minutes');
+      ui.renderSoon(4000);
+    } finally {
+      el.disabled = false;
+    }
   });
   on('mtls-host', async () => {
     if (
@@ -844,7 +862,7 @@ async function serverConfigPage(content, ui, section) {
         ...j(action === 'disable' ? { action } : { action, settings: msSettings() }),
       });
       ui.toast(msg);
-      setTimeout(() => ui.renderPage(), 4000);
+      ui.renderSoon(4000);
     } catch (e) {
       ui.toast(e.message);
     }
@@ -1451,6 +1469,7 @@ async function leech(content, ui) {
     ),
   );
   each(content, 'lp-del', async (p) => {
+    if (!confirm(`Remove the protection of ${p}?`)) return;
     await ui.api(`${base}?path=${encodeURIComponent(p)}${scope.qa}`, { method: 'DELETE' });
     ui.toast('Removed');
     ui.renderPage();

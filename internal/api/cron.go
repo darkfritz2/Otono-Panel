@@ -3,6 +3,7 @@ package api
 // Cron jobs of an account. The crontab lives on the node; the agent reads and edits it.
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -68,7 +69,8 @@ func (s *Server) addCronFor(w http.ResponseWriter, r *http.Request, accountID in
 	writeJSON(w, 201, map[string]any{"ok": true, "line": line})
 }
 
-// deleteCronFor removes the crontab line with the 1-based index in the URL.
+// deleteCronFor removes the crontab line with the 1-based index in the URL. A body {"line": ...}
+// names the line the caller saw: the agent then refuses when another line has that number now.
 func (s *Server) deleteCronFor(w http.ResponseWriter, r *http.Request, accountID int64) {
 	index, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/")))
 	if err != nil || index < 1 {
@@ -85,7 +87,11 @@ func (s *Server) deleteCronFor(w http.ResponseWriter, r *http.Request, accountID
 		writeError(w, 404, "not_found", "Account not found")
 		return
 	}
-	if _, err := s.Agent.Call(endpoint, "cron.delete", map[string]any{"username": username, "homeDir": home, "index": index}); err != nil {
+	var body struct {
+		Line string `json:"line"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body) // optional: API clients send none
+	if _, err := s.Agent.Call(endpoint, "cron.delete", map[string]any{"username": username, "homeDir": home, "index": index, "line": body.Line}); err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return
 	}

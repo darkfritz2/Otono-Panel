@@ -96,7 +96,8 @@ func cronAdd(payload map[string]any) (map[string]any, error) {
 	return map[string]any{"added": true, "line": line}, nil
 }
 
-// cronDelete removes the line with the given number (as cronList numbers them).
+// cronDelete removes the line with the given number (as cronList numbers them). With line set, the
+// line must still be that one: the crontab may have changed since the caller read it.
 func cronDelete(payload map[string]any) (map[string]any, error) {
 	username := str(payload, "username")
 	index := intValue(payload, "index", 0)
@@ -111,6 +112,9 @@ func cronDelete(payload map[string]any) (map[string]any, error) {
 	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
 	if index < 1 || index > len(lines) {
 		return nil, errors.New("cron line not found")
+	}
+	if want := str(payload, "line"); want != "" && lines[index-1] != want {
+		return nil, errors.New("the cron jobs changed since the page was loaded: reload it and try again")
 	}
 	kept := append([]string{}, lines[:index-1]...)
 	kept = append(kept, lines[index:]...)
