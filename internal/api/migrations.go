@@ -341,7 +341,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 // reservedUsername lists the names reservedAccountName refuses.
 func (s *Server) reservedUsername(username string) bool {
 	switch username {
-	case "backups", "nginx", "apache", "nobody", "lswrkr":
+	case "backups", "nginx", "apache", "nobody", "lswrkr", "imunify360", "imunify":
 		return true
 	}
 	// The old name of a renamed account (migration 087).
@@ -352,7 +352,8 @@ func (s *Server) reservedUsername(username string) bool {
 
 // reservedAccountName refuses user names whose /home folder the panel keeps for itself
 // (/home/backups holds archives for a restore) and the web server users, which every closed
-// home lets in. The agent refuses them too.
+// home lets in, and the names of the groups a connected Imunify reads its lists with
+// (docs/IMUNIFY.md). The agent refuses them too.
 func (s *Server) reservedAccountName(w http.ResponseWriter, username string) bool {
 	if s.reservedUsername(username) {
 		writeError(w, 400, "validation_failed", "The user name "+username+" is reserved")

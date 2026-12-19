@@ -51,7 +51,7 @@ var (
 	// administrator drops there for a restore), so no account may own them, and the web
 	// server users (homeWebUsers), which closed homes let in: an account created under such
 	// a name before its package is installed would get into every home.
-	reservedAccountNames = map[string]bool{"backups": true, "nginx": true, "apache": true, "nobody": true, "lswrkr": true}
+	reservedAccountNames = map[string]bool{"backups": true, "nginx": true, "apache": true, "nobody": true, "lswrkr": true, "imunify360": true, "imunify": true}
 	// Mail local part: dot-atom subset, no spaces or Postfix map metacharacters.
 	// A mailbox name is also a folder name and a Dovecot login: no "+" (Postfix reads what follows as
 	// an extension), no "%" (a Dovecot variable), no "-" or "." at either end.

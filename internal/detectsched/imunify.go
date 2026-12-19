@@ -7,10 +7,12 @@ package detectsched
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log"
 	"sync"
 	"time"
 
+	"otonopanel/v3/internal/notify"
 	"otonopanel/v3/internal/selfupdate"
 )
 
@@ -66,7 +68,12 @@ func imunifyPaused(s ImunifySettings, nodeID int64) bool {
 // person starts still runs.
 func (s MalwareSettings) onNode(im ImunifySettings, nodeID int64) MalwareSettings {
 	if imunifyPaused(im, nodeID) {
-		s.Enabled, s.AutoTake, s.Watch = false, false, false
+		s.AutoTake = false
+		// Without news for a while nobody knows whether anything scans there: our scans come
+		// back. They move no file, because the product may still run.
+		if !ImunifyLost(nodeID) {
+			s.Enabled, s.Watch = false, false
+		}
 	}
 	return s
 }
@@ -107,14 +114,54 @@ func SyncImunify(db *sql.DB, nodeID int64, endpoint string) error {
 	return nil
 }
 
-// imunifyFailed: node id to why its last sync failed. Its scans may rest on an old state.
+// imunifyFailure is a row of failed syncs of one node.
+type imunifyFailure struct {
+	text  string // the last one
+	since time.Time
+	count int
+	told  bool // the administrator knows
+}
+
+// After so many failures in a row, over at least so long, the state of a node counts as lost.
+const (
+	imunifyLostCount = 3
+	imunifyLostAfter = 15 * time.Minute
+)
+
+func (f imunifyFailure) lost(now time.Time) bool {
+	return f.count >= imunifyLostCount && now.Sub(f.since) >= imunifyLostAfter
+}
+
+// imunifyFailed: node id to its imunifyFailure.
 var imunifyFailed, imunifyBusy sync.Map
 
+func imunifyFailureOf(nodeID int64) imunifyFailure {
+	v, _ := imunifyFailed.Load(nodeID)
+	f, _ := v.(imunifyFailure)
+	return f
+}
+
 // ImunifySyncError is why the last lists did not reach the node, or "".
-func ImunifySyncError(nodeID int64) string {
-	text, _ := imunifyFailed.Load(nodeID)
-	s, _ := text.(string)
-	return s
+func ImunifySyncError(nodeID int64) string { return imunifyFailureOf(nodeID).text }
+
+// ImunifyLost is true when the node gave no state for so long that our scans run again.
+func ImunifyLost(nodeID int64) bool { return imunifyFailureOf(nodeID).lost(time.Now()) }
+
+// imunifyFail counts one more failed sync and tells the administrator once per row of them.
+func imunifyFail(db *sql.DB, nodeID int64, why string, now time.Time) {
+	f := imunifyFailureOf(nodeID)
+	if f.count == 0 {
+		f.since = now
+	}
+	f.text, f.count = why, f.count+1
+	if f.lost(now) && !f.told && LoadImunifySettings(db).Pause {
+		f.told = true
+		var name string
+		_ = db.QueryRow("SELECT name FROM nodes WHERE id=?", nodeID).Scan(&name)
+		notify.Admin(db, "security_detection", "The connection to Imunify fails on "+name,
+			fmt.Sprintf("The server %s has not taken the lists for Imunify for a while, so the panel does not know whether Imunify still runs there.\n\nError: %s\n\nThe panel's own automatic scans run there again until the connection works. The automatic quarantine keeps resting. See Security > Malware scanner > Imunify.", name, why))
+	}
+	imunifyFailed.Store(nodeID, f)
 }
 
 // imunifyTick syncs the connected nodes every five minutes, and at once when a node's state is
@@ -131,7 +178,7 @@ func imunifyTick(db *sql.DB, now time.Time) {
 		go func() {
 			defer imunifyBusy.Delete(n.id)
 			if err := SyncImunify(db, n.id, n.endpoint); err != nil {
-				imunifyFailed.Store(n.id, err.Error())
+				imunifyFail(db, n.id, err.Error(), now)
 				log.Printf("imunify: lists of node %d: %v", n.id, err)
 			}
 		}()

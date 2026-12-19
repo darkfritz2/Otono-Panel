@@ -51,6 +51,9 @@ func (e walkEntry) open() (*os.File, error) {
 	return file, nil
 }
 
+// walkMaxDepth is how many folders below the root a walk goes.
+const walkMaxDepth = 40
+
 // errWalkLimit stops a walk that met too many entries.
 var errWalkLimit = errors.New("too many files")
 
@@ -89,7 +92,8 @@ func walkPruned(root string, maxEntries int, skip func(rel string) bool, fn func
 			case unix.S_IFREG:
 				fn(walkEntry{rel: child, size: st.Size, ctime: int64(st.Ctim.Sec), dir: fd, name: name})
 			case unix.S_IFDIR:
-				if depth >= 40 || (skip != nil && skip(child)) {
+				// skip first: it sees a folder that is too deep as well, and can tell (malware_scan.go).
+				if skip != nil && skip(child) || depth >= walkMaxDepth {
 					continue
 				}
 				sub, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)

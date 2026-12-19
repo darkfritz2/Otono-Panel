@@ -134,7 +134,7 @@ func TestSecureHome(t *testing.T) {
 
 // A closed home lets every homeWebUsers name in, so no account may take one.
 func TestHomeWebUsersReserved(t *testing.T) {
-	for _, name := range homeWebUsers {
+	for _, name := range append([]string{"imunify360"}, homeWebUsers...) { // imunify360: docs/IMUNIFY.md
 		if !reservedAccountNames[name] {
 			t.Errorf("account name %s is not reserved", name)
 		}

@@ -300,3 +300,27 @@ func TestImunifyPage(t *testing.T) {
 		t.Errorf("got %q, want %q\n%s", got, want, log)
 	}
 }
+
+// Only a group of the system may read the lists, never the one of an account with that name.
+func TestImunifyGroup(t *testing.T) {
+	for _, c := range []struct {
+		groups map[string]string
+		want   int
+	}{
+		{nil, 0},
+		{map[string]string{"imunify360": "1001"}, 0},
+		{map[string]string{"imunify360": "1001", "_imunify": "987"}, 987},
+		{map[string]string{"imunify360": "0"}, 0},
+		{map[string]string{"imunify360": "986", "_imunify": "987"}, 986},
+	} {
+		got := imunifyGroup(func(name string) (*user.Group, error) {
+			if gid := c.groups[name]; gid != "" {
+				return &user.Group{Gid: gid, Name: name}, nil
+			}
+			return nil, user.UnknownGroupError(name)
+		})
+		if got != c.want {
+			t.Errorf("%v: group %d, want %d", c.groups, got, c.want)
+		}
+	}
+}
