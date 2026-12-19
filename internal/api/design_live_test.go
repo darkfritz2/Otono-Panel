@@ -13,5 +13,9 @@ func TestLiveDesign(t *testing.T) {
 			t.Errorf("%s: %v, want %q", name, got, want)
 		}
 	}
-	l.signedIn("zzone", testPassword).want(200, "PUT", "/api/me/design", map[string]any{"design": ""})
+	owner := l.signedIn("zzone", testPassword)
+	owner.want(200, "PUT", "/api/me/design", map[string]any{"design": ""})
+	// The same panel, opened by an administrator.
+	l.exec("UPDATE sessions SET parent_hash=token_hash")
+	owner.want(403, "PUT", "/api/me/design", map[string]any{"design": "slate"})
 }

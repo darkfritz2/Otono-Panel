@@ -222,7 +222,8 @@ html:is([data-design="aurora"], [data-design="smoked"]) .nav-solo.active .ico {
   html[data-design="aurora"] .sidebar {
     position: fixed;
     inset: auto auto 16px 50%;
-    z-index: 30;
+    /* Over the activity panel (40), under dialogs (50). */
+    z-index: 45;
     transform: translateX(-50%);
     width: max-content;
     max-width: calc(100vw - 32px);
@@ -232,6 +233,7 @@ html:is([data-design="aurora"], [data-design="smoked"]) .nav-solo.active .ico {
     align-items: center;
     gap: 6px;
     padding: 7px;
+    background: var(--panel);
     border: 1px solid var(--glass-edge);
     border-radius: 24px;
     box-shadow: 0 24px 60px -24px #000;
@@ -328,6 +330,9 @@ html:is([data-design="aurora"], [data-design="smoked"]) .nav-solo.active .ico {
   }
   html[data-design="aurora"] .foot .user > div:last-child {
     display: none;
+  }
+  html[data-design="aurora"] .jump-list {
+    max-height: min(420px, calc(100vh - 180px));
   }
   html[data-design="aurora"] .content {
     padding-bottom: 130px;

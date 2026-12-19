@@ -30,6 +30,10 @@ func (s *Server) myDesign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "validation_failed", "Unknown design")
 		return
 	}
+	if !s.passwordNeeded(r) { // an administrator opened this panel: not its user
+		writeError(w, http.StatusForbidden, "forbidden", "Only the user can choose a design for this account")
+		return
+	}
 	if _, err := s.Store.DB.Exec("UPDATE users SET design=? WHERE id=?", body.Design, user.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
 		return

@@ -672,6 +672,7 @@ function openPanel(data) {
   state.user = data.user;
   state.csrf = data.csrf;
   state.access = data.access;
+  state.languageFor = null; // read the language and design again, also for the same user
   state.accountFeatures = null;
   state.accountUnavailable = null;
   history.replaceState(null, '', '/dashboard');
@@ -1456,7 +1457,8 @@ async function renderPage() {
   state.route = route;
   document.querySelectorAll('.nav').forEach((el) => {
     el.classList.toggle('active', el.dataset.nav === route);
-    if (el.dataset.nav === route && el.parentElement.tagName === 'DETAILS') el.parentElement.open = true;
+    const group = el.closest('.nav-group');
+    if (el.dataset.nav === route && group && !docked()) group.open = true;
   });
   app.querySelector('.shell')?.classList.remove('drawer-open');
   const entry = navItems().find((i) => i.key === route);
@@ -6943,8 +6945,10 @@ function setDesign(design) {
 // before the server answers, instead of flashing otono first.
 function applyDesign() {
   const design = [state.user && state.design, tweak('ui.design', 'otono')].find(knownDesign) || 'otono';
+  const changed = design !== document.documentElement.dataset.design;
   setDesign(design);
   localStorage.setItem('otono-v3-design', design);
+  if (changed) dockMenus();
 }
 const savedDesign = localStorage.getItem('otono-v3-design');
 if (knownDesign(savedDesign)) setDesign(savedDesign);
@@ -6965,8 +6969,9 @@ function designModal() {
     async (v) => {
       await api('/api/me/design', { method: 'PUT', body: JSON.stringify({ design: v.design || '' }) });
       state.design = v.design || '';
+      // Not a new render: that would close an open terminal and empty a half-filled form.
+      applyDesign();
       modalClose();
-      renderShell();
       toast('Design saved');
     },
   );
@@ -7040,10 +7045,14 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
   await loadBrand();
   // The reset token stays in the hash: a browser never sends it to the server (logs, Referer).
   const reset = location.hash.match(/^#\/reset\/([A-Za-z0-9_-]{20,128})$/);
-  if (reset) return renderReset(reset[1]);
+  if (reset) {
+    applyDesign();
+    return renderReset(reset[1]);
+  }
   // Back from the sign-in provider (#/signin/<result>).
   const external = location.hash.match(/^#\/signin\/([a-z]{2,12})$/)?.[1];
   if (external) history.replaceState(null, '', '/');
+  if (external === 'code') applyDesign();
   if (external === 'code') return askCode({ app, api, esc, brand: brandMark(), done: openPanel, login: renderLogin });
   // Old #/route links and bookmarks open the same page under its clean address.
   if (location.hash.startsWith('#/')) history.replaceState(null, '', '/' + location.hash.slice(2));
