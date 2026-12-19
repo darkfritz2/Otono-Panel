@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -459,7 +460,8 @@ func updateCatchall(change func(st catchallState) error) error {
 		return nil
 	}
 	text, circles := catchallText(st, boxes, aliases, local)
-	if len(circles) > len(circlesBefore) {
+	// By name: a change may open one circle and close another.
+	if slices.ContainsFunc(circles, func(c string) bool { return !slices.Contains(circlesBefore, c) }) {
 		return errors.New("this would send the mail round in a circle: " + strings.Join(circles, ", "))
 	}
 	if err := writeMailFile(catchallPath, text); err != nil {

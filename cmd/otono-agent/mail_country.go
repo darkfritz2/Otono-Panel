@@ -194,7 +194,12 @@ func mailCountryApply(conf mailCountryConf) error {
 		if err := junkFolderSetup(filtering); err != nil {
 			return fmt.Errorf("junk folder: %w", err)
 		}
-		for _, kv := range []string{"smtpd_recipient_restrictions=" + smtpRestrictions(loadSMTPChecks()), "smtpd_policy_service_default_action=DUNNO"} {
+		restrictions := smtpRestrictions(loadSMTPChecks())
+		// With an unreadable smtp-checks.json Postfix's current value stays, without this check.
+		if len(conf.Refuse) > 0 && !strings.Contains(restrictions, mailCountryPolicy) {
+			return errors.New("the saved SMTP checks cannot be read: save them again on the SMTP checks page first")
+		}
+		for _, kv := range []string{"smtpd_recipient_restrictions=" + restrictions, "smtpd_policy_service_default_action=DUNNO"} {
 			if out, err := exec.Command("postconf", "-e", kv).CombinedOutput(); err != nil {
 				return fmt.Errorf("postconf: %s", lastLines(string(out), 2))
 			}
