@@ -111,6 +111,8 @@ func (w *Worker) jobAccountState(j *job) {
 		j.fail(err.Error())
 		return
 	}
+	action := map[string]string{"account.suspend": "lock", "account.unsuspend": "unlock", "account.terminate": "forget"}[j.kind]
+	lockJob := w.queueDatabaseLocks(j.payload.AccountID, action)
 	switch j.kind {
 	case "account.suspend":
 		_, _ = w.Store.DB.Exec("UPDATE accounts SET status='suspended', suspended_at=UTC_TIMESTAMP(3) WHERE id=?", j.payload.AccountID)
@@ -135,8 +137,7 @@ func (w *Worker) jobAccountState(j *job) {
 			note = w.endPMA(people)
 		}
 	}
-	action := map[string]string{"account.suspend": "lock", "account.unsuspend": "unlock", "account.terminate": "forget"}[j.kind]
-	if text := w.databaseLocksNow(endpoint, j.payload.AccountID, action); text != "" {
+	if text := w.databaseLocksNow(endpoint, j.payload.AccountID, action, lockJob); text != "" {
 		note = strings.TrimPrefix(note+"; "+text, "; ")
 	}
 	_ = w.Store.Audit(0, "system", j.kind+".applied", "account", strconv.FormatInt(j.payload.AccountID, 10), result)

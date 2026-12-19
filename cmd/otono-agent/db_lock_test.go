@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestDatabaseLockLive locks throwaway users (zz_lock_*) of the local MariaDB: OTONO_LOCK_LIVE=1.
@@ -28,38 +29,42 @@ func TestDatabaseLockLive(t *testing.T) {
 		return out
 	}
 	const password = "zz-throwaway-1234"
-	drop := "DROP USER IF EXISTS 'zz_lock_a'@'localhost','zz_lock_a'@'192.0.2.7','zz_lock_b'@'localhost';"
+	drop := "DROP USER IF EXISTS 'zz_lock_a'@'localhost','zz_lock_c'@'127.0.0.%','zz_lock_b'@'localhost';"
 	defer sql(drop)
-	sql(drop + "CREATE USER 'zz_lock_a'@'localhost' IDENTIFIED BY '" + password + "','zz_lock_a'@'192.0.2.7' IDENTIFIED BY '" + password +
+	sql(drop + "CREATE USER 'zz_lock_a'@'localhost' IDENTIFIED BY '" + password + "','zz_lock_c'@'127.0.0.%' IDENTIFIED BY '" + password +
 		"','zz_lock_b'@'localhost' IDENTIFIED BY '" + password + "'; ALTER USER 'zz_lock_b'@'localhost' ACCOUNT LOCK;")
-	client := func(query string) *exec.Cmd {
-		cmd := exec.Command("mariadb", "--no-defaults", "-uzz_lock_a", "-N", "-e", query)
+	client := func(user, query string, more ...string) *exec.Cmd {
+		cmd := exec.Command("mariadb", append([]string{"--no-defaults", "-u" + user, "-N", "-e", query}, more...)...)
 		cmd.Env = append(os.Environ(), "MYSQL_PWD="+password)
 		return cmd
 	}
-	if out, err := client("SELECT 1").CombinedOutput(); err != nil {
+	if out, err := client("zz_lock_a", "SELECT 1").CombinedOutput(); err != nil {
 		t.Fatalf("before the lock: %s", out)
 	}
-	open := client("SELECT SLEEP(60)")
+	open := client("zz_lock_c", "SELECT SLEEP(60)", "-h127.0.0.1") // a user of @127.0.0.%, whose client is called localhost
 	if err := open.Start(); err != nil {
 		t.Fatal(err)
 	}
+	running := false
 	for range 100 {
-		if sql("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='zz_lock_a' AND INFO LIKE '%SLEEP(60)%';") == "1" {
+		if running = sql("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='zz_lock_c' AND INFO LIKE '%SLEEP(60)%';") == "1"; running {
 			break
 		}
-		_ = exec.Command("sleep", "0.05").Run()
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !running {
+		t.Fatal("the connection to end was never open")
 	}
 	run := func(action string, users ...any) error {
 		_, err := databaseLock(map[string]any{"account": "a7", "action": action, "users": users})
 		return err
 	}
 	for range 2 { // again changes nothing
-		if err := run("lock", "zz_lock_a", "zz_lock_b", "zz_lock_none"); err != nil {
+		if err := run("lock", "zz_lock_a", "zz_lock_b", "zz_lock_c", "zz_lock_none"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if out, err := client("SELECT 1").CombinedOutput(); err == nil || !strings.Contains(string(out), "locked") {
+	if out, err := client("zz_lock_a", "SELECT 1").CombinedOutput(); err == nil || !strings.Contains(string(out), "locked") {
 		t.Errorf("a locked user signs in: %v %s", err, out)
 	}
 	if err := open.Wait(); err == nil {
@@ -69,14 +74,21 @@ func TestDatabaseLockLive(t *testing.T) {
 	if _, err := databaseUser(map[string]any{"action": "password", "username": "zz_lock_a", "password": password}); err != nil {
 		t.Fatal(err)
 	}
-	if client("SELECT 1").Run() == nil {
+	if client("zz_lock_a", "SELECT 1").Run() == nil {
 		t.Error("a new password opens a locked user")
 	}
 	if err := run("unlock"); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := client("SELECT 1").CombinedOutput(); err != nil {
+	if out, err := client("zz_lock_a", "SELECT 1").CombinedOutput(); err != nil {
 		t.Errorf("after the unlock: %s", out)
+	}
+	// A second time: MariaDB keeps "account_locked": false after an unlock.
+	if err := run("lock", "zz_lock_a"); err != nil || client("zz_lock_a", "SELECT 1").Run() == nil {
+		t.Errorf("the second lock: %v, or the user signs in", err)
+	}
+	if err := run("unlock"); err != nil {
+		t.Fatal(err)
 	}
 	const locked = "SELECT GROUP_CONCAT(User,'@',Host ORDER BY User,Host) FROM mysql.global_priv WHERE User LIKE 'zz\\_lock\\_%' AND JSON_VALUE(Priv,'$.account_locked')=1;"
 	if got := sql(locked); got != "zz_lock_b@localhost" {
@@ -147,6 +159,7 @@ func TestDatabaseLockRefuses(t *testing.T) {
 		{"account": "../a1", "action": "lock"},
 		{"account": "a1", "action": "drop"},
 		{"account": "a1", "action": "lock", "users": []any{"root"}},
+		{"account": "a1", "action": "lock", "users": []any{"roundcube"}},
 		{"account": "a1", "action": "lock", "users": []any{"x' OR '1"}},
 		{"account": "a1", "action": "lock", "roles": []any{"postgres"}},
 	} {
