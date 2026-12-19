@@ -59,6 +59,9 @@ func (s *Server) siteHtaccess(w http.ResponseWriter, r *http.Request) {
 		if body.Settings == nil {
 			body.Settings = map[string]any{}
 		}
+		if kind == "mime" && refuseProgramTypes(w, r, body.Settings) {
+			return
+		}
 		payload["settings"] = body.Settings
 	}
 	result, err := s.Agent.Call(endpoint, "site.htaccess", payload)

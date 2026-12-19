@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"otonopanel/v3/internal/security"
@@ -112,6 +113,24 @@ func (g *accountGrant) full() bool {
 		}
 	}
 	return false
+}
+
+// programTypeRE: MIME types that a web server may take for "run this as a program".
+var programTypeRE = regexp.MustCompile(`(?i)php|x-httpd|lsapi|cgi`)
+
+// refuseProgramTypes keeps a limited user or token without access to the files from mapping an
+// extension to a program: LiteSpeed runs a type such as application/x-httpd-php, and an error page
+// holds whatever its author writes. settings is the decoded request. True: refused and answered.
+func refuseProgramTypes(w http.ResponseWriter, r *http.Request, settings any) bool {
+	g := grantOf(r)
+	if g == nil || g.full() {
+		return false
+	}
+	if raw, err := json.Marshal(settings); err == nil && !programTypeRE.Match(raw) {
+		return false
+	}
+	writeError(w, http.StatusForbidden, "area_denied", "Your access does not include file types that run programs")
+	return true
 }
 
 // allows decides one route. listed is false for a route that is not in accountRoutes.

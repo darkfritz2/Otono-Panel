@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+
 	"otonopanel/v3/internal/config"
 	"otonopanel/v3/internal/notify"
 	"otonopanel/v3/internal/security"
@@ -49,7 +51,7 @@ func newLive(t *testing.T) *liveTest {
 	if dsn == "" {
 		t.Skip("OTONO_TEST_DSN not set")
 	}
-	if !strings.Contains(dsn, "/zz") {
+	if c, err := mysql.ParseDSN(dsn); err != nil || !strings.HasPrefix(c.DBName, "zz") {
 		t.Fatal("OTONO_TEST_DSN must name a scratch database that starts with zz")
 	}
 	// Nothing here may reach the machine it runs on: no mail server, no programs, no agent.
@@ -285,6 +287,19 @@ func TestLiveAccountUsers(t *testing.T) {
 	if status, out := jane.call("POST", "/api/account/domains", map[string]any{"type": "addon", "domain": "zz-new.test", "path": ".ssh"}); status != 400 || !strings.Contains(toText(out), "public_html") {
 		t.Errorf("a site over .ssh from the websites area: %d %v", status, out)
 	}
+
+	// Nor does it make an error page run as PHP.
+	site := security.Itoa(int64(l.count("SELECT id FROM sites WHERE account_id=?", accountID)))
+	for path, body := range map[string]any{
+		"mime-types":    map[string]any{"mimeTypes": []map[string]string{{"ext": "html", "type": "application/X-httpd-PHP83"}}},
+		"htaccess/mime": map[string]any{"settings": map[string]any{"types": []map[string]string{{"type": "application/x-httpd-php", "ext": "html"}}}},
+	} {
+		method := map[bool]string{true: "PUT", false: "PATCH"}[path == "mime-types"]
+		if status, out := jane.call(method, "/api/sites/"+site+"/"+path, body); status != 403 || errorCode(out) != "area_denied" {
+			t.Errorf("a program type through %s: %d %v", path, status, out)
+		}
+	}
+	jane.want(202, "PUT", "/api/sites/"+site+"/mime-types", map[string]any{"mimeTypes": []map[string]string{{"ext": "webp", "type": "image/webp"}}})
 
 	// Another account's owner, and the user, change nothing here.
 	for _, call := range [][2]string{{"PATCH", ""}, {"DELETE", ""}, {"POST", "/link"}} {
