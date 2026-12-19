@@ -38,6 +38,15 @@ func (s *Server) saveAccountCache(w http.ResponseWriter, r *http.Request, accoun
 		writeError(w, 409, "not_available", "The page cache needs the NGINX + Apache web stack")
 		return
 	}
+	// The cache answers before Apache does, so it also serves pages that a rule in .htaccess limits to
+	// some addresses: only somebody who can read those files turns it on.
+	if body.Enabled && lacksFiles(r) {
+		var on bool
+		if err := s.Store.DB.QueryRow("SELECT nginx_cache FROM accounts WHERE id=?", accountID).Scan(&on); err != nil || !on {
+			areaDenied(w, "Your access does not include turning the page cache on: ask the account owner")
+			return
+		}
+	}
 	if _, err := s.Store.DB.Exec("UPDATE accounts SET nginx_cache=?,nginx_cache_ttl=? WHERE id=?", body.Enabled, body.TTL, accountID); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

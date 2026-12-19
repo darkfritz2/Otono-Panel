@@ -34,7 +34,7 @@ var pmaSSOMu sync.Mutex
 var pmaOwnerRE = regexp.MustCompile(`^u[0-9]{1,12}$`)
 
 // pmaSSOOwners keeps each caller's last sign-on user, dropped at the next one.
-const pmaSSOOwners = "/var/lib/otono/pma-sso"
+var pmaSSOOwners = "/var/lib/otono/pma-sso" // a test changes it
 
 const (
 	pmaConfig      = "/etc/phpMyAdmin/config.inc.php"
@@ -143,13 +143,7 @@ func pmaSSO(payload map[string]any) (map[string]any, error) {
 	// One live sign-on per panel user: the previous one goes (its phpMyAdmin tab with it),
 	// so clicking again and again cannot fill mysql.user.
 	ownerFile := filepath.Join(pmaSSOOwners, owner)
-	if last, err := os.ReadFile(ownerFile); err == nil {
-		prev, id, _ := strings.Cut(strings.TrimSpace(string(last)), " ") // "name" or "name server"
-		n, _ := strconv.Atoi(id)
-		if at, err := reg.server(n); err == nil {
-			at.dropSSOUser(prev)
-		}
-	}
+	_ = pmaSSODropLast(ownerFile)
 	user := pmaSSOPrefix + strconv.FormatInt(time.Now().Unix(), 16) + "_" + randomHexString(4)
 	password := randomHexString(24)
 	// Names passed databaseIdent (a-z, 0-9, _), and _ is a wildcard in a GRANT's database
@@ -194,6 +188,46 @@ func pmaSSO(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("sign-on token: chown failed")
 	}
 	return map[string]any{"token": token}, nil
+}
+
+// pmaSSODropLast drops the sign-on user named in a caller's file, if there is one.
+func pmaSSODropLast(ownerFile string) error {
+	last, err := os.ReadFile(ownerFile)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	prev, id, _ := strings.Cut(strings.TrimSpace(string(last)), " ") // "name" or "name server"
+	if pmaSSOName(prev) {
+		n, _ := strconv.Atoi(id)
+		reg, err := readDBRegistry()
+		if err != nil {
+			return err
+		}
+		at, err := reg.server(n)
+		if err != nil {
+			return err
+		}
+		if _, err := at.script("", fmt.Sprintf("DROP USER IF EXISTS '%[1]s'@'%[2]s'; KILL USER '%[1]s'@'%[2]s';", prev, at.userHost())); err != nil {
+			log.Printf("pma.sso end: %v", err)
+			return errors.New("could not drop the phpMyAdmin sign-on user")
+		}
+	}
+	return os.Remove(ownerFile)
+}
+
+// pmaSSOEnd closes a panel user's phpMyAdmin (payload {owner}): its database user goes, and
+// phpMyAdmin connects anew for every page. A query or import that still runs is stopped.
+func pmaSSOEnd(payload map[string]any) (map[string]any, error) {
+	owner := str(payload, "owner")
+	if !pmaOwnerRE.MatchString(owner) {
+		return nil, errors.New("invalid owner")
+	}
+	pmaSSOMu.Lock()
+	defer pmaSSOMu.Unlock()
+	return map[string]any{"ok": true}, pmaSSODropLast(filepath.Join(pmaSSOOwners, owner))
 }
 
 // pmaSSOEnsure writes the sign-on script, the token folder and the config block, each

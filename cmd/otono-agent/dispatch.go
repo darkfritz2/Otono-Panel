@@ -495,6 +495,8 @@ func dispatch(req request) (map[string]any, error) {
 		return result, err
 	case "pma.sso":
 		return pmaSSO(req.Payload)
+	case "pma.sso.end":
+		return pmaSSOEnd(req.Payload)
 	case "ftp.create":
 		return ftpCreate(req.Payload)
 	case "ftp.delete":
