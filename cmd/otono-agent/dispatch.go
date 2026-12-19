@@ -20,6 +20,9 @@ func dispatch(req request) (map[string]any, error) {
 		return jobProgressOp(req.Payload)
 	}
 	jobOf(req.Payload) // a job's call: its progress log exists from here on
+	if mariadbUpgradeBlocks[req.Op] && mariadbUpgrading() {
+		return nil, errors.New("MariaDB is being upgraded: try again when that is over")
+	}
 	// These operations write web server config: they wait while a stack switch holds the write lock.
 	if webStackOps[req.Op] {
 		webStackMu.RLock()
@@ -304,6 +307,18 @@ func dispatch(req request) (map[string]any, error) {
 		return databaseRename(req.Payload)
 	case "database.repair":
 		return databaseRepair(req.Payload)
+	case "postgres.query": // postgres_query.go
+		return postgresQuery(req.Payload)
+	case "mariadb.upgrade.info": // mariadb_upgrade.go
+		return mariadbUpgradeInfo(req.Payload)
+	case "mariadb.upgrade":
+		return mariadbUpgradeStart(req.Payload)
+	case "mariadb.upgrade.clean":
+		return mariadbUpgradeClean()
+	case "dbserver.test":
+		return dbServerTest(req.Payload)
+	case "dbserver.sync":
+		return dbServerSync(req.Payload)
 	case "database.remote-service":
 		return databaseRemoteService(req.Payload)
 	case "mail.import":

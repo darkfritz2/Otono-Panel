@@ -268,6 +268,9 @@ type Database struct {
 	Account     string   `json:"account"`
 	Charset     string   `json:"charset"`
 	RemoteHosts []string `json:"remoteHosts"`
+	ServerID    int64    `json:"serverId"` // 0: the panel's own server
+	Host        string   `json:"host"`     // what an app puts in its settings
+	TLS         bool     `json:"tls"`
 }
 
 type Reseller struct {

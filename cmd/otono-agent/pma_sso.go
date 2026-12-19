@@ -88,7 +88,11 @@ session_start();
 session_regenerate_id(true);
 $_SESSION['PMA_single_signon_user'] = $data['user'];
 $_SESSION['PMA_single_signon_password'] = $data['password'];
-$_SESSION['PMA_single_signon_host'] = 'localhost';
+// A database on another server: its address and TLS settings, set by the agent. Both are written
+// every time, or the last sign-on's server would stay in the session.
+$_SESSION['PMA_single_signon_host'] = is_string($data['host'] ?? null) ? $data['host'] : 'localhost';
+$_SESSION['PMA_single_signon_port'] = is_int($data['port'] ?? null) ? (string)$data['port'] : '';
+$_SESSION['PMA_single_signon_cfgupdate'] = is_array($data['server'] ?? null) ? $data['server'] : [];
 session_write_close();
 header('Location: index.php?server=1');
 `
@@ -116,6 +120,20 @@ func pmaSSO(payload map[string]any) (map[string]any, error) {
 	if !all && len(dbs) == 0 {
 		return nil, errors.New("no databases to open")
 	}
+	// One sign-on opens one server: the databases' own, or the one the administrator chose.
+	reg, err := readDBRegistry()
+	if err != nil {
+		return nil, err
+	}
+	s, err := reg.server(intValue(payload, "serverId", 0))
+	if err != nil {
+		return nil, err
+	}
+	for _, db := range dbs {
+		if reg.Databases[db] != s.id() {
+			return nil, errors.New("the database is on another server")
+		}
+	}
 	if !fileExists("/usr/share/phpMyAdmin/index.php") {
 		return nil, errors.New("phpMyAdmin is not installed")
 	}
@@ -126,37 +144,46 @@ func pmaSSO(payload map[string]any) (map[string]any, error) {
 	// so clicking again and again cannot fill mysql.user.
 	ownerFile := filepath.Join(pmaSSOOwners, owner)
 	if last, err := os.ReadFile(ownerFile); err == nil {
-		if prev := strings.TrimSpace(string(last)); pmaSSOName(prev) {
-			_ = exec.Command("mysql", "-uroot", "-e", fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost'", prev)).Run()
+		prev, id, _ := strings.Cut(strings.TrimSpace(string(last)), " ") // "name" or "name server"
+		n, _ := strconv.Atoi(id)
+		if at, err := reg.server(n); err == nil {
+			at.dropSSOUser(prev)
 		}
 	}
 	user := pmaSSOPrefix + strconv.FormatInt(time.Now().Unix(), 16) + "_" + randomHexString(4)
 	password := randomHexString(24)
 	// Names passed databaseIdent (a-z, 0-9, _), and _ is a wildcard in a GRANT's database
 	// name: escape it, or mau_db would also open mauxdb.
-	stmts := []string{fmt.Sprintf("CREATE USER '%s'@'localhost' IDENTIFIED BY '%s'", user, password)}
+	account := "'" + user + "'@'" + s.userHost() + "'"
+	stmts := []string{fmt.Sprintf("CREATE USER %s IDENTIFIED BY '%s'", account, password)}
 	if all {
-		stmts = append(stmts, fmt.Sprintf("GRANT ALL PRIVILEGES ON *.* TO '%s'@'localhost' WITH GRANT OPTION", user))
+		stmts = append(stmts, "GRANT ALL PRIVILEGES ON *.* TO "+account+" WITH GRANT OPTION")
 	} else {
 		// Not ALL: a trigger, event, routine or view made here would have this user as its
 		// DEFINER and stop working once the user is dropped (an insert into a table with
 		// such a trigger fails). Those are made with the account's own database user.
 		for _, db := range dbs {
-			stmts = append(stmts, fmt.Sprintf("GRANT %s ON `%s`.* TO '%s'@'localhost'", pmaAccountRights, strings.ReplaceAll(db, "_", `\_`), user))
+			stmts = append(stmts, fmt.Sprintf("GRANT %s ON `%s`.* TO %s", pmaAccountRights, strings.ReplaceAll(db, "_", `\_`), account))
 		}
 	}
-	cmd := exec.Command("mysql", "-uroot")
-	cmd.Stdin = strings.NewReader(strings.Join(stmts, ";\n") + ";\n")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		_ = exec.Command("mysql", "-uroot", "-e", fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost'", user)).Run()
+	if _, err := s.script("", strings.Join(stmts, ";\n")+";\n"); err != nil {
+		s.dropSSOUser(user)
 		// The statements hold the password: the detail goes to the agent log only.
-		log.Printf("pma.sso: %s", strings.TrimSpace(strings.ReplaceAll(string(out), password, "***")))
+		log.Printf("pma.sso: %s", strings.ReplaceAll(err.Error(), password, "***"))
 		return nil, errors.New("could not make the phpMyAdmin sign-on user")
 	}
 	_ = os.MkdirAll(pmaSSOOwners, 0700)
-	_ = os.WriteFile(ownerFile, []byte(user+"\n"), 0600)
+	_ = os.WriteFile(ownerFile, []byte(fmt.Sprintf("%s %d\n", user, s.id())), 0600)
 	token := randomHexString(32)
-	raw, _ := json.Marshal(map[string]any{"user": user, "password": password, "expires": time.Now().Add(pmaTokenTTL).Unix()})
+	signOn := map[string]any{"user": user, "password": password, "expires": time.Now().Add(pmaTokenTTL).Unix()}
+	if s != nil {
+		signOn["host"], signOn["port"] = s.Host, s.Port
+		signOn["server"] = map[string]any{"verbose": s.Name, "ssl": s.TLS, "ssl_verify": s.TLS}
+		if s.TLS {
+			signOn["server"].(map[string]any)["ssl_ca"] = s.caFile()
+		}
+	}
+	raw, _ := json.Marshal(signOn)
 	file := filepath.Join(pmaSSODir, token+".json")
 	if err := os.WriteFile(file, raw, 0600); err != nil {
 		return nil, err
@@ -254,14 +281,29 @@ func pmaSSOHousekeeping() {
 			}
 		}
 	}
-	out, err := exec.Command("mysql", "-uroot", "-N", "-B", "-e", `SELECT User FROM mysql.user WHERE User LIKE 'otono\_sso\_%'`).Output()
-	if err != nil {
-		return
-	}
-	for _, user := range strings.Fields(string(out)) {
-		if pmaSSOExpired(user, time.Now()) {
-			_ = exec.Command("mysql", "-uroot", "-e", fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost'", user)).Run()
+	servers := []*dbServer{localDB}
+	if reg, err := readDBRegistry(); err == nil {
+		for i := range reg.Servers {
+			servers = append(servers, &reg.Servers[i])
 		}
+	}
+	for _, s := range servers {
+		rows, err := s.query("", `SELECT User FROM mysql.user WHERE User LIKE 'otono\_sso\_%';`)
+		if err != nil {
+			continue
+		}
+		for _, r := range rows {
+			if pmaSSOExpired(r[0], time.Now()) {
+				s.dropSSOUser(r[0])
+			}
+		}
+	}
+}
+
+// dropSSOUser drops a sign-on user; another name is left alone.
+func (s *dbServer) dropSSOUser(user string) {
+	if pmaSSOName(user) {
+		_, _ = s.script("", fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s';", user, s.userHost()))
 	}
 }
 

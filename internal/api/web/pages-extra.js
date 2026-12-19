@@ -3390,5 +3390,7 @@ export const pages = {
   emailtools: emailTools,
   sitesettings: siteSettings,
   monitor: async (content, ui) => (await import('./monitor.js')).monitor(content, ui),
+  dbservers: async (content, ui) => (await import('./databases.js')).databaseServers(content, ui),
+  postgres: async (content, ui) => (await import('./databases.js')).postgres(content, ui),
   profile,
 };

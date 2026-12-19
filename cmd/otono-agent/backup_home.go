@@ -172,8 +172,13 @@ func backupHome(payload map[string]any) (map[string]any, error) {
 			left = rawMax - dumped
 		}
 		dump := &cappedWriter{w: file, max: left}
+		s, err := serverOf(name)
+		if err != nil {
+			file.Close()
+			return nil, err
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-		cmd := exec.CommandContext(ctx, "mysqldump", "--single-transaction", "--routines", "--events", "--triggers", name)
+		cmd := s.command(ctx, "mariadb-dump", "--single-transaction", "--routines", "--events", "--triggers", name)
 		cmd.Stdout = dump
 		err = cmd.Run()
 		cancel()
@@ -518,10 +523,16 @@ func importHomeDumps(staging string, dumps []string) error {
 			failed = append(failed, db)
 			continue
 		}
+		s, err := serverOf(db)
+		if err != nil {
+			dump.Close()
+			failed = append(failed, db+" ("+err.Error()+")")
+			continue
+		}
 		// The dump holds text the user wrote (routine and view bodies, names): the client
 		// runs sandboxed (no \! shell, no source, no files) and without LOCAL INFILE.
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-		cmd := exec.CommandContext(ctx, "mysql", "--sandbox", "--binary-mode", "--local-infile=0", "-uroot", db)
+		cmd := s.command(ctx, "mariadb", "--sandbox", "--binary-mode", "--local-infile=0", db)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/root", "LANG=C.UTF-8"}
 		cmd.Stdin = dump
 		if out, err := cmd.CombinedOutput(); err != nil {

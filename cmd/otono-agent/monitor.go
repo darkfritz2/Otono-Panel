@@ -77,7 +77,7 @@ func monitorAction(payload map[string]any) (map[string]any, error) {
 // mysqlRows runs a query as root over the socket and splits the batch output. Batch
 // mode escapes tabs, newlines and backslashes inside values, so a row is one line.
 func mysqlRows(query string) ([][]string, error) {
-	out, err := runFor(20*time.Second, "mysql", "-N", "-B", "-e", query)
+	out, err := runFor(20*time.Second, "mariadb", "-N", "-B", "-e", query)
 	if err != nil {
 		return nil, fmt.Errorf("mysql: %s", lastLines(out, 2))
 	}

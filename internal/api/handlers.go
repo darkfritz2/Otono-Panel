@@ -967,7 +967,13 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.Store.DB.Query(`SELECT d.id,d.account_id,d.engine,d.name,d.username,d.status,d.charset,d.remote_hosts,a.domain FROM account_databases d JOIN accounts a ON a.id=d.account_id
+	servers, err := s.databaseServerAddresses()
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	rows, err := s.Store.DB.Query(`SELECT d.id,d.account_id,d.engine,d.name,d.username,d.status,d.charset,d.remote_hosts,a.domain,
+		COALESCE((SELECT l.server_id FROM database_locations l WHERE l.name=d.name),0) FROM account_databases d JOIN accounts a ON a.id=d.account_id
 		WHERE (?=0 OR d.account_id=?) ORDER BY d.name`, scope, scope)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
@@ -978,12 +984,24 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var d store.Database
 		var remote []byte
-		if rows.Scan(&d.ID, &d.AccountID, &d.Engine, &d.Name, &d.Username, &d.Status, &d.Charset, &remote, &d.Account) == nil {
+		if rows.Scan(&d.ID, &d.AccountID, &d.Engine, &d.Name, &d.Username, &d.Status, &d.Charset, &remote, &d.Account, &d.ServerID) == nil {
 			_ = json.Unmarshal(remote, &d.RemoteHosts)
+			d.Host = "localhost"
+			if at, ok := servers[d.ServerID]; ok {
+				d.Host, d.TLS = at.Host, at.TLS
+				if at.Port != 3306 {
+					d.Host += ":" + strconv.Itoa(at.Port)
+				}
+			}
 			items = append(items, d)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "postgres": postgresInstalled()})
+	used, err := s.databaseServersOf(scope, servers)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "postgres": postgresInstalled(), "servers": used})
 }
 
 // postgresInstalled reports whether the PostgreSQL server is on this host; the installer
@@ -1005,6 +1023,7 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		AccountID             int64
 		Name, Engine, Charset string
 		RemoteHosts           []string
+		ServerID              *int64
 	}
 	if !decode(w, r, &body) {
 		return
@@ -1063,6 +1082,11 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", "A database user of this name exists")
 		return
 	}
+	server, err := s.newDatabaseServer(body.ServerID, scope == 0, body.Engine)
+	if err != nil {
+		writeError(w, 400, "validation_failed", err.Error())
+		return
+	}
 	password := security.RandomToken(18)
 	remote, _ := json.Marshal(body.RemoteHosts)
 	res, err := s.Store.DB.Exec(`INSERT INTO account_databases(account_id,engine,name,username,status,charset,remote_hosts) VALUES (?,?,?,?,'pending',?,?)`, body.AccountID, body.Engine, name, name, body.Charset, remote)
@@ -1075,7 +1099,7 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
-	jobPayload, _ := json.Marshal(map[string]any{"accountId": id, "password": password, "engine": body.Engine, "remoteHosts": body.RemoteHosts, "charset": body.Charset})
+	jobPayload, _ := json.Marshal(map[string]any{"accountId": id, "password": password, "engine": body.Engine, "remoteHosts": body.RemoteHosts, "charset": body.Charset, "serverId": server})
 	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('database.create','queued',?)`, jobPayload)
 	writeJSON(w, 201, map[string]any{"id": id, "name": name, "username": name, "password": password, "engine": body.Engine})
 }
@@ -1314,6 +1338,15 @@ func (s *Server) phpMyAdminSSO(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		payload["databases"] = dbs
+	}
+	dbs, _ := payload["databases"].([]string)
+	server, there, err := s.databaseSignOnServer(r.URL.Query().Get("server"), dbs)
+	if err != nil || scope != 0 && len(there) == 0 {
+		writeError(w, 400, "validation_failed", "None of your databases is on this server")
+		return
+	}
+	if payload["serverId"] = server; scope != 0 {
+		payload["databases"] = there
 	}
 	endpoint, err := s.localEndpoint()
 	if err != nil {

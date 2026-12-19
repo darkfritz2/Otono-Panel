@@ -93,6 +93,11 @@ func main() {
 		updateApply(os.Args[2], os.Args[3], os.Args[4], os.Args[5])
 		return
 	}
+	// A MariaDB upgrade, also in a unit of its own (mariadb_upgrade_run.go).
+	if len(os.Args) == 2 && os.Args[1] == "mariadb-upgrade-apply" {
+		mariadbUpgradeApply()
+		return
+	}
 	log.SetFlags(log.LstdFlags | log.LUTC)
 	inheritPolicySockets() // before anything below runs a command
 	if err := layout.Default().Ensure(); err != nil {
@@ -106,6 +111,7 @@ func main() {
 	if err := ensureTOTPKey(); err != nil {
 		log.Printf("totp key: %v", err)
 	}
+	recoverMariadbUpgrade()
 	go undoRenames() // a database rename cut off by a crash (database_users.go)
 	// The gateway runs this program too: after an update it must not stay on the old one.
 	go func() { _, _ = runFor(time.Minute, "systemctl", "try-restart", appGateUnit) }()
