@@ -310,7 +310,7 @@ func wordpressInstall(payload map[string]any) (map[string]any, error) {
 	}()
 	// Passwords go on stdin (wp-cli --prompt), never in a command line other users can read.
 	wp := func(stdin string, args ...string) error {
-		out, err := userRun(username, home, 3*time.Minute, stdin, []string{"WP_CLI_CACHE_DIR=" + filepath.Join(home, ".wp-cli-cache")}, append([]string{"/usr/local/bin/wp"}, args...)...)
+		out, err := userRun(username, home, 3*time.Minute, stdin, []string{"WP_CLI_CACHE_DIR=" + filepath.Join(home, ".wp-cli-cache")}, append([]string{wpBinary}, args...)...)
 		if err != nil {
 			return fmt.Errorf("wp %s %s: %s", args[0], args[1], lastLines(out, 2))
 		}
@@ -322,7 +322,7 @@ func wordpressInstall(payload map[string]any) (map[string]any, error) {
 	if err := wp(password+"\n", "config", "create", "--path="+abs, "--dbname="+dbName, "--dbuser="+dbUser, "--dbhost=127.0.0.1", "--force", "--prompt=dbpass"); err != nil {
 		return nil, err
 	}
-	url := "http://" + domain + "/" + strings.TrimPrefix(filepath.ToSlash(rel), "public_html/")
+	url := strings.TrimSuffix(siteURL("http", domain, home, abs), "/")
 	if err := wp(adminPass+"\n", "core", "install", "--path="+abs, "--url="+url, "--title="+title, "--admin_user="+adminUser, "--admin_email="+adminEmail, "--skip-email", "--prompt=admin_password"); err != nil {
 		return nil, err
 	}

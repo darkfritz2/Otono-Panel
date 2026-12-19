@@ -86,6 +86,12 @@ func dispatch(req request) (map[string]any, error) {
 		return appControl(req.Payload)
 	case "wordpress.manage":
 		return wordpressManage(req.Payload)
+	case "wordpress.site":
+		return wordpressSite(req.Payload)
+	case "wordpress.scan":
+		return wordpressScan(req.Payload)
+	case "wordpress.cli":
+		return wordpressCLI(req.Payload)
 	case "catalog.install":
 		return catalogInstall(req.Payload)
 	case "software.modules":
