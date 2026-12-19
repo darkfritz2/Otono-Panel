@@ -322,7 +322,12 @@ func (s *Server) accountCreateBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('backup.create','queued',?)`, fmt.Sprintf(`{"backupId":%d}`, id))
+	if s.queueJob("backup.create", map[string]any{"backupId": id}) == 0 {
+		// A row left 'queued' without a job would block every later backup of the account.
+		_, _ = s.Store.DB.Exec("UPDATE backups SET status='failed' WHERE id=?", id)
+		writeError(w, 500, "internal_error", "The backup could not be queued")
+		return
+	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "backup.create", "backup", security.Itoa(id), nil)
 	writeJSON(w, 202, map[string]any{"id": id})
 }
@@ -407,7 +412,12 @@ func (s *Server) accountRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		job["selective"], job["paths"], job["databases"] = true, body.Paths, body.Databases
 	}
 	raw, _ := json.Marshal(job)
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('backup.restore','queued',?)`, string(raw))
+	if _, err := s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('backup.restore','queued',?)`, string(raw)); err != nil {
+		// Back to 'completed': a row left 'restoring' without a job would block the account.
+		_, _ = s.Store.DB.Exec("UPDATE backups SET status='completed' WHERE id=? AND status='restoring'", id)
+		writeError(w, 500, "internal_error", "The restore could not be queued")
+		return
+	}
 	var detail map[string]any
 	if selective {
 		detail = map[string]any{"paths": body.Paths, "databases": body.Databases}

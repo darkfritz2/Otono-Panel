@@ -208,6 +208,10 @@ func (s *Server) addDNSRecord(w http.ResponseWriter, r *http.Request) {
 	if body.TTL <= 0 {
 		body.TTL = store.DefaultDNSTTL
 	}
+	if body.TTL < minDNSTTL || body.TTL > maxDNSTTL {
+		writeError(w, 400, "validation_failed", fmt.Sprintf("The TTL must be %d to %d seconds", minDNSTTL, maxDNSTTL))
+		return
+	}
 	res, err := s.Store.DB.Exec(`INSERT INTO dns_records(zone_id,name,type,content,ttl,priority) VALUES (?,?,?,?,?,?)`, id, body.Name, body.Type, body.Content, body.TTL, body.Priority)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
@@ -372,6 +376,10 @@ func (s *Server) updateDNSRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.TTL <= 0 {
 		body.TTL = store.DefaultDNSTTL
+	}
+	if body.TTL < minDNSTTL || body.TTL > maxDNSTTL {
+		writeError(w, 400, "validation_failed", fmt.Sprintf("The TTL must be %d to %d seconds", minDNSTTL, maxDNSTTL))
+		return
 	}
 	var zoneID int64
 	if err := s.Store.DB.QueryRow("SELECT zone_id FROM dns_records WHERE id=?", id).Scan(&zoneID); err != nil {

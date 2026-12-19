@@ -53,12 +53,13 @@ func (s *Server) addCronFor(w http.ResponseWriter, r *http.Request, accountID in
 	_ = s.Store.DB.QueryRow(`SELECT p.max_cron FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?`, accountID).Scan(&maxCron)
 	if maxCron > 0 {
 		result, err := s.Agent.Call(endpoint, "cron.list", map[string]any{"username": username, "homeDir": home})
-		if err == nil {
-			lines, _ := result["lines"].([]any)
-			if len(lines) >= maxCron {
-				writeError(w, 409, "limit_reached", fmt.Sprintf("Package allows %d cron jobs", maxCron))
-				return
-			}
+		if err != nil { // unknown count: the limit would be skipped
+			writeError(w, 502, "agent_error", err.Error())
+			return
+		}
+		if lines, _ := result["lines"].([]any); len(lines) >= maxCron {
+			writeError(w, 409, "limit_reached", fmt.Sprintf("Package allows %d cron jobs", maxCron))
+			return
 		}
 	}
 	if _, err := s.Agent.Call(endpoint, "cron.add", map[string]any{"username": username, "homeDir": home, "line": line}); err != nil {

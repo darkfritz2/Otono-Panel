@@ -190,12 +190,28 @@ func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request, accountID 
 		return
 	}
 	var owner int64
-	var domain string
-	if err := s.Store.DB.QueryRow("SELECT account_id,domain FROM sites WHERE id=?", id).Scan(&owner, &domain); err != nil || (accountID > 0 && owner != accountID) {
+	var domain, kind string
+	var children, queued int
+	if err := s.Store.DB.QueryRow(`SELECT account_id,domain,site_type,(SELECT COUNT(*) FROM sites c WHERE c.parent_id=sites.id),
+		(SELECT COUNT(*) FROM jobs WHERE type='site.delete' AND status IN ('queued','running') AND CAST(JSON_VALUE(payload,'$.siteId') AS UNSIGNED)=sites.id)
+		FROM sites WHERE id=?`, id).Scan(&owner, &domain, &kind, &children, &queued); err != nil || (accountID > 0 && owner != accountID) {
 		writeError(w, 404, "not_found", "Domain not found")
 		return
 	}
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('site.delete','queued',?)`, fmt.Sprintf(`{"siteId":%d}`, id))
+	// The main site goes with the account (terminate); without it the account has no vhost.
+	if kind == "main" {
+		writeError(w, 409, "conflict", "The main domain of an account cannot be deleted")
+		return
+	}
+	// sites.parent_id has no foreign key: aliases would stay behind, pointing at nothing.
+	if children > 0 {
+		writeError(w, 409, "conflict", "Remove the aliases of this domain first")
+		return
+	}
+	if queued == 0 && s.queueJob("site.delete", map[string]any{"siteId": id}) == 0 {
+		writeError(w, 500, "internal_error", "The removal could not be queued")
+		return
+	}
 	writeJSON(w, 202, map[string]any{"status": "deleting", "domain": domain})
 }
 

@@ -53,6 +53,9 @@ var (
 
 // createApp registers an app on a free port in 30000..32767 and queues its deployment.
 // The agent checks the command and the app root again before it writes the unit file.
+// shortcut: one fixed limit for every account, make it a package column when a customer needs more.
+const maxAppsPerAccount = 20
+
 func (s *Server) createApp(w http.ResponseWriter, r *http.Request, accountID int64) {
 	var body struct {
 		Name, Runtime, Command, AppRoot, Domain string
@@ -82,6 +85,13 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request, accountID int
 	body.Domain = strings.ToLower(strings.TrimSpace(body.Domain))
 	appURL := s.appURL(r, body.Domain, body.Port)
 	if body.Domain != "" && !s.appDomainFree(w, accountID, 0, body.Domain) {
+		return
+	}
+	// Ports are shared by the whole server: one account must not take them all.
+	var have int
+	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM app_services WHERE account_id=?", accountID).Scan(&have)
+	if have >= maxAppsPerAccount {
+		writeError(w, 409, "limit_reached", fmt.Sprintf("An account can have %d apps", maxAppsPerAccount))
 		return
 	}
 	// One statement, so two requests cannot both take the port.

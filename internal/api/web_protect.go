@@ -11,6 +11,10 @@ import (
 
 // directoryPrivacyStatus reports whether a folder is password-protected.
 func (s *Server) directoryPrivacyStatus(w http.ResponseWriter, r *http.Request, accountID int64) {
+	if path := r.URL.Query().Get("path"); path != "" && !safeFilePath(path) {
+		writeError(w, 400, "validation_failed", "Invalid path")
+		return
+	}
 	result, err := s.fileAgent(accountID, "directory.privacy", r.URL.Query().Get("path"), map[string]any{"action": "status"})
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
