@@ -286,6 +286,9 @@ func filterMessage(payload map[string]any) (map[string]any, error) {
 		return scanResult, nil
 	}
 	message = filtered
+	if mailRoutingMode(domain) == "local" && hostedLocally(domain) && !strings.HasPrefix(message, mailScanFolderH+": Junk\n") && mailCountryJunk(payload) {
+		message = mailScanFolderH + ": Junk\n" + message
+	}
 	// Mail filed as spam gets no challenge: its sender is most likely forged (backscatter).
 	junk := strings.HasPrefix(message, mailScanFolderH+": Junk\n")
 	if validEnvelopeSender(sender) && !junk && mailRoutingMode(domain) == "local" && boxtrapperEnabled(domain) && !boxtrapperWhitelisted(domain, sender) && !strings.HasPrefix(sender, "boxtrapper@") {

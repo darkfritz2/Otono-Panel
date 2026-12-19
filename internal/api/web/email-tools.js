@@ -293,3 +293,65 @@ async function archive(el, ui, ctx, again) {
     };
   });
 }
+
+// mailServerTools adds the cards of the administrator's Mail server settings page.
+export async function mailServerTools(content, ui) {
+  await slot(content, ui, 'Mail by country', (el, again) => countryFilter(el, ui, again));
+}
+
+// ---- Mail by country -------------------------------------------------------------------------
+// ISO 3166 codes; the browser knows the names.
+const countryCodes =
+  'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW'.split(
+    ' ',
+  );
+async function countryFilter(el, ui, again) {
+  const { esc } = ui;
+  const d = await ui.api('/api/mail/country-filter');
+  const names = new Intl.DisplayNames(['en'], { type: 'region' });
+  const name = (code) => names.of(code) || code;
+  const all = countryCodes.map((code) => ({ code, name: name(code) })).sort((a, b) => a.name.localeCompare(b.name));
+  const chosen = new Map([...d.refuse.map((c) => [c, 'refuse']), ...d.junk.map((c) => [c, 'junk'])]);
+  el.innerHTML = card(
+    'Mail by country',
+    `<p class="small muted">Refuses mail from other mail servers in the countries you choose, or files it in the Junk folder. This applies to every domain on this server. People who sign in to send, this server's own programs and mail to postmaster@ are never checked. When the country of an address is not known, the mail is accepted.</p>
+    <p class="small">What counts is where the sending mail server stands, not the person: mail from Gmail or Outlook mostly comes from the United States or Europe.</p>
+    ${d.database ? `<p class="small muted">Country database of ${esc(d.databaseDate || 'unknown date')} (IP geolocation by DB-IP).</p>` : '<p class="small"><span class="badge warn">Not working</span> The country database is not on this server, so no mail is checked. Download it on the GeoIP page first.</p>'}
+    <div class="grid cols-3"><div class="field"><label for="cf-q">Find a country</label><input id="cf-q" placeholder="Type a name"></div><div class="field"><label for="cf-code">Country</label><select id="cf-code">${all.map((c) => `<option value="${c.code}">${esc(c.name)} (${c.code})</option>`).join('')}</select></div><div class="field"><label for="cf-act">Its mail is</label><select id="cf-act"><option value="refuse">refused</option><option value="junk">filed in Junk</option></select></div></div>
+    <button class="btn sm" id="cf-add">Add country</button>
+    <div id="cf-list" style="margin-top:10px"></div>
+    <div class="field" style="margin-top:10px"><label for="cf-allow">Always accept from these addresses (one IP address or range per line)</label><textarea id="cf-allow" rows="4" class="mono">${esc(d.allow.join('\n'))}</textarea></div>
+    <button class="btn sm primary" id="cf-save">Save</button>`,
+  );
+  const draw = () => {
+    byId('cf-list').innerHTML = table(
+      esc,
+      ['Country', 'Its mail is', ''],
+      [...chosen].sort((a, b) => name(a[0]).localeCompare(name(b[0]))),
+      ([code, act]) =>
+        `<tr><td>${esc(name(code))} (${esc(code)})</td><td>${act === 'refuse' ? 'refused' : 'filed in Junk'}</td><td><button class="btn sm danger" data-cf-del="${esc(code)}">Remove</button></td></tr>`,
+      'No country chosen: mail is accepted from everywhere.',
+    );
+    el.querySelectorAll('[data-cf-del]').forEach((b) => {
+      b.onclick = () => {
+        chosen.delete(b.dataset.cfDel);
+        draw();
+      };
+    });
+  };
+  draw();
+  ui.selectSearch('cf-q', 'cf-code', (v) => (byId('cf-code').value = v));
+  byId('cf-add').onclick = () => {
+    chosen.set(byId('cf-code').value, byId('cf-act').value);
+    draw();
+  };
+  run(ui, 'cf-save', async () => {
+    const pick = (act) => [...chosen].filter((c) => c[1] === act).map((c) => c[0]);
+    await ui.api(
+      '/api/mail/country-filter',
+      j('PUT', { refuse: pick('refuse'), junk: pick('junk'), allow: byId('cf-allow').value.split('\n') }),
+    );
+    ui.toast('Mail by country saved');
+    await again();
+  });
+}

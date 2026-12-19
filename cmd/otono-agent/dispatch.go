@@ -553,6 +553,8 @@ func dispatch(req request) (map[string]any, error) {
 	// Domain forward, archive, country filter, permission repair, shared calendars (docs/EMAIL_TOOLS.md).
 	case "mail.domainforward":
 		return mailDomainForward(req.Payload)
+	case "mail.country":
+		return mailCountry(req.Payload)
 	case "mail.archive":
 		return mailArchiveOp(req.Payload)
 	default:
