@@ -39,7 +39,8 @@ func (s *Server) resellerByUser(userID int64) (store.Reseller, error) {
 	if err := s.Store.DB.QueryRow(resellerUsageSQL, r.ID).Scan(&r.AccountCount, &r.DiskUsedMB, &r.BandwidthUsedMB); err != nil {
 		return r, err
 	}
-	rows, _ := s.Store.DB.Query("SELECT ip_address FROM reseller_ips WHERE reseller_id=? ORDER BY ip_address", r.ID)
+	// A reserved address is not offered or given, also when it was delegated before.
+	rows, _ := s.Store.DB.Query("SELECT ip_address FROM reseller_ips WHERE reseller_id=? AND ip_address NOT IN (SELECT address FROM reserved_ips) ORDER BY ip_address", r.ID)
 	if rows != nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -482,6 +483,10 @@ func (s *Server) createReseller(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "validation_failed", "Invalid IP "+rawIP)
 			return
 		}
+		if denied := s.reservedIP(addr.String()); denied != nil {
+			denied.write(w)
+			return
+		}
 		if _, err := tx.Exec("INSERT INTO reseller_ips(reseller_id,ip_address) VALUES (?,?)", resellerID, addr.String()); err != nil {
 			writeError(w, 409, "conflict", "Duplicate IP "+rawIP)
 			return
@@ -582,6 +587,10 @@ func (s *Server) addResellerIP(w http.ResponseWriter, r *http.Request) {
 	addr, err := netip.ParseAddr(strings.TrimSpace(body.IPAddress))
 	if err != nil {
 		writeError(w, 400, "validation_failed", "Invalid IP")
+		return
+	}
+	if denied := s.reservedIP(addr.String()); denied != nil {
+		denied.write(w)
 		return
 	}
 	if _, err := s.Store.DB.Exec("INSERT INTO reseller_ips(reseller_id,ip_address,note) VALUES (?,?,?)", id, addr.String(), body.Note); err != nil {

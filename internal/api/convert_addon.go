@@ -182,6 +182,10 @@ func (s *Server) convertAddon(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", "The account must be active")
 		return
 	}
+	if denied := s.reservedIP(ip); denied != nil { // the new account gets the same address
+		denied.write(w)
+		return
+	}
 	var busy int
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running') AND type IN ('account.move','account.convert') AND JSON_VALUE(payload,'$.accountId')=?`, id).Scan(&busy)
 	if busy > 0 {

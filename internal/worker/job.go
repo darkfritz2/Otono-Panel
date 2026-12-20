@@ -131,6 +131,8 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"mariadb.upgrade": (*Worker).jobMariadbUpgrade,
 
+	"network.move": (*Worker).jobNetworkMove,
+
 	"php.configure": (*Worker).jobPHPConfigure,
 	"php.extension": (*Worker).jobPHPExtension,
 
@@ -235,4 +237,5 @@ type jobPayload struct {
 	Kind           string         `json:"kind"`
 	Name           string         `json:"name"`
 	Action         string         `json:"action"`
+	MoveID         int64          `json:"moveId"`
 }

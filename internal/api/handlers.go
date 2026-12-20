@@ -145,7 +145,11 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		writeError(w, 400, "validation_failed", "Invalid IP address")
 		return 0, false
 	}
-	body.IPAddress = parsedIP.String()
+	body.IPAddress = parsedIP.Unmap().String()
+	if denied := s.reservedIP(body.IPAddress); denied != nil {
+		denied.write(w)
+		return 0, false
+	}
 	if !security.StrongPassword(body.Password, body.Username, body.Domain) {
 		writeError(w, 400, "weak_password", passwordPolicyMessage())
 		return 0, false
@@ -449,6 +453,9 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 		return
 	case "change_ip":
 		ip, denied := parseAccountIP(body.IPAddress)
+		if denied == nil {
+			denied = s.reservedIP(ip)
+		}
 		if denied == nil {
 			denied = s.queueIPChange(r, a, ip)
 		}

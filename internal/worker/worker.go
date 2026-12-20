@@ -101,6 +101,7 @@ func (w *Worker) Start(ctx context.Context) {
 		}
 	}
 	w.releaseHomeBackups()
+	w.releaseIPMoves()
 	_, _ = w.Store.DB.Exec(`UPDATE account_databases SET status='active' WHERE status='renaming' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.type='database.rename' AND j.status='queued' AND JSON_VALUE(j.payload,'$.databaseId')=account_databases.id)`)
 	_, _ = w.Store.DB.Exec(`UPDATE migrations SET status='failed',message='interrupted by a panel restart; start it again',finished_at=UTC_TIMESTAMP(3) WHERE status IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status='queued' AND JSON_VALUE(j.payload,'$.migrationId')=migrations.id)`)
 	// Rows from older builds still hold passwords and keys (finish removes them now).
@@ -215,4 +216,5 @@ func (w *Worker) reapStuck() {
 		notify.Admin(w.Store.DB, "job_failed", fmt.Sprintf("job %d (%s) timed out", j.id, j.typ), fmt.Sprintf("Job %d (%s) ran for more than 6 hours and was marked failed. See the Jobs page.", j.id, j.typ))
 	}
 	w.releaseHomeBackups()
+	w.releaseIPMoves()
 }

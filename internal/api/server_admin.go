@@ -252,6 +252,10 @@ func (s *Server) serverAddress(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "validation_failed", "Enter the server's public IPv4 address, such as 203.0.113.10")
 			return
 		}
+		if denied := s.reservedIP(addr.String()); denied != nil { // every new account gets this address
+			denied.write(w)
+			return
+		}
 		if err := s.Store.SetSetting("server.ip", addr.String()); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
@@ -259,7 +263,12 @@ func (s *Server) serverAddress(w http.ResponseWriter, r *http.Request) {
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "server.ip", "server", addr.String(), map[string]any{"ip": clientIP(r)})
 	}
 	current, _ := s.Store.Setting("server.ip", "").(string)
-	result := map[string]any{"serverIp": current, "addresses": []any{}}
+	reserved := []string{} // the form does not offer these
+	if err := s.eachPair("SELECT address,note FROM reserved_ips", func(ip, _ string) { reserved = append(reserved, ip) }); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	result := map[string]any{"serverIp": current, "addresses": []any{}, "reserved": reserved}
 	if endpoint, err := s.localEndpoint(); err == nil {
 		if network, err := s.Agent.Call(endpoint, "network.info", map[string]any{}); err == nil {
 			result["addresses"] = network["addresses"]

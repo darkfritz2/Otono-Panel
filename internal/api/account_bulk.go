@@ -185,7 +185,7 @@ func ownerChangeDenied(a *accountRow, reseller *store.Reseller) *actionError {
 		return denied
 	}
 	if !containsString(reseller.IPs, a.IP) {
-		return &actionError{409, "invalid_ip", "The account's IP " + a.IP + " is not delegated to this reseller; delegate it or change the account IP first"}
+		return &actionError{409, "invalid_ip", "The account's IP " + a.IP + " is reserved or not delegated to this reseller; delegate it or change the account IP first"}
 	}
 	return nil
 }
@@ -605,6 +605,8 @@ func (s *Server) bulkAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 	case "change_owner":
 		plan.owner, denied = s.newOwner(*body.ResellerID)
+	case "change_ip":
+		denied = s.reservedIP(body.IPAddress)
 	}
 	if denied != nil {
 		denied.write(w)
