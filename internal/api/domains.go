@@ -17,13 +17,15 @@ var domainNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-
 
 // listDomains returns the sites of one account.
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request, accountID int64) {
-	rows, err := s.Store.DB.Query(`SELECT s.id,s.domain,s.site_type,COALESCE(s.document_root,''),COALESCE(s.redirect_to,''),s.status,COALESCE(s.parent_id,0),s.created_at
+	rows, err := s.Store.DB.Query(`SELECT s.id,s.domain,IF(s.domain=(SELECT a.domain FROM accounts a WHERE a.id=s.account_id),'main',IF(s.site_type='main','addon',s.site_type)),COALESCE(s.document_root,''),COALESCE(s.redirect_to,''),s.status,COALESCE(s.parent_id,0),s.created_at
 		FROM sites s WHERE s.account_id=? ORDER BY s.domain`, accountID)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	defer rows.Close()
+	// The main site is the one named like the account (deleteDomain): site_type defaults to
+	// 'main' for every site an administrator adds on the Sites page.
 	// parent_id is NULL for main sites and for sites imported from a cPanel backup: a NULL
 	// scanned into an int64 dropped the row, which left the Domains tab empty.
 	items := []map[string]any{}

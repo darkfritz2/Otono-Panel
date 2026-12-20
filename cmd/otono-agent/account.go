@@ -471,6 +471,8 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 	if !usernameRE.MatchString(username) {
 		return nil, errors.New("invalid account")
 	}
+	// A later account of the same name must not find this one's list of stopped apps.
+	_ = os.Remove(filepath.Join(suspendedAppsDir, username))
 	// /home/<user> or /home2/<user>: an account may have moved to the second disk.
 	home, err := cleanManagedHome(home)
 	if err != nil {

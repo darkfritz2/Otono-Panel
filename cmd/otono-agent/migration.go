@@ -389,7 +389,7 @@ func restoreArchiveHome(username, home, source string, copyHome func() error) er
 		if err := pack.Start(); err != nil {
 			return err
 		}
-		err = userRunIO(username, home, 6*time.Hour, nil, files, io.Discard, &unpackErr, "tar", "-xpf", "-", "-C", home)
+		err = userRunIO(username, home, 6*time.Hour, nil, files, io.Discard, &unpackErr, "tar", "-xpf", "-", "--no-overwrite-dir", "-C", home)
 		_, _ = io.Copy(io.Discard, files) // let tar end when the unpacking stopped early
 		if werr := pack.Wait(); err == nil && werr != nil {
 			return fmt.Errorf("home: %s", strings.TrimSpace(packErr.String()))

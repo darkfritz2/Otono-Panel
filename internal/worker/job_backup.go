@@ -311,6 +311,7 @@ func (w *Worker) jobBackupRetention(j *job) {
 	}
 	keep["daily"], keep["weekly"], keep["monthly"] = daily, weekly, monthly
 	rows, err := w.Store.DB.Query(`SELECT id,COALESCE(account_id,0),username,tier,created_at,path,encrypted_path,archive_path FROM backups b WHERE status='completed' AND path LIKE '/var/backups/otono/snapshots/%'
+			AND NOT EXISTS (SELECT 1 FROM backup_uploads u WHERE u.backup_id=b.id AND u.status IN ('queued','running'))
 			AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status IN ('queued','running') AND ((j.type='backup.restore' AND JSON_VALUE(j.payload,'$.backupId')=b.id) OR (j.type='account.provision' AND JSON_VALUE(j.payload,'$.restoreBackupId')=b.id)))
 			ORDER BY account_id,id DESC`)
 	if err != nil {

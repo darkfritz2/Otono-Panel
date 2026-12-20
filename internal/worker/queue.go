@@ -50,6 +50,10 @@ func (w *Worker) nextJobQuery() (string, error) {
 		// must leave slots for the customers' jobs.
 		` AND (q.type NOT IN ('backup.create','backup.upload') OR (SELECT COUNT(*) FROM jobs m WHERE m.type IN ('backup.create','backup.upload') AND m.status='running')<2)` +
 		// Retention counts the finished backups: it waits for the ones queued before it.
+		// A backup held by that limit keeps its place: the account's later jobs (a restore, a
+		// terminate) do not overtake it.
+		` AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.status='queued' AND o.id<q.id AND o.type IN ('backup.create','backup.upload') AND ` +
+		JobAccountSQL("o.payload") + ` = ` + JobAccountSQL("q.payload") + `)` +
 		` AND (q.type<>'backup.retention' OR NOT EXISTS (SELECT 1 FROM jobs b WHERE b.type='backup.create' AND b.status IN ('queued','running') AND b.id<q.id))`
 	// A panel update restarts the panel, so it waits for the running long jobs; the short jobs
 	// behind it keep moving, but no new long one starts, or the update would never get its turn.

@@ -22,7 +22,7 @@ func cronPath(username string) (string, error) {
 	}
 	// Never root's or a service's crontab: a line there is a command of that user.
 	if account, err := user.Lookup(username); err == nil {
-		if uid, err := strconv.Atoi(account.Uid); err != nil || uid < 1000 {
+		if uid, err := strconv.Atoi(account.Uid); err != nil || uid < 1000 || uid > 60000 { // 65534: nobody
 			return "", errors.New("not a panel account")
 		}
 	}

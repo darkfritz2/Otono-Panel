@@ -67,6 +67,17 @@ func TestBackupQueueOrderLive(t *testing.T) {
 	if got := next(); got != create {
 		t.Fatalf("first job %d, want the backup %d", got, create)
 	}
+	// Two backups of other accounts run: this one is held, and its account's suspend with it.
+	busy := []int64{}
+	for range 2 {
+		busy = append(busy, exec("INSERT INTO jobs(type,status,payload) VALUES ('backup.upload','running','{}')"))
+	}
+	if got := next(); got != otherAccount {
+		t.Fatalf("beside a held backup job %d runs, want the other account's %d", got, otherAccount)
+	}
+	for _, id := range busy {
+		exec("UPDATE jobs SET status='completed' WHERE id=?", id)
+	}
 	exec("UPDATE jobs SET status='running' WHERE id=?", create)
 	// The backup runs: retention and the same account's suspend wait, the other account moves on.
 	if got := next(); got != otherAccount {

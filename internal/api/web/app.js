@@ -286,7 +286,8 @@ new MutationObserver(() => {
 addEventListener('keydown', (event) => {
   // Not from a text box with content: Escape there would throw away what was typed.
   if (event.key !== 'Escape' || modalEl.hidden || event.defaultPrevented) return;
-  if (event.target.closest?.('textarea, .CodeMirror') && modalEl.querySelector('textarea')?.value) return;
+  // CodeMirror keeps its text itself, so an editor always counts as filled.
+  if (event.target.closest?.('.CodeMirror') || (event.target.matches?.('textarea') && event.target.value)) return;
   modalClose();
 });
 
