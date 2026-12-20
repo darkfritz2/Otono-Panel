@@ -175,9 +175,10 @@ var longOps = map[string]bool{
 	"backup.prune": true, "backup.engine": true, // restic forget --prune, the restic install
 	// Detections that walk whole homes, many databases or many sites (docs/DETECTIONS.md).
 	"detect.files": true, "detect.wpverify": true, "detect.wphash": true, "detect.db": true, "detect.weblog": true, "detect.cloak": true,
-	"mariadb.upgrade":  true, // every table is checked before anything changes
-	"account.measure":  true, // du of a large home
-	"phptrace.install": true, // dnf plus an Excimer build from source (docs/MONITOR.md)
+	"mariadb.upgrade":    true, // every table is checked before anything changes
+	"account.measure":    true, // du of a large home
+	"malware.signatures": true, // three downloads and the trial, up to 5 minutes each
+	"phptrace.install":   true, // dnf plus an Excimer build from source (docs/MONITOR.md)
 }
 
 // LongOp reports whether op is one of longOps (the agent keeps such a connection open as long).
