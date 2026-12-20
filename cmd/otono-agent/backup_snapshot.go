@@ -1190,6 +1190,7 @@ func backupPrune(payload map[string]any) (map[string]any, error) {
 			// The account's snapshots folder, once its snapshots are gone. os.Remove takes
 			// only an empty folder: a snapshot the database no longer lists stays.
 			_ = os.Remove(filepath.Join("/var/backups/otono/snapshots", user))
+			_ = os.Remove(filepath.Join("/var/backups/otono/archives", user)) // same: only when empty
 		}
 	}
 	for username := range resticUsers {

@@ -590,7 +590,9 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 	heldOut := outholdForget(username)
 	// The account's folder is what tells a panel account from a person's login (panelAccount),
 	// and a new account of this name must not find the old site records: it goes with the user.
-	if linuxUserExists(username) {
+	// Only on "no such user": a lookup that failed for another reason says nothing.
+	var unknown user.UnknownUserError
+	if _, err := user.Lookup(username); !errors.As(err, &unknown) {
 		_ = layout.Default().UpdateStatus(username, "terminated")
 	} else if err := layout.Default().RemoveAccount(username); err != nil {
 		log.Printf("terminate %s: account folder: %v", username, err)
