@@ -15,7 +15,7 @@ const card = (title, body, intro = '') =>
   `<div class="card" style="margin-top:14px"><h2>${title}</h2>${intro ? `<p class="small muted">${intro}</p>` : ''}${body}</div>`;
 const table = (heads, rows, empty) =>
   `<div class="table-wrap"><table><thead><tr>${heads.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${heads.length}" class="muted">${empty}</td></tr>`}</tbody></table></div>`;
-const row = 'style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"';
+const row = 'style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px"';
 
 export async function csf(content, ui) {
   const { esc } = ui;
@@ -131,7 +131,7 @@ async function addresses(body, ctx) {
   const form = body.querySelector('#csf-address');
   const sync = () => (body.querySelector('#csf-temp').hidden = !form.elements.action.value.startsWith('temp-'));
   form.elements.action.onchange = sync;
-  if (ctx.params.get('do')) form.elements.action.value = ctx.params.get('do');
+  if (ctx.params.get('set')) form.elements.action.value = ctx.params.get('set');
   sync();
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -185,7 +185,7 @@ async function blocked(body, ctx) {
   filterForm(body, ctx);
   body
     .querySelectorAll('[data-csf-ip]')
-    .forEach((b) => (b.onclick = () => ctx.go({ tab: 'addresses', ip: b.dataset.csfIp, do: 'allow' })));
+    .forEach((b) => (b.onclick = () => ctx.go({ tab: 'addresses', ip: b.dataset.csfIp, set: 'allow' })));
 }
 
 async function log(body, ctx) {

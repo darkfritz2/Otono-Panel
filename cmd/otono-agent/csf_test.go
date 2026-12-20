@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -31,6 +32,12 @@ func TestCSFSignedSums(t *testing.T) {
 	}
 	if !strings.Contains(text, "b84da3bc765c011407aed8d5d9833c8236565e5ab2529908e821c37fc041691e") || strings.Contains(text, "99.99") {
 		t.Errorf("signed text: %q", text)
+	}
+	if sum, err := csfSumOf(signed, "csf-firewall-v16.03.tgz"); sum != "b84da3bc765c011407aed8d5d9833c8236565e5ab2529908e821c37fc041691e" {
+		t.Errorf("checksum = %q, %v", sum, err)
+	}
+	if _, err := csfSumOf(signed, "csf-firewall-v16.04.tgz"); err == nil {
+		t.Error("another version was accepted")
 	}
 	if _, err := csfSignedSums([]byte(strings.Replace(string(signed), "b84da3bc", "b84da3bd", 1))); err == nil {
 		t.Error("a changed checksum was accepted")
@@ -121,6 +128,30 @@ func TestCSFLogs(t *testing.T) {
 	if temp := csfTemporary(file, "block"); len(temp) != 1 || temp[0]["until"] != "1970-01-01T01:16:40Z" || temp[0]["comment"] != "lfd: (sshd) failed | x" {
 		t.Errorf("%v", temp)
 	}
+}
+
+// TestCSFLatestLive asks GitHub; it keeps nothing.
+func TestCSFLatestLive(t *testing.T) {
+	if os.Getenv("OTONO_CSF_LIVE") == "" {
+		t.Skip("OTONO_CSF_LIVE is not set")
+	}
+	version, err := csfLatest()
+	if err != nil || csfNewer("16.03", version) {
+		t.Fatalf("latest = %q, %v", version, err)
+	}
+	signed, err := crsGet(fmt.Sprintf(csfDownload, version, "sha256sum.txt.asc"), 64<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := csfSumOf(signed, "csf-firewall-v"+version+".tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := crsGet(fmt.Sprintf(csfDownload, version, "csf-firewall-v"+version+".tgz"), 64<<20)
+	if err != nil || csfHash(archive) != want {
+		t.Fatalf("archive: %v", err)
+	}
+	t.Log(version, len(archive))
 }
 
 // TestCSFReplace changes the installed CSF. deploy/csf_update_test.sh runs it on a copy of a

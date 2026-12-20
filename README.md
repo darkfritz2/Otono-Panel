@@ -72,7 +72,7 @@ Release validation and known gaps: [docs/RELEASE_VALIDATION.md](docs/RELEASE_VAL
 Security review remediation: [docs/SECURITY_REMEDIATION.md](docs/SECURITY_REMEDIATION.md).
 
 Not fully validated in this build: real cPanel transfer, public ACME issuance,
-CSF on a host with CSF installed, live OLS/LSWS, and external S3/Drive/WebDAV/
+live OLS/LSWS, and external S3/Drive/WebDAV/
 Rsync destinations. MailScanner is installed by the agent when an
 administrator turns it on; it is not bundled.
 

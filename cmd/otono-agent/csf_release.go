@@ -4,9 +4,7 @@ package main
 // project's own signature instead of a fixed version and checksum. See docs/FIREWALL_2FA.md.
 
 import (
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -145,6 +143,21 @@ func csfSignedSums(signed []byte) (string, error) {
 	return "", errors.New("the signature of the CSF release is not valid; it was not installed")
 }
 
+// csfSumOf returns the signed SHA-256 of the release file name. The version is in that name, so an
+// older release under a new tag is refused.
+func csfSumOf(signed []byte, name string) (string, error) {
+	sums, err := csfSignedSums(signed)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(sums, "\n") {
+		if f := strings.Fields(line); len(f) == 2 && strings.TrimPrefix(f[1], "*") == name {
+			return f[0], nil
+		}
+	}
+	return "", fmt.Errorf("the signed checksums do not name %s", name)
+}
+
 // csfFetch puts the checked archive of version into csfWorkDir and unpacks it there.
 func csfFetch(version string) (string, error) {
 	name := "csf-firewall-v" + version + ".tgz"
@@ -152,25 +165,15 @@ func csfFetch(version string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sums, err := csfSignedSums(signed)
+	want, err := csfSumOf(signed, name)
 	if err != nil {
 		return "", err
-	}
-	want := ""
-	for _, line := range strings.Split(sums, "\n") {
-		// The version is in the signed file name: an older release under a new tag is refused.
-		if f := strings.Fields(line); len(f) == 2 && strings.TrimPrefix(f[1], "*") == name {
-			want = f[0]
-		}
-	}
-	if want == "" {
-		return "", fmt.Errorf("the signed checksums do not name %s", name)
 	}
 	archive, err := crsGet(fmt.Sprintf(csfDownload, version, name), 64<<20)
 	if err != nil {
 		return "", err
 	}
-	if sum := sha256.Sum256(archive); hex.EncodeToString(sum[:]) != want {
+	if csfHash(archive) != want {
 		return "", errors.New("the CSF download does not match its signed SHA-256; not installed")
 	}
 	_ = os.RemoveAll(csfWorkDir)
