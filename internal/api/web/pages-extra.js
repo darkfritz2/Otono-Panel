@@ -3424,6 +3424,7 @@ export const pages = {
   dnsttl: async (content, ui) => (await import('./dns-certs.js')).dnsTTL(content, ui),
   dbservers: async (content, ui) => (await import('./databases.js')).databaseServers(content, ui),
   postgres: async (content, ui) => (await import('./databases.js')).postgres(content, ui),
+  queries: async (content, ui) => (await import('./queries.js')).queries(content, ui),
   profile,
   users: async (content, ui) => (await import('./account-access.js')).users(content, ui),
   apitokens: async (content, ui) => (await import('./account-access.js')).apiTokens(content, ui),

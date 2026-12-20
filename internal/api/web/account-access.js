@@ -41,6 +41,7 @@ const navArea = {
   emailtools: 'mail',
   databases: 'databases',
   postgres: 'databases',
+  queries: 'databases',
   files: 'files',
   ftp: 'files',
   webdisk: 'files',

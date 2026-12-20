@@ -933,6 +933,7 @@ const NAV = {
         ['databases', 'Databases', 'mysql mariadb postgresql phpmyadmin remote sql'],
         ['dbservers', 'Database servers', 'mysql mariadb remote server upgrade version'],
         ['postgres', 'PostgreSQL', 'postgres tables query sql'],
+        ['queries', 'Running queries', 'process list slow stop kill connections sql mysql mariadb postgres'],
         ['mariadb', 'MariaDB tuning', 'my.cnf innodb configuration sql'],
       ],
     ],
@@ -1088,6 +1089,7 @@ const NAV = {
       [
         ['databases', 'Databases', 'mysql mariadb phpmyadmin'],
         ['postgres', 'PostgreSQL', 'postgres tables query sql'],
+        ['queries', 'Running queries', 'process list slow stop connections sql mysql mariadb postgres'],
       ],
     ],
     [
@@ -1163,6 +1165,7 @@ const accountFeatureKey = {
   logs: 'metrics',
   ssh: 'ssh_access',
   postgres: 'databases',
+  queries: 'databases',
 };
 
 // Feature key that decides whether an account sees each sidebar item. Only a feature set to false
