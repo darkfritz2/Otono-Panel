@@ -5590,61 +5590,23 @@ async function renderJobs(content) {
 // the page; an unknown route shows the account dashboard.
 async function renderAccountPage(route, content) {
   if (route === '2fa') return renderTwoFactor(content);
-  if (route === 'databases' && state.accountFeatures?.databases === false) {
-    content.innerHTML = head('Databases', 'This feature is disabled for your account.');
-    return;
-  }
-  if (route === 'backups' && state.accountFeatures?.backup_manager === false) {
-    content.innerHTML = head('Backups', 'This feature is disabled for your account.');
-    return;
-  }
-  if (route === 'files' && state.accountFeatures?.file_manager === false) {
-    content.innerHTML = head('File Manager', 'This feature is disabled for your account.');
+  // The menu's own table, so a page that leaves the menu always says why, also one of pages-extra.js.
+  if (state.accountFeatures?.[accountNavGate[route]] === false) {
+    const [, label] = NAV.account.flatMap(([, , items]) => items).find(([key]) => key === route);
+    content.innerHTML = head(label, 'This feature is disabled for your account.');
     return;
   }
   if (route === 'files') return renderFiles(content);
-  if (route === 'cron' && state.accountFeatures?.cron_jobs === false) {
-    content.innerHTML = head('Cron Jobs', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'cron') return renderCron(content);
-  if (route === 'git' && state.accountFeatures?.app_manager === false) {
-    content.innerHTML = head('Git Deploy', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'domains') return renderDomains(content);
-  if (route === 'apps' && state.accountFeatures?.app_manager === false) {
-    content.innerHTML = head('Applications', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'apps') return renderApps(content);
   if (route === 'git') return renderGit(content);
-  if (route === 'stats' && state.accountFeatures?.awstats === false) {
-    content.innerHTML = head('Statistics', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'stats') return renderStats(content);
-  if (route === 'cache' && state.accountFeatures?.nginx_cache === false) {
-    content.innerHTML = head('NGINX Cache', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'cache') return renderCache(content);
   if (route === 'mailtracking') return renderMailTracking(content);
   if (route === 'waf') return renderWAF(content);
-  if (route === 'terminal' && state.accountFeatures?.browser_terminal === false) {
-    content.innerHTML = head('Terminal', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'terminal') return renderAdminTerminal(content, true);
-  if (route === 'ipblocker' && state.accountFeatures?.ip_blocker === false) {
-    content.innerHTML = head('IP Blocker', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'ipblocker') return renderIPBlocker(content);
-  if (accountFeatureKey[route] && state.accountFeatures?.[accountFeatureKey[route]] === false) {
-    content.innerHTML = head(route, 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'mail') return renderMail(content);
   if (route === 'dns') return renderDNS(content);
   if (route === 'ftp') return renderFTP(content);
@@ -7621,29 +7583,73 @@ async function renderMariaDB(content) {
 // ---- Admin: OWASP rule set (/crs) ----------------------------------------------------------
 async function renderCRS(content) {
   const s = await api('/api/security/crs');
-  const action = !s.installed
-    ? ['install', 'Install rule set']
-    : s.enabled
-      ? ['disable', 'Disable']
-      : ['enable', 'Enable'];
+  const own = s.source === 'panel';
+  const button = (action, label, kind = '') =>
+    `<button type="button" class="btn ${kind}" data-crs="${action}">${esc(label)}</button>`;
+  const buttons = [];
+  if (!s.installed) buttons.push(button('install', 'Install ModSecurity and rules', 'primary'));
+  else {
+    // Long-term support chosen after "latest": its newest version is an older one.
+    const older = own && s.latest && s.latest.localeCompare(s.version, 'en', { numeric: true }) < 0;
+    if (!own || (s.latest && s.latest !== s.version))
+      buttons.push(
+        button(
+          'update',
+          s.latest ? `Install ${s.latest}${older ? ' (older)' : ''}` : 'Install the newest version',
+          older ? '' : 'primary',
+        ),
+      );
+    if (s.newLine && s.newLine !== s.version) buttons.push(button('newline', `Move to long-term line ${s.newLine}`));
+    buttons.push(button('check', 'Check now'));
+    buttons.push(button(s.enabled ? 'disable' : 'enable', s.enabled ? 'Disable' : 'Enable'));
+    if (s.previous && s.enabled) buttons.push(button('previous', `Go back to ${s.previous}`));
+  }
   content.innerHTML = head(
     'OWASP Core Rule Set',
     'Generic attack rules (SQL injection, XSS, path traversal, …) for ModSecurity.',
   );
-  content.innerHTML += `<div class="card"><p>Status: ${s.installed ? badge(s.enabled ? 'active' : 'disabled') : badge('not installed')} ${s.version ? `<span class="mono small">v${esc(s.version)}</span>` : ''} <span class="small muted">${s.activeFiles} rule files loaded</span></p>
+  content.innerHTML += `<div class="card"><h2>Rules</h2><p>Status: ${s.installed ? badge(s.enabled ? 'active' : 'disabled') : badge('not installed')} ${s.version ? `<span class="mono small">v${esc(s.version)}</span>` : ''} <span class="small muted">${fmt(s.activeFiles)} rule files loaded</span></p>
+    ${s.source === 'package' ? '<p class="small">These rules are the older package of the distribution. Installing the newest version replaces it.</p>' : ''}
+    <p class="small muted">${s.checkedAt ? `Last check: ${esc(new Date(s.checkedAt).toLocaleString())}.` : 'Not checked for a newer version yet.'}</p>
+    ${s.checkError ? `<p class="error">${esc(s.checkError)}</p>` : ''}
+    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap">${buttons.join('')}</div>
     <p class="small muted">The rules apply only to sites whose WAF mode is On (blocking) or Detection only (log). Start with Detection only and check the logs for false positives before blocking.</p>
-    <button class="btn primary" id="crs-action">${action[1]}</button></div>`;
-  document.getElementById('crs-action').onclick = async (event) => {
-    if (!confirm(`${action[1]}? Apache is reloaded.`)) return;
-    event.target.disabled = true;
-    event.target.textContent = 'Working…';
+    ${s.customDir ? `<p class="small muted">Your own settings and exceptions: <span class="mono">${esc(s.customDir)}</span>. Updates leave them alone.</p>` : ''}</div>
+    <form class="card" id="crs-settings"><h2>Updates</h2>
+    ${field('channel', 'Version', s.channel, 'text', true, [
+      { value: 'lts', label: 'Long-term support: security fixes, few surprises' },
+      { value: 'latest', label: 'Latest: new rules first, more false positives possible' },
+    ])}
+    <label class="small" style="display:block;margin-bottom:12px"><input type="checkbox" name="auto" ${s.auto ? 'checked' : ''}> Install new versions automatically</label>
+    <p class="small muted">Checked about every 6 hours while the rules are on. A new version must carry the signature of the OWASP project, let normal requests pass and refuse known attacks. Otherwise the version in use stays.</p>
+    <button class="btn primary">Save</button></form>`;
+  const send = async (body, control, done) => {
+    control.disabled = true;
     try {
-      await api('/api/security/crs', { method: 'POST', body: JSON.stringify({ action: action[0], confirm: true }) });
-      toast('Done');
+      await api('/api/security/crs', { method: 'POST', body: JSON.stringify(body) });
+      toast(done);
     } catch (e) {
       toast(e.message);
     }
     renderPage();
+  };
+  content.querySelectorAll('[data-crs]').forEach((b) => {
+    b.onclick = () => {
+      const action = b.dataset.crs;
+      const extra = action === 'previous' ? ' Automatic updates are switched off.' : '';
+      if (action !== 'check' && !confirm(`${b.textContent}? Apache is reloaded.${extra}`)) return;
+      b.textContent = 'Working…';
+      send({ action, confirm: true }, b, action === 'check' ? 'Checked' : 'Done');
+    };
+  });
+  document.getElementById('crs-settings').onsubmit = (event) => {
+    event.preventDefault();
+    const form = event.target;
+    send(
+      { action: 'settings', channel: form.channel.value, auto: form.auto.checked },
+      form.querySelector('button'),
+      'Saved',
+    );
   };
 }
 

@@ -195,7 +195,7 @@ docs/SERVER_ADMIN.md        server administration, tweak settings, panel designs
 docs/SERVER_TOOLS.md        server tools
 docs/MONITOR.md             monitor and PHP tracing
 docs/SECURITY_CENTER.md     security center and account resources
-docs/SECURITY_TOOLS.md      WAF
+docs/SECURITY_TOOLS.md      WAF, OWASP rule set and its updates
 docs/DETECTIONS.md          site-compromise detections
 docs/MALWARE.md             malware scanner
 docs/IMUNIFY.md             Imunify beside the panel
