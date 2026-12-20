@@ -5,14 +5,20 @@
 #   deploy/panel-restore.sh [--replace] otono-panel-<stamp>.tar
 #
 # Without --replace it refuses a panel that already has accounts. The accounts' files come
-# back afterwards, one by one: Backups > Restore > Upload backup.
+# back afterwards, one by one: Backups > Restore > Upload backup. When they are back and the
+# add-ons the old server had are installed (email-suite.sh), run
+#
+#   deploy/panel-restore.sh --finish otono-panel-<stamp>.tar
+#
+# It writes the server-wide mail, FTP and hostname settings to the server, and puts back
+# calendars, contacts and webmail's address books.
 set -euo pipefail
 umask 077
 
 die() { echo "error: $*" >&2; exit 1; }
-REPLACE=0
-[ "${1:-}" = "--replace" ] && { REPLACE=1; shift; }
-[ $# -eq 1 ] || { echo "usage: $0 [--replace] otono-panel-<stamp>.tar" >&2; exit 64; }
+REPLACE=0 FINISH=0
+case "${1:-}" in --replace) REPLACE=1; shift ;; --finish) FINISH=1; shift ;; esac
+[ $# -eq 1 ] || { echo "usage: $0 [--replace | --finish] otono-panel-<stamp>.tar" >&2; exit 64; }
 [ "$(id -u)" -eq 0 ] || die "run as root"
 [ -f "$1" ] || die "no such file: $1"
 [ -f /etc/otono/v3.env ] || die "install the panel first (docs/INSTALLATION.md)"
@@ -24,6 +30,52 @@ grep -q '"otono-panel-backup"' "$WORK/manifest.json" || die "not a panel backup"
 tail -n 1 "$WORK/panel.sql" | grep -q 'Dump completed' || die "panel.sql is cut off"
 mkdir "$WORK/new"
 tar -xzf "$WORK/config.tar.gz" -C "$WORK/new"
+
+# The panel database is back, but these settings live in Postfix, Pure-FTPd and /etc/hosts: until
+# they are written there, the panel shows checks as on that the server does not make.
+finish() {
+	local bad=0 dav=/var/lib/radicale/collections
+	step() { if "${@:2}" >/dev/null; then echo "ok: $1"; else echo "NOT done: $1" >&2; bad=1; fi; }
+	put_dav() {
+		mkdir -p "$dav" && cp -r "$WORK/new$dav/." "$dav/" && chown -R radicale:radicale "$dav" || return 1
+		restorecon -R "$dav" 2>/dev/null
+		systemctl restart radicale
+	}
+	step "hostname $(hostname)" otono api -X PATCH server/network "{\"action\":\"hostname\",\"hostname\":\"$(hostname)\"}"
+	step "FTP settings" otono api -X PATCH ftp/settings "$(otono api ftp/settings)"
+	# Saving the backup settings installs restic when they ask for it: without it no account
+	# backup runs.
+	step "backup settings" otono api -X PATCH backups/settings "$(otono api backups/settings)"
+	if [ -f /etc/otono/mail/smtp-checks.json ]; then
+		step "SMTP checks" otono api -X PUT mail/smtp-checks "$(cat /etc/otono/mail/smtp-checks.json)"
+	fi
+	if [ -d "$WORK/new$dav" ]; then
+		if ! id radicale >/dev/null 2>&1; then
+			echo "NOT done: calendars and contacts: run deploy/email-suite.sh, then this again" >&2; bad=1
+		elif [ -n "$(find "$dav/collection-root" -type f -print -quit 2>/dev/null)" ]; then
+			echo "left alone: calendars and contacts (this server has some)"
+		else
+			step "calendars and contacts" put_dav
+		fi
+	fi
+	if [ -f "$WORK/new/webmail.sql" ]; then
+		if ! have=$(mysql -N -B -e "SELECT COUNT(*) FROM roundcube.users" 2>/dev/null); then
+			echo "NOT done: webmail: run deploy/email-suite.sh, then this again" >&2; bad=1
+		elif [ "$have" -ne 0 ]; then
+			echo "left alone: webmail's address books (people have signed in here already)"
+		else
+			step "webmail's address books" mysql roundcube <"$WORK/new/webmail.sql"
+		fi
+	fi
+	# At its start the agent gives each mail domain its certificate, otherwise only every hour.
+	step "mail certificates" systemctl restart otono-agent
+	for _ in $(seq 30); do [ -S /run/otono/agent.sock ] && break; sleep 1; done
+	return $bad
+}
+if [ "$FINISH" -eq 1 ]; then
+	finish || die "some steps were not done (above); run this again after solving them"
+	exit 0
+fi
 
 # The restored settings hold the old server's database password; this server's MariaDB user
 # has another one, and the panel would start in recovery mode.
@@ -70,7 +122,14 @@ if [ -d "$WORK/new/etc/opendkim/keys" ]; then
 	cp -a "$WORK/new/etc/opendkim/keys/." /etc/opendkim/keys/
 	! id opendkim >/dev/null 2>&1 || chown -R opendkim:opendkim /etc/opendkim/keys
 fi
-restorecon -R /etc/otono /etc/opendkim 2>/dev/null || true
+# Without certbot's files nothing renews the hostname certificate that came back.
+if [ -d "$WORK/new/etc/letsencrypt/live" ] && [ ! -d /etc/letsencrypt/live ]; then
+	mkdir -p /etc/letsencrypt
+	cp -a "$WORK/new/etc/letsencrypt/." /etc/letsencrypt/
+fi
+# The SELinux module it stands for is not in the backup: the slow log sets itself up again.
+rm -f /etc/otono/php-trace/slowlog.ready
+restorecon -R /etc/otono /etc/opendkim /etc/letsencrypt 2>/dev/null || true
 systemctl restart otono-agent
 systemctl start otonod
 for _ in $(seq 30); do
@@ -78,7 +137,7 @@ for _ in $(seq 30); do
 		echo "The panel runs with the restored data. Sign in with the old server's password."
 		echo "What was here before is in $KEEP: delete it when all is well (it holds passwords)."
 		trap 'rm -rf "$WORK"' EXIT
-		echo "Next: Backups > Restore > Upload backup for each account."
+		echo "Next: Backups > Restore > Upload backup for each account, then $0 --finish $1"
 		exit 0
 	fi
 	sleep 2

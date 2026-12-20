@@ -339,6 +339,19 @@ func dumpPanelDB(dir string) error {
 	return nil
 }
 
+// dumpWebmailDB writes Roundcube's address books, identities and preferences to file, without
+// the rows of its sessions and caches.
+func dumpWebmailDB(file string) error {
+	args := []string{"--single-transaction", "--result-file=" + file}
+	for _, t := range []string{"session", "cache", "cache_index", "cache_messages", "cache_shared", "cache_thread"} {
+		args = append(args, "--ignore-table-data=roundcube."+t)
+	}
+	if out, err := runFor(5*time.Minute, "mariadb-dump", append(args, "roundcube")...); err != nil {
+		return fmt.Errorf("mariadb-dump: %s", lastLines(out, 2))
+	}
+	return nil
+}
+
 // copyBinary writes src to dst through a temporary file in dst's folder and a rename,
 // so a running binary is never half written and the new file gets the folder's label.
 func copyBinary(src, dst string) error {
@@ -644,10 +657,31 @@ func panelBackupNow(payload map[string]any) (map[string]any, error) {
 	if fileExists("/etc/opendkim/keys") {
 		args = append(args, "etc/opendkim/keys")
 	}
-	if out, err := exec.Command("tar", args...).CombinedOutput(); err != nil {
+	// What else no account backup has: certbot's renewal of the hostname certificate, and the
+	// calendars and contacts of the mailboxes. panel-restore.sh puts them back.
+	for _, p := range []string{"etc/letsencrypt", "var/lib/radicale/collections"} {
+		if fileExists("/" + p) {
+			args = append(args, p)
+		}
+	}
+	webmail := ""
+	if fileExists("/var/lib/mysql/roundcube") {
+		webmail = "saved"
+		// A broken webmail database must not stop the copy of the panel itself.
+		if err := dumpWebmailDB(filepath.Join(dir, "webmail.sql")); err != nil {
+			webmail = err.Error()
+			log.Printf("panel backup: webmail database: %v", err)
+		} else {
+			args = append(args, "-C", dir, "webmail.sql")
+		}
+	}
+	// Exit code 1 is only "file changed as we read it": a calendar saved meanwhile.
+	tarCmd := exec.Command("tar", args...)
+	if out, err := tarCmd.CombinedOutput(); err != nil && tarCmd.ProcessState.ExitCode() != 1 {
 		return fail(fmt.Errorf("config: %s", lastLines(strings.TrimSpace(string(out)), 2)))
 	}
-	manifest, _ := json.MarshalIndent(map[string]any{"format": "otono-panel-backup", "version": selfupdate.Version, "created": stamp, "files": []string{"panel.sql", "config.tar.gz"}}, "", "  ")
+	_ = os.Remove(filepath.Join(dir, "webmail.sql")) // it is in config.tar.gz
+	manifest, _ := json.MarshalIndent(map[string]any{"format": "otono-panel-backup", "webmail": webmail, "version": selfupdate.Version, "created": stamp, "files": []string{"panel.sql", "config.tar.gz"}}, "", "  ")
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0600); err != nil {
 		return fail(err)
 	}
