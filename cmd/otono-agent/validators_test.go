@@ -168,3 +168,11 @@ func TestSkeletonPath(t *testing.T) {
 		}
 	}
 }
+
+func TestFirewallCovers(t *testing.T) {
+	for spec, want := range map[string]bool{"22": true, "2087": true, "23": false, "20-25": true, "2000-3000": true, "80": false, "x": false, "1-x": false} {
+		if got := firewallCovers(spec, []int{22, 2087}); got != want {
+			t.Errorf("firewallCovers(%q) = %v, want %v", spec, got, want)
+		}
+	}
+}

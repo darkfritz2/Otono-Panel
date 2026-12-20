@@ -88,6 +88,13 @@ func (s *Server) firewallAction(w http.ResponseWriter, r *http.Request) {
 		payload = map[string]any{"port": body.Port, "action": body.Action}
 	}
 	if body.IP != "" {
+		// Blocking the address this request comes from would end the administrator's own access.
+		if own, err := netip.ParseAddr(clientIP(r)); body.Action == "deny" && err == nil {
+			if ip, err := netip.ParseAddr(strings.TrimSpace(body.IP)); err == nil && ip.Unmap() == own.Unmap() {
+				writeError(w, 409, "conflict", "This is the address you are connected from: blocking it would lock you out")
+				return
+			}
+		}
 		op = "firewall.ip"
 		payload = map[string]any{"ip": body.IP, "action": body.Action}
 	}

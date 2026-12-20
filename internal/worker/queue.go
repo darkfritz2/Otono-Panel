@@ -13,7 +13,7 @@ import (
 )
 
 // longJobTypesSQL are the job types that take a long-job slot (processOne).
-const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','catalog.install','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import'`
+const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','catalog.install','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import','backup.create','backup.restore','backup.upload','mail.home.move'`
 
 // importBlocksSQL are the jobs of an account that wait for its running mailbox import. The import
 // can take an hour, and the customer picks the server it reads from, so the account's other jobs
@@ -27,6 +27,7 @@ func JobAccountSQL(col string) string {
 	return `COALESCE(CAST(` + v("accountId") + ` AS UNSIGNED),
 		(SELECT account_id FROM sites WHERE id=` + v("siteId") + `),
 		(SELECT account_id FROM backups WHERE id=` + v("backupId") + `),
+		(SELECT b.account_id FROM backup_uploads u JOIN backups b ON b.id=u.backup_id WHERE u.id=` + v("uploadId") + `),
 		(SELECT account_id FROM dns_zones WHERE id=` + v("zoneId") + `),
 		(SELECT account_id FROM mail_domains WHERE id=` + v("mailDomainId") + `),
 		(SELECT d.account_id FROM mailboxes b JOIN mail_domains d ON d.id=b.domain_id WHERE b.id=` + v("mailboxId") + `),
@@ -44,7 +45,12 @@ func (w *Worker) nextJobQuery() (string, error) {
 		// Two imports at a time on the server: each can hold a long-job slot for an hour.
 		` AND (q.type<>'mail.import' OR (SELECT COUNT(*) FROM jobs m WHERE m.type='mail.import' AND m.status='running')<2)` +
 		// And two transfers: a list of a hundred accounts leaves slots for the customers' jobs.
-		` AND (q.type<>'migration.transfer' OR (SELECT COUNT(*) FROM jobs m WHERE m.type='migration.transfer' AND m.status='running')<2)`
+		` AND (q.type<>'migration.transfer' OR (SELECT COUNT(*) FROM jobs m WHERE m.type='migration.transfer' AND m.status='running')<2)` +
+		// And two backups or uploads: a nightly run of every account is heavy on the disk and
+		// must leave slots for the customers' jobs.
+		` AND (q.type NOT IN ('backup.create','backup.upload') OR (SELECT COUNT(*) FROM jobs m WHERE m.type IN ('backup.create','backup.upload') AND m.status='running')<2)` +
+		// Retention counts the finished backups: it waits for the ones queued before it.
+		` AND (q.type<>'backup.retention' OR NOT EXISTS (SELECT 1 FROM jobs b WHERE b.type='backup.create' AND b.status IN ('queued','running') AND b.id<q.id))`
 	// A panel update restarts the panel, so it waits for the running long jobs; the short jobs
 	// behind it keep moving, but no new long one starts, or the update would never get its turn.
 	slotsBusy := len(longJobSlots) == cap(longJobSlots)

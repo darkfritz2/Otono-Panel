@@ -48,6 +48,14 @@ func (j *job) finish(status, message string) {
 	notify.Admin(db, "job_failed", fmt.Sprintf("job %d (%s) failed", j.id, j.kind), fmt.Sprintf("Job %d (%s) failed. See the Jobs page for details.", j.id, j.kind))
 }
 
+// offLoop runs a handler in a long-job slot (background): one agent call of a backup, a
+// restore, an upload or a mailbox move can take hours, and the job loop would run nothing
+// else meanwhile. The type must be in longJobTypesSQL; the account's other jobs still wait
+// for it (nextJobQuery).
+func offLoop(handler func(*Worker, *job)) func(*Worker, *job) {
+	return func(w *Worker, j *job) { w.background(j.finish, func() { handler(w, j) }) }
+}
+
 // jobHandlers names the method that runs each job type. Most end the job themselves.
 // Handlers that call background return at once and end it from their goroutine.
 // account.move stays running until pollMoves ends it, and panel.update can put itself
@@ -70,11 +78,11 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"autossl.scan": (*Worker).jobAutoSSLScan,
 
-	"backup.create":    (*Worker).jobBackupCreate,
-	"backup.restore":   (*Worker).jobBackupRestore,
+	"backup.create":    offLoop((*Worker).jobBackupCreate),
+	"backup.restore":   offLoop((*Worker).jobBackupRestore),
 	"backup.retention": (*Worker).jobBackupRetention,
 	"backup.schedule":  (*Worker).jobBackupSchedule,
-	"backup.upload":    (*Worker).jobBackupUpload,
+	"backup.upload":    offLoop((*Worker).jobBackupUpload),
 
 	"catalog.install": (*Worker).jobCatalogInstall,
 
@@ -102,7 +110,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 	"mail.cleanup":        (*Worker).jobMailCleanup,
 	"mail.domain":         (*Worker).jobMailDomain,
 	"mail.forwarder":      (*Worker).jobMailForwarder,
-	"mail.home.move":      (*Worker).jobMailHomeMove,
+	"mail.home.move":      offLoop((*Worker).jobMailHomeMove),
 	"mail.import":         (*Worker).jobMailImport,
 	"mail.list":           (*Worker).jobMailList,
 	"mail.mailbox":        (*Worker).jobMailMailbox,

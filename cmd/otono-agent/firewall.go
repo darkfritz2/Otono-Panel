@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -86,10 +87,35 @@ func firewallPort(payload map[string]any) (map[string]any, error) {
 	if !strings.Contains(port, "/") {
 		port += "/tcp"
 	}
+	// Closing the SSH or the panel port locks the administrator out, and nothing opens it again.
+	if action == "close" && strings.HasSuffix(port, "/tcp") && firewallCovers(strings.TrimSuffix(port, "/tcp"), append(sshPorts(), panelPortEnv())) {
+		return nil, errors.New("this port carries SSH or the panel: closing it would lock you out")
+	}
 	if err := firewallOpen(port, action != "close"); err != nil {
 		return nil, err
 	}
 	return map[string]any{"port": port, "action": action}, nil
+}
+
+// firewallCovers reports whether spec, one port or a range "from-to", holds one of ports.
+func firewallCovers(spec string, ports []int) bool {
+	from, to, isRange := strings.Cut(spec, "-")
+	low, err := strconv.Atoi(from)
+	if err != nil {
+		return false
+	}
+	high := low
+	if isRange {
+		if high, err = strconv.Atoi(to); err != nil {
+			return false
+		}
+	}
+	for _, port := range ports {
+		if port >= low && port <= high {
+			return true
+		}
+	}
+	return false
 }
 
 // firewallIP allows an address, or drops it when action is deny.
@@ -97,7 +123,7 @@ func firewallIP(payload map[string]any) (map[string]any, error) {
 	ip := strings.TrimSpace(str(payload, "ip"))
 	action := str(payload, "action")
 	addr, err := netip.ParseAddr(ip)
-	if err != nil {
+	if err != nil || addr.Zone() != "" { // a zone may hold any text
 		return nil, errors.New("invalid IP")
 	}
 	ip = addr.String()

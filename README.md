@@ -115,7 +115,8 @@ deploy/install.sh --check
 After installation:
 
 ```text
-GET /api/health  → {"status":"ok","version":"3.0.0","database":true}
+GET /api/health  → {"status":"ok","version":"3.0.0","database":true,"time":"..."}
+                  status: ok, degraded, or recovery (MariaDB down)
 ```
 
 HTTPS is on by default (`OTONO_TLS=1`); set `OTONO_TLS=0` only behind a
@@ -132,15 +133,23 @@ Cross-compiling from Windows and agent tests on Linux: see AGENTS.md.
 ## Layout
 
 ```text
-cmd/otonod/          HTTP control plane
+cmd/otonod/          HTTP control plane, worker, schedulers; `otono` command line
 cmd/otono-agent/     privileged node agent
+cmd/otono-mailfilter/ Postfix content filter, hands each mail to the agent
+cmd/otono-release/   signs and checks release bundles
 internal/api/         routes, auth, SPA embed
-internal/layout/      node-local flat-file config layout
+internal/api/web/     embedded SPA: app.js, one module per feature, one stylesheet per design
+internal/agent/       the control plane's client for the agent
+internal/worker/      queued agent jobs
 internal/store/       MariaDB access, seed, audit; migrations in internal/store/migrations
 internal/security/    Argon2id, tokens, audit hash
-internal/worker/      queued agent jobs
-internal/api/web/     embedded SPA
+internal/oidc/        external sign-in (OpenID Connect)
+internal/layout/      node-local flat-file config layout
+internal/phprt/       PHP runtimes and their paths
+internal/*sched/, internal/autossl/  schedulers: certificates, backups, detections, metrics, monitor, security, updates
+internal/malware/, webpages/, notify/, webhooks/, selfupdate/, geoip/, config/  scan rules, standard pages, admin mail, webhooks, signed releases, country lookup, environment
 deploy/               systemd, tmpfiles, installer
+AGENTS.md             rules for coding agents: layout, trust boundaries, build, server tests
 docs/ARCHITECTURE.md  dual-layer separation and config map
 docs/CONFIG_LAYOUT.md exact /etc/otono layout
 docs/PROVISIONING.md  account provisioning transaction and compensation
@@ -171,4 +180,28 @@ docs/MIGRATION.md           cPanel transfer, inspect and restore
 docs/RELEASE_VALIDATION.md  integration matrix, defects fixed and RC gaps
 docs/EMAIL_SUITE.md          Roundcube, CalDAV/CardDAV, queue, tracking
 docs/INSTALLATION.md        installer, health check, CI and release gate
+docs/DOMAINS.md             addon, subdomain, alias and redirect domains
+docs/ACCOUNT_TOOLS.md       rename, convert an addon domain, bulk actions
+docs/APPS.md                Node.js, Python, Ruby, WordPress and the app catalog
+docs/CRON.md                cron jobs
+docs/GIT_DEPLOY.md          Git deployment
+docs/WEB_PROTECTION.md      directory privacy and IP blocker
+docs/NGINX_CACHE.md         per-account NGINX cache
+docs/LITESPEED.md           LiteSpeed Enterprise web stack
+docs/STATS.md               website statistics
+docs/EMAIL_TOOLS.md         domain forwarding, CSV import, archive
+docs/MAIL_TOOLS.md          mail, file and log tools
+docs/SERVER_ADMIN.md        server administration, tweak settings, panel designs
+docs/SERVER_TOOLS.md        server tools
+docs/MONITOR.md             monitor and PHP tracing
+docs/SECURITY_CENTER.md     security center and account resources
+docs/SECURITY_TOOLS.md      WAF
+docs/DETECTIONS.md          site-compromise detections
+docs/MALWARE.md             malware scanner
+docs/IMUNIFY.md             Imunify beside the panel
+docs/WEBHOOKS.md            webhooks
+docs/UPDATES.md             panel self-update
+docs/RECOVERY.md            recovery mode when MariaDB is down
+docs/MISSING.md             functions not built, known limits
+docs/AUDIT-2026-12-09.md, docs/AUDIT-2026-12-20.md  code audits: fixed and open findings
 ```
