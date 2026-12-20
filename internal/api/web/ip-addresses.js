@@ -205,7 +205,7 @@ function moveCards(esc, state, move) {
     ) +
     card(
       '6. Finish',
-      `<div ${row}>${step('finish', 'Finish', applied)}</div>`,
+      `<div ${row}>${step('finish', 'Finish', applied || (move.status === 'failed' && move.step === 'finish'))}</div>`,
       'Puts the TTLs back and takes old addresses that no longer send mail out of the SPF records. After that the move cannot be undone with one button.',
     )
   );
@@ -281,12 +281,14 @@ let poll = 0;
 function bindMove(content, ui, state, move) {
   clearTimeout(poll);
   // Again while a step runs or an answer is awaited, unless the user left the page.
-  if (move.status === 'running' || state.network.pending)
-    poll = setTimeout(
-      () =>
-        ui.state.route === 'ipaddresses' && content.isConnected && !document.querySelector('.modal') && ui.renderPage(),
-      move.status === 'running' ? 3000 : 20000,
-    );
+  const again = () => {
+    if (ui.state.route !== 'ipaddresses' || !content.isConnected) return;
+    if (document.querySelector('.modal'))
+      wait(); // not under an open dialog
+    else ui.renderPage();
+  };
+  const wait = () => (poll = setTimeout(again, move.status === 'running' ? 3000 : 20000));
+  if (move.status === 'running' || state.network.pending) wait();
   const send = (body) => ui.api(`/api/server/ip-moves/${move.id}`, { method: 'POST', body: JSON.stringify(body) });
   content.querySelectorAll('[data-ip-step]').forEach((b) => {
     b.onclick = async () => {

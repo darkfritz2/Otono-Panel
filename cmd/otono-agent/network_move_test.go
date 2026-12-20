@@ -197,8 +197,10 @@ func TestNetworkMoveNamespace(t *testing.T) {
 	ip("link", "set", "zz0", "up")
 	ip("addr", "add", "192.0.2.10/24", "dev", "zz0")
 	ip("route", "add", "default", "via", "192.0.2.1", "dev", "zz0")
+	ip("addr", "add", "2001:db8:1::10/64", "dev", "zz0", "nodad")
+	ip("-6", "route", "add", "default", "via", "2001:db8:1::1", "dev", "zz0")
 	for _, a := range []string{"198.51.100.5", "203.0.113.5", "2001:db8::5", "2001:db8::6"} {
-		if _, err := networkIP(map[string]any{"action": "add", "address": a, "interface": "zz0"}); err != nil {
+		if _, err := networkIP(map[string]any{"action": "add", "address": a, "interface": "zz0", "keepSource": true}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -216,11 +218,11 @@ func TestNetworkMoveNamespace(t *testing.T) {
 		return out
 	}
 	before := have()
-	if len(before) != 5 {
+	if len(before) != 6 {
 		t.Fatalf("addresses: %v", before)
 	}
 	list, routes, sources, dev, err := networkNow()
-	if err != nil || !slices.Equal(sources, addrs("192.0.2.10")) || dev[true] != "zz0" {
+	if err != nil || !slices.Equal(sources, addrs("192.0.2.10", "2001:db8:1::10")) || dev[true] != "zz0" {
 		t.Fatalf("sources %v dev %v: %v", sources, dev, err)
 	}
 	if p := removeProblem(list, routes, sources, addrs("192.0.2.10"), promotesSecondaries); !strings.Contains(p, "leave from") {
@@ -241,7 +243,7 @@ func TestNetworkMoveNamespace(t *testing.T) {
 	for _, item := range pending.Items {
 		ip("addr", "del", item.Address, "dev", item.Interface)
 	}
-	if got := have(); len(got) != 3 {
+	if got := have(); len(got) != 4 {
 		t.Errorf("after the removal: %v", got)
 	}
 	// What the timer runs; a second run (a reboot brought them back already) changes nothing.
@@ -249,6 +251,9 @@ func TestNetworkMoveNamespace(t *testing.T) {
 		if out, err := runFor(10*time.Second, "/bin/sh", "-c", ipRestoreScript(pending)); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
+	}
+	if _, _, after, _, err := networkNow(); err != nil || !slices.Equal(after, sources) {
+		t.Errorf("connections leave from %v now, before from %v: %v", after, sources, err)
 	}
 	if got := have(); !slices.Equal(got, before) || fileExists(ipRemoveState) {
 		t.Errorf("back: %v, before %v", got, before)

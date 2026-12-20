@@ -340,7 +340,7 @@ func networkMoveStatus(addrs []netip.Addr) (map[string]any, error) {
 }
 
 // networkMoveAdd puts each new address on the card of its old one, as a host address (/32, /128):
-// that adds no route, so nothing that works now can stop working.
+// that adds no route, and the address connections leave from stays the same.
 func networkMoveAdd(pairs [][2]netip.Addr) (map[string]any, error) {
 	added := []string{}
 	for _, pair := range pairs {
@@ -379,7 +379,7 @@ func networkMoveAdd(pairs [][2]netip.Addr) (map[string]any, error) {
 			}
 		}
 		if !live {
-			if _, err := networkIP(map[string]any{"action": "add", "address": host.String(), "interface": iface}); err != nil {
+			if _, err := networkIP(map[string]any{"action": "add", "address": host.String(), "interface": iface, "keepSource": true}); err != nil {
 				if !inProfile {
 					_ = nmModify(uuid, "-", host)
 				}
@@ -422,9 +422,9 @@ func readIPRemove() (ipRemovePending, error) {
 func ipRestoreScript(p ipRemovePending) string {
 	script := ""
 	for _, item := range p.Items {
-		nodad := ""
+		nodad := "" // and for IPv6 not the new source of outgoing connections (networkIP, keepSource)
 		if strings.Contains(item.Address, ":") {
-			nodad = " nodad"
+			nodad = " nodad preferred_lft 0"
 		}
 		script += "ip addr add " + item.Address + " dev " + item.Interface + nodad + " 2>/dev/null; "
 	}

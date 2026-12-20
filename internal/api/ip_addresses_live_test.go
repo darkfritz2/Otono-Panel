@@ -146,6 +146,11 @@ func TestIPAddressesLive(t *testing.T) {
 	step("undo", 409, "not possible now") // it runs
 	call(admin, s.getIPMove, "GET", 0, nil, 200, `"status":"running"`)
 	exec("DELETE FROM jobs")
+	status("failed") // apply stopped half way
+	step("finish", 409, "not possible now")
+	exec("UPDATE ip_moves SET step='finish' WHERE id=?", id)
+	step("finish", 200, "jobId")
+	exec("DELETE FROM jobs")
 	status("applied")
 
 	local = from + ":2087"

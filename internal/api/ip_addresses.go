@@ -428,7 +428,7 @@ var ipMoveSteps = map[string][]string{
 	"ttl":     {"open", "failed"},
 	"apply":   {"open", "failed", "applied"}, // again: what was restored with an old address since
 	"undo":    {"open", "failed", "applied"},
-	"finish":  {"applied", "failed"},
+	"finish":  {"applied", "failed"}, // failed: only when Finish itself stopped
 	"remove":  {"applied"},
 	"confirm": {"applied"},
 	"restore": {"open", "failed", "applied"},
@@ -469,7 +469,8 @@ func (s *Server) stepIPMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "Move not found")
 		return
 	}
-	if !slices.Contains(states, m.Status) {
+	// After a stopped apply, Finish would end the undo with records still on the old addresses.
+	if !slices.Contains(states, m.Status) || body.Action == "finish" && m.Status == "failed" && m.Step != "finish" {
 		writeError(w, 409, "conflict", "This step is not possible now. Load the page again to see where the move is")
 		return
 	}
