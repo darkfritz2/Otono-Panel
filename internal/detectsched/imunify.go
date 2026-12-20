@@ -68,7 +68,7 @@ func imunifyPaused(s ImunifySettings, nodeID int64) bool {
 // person starts still runs.
 func (s MalwareSettings) onNode(im ImunifySettings, nodeID int64) MalwareSettings {
 	if imunifyPaused(im, nodeID) {
-		s.AutoTake, s.AutoClean = false, false
+		s.AutoTake = false
 		// Without news for a while nobody knows whether anything scans there: our scans come
 		// back. They move no file, because the product may still run.
 		if !ImunifyLost(nodeID) {

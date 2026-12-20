@@ -48,7 +48,7 @@ func (s *Server) imunifyCard(w http.ResponseWriter, r *http.Request) {
 	settings := detectsched.LoadImunifySettings(s.Store.DB)
 	own := detectsched.LoadMalwareSettings(s.Store.DB)
 	writeJSON(w, 200, map[string]any{"nodes": items, "pause": settings.Pause, "customers": settings.Customers,
-		"own": map[string]any{"schedule": own.Enabled, "autoQuarantine": own.AutoTake, "autoClean": own.AutoClean, "watch": own.Watch}})
+		"own": map[string]any{"schedule": own.Enabled, "autoQuarantine": own.AutoTake, "watch": own.Watch}})
 }
 
 // imunifySettings is PUT /api/security/imunify/settings {pause, customers}.
