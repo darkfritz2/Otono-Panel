@@ -1289,7 +1289,7 @@ pre {
 }
 .design-look[data-look="aurora"] {
   background:
-    linear-gradient(#7cf0c8, #7cf0c8) 50% 88% / 60% 5px no-repeat,
+    linear-gradient(#7cf0c8, #7cf0c8) 8% 50% / 5px 70% no-repeat,
     linear-gradient(160deg, #071825, #177a64 45%, #40397c 75%, #0b2c39);
 }
 .design-look[data-look="smoked"] {
