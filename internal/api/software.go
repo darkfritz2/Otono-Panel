@@ -40,25 +40,35 @@ func (s *Server) softwareJobBusy(w http.ResponseWriter, accountID int64) bool {
 	return n > 0
 }
 
-const softwareJobTypes = `'wordpress.install','wordpress.update','wordpress.extension','wordpress.staging','catalog.install','software.module'`
+const softwareJobTypes = `'wordpress.install','wordpress.update','wordpress.extension','wordpress.staging','wordpress.lscache','catalog.install','software.module'`
 
 // queueSoftwareJob queues a software job of payload["accountId"]. softwareJobBusy is
 // checked first, but parallel requests can pass it together: after the insert, only the
 // oldest open job of the account stays and later ones are taken back as busy.
 func (s *Server) queueSoftwareJob(w http.ResponseWriter, jobType string, payload map[string]any) (int64, bool) {
-	jobID := s.queueJob(jobType, payload)
-	if jobID == 0 {
+	jobID, busy := s.trySoftwareJob(jobType, payload)
+	if busy {
+		writeError(w, 409, "busy", "Another software task of this account is queued or running; try again when it is done")
+	} else if jobID == 0 {
 		writeError(w, 500, "internal_error", "The task could not be queued")
+	}
+	return jobID, jobID != 0
+}
+
+// trySoftwareJob is queueSoftwareJob without the answer: 0 when the job was not queued, busy
+// when another job of the account is the reason.
+func (s *Server) trySoftwareJob(jobType string, payload map[string]any) (jobID int64, busy bool) {
+	jobID = s.queueJob(jobType, payload)
+	if jobID == 0 {
 		return 0, false
 	}
 	var first int64
 	_ = s.Store.DB.QueryRow(`SELECT COALESCE(MIN(id),0) FROM jobs WHERE status IN ('queued','running') AND type IN (`+softwareJobTypes+`) AND CAST(JSON_VALUE(payload,'$.accountId') AS UNSIGNED)=?`, payload["accountId"]).Scan(&first)
 	if first != 0 && first != jobID {
 		_, _ = s.Store.DB.Exec("DELETE FROM jobs WHERE id=? AND status='queued'", jobID)
-		writeError(w, 409, "busy", "Another software task of this account is queued or running; try again when it is done")
-		return 0, false
+		return 0, true
 	}
-	return jobID, true
+	return jobID, false
 }
 
 // queueAppJob queues a job for a new app row; without a job the row is removed again.

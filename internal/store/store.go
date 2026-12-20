@@ -183,6 +183,7 @@ var FeatureCatalog = []Feature{
 	{"pear_packages", "PHP PEAR Packages", "Software"},
 	{"php_selectors", "PHP version selector", "Software"},
 	{"nginx_cache", "NGINX Caching", "Software"},
+	{"lscache", "LiteSpeed Cache", "Software"},
 	{"api_shell", "API Shell", "Software"},
 	{"api_tokens", "API Tokens", "Software"},
 	{"subusers", "Extra users of an account", "Security"},

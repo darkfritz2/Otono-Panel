@@ -1,0 +1,110 @@
+// Jobs of the LiteSpeed Cache page (docs/LITESPEED.md).
+
+package worker
+
+import (
+	"fmt"
+	"strings"
+
+	"otonopanel/v3/internal/store"
+)
+
+const lscachePlugin = "litespeed-cache" // its name on wordpress.org
+
+// jobLSCachePurge empties the cache of the sites in siteIds, or of every site on this server.
+func (w *Worker) jobLSCachePurge(j *job) {
+	w.background(j.finish, func() {
+		if j.payload.All {
+			var endpoint string
+			if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+				j.fail(err.Error())
+				return
+			}
+			if _, err := w.Agent.Call(endpoint, "lscache", map[string]any{"action": "purge", "all": true}); err != nil {
+				j.fail(err.Error())
+				return
+			}
+			j.done()
+			return
+		}
+		var failed []string
+		for _, id := range j.payload.SiteIDs {
+			var domain, cacheSite, endpoint string
+			if err := w.Store.DB.QueryRow("SELECT s.domain,"+store.LSCacheSiteSQL+",n.endpoint FROM sites s JOIN nodes n ON n.id=s.node_id WHERE s.id=?", id).Scan(&domain, &cacheSite, &endpoint); err != nil {
+				failed = append(failed, fmt.Sprintf("site %d: %v", id, err))
+				continue
+			}
+			j.log.step("emptying the cache of %s", domain)
+			if _, err := w.Agent.Call(endpoint, "lscache", map[string]any{"action": "purge", "domains": []string{cacheSite}}); err != nil {
+				failed = append(failed, err.Error())
+			}
+		}
+		j.finishList(len(j.payload.SiteIDs), failed)
+	})
+}
+
+// jobLSCachePlugin installs and activates the LiteSpeed Cache plugin on WordPress sites of one
+// account (appIds), or switches it off, one site after the other.
+func (w *Worker) jobLSCachePlugin(j *job) {
+	w.background(j.finish, func() {
+		var failed []string
+		for _, id := range j.payload.AppIDs {
+			payload, endpoint, _, err := w.wordpressSource(id)
+			if err != nil {
+				failed = append(failed, fmt.Sprintf("WordPress site %d: not found", id))
+				continue
+			}
+			j.log.step("%v", payload["path"])
+			if err := w.lscachePluginSwitch(endpoint, payload, j.payload.Enable); err != nil {
+				w.noteWordPress(id, "LiteSpeed Cache: "+err.Error())
+				failed = append(failed, fmt.Sprintf("%v: %v", payload["path"], err))
+				continue
+			}
+			w.noteWordPress(id, "")
+		}
+		j.finishList(len(j.payload.AppIDs), failed)
+	})
+}
+
+func (w *Worker) lscachePluginSwitch(endpoint string, payload map[string]any, enable bool) error {
+	payload["name"] = lscachePlugin
+	if enable {
+		payload["action"], payload["enable"] = "plugin-install", true
+		_, err := w.Agent.Call(endpoint, "wordpress.site", payload)
+		return err
+	}
+	// Off on a site that does not have it, or has it off, is no failure.
+	payload["action"] = "info"
+	result, err := w.Agent.Call(endpoint, "wordpress.site", payload)
+	if err != nil {
+		return err
+	}
+	if !wordpressPluginActive(result, lscachePlugin) {
+		return nil
+	}
+	payload["action"] = "plugin-off"
+	_, err = w.Agent.Call(endpoint, "wordpress.site", payload)
+	return err
+}
+
+// wordpressPluginActive reads one plugin out of the answer of wordpress.site "info".
+func wordpressPluginActive(result map[string]any, slug string) bool {
+	info, _ := result["info"].(map[string]any)
+	plugins, _ := info["plugins"].([]any)
+	for _, v := range plugins {
+		if p, _ := v.(map[string]any); p["slug"] == slug {
+			active, _ := p["active"].(bool)
+			return active
+		}
+	}
+	return false
+}
+
+// finishList ends a job that worked through a list: failed when something did not work.
+func (j *job) finishList(total int, failed []string) {
+	if len(failed) == 0 {
+		j.done()
+		return
+	}
+	j.fail(truncate(fmt.Sprintf("%d of %d failed: %s", len(failed), total, strings.Join(failed, "; ")), 4000))
+}
