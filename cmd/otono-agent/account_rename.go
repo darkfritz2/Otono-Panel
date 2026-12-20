@@ -310,7 +310,7 @@ func renameAppUnit(unit, oldName, newName, home, newHome string) error {
 		return err
 	}
 	name := renamedUnit(unit, oldName, newName)
-	lines := strings.Split(moveHomeText(string(raw), home, newHome), "\n")
+	lines := strings.Split(appUnitHome(string(raw), home, newHome), "\n")
 	for i, line := range lines {
 		switch line {
 		case "User=" + oldName:

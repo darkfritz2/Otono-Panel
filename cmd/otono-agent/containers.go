@@ -248,6 +248,45 @@ func startAppUnit(unit string) (string, error) {
 	return runFor(60*time.Second, "systemctl", args...)
 }
 
+// appUnitHome gives an app unit its home's new path. In a container's unit only the volumes name the
+// home: an image may hold the same path (/home/node), which stays.
+func appUnitHome(text, from, to string) string {
+	if containerEnvRE.MatchString(text) {
+		return strings.ReplaceAll(text, "--volume="+from+"/", "--volume="+to+"/")
+	}
+	return moveHomeText(text, from, to)
+}
+
+// stopContainers stops the account's containers before its home is closed: podman reads its store
+// there to stop one cleanly, and a killed database may lose data. It names the units that ran.
+func stopContainers(username string) []string {
+	ran := []string{}
+	for _, unit := range accountAppUnits(username) {
+		raw, err := os.ReadFile("/etc/systemd/system/" + unit + ".service")
+		if err != nil || !containerEnvRE.Match(raw) {
+			continue
+		}
+		if _, err := runFor(10*time.Second, "systemctl", "is-active", "--quiet", unit); err == nil {
+			ran = append(ran, unit)
+		}
+		_, _ = runFor(time.Minute, "systemctl", "stop", unit)
+	}
+	return ran
+}
+
+// containerEnvTaken reports whether a unit other than this one reads the variables file: the number
+// comes with the payload, and a wrong one would replace another account's variables.
+func containerEnvTaken(dir, unit, path string) bool {
+	units, _ := filepath.Glob(filepath.Join(dir, "otono-app-*.service"))
+	for _, file := range units {
+		raw, err := os.ReadFile(file)
+		if m := containerEnvRE.FindSubmatch(raw); err == nil && m != nil && string(m[1]) == path && filepath.Base(file) != unit+".service" {
+			return true
+		}
+	}
+	return false
+}
+
 // removeContainerFiles deletes what a container's unit left outside the home. unitText may be the
 // unit of another kind of app: then there is nothing.
 func removeContainerFiles(unitText string) {
@@ -328,6 +367,10 @@ func containerDeploy(payload map[string]any) (map[string]any, error) {
 	if err := appUnitOwnedBy(unit, username); err != nil {
 		return nil, err
 	}
+	envFile := filepath.Join(containerEnvDir, strconv.FormatInt(o.ID, 10)+".env")
+	if containerEnvTaken("/etc/systemd/system", unit, envFile) {
+		return nil, errors.New("this number belongs to another container")
+	}
 	text, err := containerUnit(o, username, home, uid)
 	if err != nil {
 		return nil, err
@@ -363,7 +406,7 @@ func containerDeploy(payload map[string]any) (map[string]any, error) {
 	if err := os.MkdirAll(containerEnvDir, 0700); err != nil {
 		return nil, err
 	}
-	if err := writeFileAtomic(filepath.Join(containerEnvDir, strconv.FormatInt(o.ID, 10)+".env"), []byte(containerEnvFile(o.Env)), 0600); err != nil {
+	if err := writeFileAtomic(envFile, []byte(containerEnvFile(o.Env)), 0600); err != nil {
 		return nil, err
 	}
 	if err := writeFileAtomic("/etc/systemd/system/"+unit+".service", []byte(text), 0644); err != nil {

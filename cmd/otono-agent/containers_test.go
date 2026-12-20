@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -98,5 +100,40 @@ func TestContainerRefusals(t *testing.T) {
 		if _, err := containerDeploy(payload); err == nil {
 			t.Errorf("deploy: %s accepted", name)
 		}
+	}
+}
+
+// A move or a rename gives the unit the new home, and leaves the same path inside the image alone.
+func TestContainerUnitNewHome(t *testing.T) {
+	o := testContainer()
+	o.Volumes[0].Path = "/home/node/.n8n"
+	text, err := containerUnit(o, "node", "/home/node", 1005)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := appUnitHome(text, "/home/node", "/home2/node")
+	if !strings.Contains(got, " --volume=/home2/node/containers/web/data:/home/node/.n8n:Z ") {
+		t.Error(got)
+	}
+	if got := appUnitHome("WorkingDirectory=/home/al\nExecStart=/home/al/x /home/alice/y\n", "/home/al", "/home/bo"); got != "WorkingDirectory=/home/bo\nExecStart=/home/bo/x /home/alice/y\n" {
+		t.Error(got)
+	}
+}
+
+func TestContainerEnvTaken(t *testing.T) {
+	dir := t.TempDir()
+	text, err := containerUnit(testContainer(), "bob", "/home/bob", 1006)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "otono-app-bob-web.service"), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := containerEnvDir + "/7.env"
+	if !containerEnvTaken(dir, "otono-app-alice-web", path) {
+		t.Error("another account's variables would be replaced")
+	}
+	if containerEnvTaken(dir, "otono-app-bob-web", path) || containerEnvTaken(dir, "otono-app-alice-web", containerEnvDir+"/8.env") {
+		t.Error("its own file is refused")
 	}
 }

@@ -260,9 +260,11 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 			log.Printf("suspend %s: %v", username, err)
 		}
 	}
+	running := []string{} // the apps a suspend stops
 	if active {
 		openHome(home)
 	} else {
+		running = stopContainers(username)
 		_ = os.Chmod(home, 0)
 	}
 	if active {
@@ -284,7 +286,6 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 		_ = exec.Command("usermod", "-L", username).Run()
 		// What already runs as the user would go on, and could open the home again: its apps
 		// and every process end here, as for a move or a terminate.
-		running := []string{}
 		for _, unit := range accountAppUnits(username) {
 			if exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil {
 				running = append(running, unit)

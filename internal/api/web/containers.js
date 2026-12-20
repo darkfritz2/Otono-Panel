@@ -304,7 +304,7 @@ async function serverCard(box, ctx) {
     `<td><input type="number" min="0" required data-package="${esc(p.id)}" data-key="${key}" aria-label="${label} for ${esc(p.name)}" value="${esc(p[key])}" style="width:110px"></td>`;
   const state = s.enabled
     ? `On, Podman ${esc(s.engine?.version || '')}. ${esc(s.engine?.memoryAvailableMb ?? '?')} MB of memory is free on the server now.`
-    : 'Off. Turning it on installs Podman and its SELinux rules (container-selinux) from the AlmaLinux repositories.';
+    : 'Off. Turning it on installs Podman and its SELinux rules (container-selinux, passt-selinux) from the AlmaLinux repositories.';
   box.innerHTML = `<details class="card" ${s.enabled ? '' : 'open'}><summary><strong>Server settings</strong></summary>
     <p class="small">${state}</p>
     ${s.install?.status === 'failed' && !s.enabled ? `<p class="small" role="alert"><span class="badge danger">Installation failed</span> ${esc(s.install.error)}</p>` : ''}
