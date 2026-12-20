@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -161,18 +162,32 @@ func (s *Server) firewallCSF(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
-// csfFrameKey is the key in the URL of the CSF frame for this session. CSF's forms post without
-// the panel's CSRF header, so the key stands in for it: another site cannot know it, and it is
-// not the CSRF token itself, which would then show up in addresses.
+// csfFramePrefix is where CSF's own interface is served (firewallCSFUI).
+const csfFramePrefix = "/api/firewall/csf/ui/"
+
+var csfFrameKeyRE = regexp.MustCompile(`^([0-9a-f]{64})\.([0-9a-f]{32})$`)
+
+// csfFrameKey is the sign-in of the CSF frame for this session: the session's token hash and an
+// HMAC keyed with its CSRF token. The frame is sandboxed and gets no cookie, so this key alone
+// lets it in; another site cannot know it, and it ends with the session.
 func csfFrameKey(sess *session) string {
 	mac := hmac.New(sha256.New, []byte(sess.CSRF))
 	mac.Write([]byte("csf-ui"))
-	return hex.EncodeToString(mac.Sum(nil))[:32]
+	return sess.TokenHash + "." + hex.EncodeToString(mac.Sum(nil))[:32]
 }
 
-// csfFramePath reports whether r goes to the CSF frame of sess (the middleware's CSRF check).
-func csfFramePath(r *http.Request, sess *session) bool {
-	return strings.HasPrefix(r.URL.Path, "/api/firewall/csf/ui/"+csfFrameKey(sess)+"/")
+// csfFrameSession returns the session whose key is in the address of r, or nil.
+func (s *Server) csfFrameSession(r *http.Request) *session {
+	key, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, csfFramePrefix), "/")
+	m := csfFrameKeyRE.FindStringSubmatch(key)
+	if m == nil {
+		return nil
+	}
+	sess, err := s.sessionByHash(r, m[1])
+	if err != nil || subtle.ConstantTimeCompare([]byte(key), []byte(csfFrameKey(sess))) != 1 {
+		return nil
+	}
+	return sess
 }
 
 // firewallCSFUI: CSF's own web interface in the frame of the CSF page.
@@ -183,13 +198,9 @@ func (s *Server) firewallCSFUI(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
+	// The middleware signed the request in by the key in its address (csfFrameSession).
 	sess := sessionFrom(r)
-	// A root-level page: more than an API token's scope.
-	if sess == nil || subtle.ConstantTimeCompare([]byte(r.PathValue("key")), []byte(csfFrameKey(sess))) != 1 {
-		writeError(w, 403, "forbidden", "Open CSF from the panel's CSF page")
-		return
-	}
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+	if sess == nil {
 		writeError(w, 403, "forbidden", "Open CSF from the panel's CSF page")
 		return
 	}
@@ -216,6 +227,7 @@ func (s *Server) firewallCSFUI(w http.ResponseWriter, r *http.Request) {
 			kind = "application/octet-stream"
 		}
 		w.Header().Set("Content-Type", kind)
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 		w.Header().Set("Cache-Control", "private, max-age=3600")
 		_, _ = w.Write(data)
 		return
@@ -233,7 +245,13 @@ func (s *Server) firewallCSFUI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	form, _ := url.ParseQuery(r.URL.RawQuery + "&" + string(body))
+	// The audit below must see what csf_ui.pl will see: a form Go cannot read (a ";" separator, a
+	// broken escape) is refused rather than run unaudited.
+	form, err := url.ParseQuery(r.URL.RawQuery + "&" + string(body))
+	if err != nil {
+		writeError(w, 400, "validation_failed", "The form cannot be read")
+		return
+	}
 	// What CSF was asked to do; the page's own refreshes of a log are left out.
 	if action := form.Get("action"); action != "" && action != "tailcmd" && action != "logtailcmd" && action != "loggrepcmd" {
 		detail := map[string]any{"ip": clientIP(r), "csfAction": action}
@@ -253,7 +271,7 @@ func (s *Server) firewallCSFUI(w http.ResponseWriter, r *http.Request) {
 	out := fmt.Sprint(result["output"])
 	head, page, ok := strings.Cut(out, "\r\n\r\n")
 	if !ok {
-		head, page, _ = strings.Cut(out, "\n\n")
+		head, page = "", out
 	}
 	kind := "text/html; charset=utf-8"
 	for _, line := range strings.Split(head, "\n") {
@@ -263,8 +281,10 @@ func (s *Server) firewallCSFUI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// CSF's page is built on inline scripts and handlers; the rest stays on this server.
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; form-action 'self'; frame-ancestors 'self'; base-uri 'none'")
+	// CSF's page is built on inline scripts and handlers. It shows log lines and lists that outsiders
+	// can put text into, so it runs sandboxed in an origin of its own: a script that slips through
+	// CSF's escaping cannot reach the panel's pages or API. CSF's links to its project may open.
+	w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; form-action 'self'; frame-ancestors 'self'; base-uri 'none'")
 	w.Header().Set("Content-Type", kind)
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.WriteString(w, page)

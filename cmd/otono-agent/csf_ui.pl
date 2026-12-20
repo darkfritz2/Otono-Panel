@@ -10,7 +10,7 @@ use ConfigServer::Config;
 
 my %form;
 my $body = do { local $/; <STDIN> } // '';
-for my $pair ( split /[&;]/, ( $ENV{OTONO_CSF_QUERY} // '' ) . '&' . $body ) {
+for my $pair ( split /&/, ( $ENV{OTONO_CSF_QUERY} // '' ) . '&' . $body ) {
     next if $pair eq '';
     my ( $k, $v ) = split /=/, $pair, 2;
     for ( $k, $v ) {
@@ -18,6 +18,7 @@ for my $pair ( split /[&;]/, ( $ENV{OTONO_CSF_QUERY} // '' ) . '&' . $body ) {
         tr/+/ /;
         s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge;
     }
+    # Only & separates fields: otonod audits the form and reads it the same way.
     # A repeated field is joined with NUL, as the Webmin and cPanel front ends of CSF do.
     $form{$k} = exists $form{$k} ? "$form{$k}\0$v" : $v;
 }
@@ -43,7 +44,7 @@ unless ($bare) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ConfigServer Security &amp; Firewall</title>
-<script>document.documentElement.setAttribute('data-theme', localStorage.getItem('theme') || 'light');</script>
+<script>try { document.documentElement.setAttribute('data-theme', localStorage.getItem('theme') || 'light'); } catch (e) {}</script>
 <link rel="stylesheet" href="$images/bootstrap/css/bootstrap.min.css?v=$version">
 <link rel="stylesheet" href="$images/configserver.css?v=$version">
 <script>var csfCodename = "$codename";</script>

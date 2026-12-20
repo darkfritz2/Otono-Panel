@@ -69,6 +69,8 @@ func csfUI(payload map[string]any) (map[string]any, error) {
 	cmd.Stdin = strings.NewReader(body)
 	out, errOut := &cappedBuffer{limit: 32 << 20}, &cappedBuffer{limit: 8 << 10}
 	cmd.Stdout, cmd.Stderr = out, errOut
+	// On a timeout only perl is stopped, not what it started: killing csf while it loads the rules
+	// would leave the firewall half loaded.
 	_, err := runCmdFor(cmd, csfUITimeout)
 	page := out.String()
 	if err != nil && !strings.Contains(page, "\n\n") && !strings.Contains(page, "\r\n\r\n") {

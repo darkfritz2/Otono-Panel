@@ -159,6 +159,21 @@ func csfStatus() map[string]any {
 				out[strings.ToLower(key)] = m[2]
 			}
 		}
+		// Settings that CSF's own page can change and the panel would rather see otherwise.
+		warnings := []string{}
+		for key, why := range map[string]string{
+			"AUTO_UPDATES": "AUTO_UPDATES is on: CSF updates itself, without the signature check of the panel's Update button.",
+			"UI":           "UI is on: CSF's own web server answers on its own port, with a password of its own.",
+		} {
+			if m := csfListRE(key).FindStringSubmatch(string(raw)); m != nil && m[2] == "1" {
+				warnings = append(warnings, why)
+			}
+		}
+		if m := csfListRE("RESTRICT_UI").FindStringSubmatch(string(raw)); m != nil && m[2] == "0" {
+			warnings = append(warnings, "RESTRICT_UI is off: CSF's page can change the programs CSF runs as root.")
+		}
+		sort.Strings(warnings)
+		out["warnings"] = warnings
 	}
 	if at, err := os.ReadFile(csfDeadlineFile); err == nil && mode == "csf-pending" {
 		out["rollbackAt"] = strings.TrimSpace(string(at))

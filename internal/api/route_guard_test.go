@@ -204,3 +204,12 @@ func TestAdminOnlyPrefixes(t *testing.T) {
 		t.Fatalf("only %d admin-only routes found: the parser missed the routes", checked)
 	}
 }
+
+// TestCSFFrameKey: the CSF frame's key names its session and changes with the CSRF token.
+func TestCSFFrameKey(t *testing.T) {
+	a := &session{TokenHash: strings.Repeat("ab", 32), CSRF: "one"}
+	b := &session{TokenHash: a.TokenHash, CSRF: "two"}
+	if !csfFrameKeyRE.MatchString(csfFrameKey(a)) || csfFrameKey(a) == csfFrameKey(b) || !strings.HasPrefix(csfFrameKey(a), a.TokenHash+".") {
+		t.Errorf("%s %s", csfFrameKey(a), csfFrameKey(b))
+	}
+}

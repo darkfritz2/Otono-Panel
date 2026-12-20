@@ -26,6 +26,6 @@ export async function csf(content, ui) {
   const off = info.mode === 'firewalld';
   content.innerHTML = `${head}
     ${off ? '<div class="card"><strong>firewalld is the firewall now.</strong> CSF\'s settings are kept and count once you <a href="/firewall">switch to CSF</a>.</div>' : ''}
-    <iframe id="csf-frame" title="ConfigServer Security &amp; Firewall" src="/api/firewall/csf/ui/${esc(encodeURIComponent(info.uiKey))}/index"
+    <iframe id="csf-frame" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads" title="ConfigServer Security &amp; Firewall" src="/api/firewall/csf/ui/${esc(encodeURIComponent(info.uiKey))}/index"
       style="display:block;width:100%;height:calc(100vh - 180px);min-height:600px;margin-top:14px;border:1px solid var(--line, #ccc);border-radius:8px;background:#fff"></iframe>`;
 }

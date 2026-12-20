@@ -811,6 +811,17 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:")
+		// CSF's frame is sandboxed, so no cookie reaches it: the key in its address signs it in.
+		if strings.HasPrefix(r.URL.Path, csfFramePrefix) {
+			sess := s.csfFrameSession(r)
+			if sess == nil || sess.User.Role != "admin" {
+				writeError(w, http.StatusForbidden, "forbidden", "Open CSF from the panel's CSF page")
+				return
+			}
+			ctx := context.WithValue(r.Context(), userKey, sess.User)
+			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, sessionKey, sess)))
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/auth/login" && r.URL.Path != "/api/auth/sso" && r.URL.Path != "/api/auth/password-reset" && r.URL.Path != "/api/auth/password-reset/confirm" && !strings.HasPrefix(r.URL.Path, "/api/auth/oidc/") && r.URL.Path != "/api/health" && !(r.URL.Path == "/api/branding" && r.Method == http.MethodGet) && !((r.URL.Path == "/api/i18n" || strings.HasPrefix(r.URL.Path, "/api/i18n/")) && r.Method == http.MethodGet) {
 			sess, err := s.sessionFromRequest(r)
 			if err != nil {
@@ -829,7 +840,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 					return
 				}
 			} else {
-				if isUnsafe(r.Method) && r.Header.Get("X-CSRF-Token") != sess.CSRF && !csfFramePath(r, sess) {
+				if isUnsafe(r.Method) && r.Header.Get("X-CSRF-Token") != sess.CSRF {
 					writeError(w, http.StatusForbidden, "csrf_invalid", "Security token expired; refresh and retry")
 					return
 				}
@@ -903,10 +914,15 @@ func (s *Server) sessionFromRequest(r *http.Request) (*session, error) {
 		return nil, sql.ErrNoRows
 	}
 	hash := security.HashToken(cookie.Value)
+	return s.sessionByHash(r, hash)
+}
+
+// sessionByHash loads the session with this token hash, with the same checks.
+func (s *Server) sessionByHash(r *http.Request, hash string) (*session, error) {
 	var sess session
 	var lastLogin sql.NullTime
 	var sessionIP string
-	err = s.Store.DB.QueryRow(`SELECT s.token_hash,s.csrf_token,s.expires_at,s.client_ip,u.id,u.username,u.email,u.role,u.status,u.created_at,u.last_login_at
+	err := s.Store.DB.QueryRow(`SELECT s.token_hash,s.csrf_token,s.expires_at,s.client_ip,u.id,u.username,u.email,u.role,u.status,u.created_at,u.last_login_at
 		FROM sessions s JOIN users u ON u.id=s.user_id
 		WHERE s.token_hash=? AND s.expires_at > UTC_TIMESTAMP(3) AND u.status='active'
 		AND (u.role <> 'account' OR EXISTS (SELECT 1 FROM accounts a WHERE a.user_id=u.id AND a.status='active'))
