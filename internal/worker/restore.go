@@ -177,6 +177,7 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 		}
 	}
 	notes = append(notes, w.importCPanelParts(endpoint, accountID, domain, map[string]any{"mailboxes": boxes, "forwarders": panel["forwarders"]})...)
+	notes = append(notes, w.restoreCatchalls(accountID, endpoint, panel["catchall"])...)
 	if zones, ok := panel["dnsRecords"].(map[string]any); ok {
 		for zone, raw := range zones {
 			var zoneID int64
@@ -229,7 +230,7 @@ func (w *Worker) restoreArchive(accountID int64, username, home, archive, endpoi
 // into an existing account: its zones and sites (the restore put the backup's certificates
 // in place), mail domains and forwarders, and the mailboxes and FTP logins the server
 // lacks, with the passwords the backup has. Everything here may run twice.
-// shortcut: mailing lists, catch-all addresses, Web Disk logins, apps and protected folders'
+// shortcut: mailing lists, Web Disk logins, apps and protected folders'
 // logins outside the home are not written again; add them here when a rebuild needs them
 // (docs/BACKUPS.md names them).
 func (w *Worker) reapplyAccount(accountID int64, endpoint, username, home string, panel map[string]any, missingMail, missingFTP []any) []string {
@@ -265,6 +266,7 @@ func (w *Worker) reapplyAccount(accountID int64, endpoint, username, home string
 		}
 	}
 	queue("mail.forwarder", "JSON_OBJECT('forwarderId',f.id) FROM mail_forwarders f JOIN mail_domains m ON m.id=f.domain_id WHERE m.account_id=?", accountID)
+	notes = append(notes, w.restoreCatchalls(accountID, endpoint, panel["catchall"])...)
 	ftpHash := hashes("ftp", "username")
 	for _, raw := range missingFTP {
 		name := fmt.Sprint(raw)
@@ -405,7 +407,7 @@ func (w *Worker) replaceZoneRecords(zoneID int64, records []any) error {
 // records, mailboxes, forwarders, FTP logins and PHP versions. The agent adds the
 // mailboxes' and FTP logins' password hashes.
 // The keys are the ones importCPanelParts reads.
-func (w *Worker) backupPanelRecords(accountID int64) map[string]any {
+func (w *Worker) backupPanelRecords(accountID int64, endpoint string) map[string]any {
 	sites := []any{}
 	if rows, err := w.Store.DB.Query("SELECT s.domain,s.type,s.document_root,s.php_version FROM sites s WHERE s.account_id=? AND s.type<>'main' ORDER BY s.id", accountID); err == nil {
 		for rows.Next() {
@@ -449,6 +451,19 @@ func (w *Worker) backupPanelRecords(accountID int64) map[string]any {
 		}
 		rows.Close()
 	}
+	// Catch-all addresses are only in Postfix's map on the server.
+	catchall := map[string]any{}
+	domains, err := w.column("SELECT domain FROM mail_domains WHERE account_id=? ORDER BY id", accountID)
+	if err != nil {
+		log.Printf("backup of account %d: catch-all addresses: %v", accountID, err)
+	}
+	for _, d := range domains {
+		if dest, err := w.catchallOf(endpoint, d); err != nil {
+			log.Printf("backup of account %d: catch-all of %v: %v", accountID, d, err)
+		} else if dest != "" {
+			catchall[fmt.Sprint(d)] = dest
+		}
+	}
 	var home, domain, mainPHP string
 	_ = w.Store.DB.QueryRow("SELECT a.home_dir,a.domain,COALESCE((SELECT s.php_version FROM sites s WHERE s.account_id=a.id AND s.type='main' ORDER BY s.id LIMIT 1),'') FROM accounts a WHERE a.id=?", accountID).Scan(&home, &domain, &mainPHP)
 	ftp := []any{}
@@ -461,7 +476,61 @@ func (w *Worker) backupPanelRecords(accountID int64) map[string]any {
 		}
 		rows.Close()
 	}
-	return map[string]any{"version": 1, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "ftp": ftp}
+	return map[string]any{"version": 1, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "catchall": catchall, "ftp": ftp}
+}
+
+// catchallOf asks the server for a mail domain's catch-all destination, "" for none.
+func (w *Worker) catchallOf(endpoint string, domain any) (string, error) {
+	res, err := w.Agent.Call(endpoint, "mail.catchall", map[string]any{"domain": domain, "get": true})
+	if err != nil {
+		return "", err
+	}
+	dest, _ := res["destination"].(string)
+	return dest, nil
+}
+
+// restoreCatchalls puts a backup's catch-all addresses back on the account's own mail domains.
+// One the server has now stays. The account can edit its archive, so the checks of the API
+// (mailCatchall) are made here too.
+func (w *Worker) restoreCatchalls(accountID int64, endpoint string, saved any) []string {
+	catchall, _ := saved.(map[string]any)
+	if len(catchall) == 0 {
+		return nil
+	}
+	if features, err := w.Store.EffectiveFeatures(accountID); err != nil || !features["default_address"] {
+		return []string{"catch-all addresses (the account's feature list does not allow them)"}
+	}
+	domains, err := w.column("SELECT domain FROM mail_domains WHERE account_id=?", accountID)
+	if err != nil {
+		return []string{"catch-all addresses (" + err.Error() + ")"}
+	}
+	notes := []string{}
+	for _, d := range domains {
+		dest, _ := catchall[fmt.Sprint(d)].(string)
+		dest = strings.ToLower(strings.TrimSpace(dest))
+		if dest == "" {
+			continue
+		}
+		now, err := w.catchallOf(endpoint, d)
+		if err == nil && now != "" {
+			continue
+		}
+		if err == nil && strings.HasSuffix(dest, "@"+fmt.Sprint(d)) {
+			// Every unknown address would bounce to senders that are often forged.
+			var n int
+			_ = w.Store.DB.QueryRow("SELECT (SELECT COUNT(*) FROM mailboxes WHERE email=?) + (SELECT COUNT(*) FROM mail_forwarders WHERE source=?)", dest, dest).Scan(&n)
+			if n == 0 {
+				err = errors.New(dest + " does not exist")
+			}
+		}
+		if err == nil {
+			_, err = w.Agent.Call(endpoint, "mail.catchall", map[string]any{"domain": d, "destination": dest})
+		}
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("catch-all of %v (%v)", d, err))
+		}
+	}
+	return notes
 }
 
 // accountDomains lists the account's site, mail and DNS zone domains.

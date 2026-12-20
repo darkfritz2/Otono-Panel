@@ -523,7 +523,7 @@ func (w *Worker) jobBackupCreate(j *job) {
 	// restic makes the portable archive only when it will be uploaded (agent backup_restic.go).
 	_ = w.Store.DB.QueryRow("SELECT COUNT(*) FROM backup_destinations WHERE enabled=1").Scan(&destinations)
 	j.log.step("backing up %s (%d databases)", username, len(dbs))
-	result, err := w.Agent.Call(endpoint, "backup.create", map[string]any{"username": username, "homeDir": home, "databases": dbs, "dbUsers": dbUsers, "compressed": compressed != 0, "snapshot": true, "incremental": incremental, "previousPath": previous, "mailDomains": mailDomains, "sslDomains": sslDomains, "dnsDomains": dnsDomains, "logDomains": logDomains, "encrypt": encrypt != 0, "databaseMode": databaseMode, "engine": engine, "portable": destinations > 0, "ioPriority": w.Store.TweakString("system.background_io"), "panel": w.backupPanelRecords(accountID)})
+	result, err := w.Agent.Call(endpoint, "backup.create", map[string]any{"username": username, "homeDir": home, "databases": dbs, "dbUsers": dbUsers, "compressed": compressed != 0, "snapshot": true, "incremental": incremental, "previousPath": previous, "mailDomains": mailDomains, "sslDomains": sslDomains, "dnsDomains": dnsDomains, "logDomains": logDomains, "encrypt": encrypt != 0, "databaseMode": databaseMode, "engine": engine, "portable": destinations > 0, "ioPriority": w.Store.TweakString("system.background_io"), "panel": w.backupPanelRecords(accountID, endpoint)})
 	if err != nil {
 		_, _ = w.Store.DB.Exec("UPDATE backups SET status='failed', error=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), j.payload.BackupID)
 		j.fail(err.Error())
