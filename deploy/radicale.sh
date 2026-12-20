@@ -86,8 +86,12 @@ EOF
 systemctl daemon-reload
 systemctl enable radicale
 systemctl restart radicale
-firewall-cmd --add-port=5232/tcp --permanent 2>/dev/null || true
-firewall-cmd --reload 2>/dev/null || true
+# Without "--reload": that drops rules somebody added by hand for now.
+if systemctl is-active --quiet firewalld; then
+  firewall-cmd --add-port=5232/tcp >/dev/null && firewall-cmd --permanent --add-port=5232/tcp >/dev/null
+else
+  echo "firewalld does not run: let TCP port 5232 (calendars) in yourself; with CSF: TCP_IN on the CSF page" >&2
+fi
 
 # Port 5232 takes mailbox passwords from the internet: fail2ban (Firewall page) bans an
 # address after repeated failed logins. The pattern is anchored at the start of Radicale's

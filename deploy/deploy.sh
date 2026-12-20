@@ -102,7 +102,10 @@ drop_policy_socket() {
 	systemctl daemon-reload
 }
 
-migrations() { mysql -N otono_v3 -e 'SELECT COUNT(*) FROM schema_migrations' 2>/dev/null || true; }
+# The panel's database, as its settings name it.
+db=$(sed -n 's#^OTONO_DB_DSN=.*@tcp([^)]*)/\([A-Za-z0-9_]*\).*#\1#p' /etc/otono/v3.env 2>/dev/null | head -n 1)
+db=${db:-otono_v3}
+migrations() { mysql -N "$db" -e 'SELECT COUNT(*) FROM schema_migrations' 2>/dev/null || true; }
 
 before=$(denials)
 migrated_before=$(migrations)
@@ -114,10 +117,10 @@ done
 # The 2FA secrets as they are now: a new otonod encrypts plain ones at start, which an older
 # binary cannot read. A rollback puts this copy back (restore it by hand too when you go
 # back to a build older than the 2FA encryption later: mysql otono_v3 < <backup>/user_totp.sql).
-mysqldump --single-transaction otono_v3 user_totp >"$backup/user_totp.sql" 2>/dev/null || rm -f "$backup/user_totp.sql"
+mysqldump --single-transaction "$db" user_totp >"$backup/user_totp.sql" 2>/dev/null || rm -f "$backup/user_totp.sql"
 # The whole database, for a new otonod that migrates it. Without it there is no way back: stop.
 if [ -n "${seen[otonod]:-}" ] && [ -n "$migrated_before" ]; then
-	mysqldump --single-transaction otono_v3 | gzip >"$backup/otono_v3.sql.gz" ||
+	mysqldump --single-transaction "$db" | gzip >"$backup/otono_v3.sql.gz" ||
 		{ echo "the database dump failed; nothing was changed" >&2; exit 1; }
 fi
 echo "backup: $backup"
@@ -140,7 +143,7 @@ rollback() {
 	done
 	drop_policy_socket || true
 	# Only a new otonod changes them.
-	if [ -n "${seen[otonod]:-}" ] && [ -s "$backup/user_totp.sql" ]; then mysql otono_v3 <"$backup/user_totp.sql" || echo "user_totp not restored" >&2; fi
+	if [ -n "${seen[otonod]:-}" ] && [ -s "$backup/user_totp.sql" ]; then mysql "$db" <"$backup/user_totp.sql" || echo "user_totp not restored" >&2; fi
 	for s in $(services); do
 		systemctl restart "$s" || true
 	done
@@ -150,7 +153,7 @@ rollback() {
 	if [ "$now" != "$migrated_before" ]; then
 		echo "the new otonod changed the database (migrations: $migrated_before before, ${now:-unknown} now)." >&2
 		echo "Only if the old one does not work with it, and losing what changed since is fine:" >&2
-		echo "  systemctl stop otonod && zcat $backup/otono_v3.sql.gz | mysql otono_v3 && systemctl start otonod" >&2
+		echo "  systemctl stop otonod && zcat $backup/otono_v3.sql.gz | mysql $db && systemctl start otonod" >&2
 	fi
 	exit 1
 }
