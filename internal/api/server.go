@@ -596,6 +596,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/firewall/action", s.firewallAction)
 	mux.HandleFunc("GET /api/firewall/csf", s.firewallCSF)
 	mux.HandleFunc("POST /api/firewall/csf", s.firewallCSF)
+	mux.HandleFunc("GET /api/firewall/csf/manage", s.firewallCSFManage)
+	mux.HandleFunc("POST /api/firewall/csf/manage", s.firewallCSFManage)
 	mux.HandleFunc("GET /api/firewall/fail2ban", s.firewallFail2ban)
 	mux.HandleFunc("POST /api/firewall/fail2ban", s.firewallFail2ban)
 	mux.HandleFunc("GET /api/2fa", s.twoFactorStatus)

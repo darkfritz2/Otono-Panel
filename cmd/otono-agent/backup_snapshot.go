@@ -1077,6 +1077,10 @@ func restoreSnapshotCrontab(parts, username string) error {
 			if err := os.Chmod(target, 0600); err != nil {
 				return err
 			}
+			// cp -a kept the staging folder's label, and crond refuses a table with that one.
+			if out, err := exec.Command("restorecon", target).CombinedOutput(); err != nil {
+				return fmt.Errorf("cron label: %s", strings.TrimSpace(string(out)))
+			}
 		}
 	}
 	return nil

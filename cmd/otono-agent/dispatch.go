@@ -581,6 +581,8 @@ func dispatch(req request) (map[string]any, error) {
 		return nginxCachePurge(req.Payload)
 	case "csf":
 		return csfOp(req.Payload)
+	case "csf.manage":
+		return csfManage(req.Payload)
 	case "fail2ban":
 		return fail2banOp(req.Payload)
 	case "lsadmin":
