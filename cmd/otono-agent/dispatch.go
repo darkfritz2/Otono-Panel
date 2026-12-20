@@ -67,6 +67,8 @@ func dispatch(req request) (map[string]any, error) {
 		return networkNameservers(req.Payload)
 	case "network.ip":
 		return networkIP(req.Payload)
+	case "network.move":
+		return networkMove(req.Payload)
 	case "security.advisor":
 		return securityAdvisor(req.Payload)
 	case "mariadb.tuning":

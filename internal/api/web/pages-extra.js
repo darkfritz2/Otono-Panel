@@ -420,9 +420,10 @@ async function serverConfigPage(content, ui, section) {
   }
   if (addr) {
     const own = (addr.addresses || []).map((a) => a.address).filter((a) => !a.startsWith('127.'));
+    const free = own.filter((a) => !(addr.reserved || []).includes(a));
     content.innerHTML += card(
       'Server IP address',
-      `<p class="small muted">The public IPv4 address of this server. DNS zones made from now on (new accounts, migrations) point their A records (the domain, ns1, ns2, mail) to it. Existing zones keep their records: change those under DNS.${addr.serverIp ? '' : ' <strong>Not set: new zones point to 127.0.0.1, which no one outside can reach.</strong>'}</p><div class="field"><label for="server-ip">IP address</label><input id="server-ip" value="${esc(addr.serverIp || own[0] || '')}" list="server-ip-list" inputmode="decimal" autocomplete="off"><datalist id="server-ip-list">${own.map((a) => `<option value="${esc(a)}">`).join('')}</datalist></div><p class="small muted">Addresses on this server: <span class="mono">${esc(own.join(', ') || 'none found')}</span>. Behind NAT, enter the public address instead.</p>`,
+      `<p class="small muted">The public IPv4 address of this server. DNS zones made from now on (new accounts, migrations) point their A records (the domain, ns1, ns2, mail) to it. Existing zones keep their records: change those under DNS.${addr.serverIp ? '' : ' <strong>Not set: new zones point to 127.0.0.1, which no one outside can reach.</strong>'}</p><div class="field"><label for="server-ip">IP address</label><input id="server-ip" value="${esc(addr.serverIp || free[0] || '')}" list="server-ip-list" inputmode="decimal" autocomplete="off"><datalist id="server-ip-list">${free.map((a) => `<option value="${esc(a)}">`).join('')}</datalist></div><p class="small muted">Addresses on this server: <span class="mono">${esc(own.join(', ') || 'none found')}</span>. Behind NAT, enter the public address instead.</p>`,
       '<button class="btn sm primary" id="server-ip-save">Save</button>',
     );
   }
@@ -3418,6 +3419,7 @@ export const pages = {
   monitor: async (content, ui) => (await import('./monitor.js')).monitor(content, ui),
   wordpress: async (content, ui) => (await import('./wordpress.js')).wordpress(content, ui),
   lscache: async (content, ui) => (await import('./lscache.js')).lscache(content, ui),
+  ipaddresses: async (content, ui) => (await import('./ip-addresses.js')).ipAddresses(content, ui),
   csf: async (content, ui) => (await import('./csf.js')).csf(content, ui),
   webpages: async (content, ui) => (await import('./web-pages.js')).webPages(content, ui),
   malware: async (content, ui) => (await import('./malware-scan.js')).malwareScan(content, ui),

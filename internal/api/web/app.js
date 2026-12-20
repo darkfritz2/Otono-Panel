@@ -857,6 +857,11 @@ const NAV = {
           'Hostname & resolvers',
           'change hostname fqdn server name resolvers resolv.conf nameservers ip addresses alias',
         ],
+        [
+          'ipaddresses',
+          'IP addresses',
+          'reserve reserved ip move migrate migration new address renumber nameserver glue network card',
+        ],
         ['reversedns', 'Reverse DNS', 'ptr in-addr.arpa rdns'],
         ['nettools', 'Network tools', 'dns lookup traceroute'],
       ],

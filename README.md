@@ -192,6 +192,7 @@ docs/STATS.md               website statistics
 docs/EMAIL_TOOLS.md         domain forwarding, CSV import, archive
 docs/MAIL_TOOLS.md          mail, file and log tools
 docs/SERVER_ADMIN.md        server administration, tweak settings, panel designs
+docs/IP_ADDRESSES.md        reserved addresses, moving the server to new addresses
 docs/SERVER_TOOLS.md        server tools
 docs/MONITOR.md             monitor and PHP tracing
 docs/SECURITY_CENTER.md     security center and account resources
