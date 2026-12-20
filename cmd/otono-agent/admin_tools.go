@@ -106,9 +106,9 @@ func securityAdvisor(map[string]any) (map[string]any, error) {
 			}
 		}
 	}
-	if !fileExists(crsSetup) && !fileExists(filepath.Join(crsDisabled, "crs-setup.conf")) {
+	if crs := crsStatus(); crs["installed"] != true {
 		add("waf_crs", "low", "OWASP Core Rule Set is not installed", "The web application firewall only runs the panel's own rules.", "Install it under Security > OWASP CRS.")
-	} else if !fileExists(crsSetup) {
+	} else if crs["enabled"] != true {
 		add("waf_crs", "low", "OWASP Core Rule Set is disabled", "", "Enable it under Security > OWASP CRS.")
 	}
 	if out, err := runFor(60*time.Second, "dnf", "-q", "--cacheonly", "updateinfo", "list", "--security"); err == nil {
@@ -286,22 +286,21 @@ func crsFiles(parked bool) []string {
 	return files
 }
 
-// crsMove moves the CRS files between live and parked, then checks Apache's config;
-// on a bad config it moves them back.
-func crsMove(enable bool) error {
+// crsRename moves the package's rule files between live and parked; undo moves them back.
+func crsRename(enable bool) (undo func(), err error) {
 	from, to := crsDir, crsDisabled
 	if enable {
 		from, to = crsDisabled, crsDir
 	}
 	files := crsFiles(enable) // enable moves the parked files; disable the live ones
 	if len(files) == 0 {
-		return errors.New("no rule files to move: already in that state")
+		return nil, errors.New("no rule files to move: already in that state")
 	}
 	if err := os.MkdirAll(filepath.Join(to, "activated_rules"), 0755); err != nil {
-		return err
+		return nil, err
 	}
 	moved := []string{}
-	undo := func() {
+	undo = func() {
 		for _, f := range moved {
 			_ = os.Rename(filepath.Join(to, f), filepath.Join(from, f))
 		}
@@ -309,9 +308,19 @@ func crsMove(enable bool) error {
 	for _, f := range files {
 		if err := os.Rename(filepath.Join(from, f), filepath.Join(to, f)); err != nil {
 			undo()
-			return err
+			return nil, err
 		}
 		moved = append(moved, f)
+	}
+	return undo, nil
+}
+
+// crsMove switches the package's rules on or off, then checks Apache's config; on a bad
+// config it moves them back.
+func crsMove(enable bool) error {
+	undo, err := crsRename(enable)
+	if err != nil {
+		return err
 	}
 	if out, err := runFor(30*time.Second, "httpd", "-t"); err != nil {
 		undo()
@@ -324,46 +333,91 @@ func crsMove(enable bool) error {
 	return nil
 }
 
-// crsStatus reports whether the rule set is installed and enabled.
+// crsStatus reports whether the rule set is installed and enabled. "source" is "panel" for the
+// project's own releases (waf_crs_update.go), "package" for the distribution's older one.
 func crsStatus() map[string]any {
-	version, rpmErr := runFor(10*time.Second, "rpm", "-q", "--qf", "%{VERSION}", "mod_security_crs")
-	if rpmErr != nil {
-		version = ""
+	// The package's rules win when both are live (crsIncludeText).
+	if own := crsOwnStatus(); own != nil && !fileExists(crsSetup) {
+		return own
 	}
-	return map[string]any{"installed": rpmErr == nil, "version": version, "enabled": fileExists(crsSetup), "activeFiles": len(crsFiles(false))}
+	version, err := runFor(10*time.Second, "rpm", "-q", "--qf", "%{VERSION}", "mod_security_crs")
+	if err != nil {
+		return map[string]any{"installed": false, "source": "", "version": "", "enabled": false, "activeFiles": 0}
+	}
+	return map[string]any{"installed": true, "source": "package", "version": version, "enabled": fileExists(crsSetup), "activeFiles": len(crsFiles(false))}
 }
 
-// wafCRS installs, enables or disables the OWASP Core Rule Set and returns its status.
+// wafCRS installs, updates, enables or disables the OWASP Core Rule Set and returns its status.
 func wafCRS(payload map[string]any) (map[string]any, error) {
-	switch str(payload, "action") {
+	action, channel := str(payload, "action"), "lts"
+	if str(payload, "channel") == "latest" {
+		channel = "latest"
+	}
+	switch action {
 	case "status", "":
-	case "install":
-		serverToolMu.Lock()
-		defer serverToolMu.Unlock()
-		if out, err := runFor(300*time.Second, "dnf", "-y", "install", "mod_security_crs"); err != nil {
-			return nil, fmt.Errorf("install failed: %s", lastLines(out, 5))
-		}
-		if out, err := runFor(30*time.Second, "httpd", "-t"); err != nil {
-			if err := crsMove(false); err != nil {
-				return nil, fmt.Errorf("installed, but Apache rejected the rules and disabling them failed (%v): %s", err, lastLines(out, 5))
-			}
-			return nil, fmt.Errorf("installed, but Apache rejected the rules, so they were disabled: %s", lastLines(out, 5))
-		}
-		if out, err := runFor(60*time.Second, "systemctl", "reload", httpdUnit()); err != nil {
-			return nil, fmt.Errorf("reload httpd: %s", out)
-		}
-	case "enable", "disable":
-		serverToolMu.Lock()
-		defer serverToolMu.Unlock()
-		// shortcut: a dnf update of mod_security_crs restores crs-setup.conf and so re-enables the rules; disable again after updates.
-		if _, err := runFor(10*time.Second, "rpm", "-q", "mod_security_crs"); err != nil {
-			return nil, errors.New("install the rule set first")
-		}
-		if err := crsMove(str(payload, "action") == "enable"); err != nil {
+		return crsStatus(), nil
+	case "check":
+		status := crsStatus()
+		latest, newLine, err := crsLatest(channel, fmt.Sprint(status["version"]))
+		if err != nil {
 			return nil, err
 		}
+		status["latest"], status["newLine"] = latest, newLine
+		return status, nil
+	}
+	serverToolMu.Lock()
+	defer serverToolMu.Unlock()
+	source := crsStatus()["source"]
+	var err error
+	switch action {
+	case "install":
+		if !fileExists(modSecurityModule) {
+			if out, err := runFor(5*time.Minute, "dnf", "-y", "install", "mod_security"); err != nil {
+				return nil, fmt.Errorf("install ModSecurity: %s", lastLines(out, 5))
+			}
+		}
+		err = crsUpdate(channel, false)
+	case "update":
+		err = crsUpdate(channel, false)
+	case "newline":
+		err = crsUpdate(channel, true)
+	case "previous":
+		st := crsReadState()
+		if source != "panel" || st.Previous == "" {
+			return nil, errors.New("there is no earlier version to go back to")
+		}
+		if !fileExists(crsInclude) {
+			return nil, errors.New("the rules are switched off; enable them first")
+		}
+		if err = crsApacheReady(); err == nil {
+			if err = crsActivate(st.Previous); err == nil {
+				err = crsWriteState(crsState{Version: st.Previous, Previous: st.Version})
+			}
+		}
+	case "enable", "disable":
+		switch source {
+		case "panel":
+			st := crsReadState()
+			if err = crsWriteState(st); err != nil { // the include file, which knows better, may go now
+				break
+			}
+			if action == "disable" {
+				st.Version = ""
+			}
+			if err = crsApacheReady(); err == nil {
+				err = crsActivate(st.Version)
+			}
+		case "package":
+			// shortcut: a dnf update of mod_security_crs restores crs-setup.conf and so re-enables the rules; an update on the page replaces the package.
+			err = crsMove(action == "enable")
+		default:
+			err = errors.New("install the rule set first")
+		}
 	default:
-		return nil, errors.New("unknown action")
+		err = errors.New("unknown action")
+	}
+	if err != nil {
+		return nil, err
 	}
 	return crsStatus(), nil
 }

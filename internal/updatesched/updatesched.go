@@ -167,6 +167,7 @@ func Start(ctx context.Context, db *sql.DB) {
 		case <-time.After(time.Minute):
 		}
 		tick(db)
+		crsTick(db)
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
 		for {
@@ -175,6 +176,7 @@ func Start(ctx context.Context, db *sql.DB) {
 				return
 			case <-ticker.C:
 				tick(db)
+				crsTick(db)
 			}
 		}
 	}()

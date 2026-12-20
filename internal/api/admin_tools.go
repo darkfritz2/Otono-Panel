@@ -12,6 +12,7 @@ import (
 	"otonopanel/v3/internal/notify"
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/store"
+	"otonopanel/v3/internal/updatesched"
 )
 
 // Phase 3 administrator/reseller tools: password policy, forced password change, Security
@@ -221,39 +222,76 @@ func (s *Server) mariadbTuning(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
-// wafCRS: GET/POST /api/security/crs {action: install|enable|disable, confirm}
+// wafCRS: GET/POST /api/security/crs
+//
+//	{action: install|update|newline|previous|enable|disable, confirm: true}  reloads Apache
+//	{action: check}                                                          looks for a newer version
+//	{action: settings, channel: lts|latest, auto: bool}
 func (s *Server) wafCRS(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	extendWriteDeadline(w, 6*time.Minute) // restarts and dnf can outlast the server's 60 s write timeout
-	payload := map[string]any{"action": "status"}
+	extendWriteDeadline(w, 11*time.Minute) // dnf, the download and the test outlast the server's 60 s write timeout
+	action := "status"                     // what the agent is asked to do
 	if r.Method == http.MethodPost {
 		var body struct {
 			Action  string `json:"action"`
 			Confirm bool   `json:"confirm"`
+			Channel string `json:"channel"`
+			Auto    *bool  `json:"auto"`
 		}
 		if !decode(w, r, &body) {
 			return
 		}
-		if body.Action != "install" && body.Action != "enable" && body.Action != "disable" {
-			writeError(w, 400, "validation_failed", "action must be install, enable or disable")
+		switch body.Action {
+		case "install", "update", "newline", "previous", "enable", "disable":
+			if !body.Confirm {
+				writeError(w, 400, "confirm_required", "Changing the rule set reloads Apache; send confirm:true")
+				return
+			}
+			action = body.Action
+		case "check":
+			if _, err := updatesched.CheckCRS(s.Store.DB); err != nil {
+				writeError(w, 502, "agent_error", err.Error())
+				return
+			}
+		case "settings":
+			if body.Channel != "lts" && body.Channel != "latest" || body.Auto == nil {
+				writeError(w, 400, "validation_failed", "send channel (lts or latest) and auto (true or false)")
+				return
+			}
+			// "next" is emptied so that the chosen line is looked at soon.
+			for key, value := range map[string]any{"waf.crs.channel": body.Channel, "waf.crs.auto": *body.Auto, "waf.crs.next": ""} {
+				if err := s.Store.SetSetting(key, value); err != nil {
+					writeError(w, 500, "database_error", err.Error())
+					return
+				}
+			}
+			_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "security.crs.settings", "server", "modsecurity", map[string]any{"channel": body.Channel, "auto": *body.Auto})
+		default:
+			writeError(w, 400, "validation_failed", "action must be install, update, newline, previous, enable, disable, check or settings")
 			return
 		}
-		if !body.Confirm {
-			writeError(w, 400, "confirm_required", "Changing the rule set reloads Apache; send confirm:true")
-			return
-		}
-		payload["action"] = body.Action
 	}
-	result, ok := s.serverCall(w, "waf.crs", payload)
+	result, ok := s.serverCall(w, "waf.crs", map[string]any{"action": action, "channel": updatesched.CRSChannel(s.Store)})
 	if !ok {
 		return
 	}
-	if payload["action"] != "status" {
-		forgetWAFStatus()
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "security.crs."+fmt.Sprint(payload["action"]), "server", "modsecurity", nil)
+	if action == "previous" {
+		// Or the next check would bring the unwanted version back.
+		if err := s.Store.SetSetting("waf.crs.auto", false); err != nil {
+			writeError(w, 500, "database_error", "the earlier version is loaded, but automatic updates are still on: "+err.Error())
+			return
+		}
 	}
+	if action != "status" {
+		forgetWAFStatus()
+		_ = s.Store.SetSetting("waf.crs.checkError", "")
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "security.crs."+action, "server", "modsecurity", map[string]any{"version": result["version"]})
+	}
+	result["channel"], result["auto"] = updatesched.CRSChannel(s.Store), updatesched.CRSAuto(s.Store)
+	result["latest"], result["newLine"] = updatesched.LatestCRS(s.Store)
+	result["checkedAt"], result["checkError"] = s.Store.Setting("waf.crs.checkedAt", ""), s.Store.Setting("waf.crs.checkError", "")
 	writeJSON(w, 200, result)
 }
 

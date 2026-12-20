@@ -23,6 +23,7 @@ import (
 var Events = map[string]string{
 	"job_failed":           "Admin: a background job failed",
 	"panel_update":         "Admin: a panel update is available, installed or rolled back",
+	"waf_rules":            "Admin: a new OWASP rule set is available, installed or refused",
 	"account_created":      "Admin: a hosting account was created",
 	"account_terminated":   "Admin: a hosting account was terminated",
 	"account_welcome":      "Owner: welcome e-mail when the account is ready",
