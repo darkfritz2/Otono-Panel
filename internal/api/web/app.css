@@ -177,6 +177,15 @@ textarea {
   border-radius: 8px;
   padding: 6px 9px;
 }
+/* A dropdown is as wide as its longest option: a long domain name must not widen the page on a
+   phone. Its label shrinks with it where it is a flex item. Not in a table, which scrolls in its own
+   box: there the column would squeeze the dropdown to nothing. */
+:where(select:not(td *)) {
+  max-width: 100%;
+}
+label:has(> select) {
+  min-width: 0;
+}
 :where(input, textarea)::placeholder {
   color: var(--muted);
 }
@@ -1345,6 +1354,7 @@ pre {
   .jump {
     width: auto;
     flex: 1;
+    min-width: 0;
     margin-left: 0;
   }
   .jump kbd {
