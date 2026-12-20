@@ -13,7 +13,7 @@ import (
 )
 
 // longJobTypesSQL are the job types that take a long-job slot (processOne).
-const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','catalog.install','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import','backup.create','backup.restore','backup.upload','mail.home.move'`
+const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','wordpress.lscache','lscache.purge','catalog.install','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import','backup.create','backup.restore','backup.upload','mail.home.move'`
 
 // importBlocksSQL are the jobs of an account that wait for its running mailbox import. The import
 // can take an hour, and the customer picks the server it reads from, so the account's other jobs

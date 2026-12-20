@@ -23,6 +23,7 @@ const navArea = {
   ssl: 'websites',
   php: 'websites',
   cache: 'websites',
+  lscache: 'websites',
   ipblocker: 'websites',
   waf: 'websites',
   malware: 'websites',

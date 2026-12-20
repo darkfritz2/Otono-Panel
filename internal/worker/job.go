@@ -105,6 +105,8 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"git.deploy": (*Worker).jobGitDeploy,
 
+	"lscache.purge": (*Worker).jobLSCachePurge,
+
 	"mail.archive":        (*Worker).jobMailArchive,
 	"mail.auth":           (*Worker).jobMailAuth,
 	"mail.cleanup":        (*Worker).jobMailCleanup,
@@ -150,6 +152,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"wordpress.extension": (*Worker).jobWordPressExtension,
 	"wordpress.install":   (*Worker).jobWordPressInstall,
+	"wordpress.lscache":   (*Worker).jobLSCachePlugin,
 	"wordpress.staging":   (*Worker).jobWordPressManage,
 	"wordpress.update":    (*Worker).jobWordPressManage,
 }
@@ -189,6 +192,9 @@ type jobPayload struct {
 	TLSOptional    bool           `json:"tlsOptional"`
 	Staging        bool           `json:"staging"`
 	SiteID         int64          `json:"siteId"`
+	SiteIDs        []int64        `json:"siteIds"`
+	AppIDs         []int64        `json:"appIds"`
+	All            bool           `json:"all"`
 	DatabaseID     int64          `json:"databaseId"`
 	RemoteHosts    []string       `json:"remoteHosts"`
 	Enabled        bool           `json:"enabled"`

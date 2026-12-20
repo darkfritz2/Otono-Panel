@@ -123,6 +123,7 @@ var routeTable = map[string]string{
 		POST /api/account/wordpress/sites/{id}/login session
 		POST /api/account/wordpress/sites/{id}/extensions
 		POST /api/account/wordpress/sites/{id}/clone
+		POST /api/account/lscache/plugin
 		GET /api/account/software/{kind}
 		POST /api/account/software/{kind}`,
 	"databases": `
@@ -254,6 +255,9 @@ var routeTable = map[string]string{
 		GET /api/account/cache
 		PATCH /api/account/cache
 		POST /api/account/cache/purge
+		GET /api/account/lscache
+		PATCH /api/account/lscache
+		POST /api/account/lscache/purge
 		GET /api/account/ip-blocker
 		POST /api/account/ip-blocker
 		DELETE /api/account/ip-blocker/{id}

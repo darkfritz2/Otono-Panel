@@ -19,6 +19,9 @@ func stackModulesOff(stack string) map[string]string {
 		off["nginx_cache"] = "NGINX is not active on this server: the page cache needs the NGINX + Apache web stack."
 		off["web_disk"] = "Web Disk needs the NGINX + Apache web stack, which is not active on this server."
 	}
+	if stack != "lsws" && stack != "openlitespeed" {
+		off["lscache"] = "LiteSpeed Cache needs a LiteSpeed web server, which is not active on this server."
+	}
 	if stack == "openlitespeed" {
 		off["ip_blocker"] = "The IP blocker uses .htaccess rules, which the OpenLiteSpeed web stack ignores."
 	}

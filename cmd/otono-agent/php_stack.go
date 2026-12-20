@@ -651,6 +651,8 @@ type olsSite struct {
 	// Access is the .htaccess access blocks (contexts, rewrites), rendered by olsApplySite
 	// before it takes olsMu, as the scan walks the whole document root.
 	Access [2]string
+	// Cache is the site's "module cache" block (lscache.go); empty behind NGINX.
+	Cache string
 }
 
 // olsSites reads the registry: one vhost directory per site, its header naming the owner.
@@ -1035,7 +1037,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 		if front {
 			b.WriteString(olsLogBlocks(site.Safe))
 		}
-		b.WriteString(olsTLSBlock(site.Domain, front) + appOLS(site.AppPort))
+		b.WriteString(olsTLSBlock(site.Domain, front) + site.Cache + appOLS(site.AppPort))
 		return b.String()
 	}
 	// .htaccess password and deny rules, translated (ols_access.go); empty blocks keep the
@@ -1067,6 +1069,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	}
 	b.WriteString(olsTLSBlock(site.Domain, front))
 	b.WriteString(accessContexts)
+	b.WriteString(site.Cache)
 	if rt == nil {
 		return b.String()
 	}

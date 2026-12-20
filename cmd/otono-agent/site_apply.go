@@ -111,6 +111,25 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 		}
 		payload["cacheEnabled"] = false // an app's pages may belong to one visitor
 	}
+	// The LiteSpeed page cache (lscache.go). Sites that share a document root share the cache
+	// folder, as LiteSpeed asks: lscacheSite names the one it is called after.
+	cacheSite := str(payload, "lscacheSite")
+	if cacheSite == "" {
+		cacheSite = domain
+	}
+	if !domainRE.MatchString(cacheSite) {
+		return nil, errors.New("invalid cache site")
+	}
+	cacheLines, lscacheOn := "", false
+	if stack := currentStack(); lscacheStack(stack) {
+		cacheDir := ""
+		if lscacheOn = boolValue(payload, "lscache") && appPort == 0; lscacheOn {
+			if cacheDir, err = lscachePrepare(stack, cacheSite); err != nil {
+				return nil, fmt.Errorf("cache folder: %w", err)
+			}
+		}
+		cacheLines = lscacheLines(stack, cacheDir)
+	}
 	safe := strings.ReplaceAll(domain, ".", "_")
 	// poolKey names the site's PHP-FPM pool and socket: one pool per site, run as the account user.
 	poolKey := username + "-" + safe
@@ -137,7 +156,7 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 		} else {
 			_ = os.RemoveAll(olsScanRoot(safe))
 		}
-		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, Children: children, AppPort: appPort}, runtime)
+		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, Children: children, AppPort: appPort, Cache: cacheLines}, runtime)
 		if err != nil {
 			if !scanExisted {
 				_ = os.RemoveAll(olsScanRoot(safe))
@@ -213,7 +232,7 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 			phpHandler = "    <FilesMatch \\.php$>\n        SetHandler \"proxy:unix:" + poolSocket + "|fcgi://localhost\"\n    </FilesMatch>\n"
 		}
 		if lsws {
-			phpHandler = phpBlock
+			phpHandler = phpBlock + cacheLines
 		}
 		if appPort > 0 && !nginxFront() {
 			if err := ensureAppGate(); err != nil {
@@ -310,6 +329,7 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 	if !ols {
 		olsRemoveSites(func(site olsSite) bool { return site.Domain == domain })
 	}
+	lscacheSettle(cacheSite, lscacheOn)
 	if err := layout.Default().WriteDomain(username, domain, root, phpVersion, siteEngine); err != nil {
 		return nil, fmt.Errorf("write site layout: %w", err)
 	}

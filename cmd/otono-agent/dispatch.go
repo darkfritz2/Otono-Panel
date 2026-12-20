@@ -589,6 +589,8 @@ func dispatch(req request) (map[string]any, error) {
 		return nginxSettingsOp(req.Payload)
 	case "nginx.cache.purge":
 		return nginxCachePurge(req.Payload)
+	case "lscache": // lscache.go, docs/LITESPEED.md
+		return lscacheOp(req.Payload)
 	case "csf":
 		return csfOp(req.Payload)
 	case "csf.manage":
