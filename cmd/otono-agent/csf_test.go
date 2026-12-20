@@ -126,7 +126,7 @@ func TestCSFAddresses(t *testing.T) {
 	}
 	for name, lines := range map[string][]string{
 		"csf.dirwatch": {"Include/etc/shadow", "# x\vInclude /etc/shadow", "# x\rInclude /etc/shadow", "# x\u0085Include /etc/shadow", "# x\x85Include /etc/shadow", "Include /etc/csf/csf.conf"},
-		"csf.allow":    {"tcp|in|d=22;id|s=1.2.3.4", "tcp|in|d=22|s=$(id)", "tcp|in|u=`id`", "tcp|in|d=22#;id|s=1.2.3.4", "tcp |in|d=22;id", "tcp|in|d=22|s=1.2.3.4;id"},
+		"csf.allow":    {"tcp|in|d=22;id|s=1.2.3.4", "tcp|in|d=22|s=$(id)", "tcp|in|u=`id`", "tcp|in|d=22#;id|s=1.2.3.4", "tcp |in|d=22;id", "tcp|in|d=22|s=1.2.3.4;id", "Include /etc/csf/csf.ignore"},
 		"csf.redirect": {"*|22;id${IFS}x;#|*|25|tcp", "1.2.3.4|22|5.6.7.8|x|tcp"},
 	} {
 		for _, line := range lines {

@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -503,6 +505,7 @@ func csfCheckList(name, content, admin string) error {
 	}) {
 		return errors.New("the list has control characters or is not plain UTF-8 text")
 	}
+	rules := []string{"csf.allow", "csf.deny", "csf.dyndns"} // csf makes firewall rules of their lines
 	for _, line := range csfEntries(content) {
 		first := strings.Fields(line)[0]
 		// "Include <file>" reads the file as root, and csf shows lines it does not understand.
@@ -512,8 +515,12 @@ func csfCheckList(name, content, admin string) error {
 		if name == "csf.redirect" && !csfRedirectRE.MatchString(line) {
 			return fmt.Errorf("%q is not a redirect: use address|port|address|port|tcp", line)
 		}
+		// The lines of the other lists are not checked as rules.
+		if other := filepath.Base(line); strings.HasPrefix(line, "Include") && slices.Contains(rules, name) && csfFiles[other] != "" && !slices.Contains(rules, other) {
+			return fmt.Errorf("%s cannot include %s: it holds no firewall rules", name, other)
+		}
 		before, _, _ := strings.Cut(line, "#")
-		if (name == "csf.allow" || name == "csf.deny" || name == "csf.dyndns") && strings.Contains(first+before, "|") && !csfAdvancedRE.MatchString(line) {
+		if slices.Contains(rules, name) && strings.Contains(first+before, "|") && !csfAdvancedRE.MatchString(line) {
 			return fmt.Errorf("%q is not a rule: use for example tcp|in|d=22|s=192.0.2.1", line)
 		}
 		if name == "csf.deny" {
