@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -127,6 +128,28 @@ func (sc *dbThreadScope) mark(t *dbThread, s *dbServer) {
 	// A replica signs in as an ordinary user: its command tells.
 	replication := strings.HasPrefix(t.Command, "Binlog Dump") || strings.HasPrefix(t.Command, "Slave_") || t.Command == "Daemon"
 	t.System = systemDBUsers[t.User] || t.User == sc.panelUser || t.User == "roundcube" || t.User == "unauthenticated user" || replication || s != nil && t.User == s.User
+}
+
+// uses: the scope has connections on this server. A customer's request reaches no other one.
+func (sc *dbThreadScope) uses(s *dbServer) bool {
+	if s == nil || !sc.own {
+		return true
+	}
+	for db := range sc.databases {
+		if sc.reg.Databases[db] == s.ID {
+			return true
+		}
+	}
+	return false
+}
+
+// plain is the error a customer sees: the real one names the server and its administrator.
+func (sc *dbThreadScope) plain(err error) error {
+	if err == nil || !sc.own {
+		return err
+	}
+	log.Printf("database.queries: %v", err)
+	return errors.New("the database server does not answer now: try again later")
 }
 
 // secretSQLRE: words of a statement that can hold a password. post_password is a column in nearly
@@ -258,6 +281,9 @@ func (sc *dbThreadScope) one(payload map[string]any) (*dbServer, dbThread, error
 	switch str(payload, "engine") {
 	case "mariadb":
 		if s, err = sc.reg.server(intValue(payload, "server", -1)); err == nil {
+			if !sc.uses(s) {
+				return nil, dbThread{}, ended
+			}
 			threads, err = sc.mariadbThreads(s, id, dbThreadFullText)
 		}
 	case "postgres":
@@ -269,7 +295,7 @@ func (sc *dbThreadScope) one(payload map[string]any) (*dbServer, dbThread, error
 		err = errors.New("invalid engine")
 	}
 	if err != nil {
-		return nil, dbThread{}, err
+		return nil, dbThread{}, sc.plain(err)
 	}
 	if len(threads) != 1 || threads[0].QueryID != str(payload, "queryId") || threads[0].User != str(payload, "user") {
 		return nil, dbThread{}, ended
@@ -295,11 +321,7 @@ func databaseQueries(payload map[string]any) (map[string]any, error) {
 	lists := []func() ([]dbThread, error){func() ([]dbThread, error) { return sc.mariadbThreads(nil, 0, dbThreadListText) }}
 	for i := range sc.reg.Servers {
 		s := &sc.reg.Servers[i]
-		used := !sc.own
-		for db := range sc.databases {
-			used = used || sc.reg.Databases[db] == s.ID
-		}
-		if used {
+		if sc.uses(s) {
 			lists = append(lists, func() ([]dbThread, error) { return sc.mariadbThreads(s, 0, dbThreadListText) })
 		}
 	}
@@ -354,8 +376,10 @@ func databaseQueryStop(payload map[string]any) (map[string]any, error) {
 	if action == "query" && !t.Active {
 		return nil, errors.New("this connection runs no query now")
 	}
-	if err := stopThread(s, t, action); err != nil {
+	if err := stopThread(s, t, action); errors.Is(err, errThreadEnded) {
 		return nil, err
+	} else if err != nil {
+		return nil, sc.plain(err)
 	}
 	return map[string]any{"stopped": true, "account": t.Account, "database": t.Database}, nil
 }
@@ -376,7 +400,7 @@ func stopThread(s *dbServer, t dbThread, action string) error {
 			return fmt.Errorf("postgresql: %s", pgMessage(out))
 		}
 		if out != "t" {
-			return errors.New("the query has ended already")
+			return errThreadEnded
 		}
 		return nil
 	}
@@ -390,9 +414,11 @@ func stopThread(s *dbServer, t dbThread, action string) error {
 		kill = fmt.Sprintf("KILL SOFT CONNECTION %d;", t.ID)
 	}
 	if _, err = s.scriptSoon(kill); err != nil && (strings.Contains(err.Error(), "ERROR 1094") || strings.Contains(err.Error(), "ERROR 1957")) {
-		return errors.New("the query has ended already") // unknown thread id, unknown query id
+		return errThreadEnded // unknown thread id, unknown query id
 	}
 	return err
 }
+
+var errThreadEnded = errors.New("the query has ended already")
 
 var pgThreadIDRE = regexp.MustCompile(`^[0-9.]{1,40}/[0-9.]{0,40}$`)

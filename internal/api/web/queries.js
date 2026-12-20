@@ -27,32 +27,33 @@ export async function queries(content, ui) {
       <label class="small"><input type="checkbox" id="dq-auto"> Refresh every 5 seconds</label>
     </div></div><div id="dq-list" style="margin-top:14px"><p class="small muted">Reading the list…</p></div>`;
   const $ = (id) => content.querySelector(`#${id}`);
-  const box = $('dq-list');
+  // Found once: after a change of page `content` is empty while the old page still shows.
+  const [box, account, longer, active, auto] = ['list', 'account', 'longer', 'active', 'auto'].map((id) =>
+    $(`dq-${id}`),
+  );
+  const find = $('dq-find');
   let data = { items: [] };
   let timer;
   let asked = 0;
 
   const fields = ({ engine, server, id, queryId, user }) => ({ engine, server, id, queryId, user });
   const fillAccounts = () => {
-    const select = $('dq-account');
-    if (!select) return;
-    const chosen = select.value;
+    if (!account) return;
+    const chosen = account.value;
     const names = new Map(data.items.filter((t) => t.account).map((t) => [String(t.account), t.domain || '']));
     // The chosen account stays in the list when it has no connection just now.
-    if (Number(chosen) > 0 && !names.has(chosen)) names.set(chosen, select.selectedOptions[0].textContent);
+    if (Number(chosen) > 0 && !names.has(chosen)) names.set(chosen, account.selectedOptions[0].textContent);
     const options = [...names].sort((a, b) => a[1].localeCompare(b[1]));
-    select.innerHTML = `<option value="">All</option><option value="0">No account</option>${options.map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join('')}`;
-    select.value = chosen;
-    $('dq-find').oninput(); // the new options follow the search text too
+    account.innerHTML = `<option value="">All</option><option value="0">No account</option>${options.map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join('')}`;
+    account.value = chosen;
+    find.oninput(); // the new options follow the search text too
   };
   const draw = () => {
-    const account = $('dq-account')?.value || '';
-    const longer = Number($('dq-longer').value) || 0;
+    const only = account?.value || '';
+    const seconds = Number(longer.value) || 0;
     const shown = data.items.filter(
       (t) =>
-        (!account || String(t.account) === account) &&
-        (t.active || !$('dq-active').checked) &&
-        (!longer || t.seconds > longer),
+        (!only || String(t.account) === only) && (t.active || !active.checked) && (!seconds || t.seconds > seconds),
     );
     const where = (t) =>
       t.engine === 'postgres' ? 'PostgreSQL' : t.server ? `MariaDB, server ${t.server}` : 'MariaDB';
@@ -122,18 +123,18 @@ export async function queries(content, ui) {
   };
   const plan = () => {
     clearTimeout(timer);
-    if ($('dq-auto').checked) timer = setTimeout(() => box.isConnected && (document.hidden ? plan() : load()), 5000);
+    if (auto.checked) timer = setTimeout(() => box.isConnected && (document.hidden ? plan() : load()), 5000);
   };
   if (admin) {
     const pick = (id) => {
-      $('dq-account').value = id;
+      account.value = id;
       draw();
     };
     ui.selectSearch('dq-find', 'dq-account', pick);
-    $('dq-account').onchange = draw;
+    account.onchange = draw;
   }
-  $('dq-longer').oninput = $('dq-active').onchange = draw;
-  $('dq-auto').onchange = plan;
+  longer.oninput = active.onchange = draw;
+  auto.onchange = plan;
   $('dq-refresh').onclick = load;
   await load();
 }

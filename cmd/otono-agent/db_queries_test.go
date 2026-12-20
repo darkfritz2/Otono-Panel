@@ -149,6 +149,22 @@ func TestQueryStopOwnershipAndRefusals(t *testing.T) {
 			t.Errorf("%s %v accepted: %v", key, bad, err)
 		}
 	}
+	// A customer's request reaches no server without a database of the account, and the message of one
+	// that fails does not name it.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "mariadb"), []byte("#!/bin/sh\necho asked >> "+dir+"/asked\necho 'Access denied for faradmin' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	p = stopRequest(true, 3, "11", "zz_a", "query")
+	if _, err := databaseQueryStop(p); err == nil || strings.Contains(err.Error(), "far") || !fileExists(filepath.Join(dir, "asked")) {
+		t.Errorf("a server that fails: %v", err)
+	}
+	_ = os.Remove(filepath.Join(dir, "asked"))
+	p["accounts"].([]any)[0].(map[string]any)["databases"] = []any{"zz_db"}
+	if _, err := databaseQueryStop(p); err == nil || fileExists(filepath.Join(dir, "asked")) {
+		t.Errorf("a server without the account's databases was asked: %v", err)
+	}
 	for _, command := range []string{"Binlog Dump", "Binlog Dump GTID", "Slave_SQL", "Daemon"} {
 		th := dbThread{Engine: "mariadb", User: "zz_repl", Command: command}
 		if (&dbThreadScope{panelUser: "otono"}).mark(&th, nil); !th.System {
