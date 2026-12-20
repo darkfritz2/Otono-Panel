@@ -601,8 +601,10 @@ func dispatch(req request) (map[string]any, error) {
 		return lscacheOp(req.Payload)
 	case "csf":
 		return csfOp(req.Payload)
-	case "csf.manage":
-		return csfManage(req.Payload)
+	case "csf.ui":
+		return csfUI(req.Payload)
+	case "csf.ui.asset":
+		return csfUIAsset(req.Payload)
 	case "fail2ban":
 		return fail2banOp(req.Payload)
 	case "lsadmin":

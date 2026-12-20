@@ -973,7 +973,7 @@ const NAV = {
       'Security',
       [
         ['firewall', 'Firewall', 'firewalld csf ports open close'],
-        ['csf', 'CSF', 'configserver lfd block allow ignore temporary ban settings lists log'],
+        ['csf', 'CSF', 'configserver csf lfd firewall block allow ignore temporary ban settings'],
         ['securitycenter', 'Security center', 'fork bomb compilers smtp process killer host access'],
         ['detections', 'Detections', 'compromise hacked malware miner webshell spam quarantine findings'],
         [

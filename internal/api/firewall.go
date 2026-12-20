@@ -3,9 +3,18 @@ package api
 // Firewall page (admin): firewalld status, port and IP rules, and the optional CSF.
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"net/netip"
-	"sort"
+	"net/url"
+	"path/filepath"
 	"strings"
 )
 
@@ -145,54 +154,118 @@ func (s *Server) firewallCSF(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 502, "agent_error", err.Error())
 		return
 	}
+	// The CSF page frames CSF's own interface with this key (firewallCSFUI).
+	if sess := sessionFrom(r); sess != nil && result != nil {
+		result["uiKey"] = csfFrameKey(sess)
+	}
 	writeJSON(w, 200, result)
 }
 
-// firewallCSFManage: the CSF page. GET /api/firewall/csf/manage?view=overview|settings|file|log|
-// blocked|search reads; POST {"action": ...} blocks or allows an address, saves a list or
-// settings, or loads the rules again. The agent checks every value.
-func (s *Server) firewallCSFManage(w http.ResponseWriter, r *http.Request) {
+// csfFrameKey is the key in the URL of the CSF frame for this session. CSF's forms post without
+// the panel's CSRF header, so the key stands in for it: another site cannot know it, and it is
+// not the CSRF token itself, which would then show up in addresses.
+func csfFrameKey(sess *session) string {
+	mac := hmac.New(sha256.New, []byte(sess.CSRF))
+	mac.Write([]byte("csf-ui"))
+	return hex.EncodeToString(mac.Sum(nil))[:32]
+}
+
+// csfFramePath reports whether r goes to the CSF frame of sess (the middleware's CSRF check).
+func csfFramePath(r *http.Request, sess *session) bool {
+	return strings.HasPrefix(r.URL.Path, "/api/firewall/csf/ui/"+csfFrameKey(sess)+"/")
+}
+
+// firewallCSFUI: CSF's own web interface in the frame of the CSF page.
+// GET|POST /api/firewall/csf/ui/{key}/index runs ConfigServer::DisplayUI on the server with the
+// form; GET .../{key}/images/<file> and .../{key}/<chart> are its files. The page is CSF's,
+// unchanged: it edits csf.conf and runs csf as root, as in WHM or Webmin.
+func (s *Server) firewallCSFUI(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	payload := map[string]any{}
+	sess := sessionFrom(r)
+	// A root-level page: more than an API token's scope.
+	if sess == nil || subtle.ConstantTimeCompare([]byte(r.PathValue("key")), []byte(csfFrameKey(sess))) != 1 {
+		writeError(w, 403, "forbidden", "Open CSF from the panel's CSF page")
+		return
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+		writeError(w, 403, "forbidden", "Open CSF from the panel's CSF page")
+		return
+	}
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	w.Header().Set("Referrer-Policy", "no-referrer") // the key is in the address
+	path := r.PathValue("path")
+	if path != "index" {
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method_not_allowed", "Files are read only")
+			return
+		}
+		result, err := s.firewallCall("csf.ui.asset", map[string]any{"path": path})
+		if err != nil {
+			writeError(w, 404, "not_found", "No such file")
+			return
+		}
+		data, err := base64.StdEncoding.DecodeString(fmt.Sprint(result["data"]))
+		if err != nil {
+			writeError(w, 502, "agent_error", "Bad answer from the agent")
+			return
+		}
+		kind := mime.TypeByExtension(filepath.Ext(path))
+		if kind == "" {
+			kind = "application/octet-stream"
+		}
+		w.Header().Set("Content-Type", kind)
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		_, _ = w.Write(data)
+		return
+	}
+	var body []byte
 	if r.Method == http.MethodPost {
-		// csf.conf decides what runs as root and who gets in: more than an API token's scope.
-		if sessionFrom(r) == nil {
-			writeError(w, 403, "forbidden", "Sign in to the panel to change the firewall")
+		kind, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+		if kind != "application/x-www-form-urlencoded" {
+			writeError(w, 415, "unsupported_media_type", "CSF's forms send URL-encoded data")
 			return
 		}
-		if !decode(w, r, &payload) {
+		var err error
+		if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20)); err != nil {
+			writeError(w, 413, "too_large", "The form is larger than 4 MB")
 			return
-		}
-		action, _ := payload["action"].(string)
-		switch action {
-		case "allow", "deny", "temp-allow", "temp-deny", "unblock", "unallow", "ignore", "settings", "file", "restart":
-		default:
-			writeError(w, 400, "validation_failed", "Unknown action")
-			return
-		}
-		// The agent refuses a block that would shut out the address this request comes from.
-		payload["adminIp"] = clientIP(r)
-		detail := map[string]any{"ip": clientIP(r), "target": payload["ip"], "file": payload["file"]}
-		if values, ok := payload["values"].(map[string]any); ok {
-			keys := []string{}
-			for key := range values {
-				keys = append(keys, key)
-			}
-			sort.Strings(keys)
-			detail["settings"] = keys // names only: a value can be a key or an address
-		}
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "firewall.csf."+action, "server", "firewall", detail)
-	} else {
-		for _, key := range []string{"view", "file", "q"} {
-			payload[key] = r.URL.Query().Get(key)
 		}
 	}
-	result, err := s.firewallCall("csf.manage", payload)
+	form, _ := url.ParseQuery(r.URL.RawQuery + "&" + string(body))
+	// What CSF was asked to do; the page's own refreshes of a log are left out.
+	if action := form.Get("action"); action != "" && action != "tailcmd" && action != "logtailcmd" && action != "loggrepcmd" {
+		detail := map[string]any{"ip": clientIP(r), "csfAction": action}
+		for _, key := range []string{"ip", "ports", "option", "file", "template"} {
+			if v := form.Get(key); v != "" {
+				detail[key] = v[:min(len(v), 200)]
+			}
+		}
+		_ = s.Store.Audit(sess.User.ID, sess.User.Username, "firewall.csf.ui", "server", "firewall", detail)
+	}
+	result, err := s.firewallCall("csf.ui", map[string]any{"query": r.URL.RawQuery, "body": string(body), "remoteAddr": clientIP(r)})
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return
 	}
-	writeJSON(w, 200, result)
+	// The script prints a CGI header, then the page.
+	out := fmt.Sprint(result["output"])
+	head, page, ok := strings.Cut(out, "\r\n\r\n")
+	if !ok {
+		head, page, _ = strings.Cut(out, "\n\n")
+	}
+	kind := "text/html; charset=utf-8"
+	for _, line := range strings.Split(head, "\n") {
+		if name, value, _ := strings.Cut(strings.TrimSpace(line), ":"); strings.EqualFold(name, "Content-type") {
+			if v := strings.TrimSpace(value); strings.HasPrefix(v, "text/plain") || strings.HasPrefix(v, "application/json") {
+				kind = v
+			}
+		}
+	}
+	// CSF's page is built on inline scripts and handlers; the rest stays on this server.
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; form-action 'self'; frame-ancestors 'self'; base-uri 'none'")
+	w.Header().Set("Content-Type", kind)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, page)
 }

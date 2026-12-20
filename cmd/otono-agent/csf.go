@@ -7,6 +7,8 @@ package main
 // way back to firewalld carries ports opened under CSF over again.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -599,4 +601,20 @@ func firewallOpen(spec string, open bool) error {
 	_ = exec.Command("firewall-cmd", "--reload").Run()
 	go mailBansReapply()
 	return nil
+}
+
+// csfHash names a version of a file, so a change can tell whether it saw the latest one.
+func csfHash(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// csfPortOpen reports whether a TCP_IN-style list (22,80,30000:35000) covers port.
+func csfPortOpen(list string, port int) bool {
+	for _, p := range strings.Split(list, ",") {
+		if firewallCovers(strings.ReplaceAll(strings.TrimSpace(p), ":", "-"), []int{port}) {
+			return true
+		}
+	}
+	return false
 }

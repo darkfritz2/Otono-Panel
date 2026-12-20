@@ -618,8 +618,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/firewall/action", s.firewallAction)
 	mux.HandleFunc("GET /api/firewall/csf", s.firewallCSF)
 	mux.HandleFunc("POST /api/firewall/csf", s.firewallCSF)
-	mux.HandleFunc("GET /api/firewall/csf/manage", s.firewallCSFManage)
-	mux.HandleFunc("POST /api/firewall/csf/manage", s.firewallCSFManage)
+	mux.HandleFunc("GET /api/firewall/csf/ui/{key}/{path...}", s.firewallCSFUI)
+	mux.HandleFunc("POST /api/firewall/csf/ui/{key}/{path...}", s.firewallCSFUI)
 	mux.HandleFunc("GET /api/firewall/fail2ban", s.firewallFail2ban)
 	mux.HandleFunc("POST /api/firewall/fail2ban", s.firewallFail2ban)
 	mux.HandleFunc("GET /api/2fa", s.twoFactorStatus)
@@ -829,7 +829,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 					return
 				}
 			} else {
-				if isUnsafe(r.Method) && r.Header.Get("X-CSRF-Token") != sess.CSRF {
+				if isUnsafe(r.Method) && r.Header.Get("X-CSRF-Token") != sess.CSRF && !csfFramePath(r, sess) {
 					writeError(w, http.StatusForbidden, "csrf_invalid", "Security token expired; refresh and retry")
 					return
 				}
