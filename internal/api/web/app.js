@@ -4294,6 +4294,7 @@ async function renderWAF(content) {
     toast(`WAF ${r.enabled ? 'enabled' : 'disabled'} for ${r.sites} site(s)`);
     renderPage();
   };
+  if (state.user.role === 'admin') await (await import('./waf.js')).wafRules(content, extraUI());
 }
 
 // ---- Admin: mail queue (/mailqueue) --------------------------------------------------------

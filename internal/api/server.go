@@ -343,6 +343,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/server/software", s.serverSoftware)
 	mux.HandleFunc("POST /api/server/software", s.serverSoftware)
 	mux.HandleFunc("POST /api/security/crs", s.wafCRS)
+	mux.HandleFunc("GET /api/server/waf", s.wafRules)
+	mux.HandleFunc("POST /api/server/waf", s.wafRules)
 	mux.HandleFunc("GET /api/reseller/nodes", s.resellerNodes)
 	mux.HandleFunc("GET /api/server/web-pages", s.adminWebPageList)
 	mux.HandleFunc("POST /api/server/web-pages/preview", s.adminWebPagePreview)

@@ -73,6 +73,12 @@ func dispatch(req request) (map[string]any, error) {
 		return mariadbTuning(req.Payload)
 	case "waf.crs":
 		return wafCRS(req.Payload)
+	case "waf.hits": // waf_rules.go
+		return wafHits(req.Payload)
+	case "waf.rule":
+		serverToolMu.Lock()
+		defer serverToolMu.Unlock() // writes a site's config, as site.apply does
+		return wafRuleSwitch(req.Payload)
 	case "software.packages":
 		return softwarePackages(req.Payload)
 	case "dns.cluster.apply":
