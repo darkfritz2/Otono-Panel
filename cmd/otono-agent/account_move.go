@@ -240,7 +240,7 @@ func thawAccount(state *moveState, home string) {
 		}
 	}
 	for _, unit := range state.Units {
-		if out, err := runFor(60*time.Second, "systemctl", "start", unit); err != nil {
+		if out, err := startAppUnit(unit); err != nil {
 			state.Warnings = append(state.Warnings, "app "+unit+" did not start: "+lastLines(out, 2))
 		}
 	}
@@ -347,6 +347,7 @@ func finishSwitch(state *moveState) {
 	}
 	// No restorecon: rsync -X kept the labels, and without a /home equivalence for the
 	// new base restorecon would relabel everything default_t.
+	removeContainerRun(state.UID)
 	thawAccount(state, state.To)
 	state.Phase = "switched"
 	_ = state.save()

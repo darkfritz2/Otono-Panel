@@ -61,6 +61,8 @@ func offLoop(handler func(*Worker, *job)) func(*Worker, *job) {
 // account.move stays running until pollMoves ends it, and panel.update can put itself
 // back in the queue.
 var jobHandlers = map[string]func(*Worker, *job){
+	"container.deploy":  (*Worker).jobContainerDeploy,
+	"container.install": (*Worker).jobContainerInstall,
 	"account.convert":   (*Worker).jobAccountConvert,
 	"account.dblock":    (*Worker).jobAccountDBLock,
 	"account.ip":        (*Worker).jobAccountIP,

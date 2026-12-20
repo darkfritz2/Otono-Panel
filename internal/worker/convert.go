@@ -283,6 +283,12 @@ func PlanConvertApps(plan *ConvertPlan, srcHome, newHome string, sites []Convert
 	}
 	for _, a := range apps {
 		rel := relOf(a)
+		if a.Runtime == "container" { // it stays: its image and settings belong to the account
+			if a.Domain != "" && domains[a.Domain] {
+				refuse(a, "it serves %s: take it off that domain first", a.Domain)
+			}
+			continue
+		}
 		moving := inCopies(rel) || pick[a.ID] || (a.Domain != "" && domains[a.Domain])
 		if !moving {
 			continue

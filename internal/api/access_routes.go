@@ -108,6 +108,13 @@ var routeTable = map[string]string{
 		PUT /api/account/apps/{id}/domain
 		POST /api/account/apps/{id}/action
 		POST /api/account/wordpress
+		GET /api/account/containers
+		POST /api/account/containers
+		PUT /api/account/containers/{id}
+		DELETE /api/account/containers/{id}
+		POST /api/account/containers/{id}/action
+		GET /api/account/containers/{id}/logs
+		GET /api/account/containers/{id}/usage
 		GET /api/account/catalog
 		POST /api/account/catalog/{key}
 		GET /api/account/apps/{id}/wordpress

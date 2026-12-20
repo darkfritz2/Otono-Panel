@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Live test of container apps (docs/CONTAINERS.md) with a throwaway account, through the agent socket.
+# NOT RUN YET: it needs Podman on the server, which is the owner's decision. It downloads two small
+# images, changes no site and no database, and removes the account at the end. Run as root:
+#   bash deploy/containers_test.sh [/home|/home2]
+set -uo pipefail
+[ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
+BASE=${1:-/home}
+U=zzctest; N=zzctest2; OTHER=zzcother
+P1=31991; P2=31992
+command -v podman >/dev/null || { echo "Podman is not installed: an administrator turns containers on first"; exit 1; }
+for u in $U $N $OTHER; do id "$u" >/dev/null 2>&1 && { echo "the user $u exists: stop"; exit 1; }; done
+for p in $P1 $P2; do ss -Hltn "sport = :$p" | grep -q . && { echo "port $p is in use: stop"; exit 1; }; done
+
+failed=0
+ok() { echo "ok    $1"; }
+bad() { echo "FAIL  $1"; failed=1; }
+check() { local name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
+refuse() { local name=$1; shift; if "$@" >/dev/null 2>&1; then bad "$name"; else ok "$name"; fi; }
+agent() { # <operation> <payload>: prints the answer, fails when the agent refuses
+  python3 - "$1" "$2" <<'PY'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(1900)
+s.connect("/run/otono/agent.sock")
+s.sendall(json.dumps({"op": sys.argv[1], "payload": json.loads(sys.argv[2])}).encode() + b"\n")
+answer = json.loads(s.makefile().readline())
+print(json.dumps(answer.get("result") if answer.get("ok") else answer.get("error")))
+sys.exit(0 if answer.get("ok") else 1)
+PY
+}
+denials() { ausearch --input-logs -m avc -ts today </dev/null 2>/dev/null | grep denied | grep -o 'comm="[^"]*"' | sort | uniq -c; }
+answers() { for _ in $(seq 20); do curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$1/" 2>/dev/null && return 0; sleep 2; done; return 1; }
+active() { systemctl is-active --quiet "$1"; }
+who() { echo "\"username\":\"$1\",\"homeDir\":\"$BASE/$1\""; }
+deploy() { # <user> <id> <name> <image> <host port> <container port> <number> <volumes> <link>
+  agent container.deploy "{$(who "$1"),\"id\":$2,\"name\":\"$3\",\"image\":\"$4\",\"port\":$5,\"containerPort\":$6,\"runAs\":$7,\"memoryMb\":128,\"cpuPct\":50,\"volumes\":$8,\"linkPort\":$9,\"env\":[{\"name\":\"ZZ_SECRET\",\"value\":\"zz-value-1\",\"secret\":true}]}"
+}
+control() { agent container.control "{$(who "$1"),\"name\":\"$2\",\"action\":\"$3\"${4:-}}"; }
+
+cleanup() {
+  for u in $U $N $OTHER; do
+    id "$u" >/dev/null 2>&1 && agent account.terminate "{$(who "$u"),\"domain\":\"$u.test\"}" >/dev/null
+  done
+  for u in $U $N $OTHER; do id "$u" >/dev/null 2>&1 && echo "LEFT BEHIND: user $u"; done
+  ls /etc/systemd/system/otono-app-zzc* /etc/otono/containers/99000[12].env 2>/dev/null && echo "LEFT BEHIND: the files above"
+  true
+}
+trap cleanup EXIT
+before=$(denials)
+quiet=$(systemctl is-enabled podman.socket 2>/dev/null)
+
+for u in $U $OTHER; do agent account.create "{$(who "$u"),\"domain\":\"$u.test\"}" >/dev/null || { bad "account $u"; exit 1; }; done
+uid=$(id -u $U)
+web=otono-app-$U-web; hello=otono-app-$U-hello
+
+echo "== two containers"
+deploy $U 990001 web docker.io/nginxinc/nginx-unprivileged:alpine $P1 8080 101 '[{"folder":"tmp","path":"/tmp"}]' 0 || bad "web does not start"
+deploy $U 990002 hello docker.io/traefik/whoami:latest $P2 80 0 '[]' $P1 || bad "hello does not start"
+check "web answers" answers $P1
+check "hello answers" answers $P2
+refuse "the port is closed on the public address" curl -fsS -m 5 "http://$(hostname -I | cut -d' ' -f1):$P1/"
+[ "$(ss -Hltn "sport = :$P1" | awk '{print $4}' | sort -u)" = "127.0.0.1:$P1" ] && ok "listens on 127.0.0.1 only" || bad "listens on 127.0.0.1 only"
+[ "$(systemctl is-enabled podman.socket 2>/dev/null)" = "$quiet" ] && ! systemctl is-active --quiet podman.socket && ok "no podman socket" || bad "no podman socket"
+
+echo "== confinement"
+main=$(systemctl show "$web" -p MainPID --value)
+[ "$(ps -o uid= -p "$main" | tr -d ' ')" = "$uid" ] && ok "conmon runs as the account" || bad "conmon runs as the account"
+group=/sys/fs/cgroup$(systemctl show "$web" -p ControlGroup --value)
+[ "$(cat "$group/memory.max")" = $((128 << 20)) ] && ok "memory limit" || bad "memory limit"
+for pid in $(find "$group" -name cgroup.procs -exec cat {} +); do
+  label=$(cat /proc/$pid/attr/current 2>/dev/null | tr -d '\0')
+  case $(cat /proc/$pid/comm 2>/dev/null) in
+  nginx)
+    [[ $label == *:container_t:* ]] && ok "SELinux type container_t" || bad "SELinux type: $label"
+    grep -q '^NoNewPrivs:.*1' /proc/$pid/status && ok "no new privileges" || bad "no new privileges"
+    grep -q '^Seccomp:.*2' /proc/$pid/status && ok "seccomp filter" || bad "seccomp filter"
+    [ "$(awk '/^Uid:/{print $2}' /proc/$pid/status)" = "$uid" ] && ok "the program is the account on the server" || bad "the program is another user"
+    ;;
+  esac
+done
+refuse "the secret is in no unit file or command line" sh -c "grep -rl zz-value-1 /etc/systemd/system; ps axww -o args | grep -v grep | grep zz-value-1"
+refuse "another account cannot read the variables" runuser -u $OTHER -- cat /etc/otono/containers/990001.env
+refuse "another account cannot read the data" runuser -u $OTHER -- ls "$BASE/$U/containers/web/tmp"
+find "$BASE/$U/containers" ! -uid "$uid" | grep -q . && bad "every data file belongs to the account" || ok "every data file belongs to the account"
+refuse "a path outside the app's folder" deploy $U 990001 web docker.io/nginxinc/nginx-unprivileged:alpine $P1 8080 101 '[{"folder":"../..","path":"/x"}]' 0
+refuse "another account's name" agent container.control "{\"username\":\"$OTHER\",\"homeDir\":\"$BASE/$U\",\"name\":\"web\",\"action\":\"stop\"}"
+refuse "a connection to a port of nobody" deploy $OTHER 990003 x docker.io/traefik/whoami:latest 31993 80 0 '[]' $P1
+
+echo "== log, usage, stop, restart"
+control $U web logs ',"since":0' | grep -q . && ok "log" || bad "log"
+control $U web usage
+check "stop" control $U web stop
+refuse "stopped" active $web
+refuse "not started at boot" systemctl is-enabled --quiet $web
+check "start again" deploy $U 990001 web docker.io/nginxinc/nginx-unprivileged:alpine $P1 8080 101 '[{"folder":"tmp","path":"/tmp"}]' 0
+check "restart" control $U web restart
+check "answers after the restart" answers $P1
+
+echo "== suspend, rename, backup of the home"
+check "suspend" agent account.suspend "{$(who $U)}"
+refuse "stopped by the suspend" active $web
+low=$(awk -F: -v u=$U '$1==u{print $2; exit}' /etc/subuid)
+ps -eo uid= | awk -v a="$low" '$1>=a && $1<a+65536' | grep -q . && bad "processes of the container's numbers are left" || ok "no process is left"
+check "unsuspend" agent account.unsuspend "{$(who $U)}"
+check "answers after the unsuspend" answers $P1
+check "rename" agent account.rename "{$(who $U),\"newUsername\":\"$N\"}"
+check "the numbers moved" grep -q "^$N:$low:" /etc/subuid
+refuse "the old name has no numbers" grep -q "^$U:" /etc/subuid
+check "answers after the rename" answers $P1
+check "hello answers after the rename" answers $P2
+
+echo "== delete"
+check "delete hello" control $N hello delete ',"image":"docker.io/traefik/whoami:latest","deleteData":true'
+check "web still answers" answers $P1
+check "delete web with its data" control $N web delete ',"image":"docker.io/nginxinc/nginx-unprivileged:alpine","deleteData":true'
+[ ! -e "$BASE/$N/containers/web" ] && ok "the data folder is gone" || bad "the data folder is gone"
+
+echo "== SELinux denials by program, before and after"
+after=$(denials)
+[ "$before" = "$after" ] && ok "no new denial" || { bad "new denials"; diff <(echo "$before") <(echo "$after"); }
+echo "By hand: move the account to /home2, a domain on every web stack, a restore, a reboot, the quota."
+exit $failed

@@ -321,7 +321,7 @@ func usablePrevious(previous, username string, restic bool) string {
 // copyHomeAsUser copies the home into the snapshot; rsync reads it as the account (see
 // backupSnapshot). unreadable names files the account itself cannot read.
 func copyHomeAsUser(payload map[string]any, username, home, snapshot, previous string) (unreadable string, err error) {
-	args := []string{"-a", "--delete", "-e", "/bin/sh -c 'shift; exec /usr/sbin/runuser -u " + username + " -- \"$@\"' rsh"}
+	args := []string{"-a", "--delete", "--exclude=/" + containerStore + "/", "-e", "/bin/sh -c 'shift; exec /usr/sbin/runuser -u " + username + " -- \"$@\"' rsh"}
 	if previous != "" {
 		args = append(args, "--link-dest="+filepath.Join(previous, "homedir"))
 	}

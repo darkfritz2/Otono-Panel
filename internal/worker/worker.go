@@ -105,7 +105,7 @@ func (w *Worker) Start(ctx context.Context) {
 	_, _ = w.Store.DB.Exec(`UPDATE migrations SET status='failed',message='interrupted by a panel restart; start it again',finished_at=UTC_TIMESTAMP(3) WHERE status IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status='queued' AND JSON_VALUE(j.payload,'$.migrationId')=migrations.id)`)
 	// Rows from older builds still hold passwords and keys (finish removes them now).
 	_, _ = w.Store.DB.Exec(`UPDATE jobs SET payload=JSON_REMOVE(payload,'$.password','$.passwordHash','$.privateKey','$.key','$.token','$.adminPassword') WHERE status IN ('completed','failed') AND JSON_VALID(payload) AND (JSON_EXISTS(payload,'$.password') OR JSON_EXISTS(payload,'$.passwordHash') OR JSON_EXISTS(payload,'$.privateKey') OR JSON_EXISTS(payload,'$.key') OR JSON_EXISTS(payload,'$.token') OR JSON_EXISTS(payload,'$.adminPassword'))`)
-	_, _ = w.Store.DB.Exec(`UPDATE app_services SET status='failed', last_error='interrupted by a panel restart' WHERE status='queued' AND id IN (SELECT CAST(JSON_VALUE(payload,'$.appId') AS UNSIGNED) FROM jobs WHERE status='failed' AND type IN ('wordpress.install','wordpress.staging','catalog.install') AND error LIKE 'interrupted by a panel restart%')`)
+	_, _ = w.Store.DB.Exec(`UPDATE app_services SET status='failed', last_error='interrupted by a panel restart' WHERE status='queued' AND id IN (SELECT CAST(JSON_VALUE(payload,'$.appId') AS UNSIGNED) FROM jobs WHERE status='failed' AND type IN ('wordpress.install','wordpress.staging','catalog.install','container.deploy') AND error LIKE 'interrupted by a panel restart%')`)
 	// Archives made from now on never hold mysql-data; backup_download.go probes only older
 	// ones. shortcut: a remote node still on an older agent would make archives with it
 	// after this stamp; upgrade nodes together with the panel.
@@ -211,7 +211,7 @@ func (w *Worker) reapStuck() {
 		if n, _ := res.RowsAffected(); n == 0 {
 			continue
 		}
-		_, _ = w.Store.DB.Exec(`UPDATE app_services SET status='failed', last_error='timed out' WHERE status='queued' AND id=(SELECT CAST(JSON_VALUE(payload,'$.appId') AS UNSIGNED) FROM jobs WHERE id=? AND type IN ('wordpress.install','wordpress.staging','catalog.install'))`, j.id)
+		_, _ = w.Store.DB.Exec(`UPDATE app_services SET status='failed', last_error='timed out' WHERE status='queued' AND id=(SELECT CAST(JSON_VALUE(payload,'$.appId') AS UNSIGNED) FROM jobs WHERE id=? AND type IN ('wordpress.install','wordpress.staging','catalog.install','container.deploy'))`, j.id)
 		notify.Admin(w.Store.DB, "job_failed", fmt.Sprintf("job %d (%s) timed out", j.id, j.typ), fmt.Sprintf("Job %d (%s) ran for more than 6 hours and was marked failed. See the Jobs page.", j.id, j.typ))
 	}
 	w.releaseHomeBackups()
