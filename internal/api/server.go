@@ -279,6 +279,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/databases/{id}/repair", s.repairDatabase)
 	mux.HandleFunc("GET /api/databases/{id}/postgres", s.postgresQuery)
 	mux.HandleFunc("POST /api/databases/{id}/postgres", s.postgresQuery)
+	mux.HandleFunc("GET /api/databases/queries", s.databaseQueries)
+	mux.HandleFunc("POST /api/databases/queries/stop", s.stopDatabaseQuery)
 	mux.HandleFunc("GET /api/databases/stats", s.databaseStats)
 	mux.HandleFunc("GET /api/databases/phpmyadmin", s.phpMyAdminInfo)
 	mux.HandleFunc("POST /api/databases/phpmyadmin/sso", s.phpMyAdminSSO)

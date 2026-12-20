@@ -337,6 +337,10 @@ func dispatch(req request) (map[string]any, error) {
 		return databaseRename(req.Payload)
 	case "database.repair":
 		return databaseRepair(req.Payload)
+	case "database.queries": // db_queries.go
+		return databaseQueries(req.Payload)
+	case "database.query.stop":
+		return databaseQueryStop(req.Payload)
 	case "postgres.query": // postgres_query.go
 		return postgresQuery(req.Payload)
 	case "postgres.release":

@@ -191,8 +191,16 @@ func (s *dbServer) scriptCtx(ctx context.Context, database, script string) (stri
 // query returns the rows of a query: fields by tab, with the client's escapes taken back.
 func (s *dbServer) query(database, query string) ([][]string, error) {
 	out, err := s.script(database, query)
-	if err != nil || out == "" {
+	if err != nil {
 		return nil, err
+	}
+	return dbRows(out), nil
+}
+
+// dbRows splits what scriptCtx returned.
+func dbRows(out string) [][]string {
+	if out == "" {
+		return nil
 	}
 	unescape := strings.NewReplacer(`\\`, `\`, `\n`, "\n", `\t`, "\t", `\0`, "\x00")
 	rows := [][]string{}
@@ -203,7 +211,7 @@ func (s *dbServer) query(database, query string) ([][]string, error) {
 		}
 		rows = append(rows, fields)
 	}
-	return rows, nil
+	return rows
 }
 
 // count runs a SELECT COUNT(*).
