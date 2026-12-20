@@ -467,6 +467,22 @@ type fileFinding struct {
 	Extra                               map[string]any `json:"-"` // more details (a local plugin baseline's)
 }
 
+// fileRecorder stores findings about the files of an account, except those on its ignore list.
+func fileRecorder(db *sql.DB, n node, a account, list []site) func(fileFinding) {
+	ignored := loadIgnores(db, a.id)
+	return func(f fileFinding) {
+		if ignored.match(FindingPath(map[string]any{"path": f.Path}, a.home), "") {
+			return // the malware scanner's ignore list (docs/MALWARE.md)
+		}
+		details := map[string]any{"path": f.Path, "detail": f.Detail}
+		for k, v := range f.Extra {
+			details[k] = v
+		}
+		Record(db, Finding{NodeID: n.id, AccountID: a.id, SiteID: siteOfPath(list, a.id, f.Path), Kind: "file", Rule: f.Rule, Severity: f.Severity,
+			Title: f.Title + ": " + f.Path, Key: f.Path, Details: details})
+	}
+}
+
 func checkFiles(db *sql.DB, n node, start time.Time) error {
 	list := sites(db, n.id)
 	scanned := []int64{}
@@ -482,18 +498,7 @@ func checkFiles(db *sql.DB, n node, start time.Time) error {
 			}
 		}
 		ok := true
-		ignored := loadIgnores(db, a.id)
-		record := func(f fileFinding) {
-			if ignored.match(FindingPath(map[string]any{"path": f.Path}, a.home), "") {
-				return // the malware scanner's ignore list (docs/MALWARE.md)
-			}
-			details := map[string]any{"path": f.Path, "detail": f.Detail}
-			for k, v := range f.Extra {
-				details[k] = v
-			}
-			Record(db, Finding{NodeID: n.id, AccountID: a.id, SiteID: siteOfPath(list, a.id, f.Path), Kind: "file", Rule: f.Rule, Severity: f.Severity,
-				Title: f.Title + ": " + f.Path, Key: f.Path, Details: details})
-		}
+		record := fileRecorder(db, n, a, list)
 		if len(roots) > 0 {
 			var out struct {
 				Findings  []fileFinding
@@ -533,34 +538,7 @@ func checkFiles(db *sql.DB, n node, start time.Time) error {
 // returns false when any part could not be checked fully, so the account's file findings
 // are not resolved.
 func verifyWordPress(db *sql.DB, n node, a account, root, version, locale string, plugins map[string]string, record func(fileFinding)) bool {
-	ok := true
-	verify := func(base string, sums map[string]any) {
-		var out struct {
-			Findings   []fileFinding
-			Incomplete bool
-		}
-		if err := call(n.endpoint, "detect.wpverify", map[string]any{"username": a.username, "homeDir": a.home, "root": root, "base": base, "sums": sums}, &out); err != nil {
-			ok = false
-			return
-		}
-		if out.Incomplete {
-			ok = false
-		}
-		for _, f := range out.Findings {
-			record(f)
-		}
-	}
-	// The version comes from the site's own files: an edited version string must not turn
-	// the check off quietly. An unlisted release is a finding, and the run is incomplete so
-	// the account's file findings stay open.
-	if sums, err := coreChecksums(version, locale); err == nil {
-		verify("", sums)
-	} else {
-		ok = false
-		if errors.Is(err, errNoSums) {
-			record(fileFinding{"wp-unverified", "warning", "WordPress version " + version + " is not listed by wordpress.org: core not verified", root, "version " + version, nil})
-		}
-	}
+	ok := verifyCore(n, a, root, version, locale, record)
 	slugs := make([]string, 0, len(plugins))
 	for slug := range plugins {
 		slugs = append(slugs, slug)
@@ -568,31 +546,69 @@ func verifyWordPress(db *sql.DB, n node, a account, root, version, locale string
 	sort.Strings(slugs)
 	for i, slug := range slugs {
 		if i >= 80 {
-			ok = false // shortcut: 80 plugins per site per day, raise it if real sites need more
-			break
+			return false // shortcut: 80 plugins per site per day, raise it if real sites need more
 		}
-		sums, err := pluginChecksums(slug, plugins[slug])
-		switch {
-		case err == nil && len(sums) > 0:
-			verify("wp-content/plugins/"+slug, sums)
-		case err == nil || errors.Is(err, errNoSums):
-			// Not on wordpress.org (a premium plugin): its local baseline. Listed there under
-			// another version: the version header may be forged.
-			known, kerr := pluginListed(slug)
-			if kerr != nil {
-				ok = false
-			} else if !known {
-				ok = verifyLocalPlugin(db, n, a, root, slug, plugins[slug], record) && ok
-			} else {
-				ok = false
-				record(fileFinding{"wp-unverified", "warning", "Plugin " + slug + " " + plugins[slug] + " is not a release wordpress.org lists: not verified",
-					root + "/wp-content/plugins/" + slug, "version " + plugins[slug], nil})
-			}
-		default:
-			ok = false
-		}
+		ok = verifyPlugin(db, n, a, root, slug, plugins[slug], record) && ok
 	}
 	return ok
+}
+
+// verifyFiles has the agent compare the PHP files below root/base with checksums.
+func verifyFiles(n node, a account, root, base string, sums map[string]any, record func(fileFinding)) bool {
+	var out struct {
+		Findings   []fileFinding
+		Incomplete bool
+	}
+	if err := call(n.endpoint, "detect.wpverify", map[string]any{"username": a.username, "homeDir": a.home, "root": root, "base": base, "sums": sums}, &out); err != nil {
+		return false
+	}
+	for _, f := range out.Findings {
+		record(f)
+	}
+	return !out.Incomplete
+}
+
+// verifyCore compares WordPress itself. The version comes from the site's own files: an edited
+// version string must not turn the check off quietly. An unlisted release is a finding, and
+// the run is incomplete so the account's file findings stay open.
+func verifyCore(n node, a account, root, version, locale string, record func(fileFinding)) bool {
+	sums, err := coreChecksums(version, locale)
+	if err == nil {
+		return verifyFiles(n, a, root, "", sums, record)
+	}
+	if errors.Is(err, errNoSums) {
+		record(fileFinding{"wp-unverified", "warning", "WordPress version " + version + " is not listed by wordpress.org: core not verified", root, "version " + version, nil})
+	}
+	return false
+}
+
+// verifyPlugin compares one plugin.
+func verifyPlugin(db *sql.DB, n node, a account, root, slug, version string, record func(fileFinding)) bool {
+	dir := root + "/wp-content/plugins/" + slug
+	sums, err := pluginChecksums(slug, version)
+	if err == nil && len(sums) > 0 {
+		return verifyFiles(n, a, root, "wp-content/plugins/"+slug, sums, record)
+	}
+	if err != nil && !errors.Is(err, errNoSums) {
+		return false
+	}
+	// Not on wordpress.org (a premium plugin): its local baseline. Listed there under another
+	// version: the version header may be forged.
+	known, err := pluginListed(slug)
+	if err != nil {
+		return false
+	}
+	if known {
+		record(fileFinding{"wp-unverified", "warning", "Plugin " + slug + " " + version + " is not a release wordpress.org lists: not verified", dir, "version " + version, nil})
+		return false
+	}
+	// The baseline shows later changes only: a copy with planted code has been so from the start.
+	// Not for a copy an administrator trusts.
+	if base, _ := loadPluginBaseline(db, PluginScope(a.id, dir)); base.Source != "admin" || base.Version != version {
+		record(fileFinding{"plugin-unverified", "info", "Plugin " + slug + " " + version + " is not on wordpress.org: it cannot be verified", dir,
+			"version " + version + ". Compare it with a copy from its maker if it did not come from there.", nil})
+	}
+	return verifyLocalPlugin(db, n, a, root, slug, version, record)
 }
 
 // ---- cloaking ----

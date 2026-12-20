@@ -510,6 +510,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/security/malware/overview", s.malwareOverview) // malware.go
 	mux.HandleFunc("PUT /api/security/malware/settings", s.malwareSettings)
 	mux.HandleFunc("POST /api/security/malware/scan", s.malwareScanStart)
+	mux.HandleFunc("POST /api/security/malware/signatures/{action}", s.malwareSignatures)
 	mux.HandleFunc("GET /api/security/malware/{list}", s.malwareLists)
 	mux.HandleFunc("POST /api/security/malware/findings/{id}/{action}", s.malwareFindingAction)
 	mux.HandleFunc("POST /api/security/malware/quarantine/{id}/restore", s.malwareQuarantineItem)

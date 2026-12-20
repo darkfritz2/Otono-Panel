@@ -113,6 +113,8 @@ func dispatch(req request) (map[string]any, error) {
 		return malwareFile(req.Payload)
 	case "malware.wpinfo":
 		return malwareWPInfo(req.Payload)
+	case "malware.signatures": // malware_signatures.go
+		return malwareSignatures(req.Payload)
 	case "malware.watch":
 		return malwareWatch(req.Payload)
 	case "imunify.status": // imunify.go, docs/IMUNIFY.md
