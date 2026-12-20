@@ -6940,11 +6940,14 @@ function setDesign(design) {
   // The light or dark choice is kept for the designs that have both.
   root.theme = design === 'aurora' || design === 'smoked' ? 'dark' : localStorage.getItem('otono-v3-theme') || 'light';
 }
-// applyDesign: the user's own pick (saved with the user), else the server default (Tweak settings,
-// Display). Only listed names reach the attribute. The last one is cached so the next load paints it
+// applyDesign: the user's own pick (saved with the user; signed out: the last one of this browser),
+// else the server default (Tweak settings, Display). Only listed names reach the attribute. The last one is cached so the next load paints it
 // before the server answers, instead of flashing otono first.
 function applyDesign() {
-  const design = [state.user && state.design, tweak('ui.design', 'otono')].find(knownDesign) || 'otono';
+  // The sign-in page keeps the pick of the user who last signed in with this browser.
+  if (state.user) localStorage.setItem('otono-v3-own-design', state.design || '');
+  const own = state.user ? state.design : localStorage.getItem('otono-v3-own-design');
+  const design = [own, tweak('ui.design', 'otono')].find(knownDesign) || 'otono';
   const changed = design !== document.documentElement.dataset.design;
   setDesign(design);
   localStorage.setItem('otono-v3-design', design);
