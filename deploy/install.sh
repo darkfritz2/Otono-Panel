@@ -95,7 +95,7 @@ FLUSH PRIVILEGES;
 SQL
 
 id otono >/dev/null 2>&1 || useradd --system --home-dir /opt/otono-v3 --shell /sbin/nologin otono
-install -d -o otono -g otono -m 0750 /opt/otono-v3
+install -d -o root -g otono -m 0750 /opt/otono-v3
 install -d -o root -g otono -m 0750 /etc/otono /etc/otono/accounts /etc/otono/nodes /etc/otono/mail /etc/otono/skeleton
 install -d -o root -g root -m 0700 /etc/otono/ssl
 # Web stack: Apache answers on 80/443 itself. NGINX + Apache can be chosen later under
@@ -113,7 +113,14 @@ install -m 0644 "${ROOT}/deploy/otono-tmpfiles.conf" /etc/tmpfiles.d/otono.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/otono.conf
 
 cp -a "${ROOT}/." /opt/otono-v3/
-chown -R otono:otono /opt/otono-v3
+# Root's: root runs the scripts in deploy/, so the panel's own user must not be able to change
+# them. otonod writes only to these three folders.
+chown -R -h root:otono /opt/otono-v3
+chmod 0750 /opt/otono-v3
+for dir in state panel-tls lsadmin-gate; do
+  install -d -o otono -g otono -m 0700 "/opt/otono-v3/${dir}"
+  chown -R -h otono:otono "/opt/otono-v3/${dir}"
+done
 if [[ $USE_RELEASE -eq 1 ]]; then
   log "installing signed release binaries"
   # A new root-only folder, never a fixed name in /tmp: on a second run a local user could

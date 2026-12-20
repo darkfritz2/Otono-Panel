@@ -10,6 +10,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -968,9 +969,6 @@ func restoreSnapshotMail(parts string, owned map[string]bool) (skipped []string,
 func restoreSnapshotCertificates(parts string, owned map[string]bool) (skipped []string, err error) {
 	sslRoot := filepath.Join(parts, "ssl")
 	if entries, err := os.ReadDir(sslRoot); err == nil {
-		if err := os.MkdirAll("/etc/otono/ssl", 0700); err != nil {
-			return skipped, err
-		}
 		// Decided before the first copy: after it the live pair no longer matches.
 		keep := map[string]bool{}
 		for _, entry := range entries {
@@ -994,22 +992,25 @@ func restoreSnapshotCertificates(parts string, owned map[string]bool) (skipped [
 				}
 				continue
 			}
-			source := filepath.Join(sslRoot, entry.Name())
-			target := filepath.Join("/etc/otono/ssl", entry.Name())
-			if out, err := exec.Command("cp", "-a", source, target).CombinedOutput(); err != nil {
-				return skipped, fmt.Errorf("restore ssl: %s", strings.TrimSpace(string(out)))
+			if !strings.HasSuffix(entry.Name(), ".crt") {
+				continue // the key goes with its certificate
 			}
-			mode := os.FileMode(0644)
-			if strings.HasSuffix(entry.Name(), ".key") {
-				mode = 0600
+			// Both files or none: half a pair, or one that does not load, stops the web server.
+			pair, err := tls.LoadX509KeyPair(filepath.Join(sslRoot, base+".crt"), filepath.Join(sslRoot, base+".key"))
+			var crt, key []byte
+			if err == nil {
+				crt, key, err = cleanCertPair(pair)
 			}
-			if err := os.Chmod(target, mode); err != nil {
-				return skipped, err
+			if err != nil {
+				skipped = append(skipped, "certificate of "+base+" ("+err.Error()+")")
+				continue
 			}
-			if out, err := exec.Command("chown", "root:otono", target).CombinedOutput(); err != nil {
-				return skipped, fmt.Errorf("restore ssl ownership: %s", strings.TrimSpace(string(out)))
+			sslFilesMu.Lock()
+			_, err = replaceCertPair(base, crt, key)
+			sslFilesMu.Unlock()
+			if err != nil {
+				return skipped, fmt.Errorf("restore ssl: %w", err)
 			}
-			_ = exec.Command("chcon", "-t", "cert_t", target).Run()
 		}
 		if err := reloadNginx(); err != nil {
 			return skipped, fmt.Errorf("reload nginx: %w", err)

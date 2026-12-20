@@ -16,7 +16,8 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/otono-v3
+# Its own three folders; the source tree beside them is root's.
+ReadWritePaths=-/opt/otono-v3/state -/opt/otono-v3/panel-tls -/opt/otono-v3/lsadmin-gate
 RestrictSUIDSGID=true
 LockPersonality=true
 LimitNOFILE=65536

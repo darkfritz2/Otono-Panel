@@ -17,7 +17,10 @@ if [ ! -s "$CRT" ] || [ ! -s "$KEY" ]; then
 fi
 
 python3 -m pip --version >/dev/null 2>&1 || dnf install -y python3-pip
-python3 -m pip install --break-system-packages -U radicale 'bcrypt>=4.1'
+# Fixed versions, the ones tested here: a run must not bring in whatever PyPI has that day.
+# Raise them here, then test a calendar login and a shared calendar.
+python3 -m pip install --break-system-packages \
+  'radicale==3.9.3' 'bcrypt==5.1.0' 'passlib==1.9.6' 'vobject==0.9.12' 'defusedxml==0.7.1'
 
 id radicale >/dev/null 2>&1 || useradd -r -s /sbin/nologin radicale
 mkdir -p /etc/radicale /var/lib/radicale/collections

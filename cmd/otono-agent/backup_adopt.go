@@ -142,47 +142,61 @@ func adoptSizeOK(archive, root, dir string) error {
 	}
 }
 
-// rewriteCertPair checks every certificate of the file, not only the first, against what
-// OpenSSL accepts at the server's security level, and writes both files again from what was
-// read: one broken block after a good certificate stops NGINX and Apache for every site.
+// rewriteCertPair checks the two files (cleanCertPair) and writes them again from what was read.
 func rewriteCertPair(crtPath, keyPath string) error {
 	pair, err := tls.LoadX509KeyPair(crtPath, keyPath)
 	if err != nil {
 		return err
 	}
+	crt, key, err := cleanCertPair(pair)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(crtPath, crt, 0600); err != nil {
+		return err
+	}
+	return os.WriteFile(keyPath, key, 0600)
+}
+
+// cleanCertPair checks every certificate of the pair, not only the first, against what OpenSSL
+// accepts at the server's security level, and returns both as PEM with nothing else in it:
+// "httpd -t" does not load certificates, so one the server refuses, or a broken block after a
+// good certificate, passes the test and then stops the web server for every site.
+func cleanCertPair(pair tls.Certificate) (crtPEM, keyPEM []byte, err error) {
 	var crt bytes.Buffer
 	for _, der := range pair.Certificate {
 		c, err := x509.ParseCertificate(der)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		switch k := c.PublicKey.(type) {
 		case *rsa.PublicKey:
 			if k.N.BitLen() < 2048 || k.N.BitLen() > 8192 {
-				return errors.New("RSA key size")
+				return nil, nil, errors.New("RSA key size")
 			}
 		case *ecdsa.PublicKey:
 			if k.Curve.Params().BitSize < 256 {
-				return errors.New("EC key size")
+				return nil, nil, errors.New("EC key size")
 			}
 		default:
-			return errors.New("key type")
+			return nil, nil, errors.New("key type")
 		}
 		switch c.SignatureAlgorithm {
-		case x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA, x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
+		case x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA, x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512,
+			x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS:
 		default:
-			return errors.New("signature type")
+			// OpenSSL does not look at a root's signature on itself: old roots are SHA-1.
+			if !bytes.Equal(c.RawIssuer, c.RawSubject) {
+				return nil, nil, errors.New("signature type")
+			}
 		}
 		_ = pem.Encode(&crt, &pem.Block{Type: "CERTIFICATE", Bytes: der})
 	}
 	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	if err := os.WriteFile(crtPath, crt.Bytes(), 0600); err != nil {
-		return err
-	}
-	return os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0600)
+	return crt.Bytes(), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), nil
 }
 
 // keepLiveCert: the certificate the server has for the domain is a CA's and ends later than

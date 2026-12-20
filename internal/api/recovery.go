@@ -38,8 +38,9 @@ import (
 )
 
 // RecoveryAdminsFile is otonod's own copy of the administrators' sign-in data (mode 0600,
-// owner otono): otonod reads the same values from the database whenever it is up.
-var RecoveryAdminsFile = "/opt/otono-v3/recovery-admins.json" // a var for tests
+// owner otono): otonod reads the same values from the database whenever it is up. It has a
+// folder of its own because the folder above belongs to root (cmd/otono-agent/panel_folder.go).
+var RecoveryAdminsFile = "/opt/otono-v3/state/recovery-admins.json" // a var for tests
 
 const (
 	recoveryCookie   = "otono_recovery"
@@ -79,6 +80,9 @@ func WriteRecoveryAdmins(db *sql.DB) error {
 	raw, _ := json.Marshal(admins)
 	if old, err := os.ReadFile(RecoveryAdminsFile); err == nil && bytes.Equal(old, raw) {
 		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(RecoveryAdminsFile), 0700); err != nil {
+		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(RecoveryAdminsFile), ".recovery-admins-*")
 	if err != nil {

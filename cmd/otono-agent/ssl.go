@@ -40,6 +40,60 @@ func certificateInfo(certPEM []byte) (string, time.Time, error) {
 // certificate installed between its check and its write.
 var sslFilesMu sync.Mutex
 
+// siteSSLDir holds the sites' certificates; a var for tests.
+var siteSSLDir = "/etc/otono/ssl"
+
+// replaceCertPair puts a checked pair in place of a site's certificate. The caller runs undo
+// when the web server does not take it: the old pair, or none, is then back. The caller holds
+// sslFilesMu.
+func replaceCertPair(domain string, crtPEM, keyPEM []byte) (undo func(), err error) {
+	if err := os.MkdirAll(siteSSLDir, 0700); err != nil {
+		return nil, err
+	}
+	files := []struct {
+		path string
+		mode os.FileMode
+		data []byte
+		old  []byte
+	}{ // the key first: a certificate without its key stops the web server
+		{path: filepath.Join(siteSSLDir, domain+".key"), mode: 0600, data: keyPEM},
+		{path: filepath.Join(siteSSLDir, domain+".crt"), mode: 0644, data: crtPEM},
+	}
+	for i := range files {
+		// A file that is there and cannot be read must not be taken for "none" by undo.
+		if files[i].old, err = os.ReadFile(files[i].path); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	put := func(path string, data []byte, mode os.FileMode) error {
+		if err := writeFileAtomic(path, data, mode); err != nil {
+			return err
+		}
+		_ = exec.Command("chcon", "-t", "cert_t", path).Run()
+		return nil
+	}
+	undo = func() {
+		for _, f := range files {
+			var err error
+			if f.old == nil {
+				err = os.Remove(f.path)
+			} else {
+				err = put(f.path, f.old, f.mode)
+			}
+			if err != nil && !os.IsNotExist(err) {
+				log.Printf("certificate of %s: old file not put back: %v", domain, err)
+			}
+		}
+	}
+	for _, f := range files {
+		if err := put(f.path, f.data, f.mode); err != nil {
+			undo()
+			return nil, err
+		}
+	}
+	return undo, nil
+}
+
 // sslInstall installs a certificate and key for a site and points the web server at them.
 func sslInstall(payload map[string]any) (map[string]any, error) {
 	sslFilesMu.Lock()
@@ -48,7 +102,7 @@ func sslInstall(payload map[string]any) (map[string]any, error) {
 }
 
 // sslInstallLocked does the work of sslInstall; the caller holds sslFilesMu.
-func sslInstallLocked(payload map[string]any) (map[string]any, error) {
+func sslInstallLocked(payload map[string]any) (_ map[string]any, err error) {
 	domain := strings.ToLower(str(payload, "domain"))
 	certPEM := str(payload, "certificate")
 	keyPEM := str(payload, "privateKey")
@@ -93,22 +147,20 @@ func sslInstallLocked(payload map[string]any) (map[string]any, error) {
 	if now := time.Now(); fromRequest && (now.Before(leaf.NotBefore) || now.After(leaf.NotAfter)) {
 		return nil, errors.New("the certificate is expired or not valid yet")
 	}
-	sslDir := "/etc/otono/ssl"
-	if err := os.MkdirAll(sslDir, 0700); err != nil {
+	crtData, keyData, err := cleanCertPair(keyPair)
+	if err != nil {
+		return nil, fmt.Errorf("the web server does not accept this certificate: %w", err)
+	}
+	certPath, keyPath := filepath.Join(siteSSLDir, domain+".crt"), filepath.Join(siteSSLDir, domain+".key")
+	undo, err := replaceCertPair(domain, crtData, keyData)
+	if err != nil {
 		return nil, err
 	}
-	certPath := filepath.Join(sslDir, domain+".crt")
-	keyPath := filepath.Join(sslDir, domain+".key")
-	if err := os.WriteFile(certPath, []byte(certPEM), 0644); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(keyPath, []byte(keyPEM), 0600); err != nil {
-		return nil, err
-	}
-	_ = os.Chmod(certPath, 0644)
-	_ = os.Chmod(keyPath, 0600)
-	_ = exec.Command("chcon", "-t", "cert_t", certPath).Run()
-	_ = exec.Command("chcon", "-t", "cert_t", keyPath).Run()
+	defer func() {
+		if err != nil {
+			undo()
+		}
+	}()
 
 	safe := strings.ReplaceAll(domain, ".", "_")
 	if currentStack() == "openlitespeed" {

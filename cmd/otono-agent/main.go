@@ -155,6 +155,7 @@ func main() {
 	go ensurePolicySocket()
 	recoverMoves()
 	go startAgentTLS()
+	go securePanelFolder()
 	if fileExists("/usr/sbin/httpd") {
 		// Listen lines and server-wide hosts for the stack (a new server gets phpMyAdmin
 		// and webmail before its first site), then the handler hardening.

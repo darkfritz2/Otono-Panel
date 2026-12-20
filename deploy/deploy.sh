@@ -12,7 +12,9 @@
 #   4. restarts its service (otono-agent before otonod; the mail filter is started by
 #      Postfix per message, so nothing restarts for it);
 #   5. checks the services and the API health.
-# A failed check puts every backed-up binary back and restarts the services, then exits 1.
+# Any failure after step 2 (an install, a restart, a check, a lost ssh session) puts every
+# backed-up binary back and restarts the services, then exits 1. A database change (migration)
+# the new otonod made is not undone: the script names it and the dump to go back to.
 # Exit 2: deployed and healthy, but SELinux logged new denials; look at them before going on.
 set -euo pipefail
 
@@ -100,7 +102,10 @@ drop_policy_socket() {
 	systemctl daemon-reload
 }
 
+migrations() { mysql -N otono_v3 -e 'SELECT COUNT(*) FROM schema_migrations' 2>/dev/null || true; }
+
 before=$(denials)
+migrated_before=$(migrations)
 backup="/root/otono-bin-backup-$(date +%Y%m%d%H%M%S)"
 mkdir -m 0700 "$backup"
 for name in "${names[@]}"; do
@@ -110,20 +115,28 @@ done
 # binary cannot read. A rollback puts this copy back (restore it by hand too when you go
 # back to a build older than the 2FA encryption later: mysql otono_v3 < <backup>/user_totp.sql).
 mysqldump --single-transaction otono_v3 user_totp >"$backup/user_totp.sql" 2>/dev/null || rm -f "$backup/user_totp.sql"
+# The whole database, for a new otonod that migrates it. Without it there is no way back: stop.
+if [ -n "${seen[otonod]:-}" ] && [ -n "$migrated_before" ]; then
+	mysqldump --single-transaction otono_v3 | gzip >"$backup/otono_v3.sql.gz" ||
+		{ echo "the database dump failed; nothing was changed" >&2; exit 1; }
+fi
 echo "backup: $backup"
 
-for name in "${names[@]}"; do
-	install -m 0755 "$BUILD_DIR/$name" "$BIN_DIR/$name"
-done
-drop_policy_socket
-for s in $(services); do
-	systemctl restart "$s"
-done
+# Through a temporary name: a full disk must not leave half a program in place.
+put() { install -m 0755 "$1" "$2.new" && mv -f "$2.new" "$2"; }
 
-if ! healthy; then
+rollback() {
+	trap - EXIT
+	trap '' HUP INT TERM # a second Ctrl-C must not stop this half way
+	set +e
 	echo "rolling back from $backup" >&2
 	for name in "${names[@]}"; do
-		if [ -f "$backup/$name" ]; then install -m 0755 "$backup/$name" "$BIN_DIR/$name"; fi
+		rm -f "$BIN_DIR/$name.new"
+		if [ -f "$backup/$name" ]; then
+			put "$backup/$name" "$BIN_DIR/$name" || echo "$name not put back: copy it from $backup by hand" >&2
+		else
+			rm -f "$BIN_DIR/$name" # there was none before
+		fi
 	done
 	drop_policy_socket || true
 	if [ -s "$backup/user_totp.sql" ]; then mysql otono_v3 <"$backup/user_totp.sql" || echo "user_totp not restored" >&2; fi
@@ -131,8 +144,28 @@ if ! healthy; then
 		systemctl restart "$s" || true
 	done
 	if healthy; then echo "rolled back; the old binaries run" >&2; else echo "rolled back, but still unhealthy" >&2; fi
+	local now
+	now=$(migrations)
+	if [ "$now" != "$migrated_before" ]; then
+		echo "the new otonod changed the database (migrations: $migrated_before before, ${now:-unknown} now)." >&2
+		echo "Only if the old one does not work with it, and losing what changed since is fine:" >&2
+		echo "  systemctl stop otonod && zcat $backup/otono_v3.sql.gz | mysql otono_v3 && systemctl start otonod" >&2
+	fi
 	exit 1
-fi
+}
+
+# From here every way out but the one at the end goes through the rollback.
+trap rollback EXIT
+trap 'exit 1' HUP INT TERM
+for name in "${names[@]}"; do
+	put "$BUILD_DIR/$name" "$BIN_DIR/$name"
+done
+drop_policy_socket
+for s in $(services); do
+	systemctl restart "$s"
+done
+healthy || exit 1
+trap - EXIT HUP INT TERM
 
 after=$(denials)
 echo "deployed: ${names[*]}"

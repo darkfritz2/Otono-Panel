@@ -242,14 +242,15 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// From here nothing ends the restore: the panel learns of the databases just made, and of
+	// the rest of the account, only from the result. What fails is named in it.
 	databases, replacedDatabases, skippedDatabases := dumps.created, dumps.replaced, dumps.skipped
-	databaseNote := databasePlaceNote(slices.Concat(databases, replacedDatabases), otonoAccount == "")
 	databaseUsers := map[string]string{}
 	// The archive's own database users, with their password hashes (migration_cpanel.go);
 	// a database none of them may use gets a new user with a random password.
 	primaryUsers, extraDatabaseUsers, skipped := cpDatabaseUsers(source, username, databases)
 	skipped = append(skipped, droppedLinks...)
-	for _, db := range databases {
+	for _, db := range slices.Clone(databases) {
 		if user, ok := primaryUsers[db]; ok {
 			databaseUsers[db] = user
 			continue
@@ -268,26 +269,24 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 			_, err = s.script("", fmt.Sprintf("CREATE USER IF NOT EXISTS %[1]s IDENTIFIED BY '%[2]s'; ALTER USER %[1]s IDENTIFIED BY '%[2]s'; GRANT ALL PRIVILEGES ON %[3]s TO %[1]s; FLUSH PRIVILEGES;", account, password, grantDB(db)))
 		}
 		if err != nil {
-			return nil, fmt.Errorf("database user %s: %w", db, err)
+			// Without a user nothing can open it: it goes, like a dump that does not import.
+			dropNewDatabase(db, dbUser)
+			databases = slices.DeleteFunc(databases, func(name string) bool { return name == db })
+			skippedDatabases = append(skippedDatabases, db+" (its user: "+lastLines(err.Error(), 1)+")")
+			continue
 		}
 		databaseUsers[db] = dbUser
 	}
+	databaseNote := databasePlaceNote(slices.Concat(databases, replacedDatabases), otonoAccount == "")
 	// Mail of a domain the account has (a restore over it) is merged into that domain's.
-	more, err := importArchiveMail(source, append(stringList(payload["domains"]), domain))
-	if err != nil {
-		return nil, err
-	}
-	skipped = append(skipped, more...)
-	zoneRecords, more, err := importArchiveZones(source, domain)
-	if err != nil {
-		return nil, err
-	}
+	skipped = append(skipped, importArchiveMail(source, append(stringList(payload["domains"]), domain))...)
+	zoneRecords, more := readArchiveZones(source)
 	skipped = append(skipped, more...)
 	if err := importArchiveCertificate(source, domain); err != nil {
-		return nil, err
+		skipped = append(skipped, "certificate of "+domain+" ("+lastLines(err.Error(), 1)+")")
 	}
 	if err := importArchiveCrontab(source, username); err != nil {
-		return nil, err
+		skipped = append(skipped, "cron jobs ("+lastLines(err.Error(), 1)+")")
 	}
 	// The rest of the account (migration_cpanel.go); the worker makes the panel rows.
 	sites, more := cpSites(source, username, home, domain)
@@ -486,7 +485,9 @@ func importArchiveDatabases(source, otonoAccount string, ownedDatabases []string
 			continue
 		}
 		if err := createEmptyDatabase(db); err != nil {
-			return result, fmt.Errorf("create database %s: %w", db, err)
+			// Named, not returned: the databases before it would belong to no account.
+			result.skipped = append(result.skipped, db+" (create: "+lastLines(err.Error(), 1)+")")
+			continue
 		}
 		if err := importDump(db, sqlPath); err != nil {
 			// Made just above and half filled: it would block the next try as "exists already".
@@ -500,95 +501,75 @@ func importArchiveDatabases(source, otonoAccount string, ownedDatabases []string
 	return result, nil
 }
 
-// importArchiveMail copies the archive's mail into /var/vmail. skipped names the domains whose
-// mail here may be another account's.
-func importArchiveMail(source string, ownDomains []string) (skipped []string, err error) {
-	mailEntries, err := os.ReadDir(filepath.Join(source, "mail"))
-	if err != nil && !os.IsNotExist(err) {
-		return skipped, err
+// importArchiveMail copies the archive's mail into /var/vmail. It returns what was left out: the
+// domains whose mail here may be another account's, and those whose copy failed.
+func importArchiveMail(source string, ownDomains []string) (skipped []string) {
+	entries, err := os.ReadDir(filepath.Join(source, "mail"))
+	if os.IsNotExist(err) {
+		return nil
 	}
-	if entries := mailEntries; len(entries) > 0 {
-		if err := os.MkdirAll("/var/vmail", 0770); err != nil {
-			return skipped, err
-		}
-		for _, entry := range entries {
-			if !entry.IsDir() || !domainRE.MatchString(entry.Name()) {
-				continue
-			}
-			target := filepath.Join("/var/vmail", entry.Name())
-			// Existing mail of another domain may belong to another account: leave it alone.
-			if !slices.Contains(ownDomains, entry.Name()) && fileExists(target) {
-				skipped = append(skipped, "mail of "+entry.Name()+": this server has mail of that domain already, and it is not a domain of this account")
-				continue
-			}
-			if err := os.MkdirAll(target, 0770); err != nil {
-				return skipped, err
-			}
-			if out, err := exec.Command("rsync", "-a", filepath.Join(source, "mail", entry.Name())+"/", target+"/").CombinedOutput(); err != nil {
-				return skipped, fmt.Errorf("mail: %s", strings.TrimSpace(string(out)))
-			}
-			if out, err := exec.Command("chown", "-R", "vmail:vmail", target).CombinedOutput(); err != nil {
-				return skipped, fmt.Errorf("mail ownership: %s", strings.TrimSpace(string(out)))
-			}
-			_ = exec.Command("chcon", "-R", "-t", "mail_spool_t", target).Run()
-		}
+	if err != nil {
+		return []string{"mail (" + err.Error() + ")"}
 	}
-	return skipped, nil
+	for _, entry := range entries {
+		if !entry.IsDir() || !domainRE.MatchString(entry.Name()) {
+			continue
+		}
+		target := filepath.Join("/var/vmail", entry.Name())
+		// Existing mail of another domain may belong to another account: leave it alone.
+		if !slices.Contains(ownDomains, entry.Name()) && fileExists(target) {
+			skipped = append(skipped, "mail of "+entry.Name()+": this server has mail of that domain already, and it is not a domain of this account")
+			continue
+		}
+		if err := os.MkdirAll(target, 0770); err != nil {
+			skipped = append(skipped, "mail of "+entry.Name()+" ("+err.Error()+")")
+			continue
+		}
+		if out, err := exec.Command("rsync", "-a", filepath.Join(source, "mail", entry.Name())+"/", target+"/").CombinedOutput(); err != nil {
+			skipped = append(skipped, "mail of "+entry.Name()+", in part or whole ("+lastLines(string(out), 1)+")")
+		}
+		// Also after a copy that stopped half way: Dovecot must be able to read what is there.
+		if out, err := exec.Command("chown", "-R", "vmail:vmail", target).CombinedOutput(); err != nil {
+			skipped = append(skipped, "owner of the mail of "+entry.Name()+" ("+lastLines(string(out), 1)+")")
+		}
+		_ = exec.Command("chcon", "-R", "-t", "mail_spool_t", target).Run()
+	}
+	return skipped
 }
 
-// importArchiveZones writes the archive's zone files and returns the records of each zone.
-func importArchiveZones(source, domain string) (zoneRecords map[string]any, skipped []string, err error) {
-	dnsEntries, err := os.ReadDir(filepath.Join(source, "dnszones"))
-	if err != nil && !os.IsNotExist(err) {
-		return nil, nil, err
-	}
-	// The records of each zone go to the worker, which puts them in the panel's zone
-	// (dns.apply then writes the zone file from the database).
+// readArchiveZones returns the records of each zone in the archive and the zones it could not
+// read. It writes no zone file: the worker merges the records into the account's zones, and
+// dns.apply writes the file from the database.
+func readArchiveZones(source string) (zoneRecords map[string]any, skipped []string) {
 	zoneRecords = map[string]any{}
-	if entries := dnsEntries; len(entries) > 0 {
-		if err := os.MkdirAll("/var/named/otono", 0750); err != nil {
-			return nil, nil, err
+	entries, err := os.ReadDir(filepath.Join(source, "dnszones"))
+	if err != nil {
+		if !os.IsNotExist(err) {
+			skipped = append(skipped, "DNS zones ("+err.Error()+")")
 		}
-		for _, entry := range entries {
-			if !strings.HasSuffix(entry.Name(), ".db") {
-				continue
-			}
-			zoneDomain := strings.TrimSuffix(entry.Name(), ".db")
-			if !domainRE.MatchString(zoneDomain) {
-				continue
-			}
-			// The archive is the tenant's: no symlink is followed (it could name a root file).
-			if raw, err := readNoFollow(filepath.Join(source, "dnszones", entry.Name())); err == nil && len(raw) <= 4<<20 {
-				if recs, err := parseCPanelZone(zoneDomain, string(raw)); err == nil {
-					zoneRecords[zoneDomain] = recs
-				} else {
-					skipped = append(skipped, "DNS zone "+zoneDomain+": "+err.Error())
-				}
-			}
-			target := filepath.Join("/var/named/otono", zoneDomain+".zone")
-			// An existing zone of another domain may belong to another account.
-			if zoneDomain != domain && fileExists(target) {
-				continue
-			}
-			if out, err := exec.Command("cp", "-a", filepath.Join(source, "dnszones", entry.Name()), target).CombinedOutput(); err != nil {
-				return nil, nil, fmt.Errorf("dns: %s", strings.TrimSpace(string(out)))
-			}
-			if out, err := exec.Command("chown", "root:named", target).CombinedOutput(); err != nil {
-				return nil, nil, fmt.Errorf("dns ownership: %s", strings.TrimSpace(string(out)))
-			}
-			if err := os.Chmod(target, 0640); err != nil {
-				return nil, nil, err
-			}
-			_ = exec.Command("chcon", "-t", "named_zone_t", target).Run()
-			if out, err := exec.Command("named-checkzone", zoneDomain, target).CombinedOutput(); err != nil {
-				return nil, nil, fmt.Errorf("named-checkzone: %s", strings.TrimSpace(string(out)))
-			}
-		}
-		if err := exec.Command("systemctl", "reload", "named").Run(); err != nil {
-			return nil, nil, fmt.Errorf("reload named: %w", err)
-		}
+		return zoneRecords, skipped
 	}
-	return zoneRecords, skipped, nil
+	for _, entry := range entries {
+		zoneDomain, isZone := strings.CutSuffix(entry.Name(), ".db")
+		if !isZone || !domainRE.MatchString(zoneDomain) {
+			continue
+		}
+		// The archive is the tenant's: no symlink is followed (it could name a root file).
+		raw, err := readNoFollow(filepath.Join(source, "dnszones", entry.Name()))
+		if err == nil && len(raw) > 4<<20 {
+			err = errors.New("the zone file is too large")
+		}
+		var recs any
+		if err == nil {
+			recs, err = parseCPanelZone(zoneDomain, string(raw))
+		}
+		if err != nil {
+			skipped = append(skipped, "DNS zone "+zoneDomain+": "+err.Error())
+			continue
+		}
+		zoneRecords[zoneDomain] = recs
+	}
+	return zoneRecords, skipped
 }
 
 // importArchiveCertificate installs the main domain's certificate and key. The pair comes from
@@ -601,30 +582,18 @@ func importArchiveCertificate(source, domain string) error {
 	if !domainRE.MatchString(domain) || rewriteCertPair(crt, key) != nil || keepLiveCert(live, [2]string{crt, key}) {
 		return nil
 	}
-	if err := os.MkdirAll("/etc/otono/ssl", 0700); err != nil {
+	crtPEM, err := os.ReadFile(crt)
+	if err != nil {
+		return err
+	}
+	keyPEM, err := os.ReadFile(key)
+	if err != nil {
 		return err
 	}
 	sslFilesMu.Lock()
 	defer sslFilesMu.Unlock()
-	for n, sourceFile := range []string{key, crt} { // the key first: a certificate without its key stops the web server
-		raw, err := os.ReadFile(sourceFile)
-		if err != nil {
-			return err
-		}
-		mode := os.FileMode(0644)
-		if n == 0 {
-			mode = 0600
-		}
-		target := live[1-n]
-		if err := writeFileAtomic(target, raw, mode); err != nil {
-			return err
-		}
-		if out, err := exec.Command("chown", "root:otono", target).CombinedOutput(); err != nil {
-			return fmt.Errorf("ssl ownership: %s", strings.TrimSpace(string(out)))
-		}
-		_ = exec.Command("chcon", "-t", "cert_t", target).Run()
-	}
-	return nil
+	_, err = replaceCertPair(domain, crtPEM, keyPEM)
+	return err
 }
 
 // importArchiveCrontab installs the account's crontab.
