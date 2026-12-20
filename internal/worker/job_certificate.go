@@ -166,8 +166,12 @@ func certificateError(domain, raw string) string {
 		}
 	}
 	if detail == "" {
-		lines := strings.Split(strings.TrimSpace(raw), "\n")
-		detail = strings.TrimSpace(lines[len(lines)-1])
+		// A refused order has no "Detail:": the reason is the last line above the pointer to the log.
+		for _, line := range strings.Split(raw, "\n") {
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "Ask for help") {
+				detail = line
+			}
+		}
 	}
 	// "203.0.113.9: Invalid response from ...": the address the domain points to.
 	pointsTo := ""
