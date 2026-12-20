@@ -548,7 +548,7 @@ func verifyWordPress(db *sql.DB, n node, a account, root, version, locale string
 		if i >= 80 {
 			return false // shortcut: 80 plugins per site per day, raise it if real sites need more
 		}
-		ok = verifyPlugin(db, n, a, root, slug, plugins[slug], record) && ok
+		ok = verifyPlugin(db, n, a, root, slug, plugins[slug], true, record) && ok
 	}
 	return ok
 }
@@ -582,8 +582,9 @@ func verifyCore(n node, a account, root, version, locale string, record func(fil
 	return false
 }
 
-// verifyPlugin compares one plugin.
-func verifyPlugin(db *sql.DB, n node, a account, root, slug, version string, record func(fileFinding)) bool {
+// verifyPlugin compares one plugin. first: one that gets no official checksums and has no local
+// baseline yet gets one.
+func verifyPlugin(db *sql.DB, n node, a account, root, slug, version string, first bool, record func(fileFinding)) bool {
 	dir := root + "/wp-content/plugins/" + slug
 	sums, err := pluginChecksums(slug, version)
 	if err == nil && len(sums) > 0 {
@@ -602,13 +603,7 @@ func verifyPlugin(db *sql.DB, n node, a account, root, slug, version string, rec
 		record(fileFinding{"wp-unverified", "warning", "Plugin " + slug + " " + version + " is not a release wordpress.org lists: not verified", dir, "version " + version, nil})
 		return false
 	}
-	// The baseline shows later changes only: a copy with planted code has been so from the start.
-	// Not for a copy an administrator trusts.
-	if base, _ := loadPluginBaseline(db, PluginScope(a.id, dir)); base.Source != "admin" || base.Version != version {
-		record(fileFinding{"plugin-unverified", "info", "Plugin " + slug + " " + version + " is not on wordpress.org: it cannot be verified", dir,
-			"version " + version + ". Compare it with a copy from its maker if it did not come from there.", nil})
-	}
-	return verifyLocalPlugin(db, n, a, root, slug, version, record)
+	return verifyLocalPlugin(db, n, a, root, slug, version, first, record)
 }
 
 // ---- cloaking ----

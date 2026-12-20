@@ -124,8 +124,8 @@ func diffPlugin(base, now map[string]string) (changed, added []string) {
 }
 
 // verifyLocalPlugin checks one plugin against its local baseline, taking the baseline on
-// first sight. It returns false when the plugin could not be checked fully.
-func verifyLocalPlugin(db *sql.DB, n node, a account, root, slug, version string, record func(fileFinding)) bool {
+// first sight when first is set. It returns false when the plugin could not be checked fully.
+func verifyLocalPlugin(db *sql.DB, n node, a account, root, slug, version string, first bool, record func(fileFinding)) bool {
 	dir := root + "/wp-content/plugins/" + slug
 	scope := PluginScope(a.id, dir)
 	files, incomplete, err := hashPlugin(n.endpoint, a.username, a.home, root, slug)
@@ -137,8 +137,10 @@ func verifyLocalPlugin(db *sql.DB, n node, a account, root, slug, version string
 		if incomplete {
 			return false // a partial list never becomes a baseline
 		}
-		b := pluginBaseline{Version: version, Source: "first-seen", At: time.Now().UTC().Format(time.RFC3339), Files: files}
-		return savePluginBaseline(db, scope, b) == nil
+		base = pluginBaseline{Version: version, Source: "first-seen", At: time.Now().UTC().Format(time.RFC3339), Files: files}
+		if first && savePluginBaseline(db, scope, base) != nil {
+			return false
+		}
 	}
 	extra := map[string]any{"plugin": dir, "slug": slug, "version": version, "baseline": base.label(), "digest": digestOf(files)}
 	if incomplete {
@@ -146,6 +148,12 @@ func verifyLocalPlugin(db *sql.DB, n node, a account, root, slug, version string
 		record(fileFinding{Rule: "plugin-too-large", Severity: "warning",
 			Title: "Plugin " + slug + " is too large to hash fully (more than 8000 PHP files, a file over 64 MB or 512 MB in all)",
 			Path:  dir, Detail: "only the files read are compared", Extra: extra})
+	}
+	// The baseline shows later changes only: a copy with planted code has been so from the start.
+	// Not said of a copy an administrator trusts; another version has its own finding below.
+	if !incomplete && base.Version == version && base.Source != "admin" {
+		record(fileFinding{Rule: "plugin-unverified", Severity: "info", Title: "Plugin " + slug + " " + version + " is not on wordpress.org: it cannot be verified",
+			Path: dir, Detail: "compare it with a copy from its maker, then trust it from this finding", Extra: extra})
 	}
 	changed, added := diffPlugin(base.Files, files)
 	// The version comes from the site's own files: a changed version is reported, never a
