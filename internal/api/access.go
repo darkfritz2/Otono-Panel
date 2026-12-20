@@ -59,7 +59,7 @@ var areaFeatures = map[string]string{
 	"backups":   "backup_manager",
 	"cron":      "cron_jobs",
 	"terminal":  "browser_terminal ssh_access",
-	"apps":      "nodejs_apps python_apps wordpress_installer app_manager app_catalog perl_modules pear_packages",
+	"apps":      "nodejs_apps python_apps wordpress_installer app_manager app_catalog containers perl_modules pear_packages",
 	"databases": "databases",
 	"dns":       "advanced_zone_editor zone_editor network_tools",
 	"mail": "mail_accounts spamassassin boxtrapper email_archiving email_routing forwarders greylisting default_address " +
@@ -72,7 +72,7 @@ var areaFeatures = map[string]string{
 // jobAreas maps the first part of a job type to its area (GET /api/activity). Jobs of any other
 // type are not shown to limited users: their log may name what they must not see.
 var jobAreas = map[string]string{
-	"app": "apps", "catalog": "apps", "git": "apps", "software": "apps", "wordpress": "apps",
+	"app": "apps", "catalog": "apps", "container": "apps", "git": "apps", "software": "apps", "wordpress": "apps",
 	"backup": "backups", "database": "databases", "dns": "dns", "ftp": "files", "webdisk": "files",
 	"mail": "mail", "lscache": "websites", "php": "websites", "site": "websites", "ssl": "websites",
 }

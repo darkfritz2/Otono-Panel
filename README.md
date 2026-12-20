@@ -183,6 +183,7 @@ docs/INSTALLATION.md        installer, health check, CI and release gate
 docs/DOMAINS.md             addon, subdomain, alias and redirect domains
 docs/ACCOUNT_TOOLS.md       rename, convert an addon domain, bulk actions
 docs/APPS.md                Node.js, Python, Ruby, WordPress and the app catalog
+docs/CONTAINERS.md          containers and ready AI apps (rootless Podman)
 docs/CRON.md                cron jobs
 docs/GIT_DEPLOY.md          Git deployment
 docs/WEB_PROTECTION.md      directory privacy and IP blocker

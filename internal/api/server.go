@@ -490,6 +490,13 @@ func (s *Server) Handler() http.Handler {
 	// Catalog, WordPress tools and modules: account users act on their own account,
 	// admins pass ?accountId= (the same handlers).
 	for _, prefix := range []string{"/api/account", "/api/admin"} {
+		mux.HandleFunc("GET "+prefix+"/containers", s.listContainers)
+		mux.HandleFunc("POST "+prefix+"/containers", s.saveContainer)
+		mux.HandleFunc("PUT "+prefix+"/containers/{id}", s.saveContainer)
+		mux.HandleFunc("DELETE "+prefix+"/containers/{id}", s.deleteContainer)
+		mux.HandleFunc("POST "+prefix+"/containers/{id}/action", s.containerAction)
+		mux.HandleFunc("GET "+prefix+"/containers/{id}/logs", s.containerLogs)
+		mux.HandleFunc("GET "+prefix+"/containers/{id}/usage", s.containerUsage)
 		mux.HandleFunc("GET "+prefix+"/catalog", s.appCatalog)
 		mux.HandleFunc("POST "+prefix+"/catalog/{key}", s.installCatalogApp)
 		mux.HandleFunc("GET "+prefix+"/apps/{id}/wordpress", s.wordpressStatus)
@@ -508,6 +515,9 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET "+prefix+"/software/{kind}", s.softwareModules)
 		mux.HandleFunc("POST "+prefix+"/software/{kind}", s.softwareModules)
 	}
+	mux.HandleFunc("GET /api/server/containers", s.adminContainers)
+	mux.HandleFunc("PUT /api/server/containers", s.adminContainers)
+	mux.HandleFunc("POST /api/server/containers", s.adminContainers)
 	mux.HandleFunc("PUT /api/admin/catalog", s.appCatalog)
 	mux.HandleFunc("GET /api/admin/wordpress/tools", s.wordpressTools)
 	mux.HandleFunc("POST /api/admin/wordpress/tools", s.wordpressTools)

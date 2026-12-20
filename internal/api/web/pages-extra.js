@@ -3420,6 +3420,7 @@ export const pages = {
   wordpress: async (content, ui) => (await import('./wordpress.js')).wordpress(content, ui),
   lscache: async (content, ui) => (await import('./lscache.js')).lscache(content, ui),
   ipaddresses: async (content, ui) => (await import('./ip-addresses.js')).ipAddresses(content, ui),
+  containers: async (content, ui) => (await import('./containers.js')).containers(content, ui),
   csf: async (content, ui) => (await import('./csf.js')).csf(content, ui),
   webpages: async (content, ui) => (await import('./web-pages.js')).webPages(content, ui),
   malware: async (content, ui) => (await import('./malware-scan.js')).malwareScan(content, ui),

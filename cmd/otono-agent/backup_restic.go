@@ -212,7 +212,7 @@ func resticBackup(username, home string, paths []string, onStatus func(percent f
 	// the home (another disk, a jail bind mount) is not walked. The paths stay the same
 	// from one backup to the next (the stage is a fixed folder), so restic finds its
 	// previous snapshot and reads only changed files.
-	script := `mount --bind "$1" "$1" && mount -o remount,bind,ro,nosymfollow "$1" && exec restic ` + resticNoPassword + ` backup --json --host ` + resticHost + ` --tag otono --one-file-system "$@"`
+	script := `mount --bind "$1" "$1" && mount -o remount,bind,ro,nosymfollow "$1" && exec restic ` + resticNoPassword + ` backup --json --host ` + resticHost + ` --tag otono --one-file-system --exclude "$1/` + containerStore + `" "$@"`
 	cmd := exec.Command("unshare", append([]string{"-m", "--propagation", "private", "sh", "-c", script, "sh", home}, paths...)...)
 	// A status line every two seconds (restic's default without a terminal is one a minute).
 	cmd.Env = append(resticEnv(username), "RESTIC_PROGRESS_FPS=0.5")

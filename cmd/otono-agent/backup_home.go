@@ -219,7 +219,7 @@ func backupHome(payload map[string]any) (map[string]any, error) {
 	go func() {
 		stderr := &cappedBuffer{limit: 4096}
 		err := userRunIO(username, home, 6*time.Hour, nil, strings.NewReader(""), inW, stderr,
-			"tar", "-cf", "-", "--exclude=./backups", "--warning=no-file-changed", "--ignore-failed-read", "-C", home, ".")
+			"tar", "-cf", "-", "--exclude=./backups", "--exclude=./"+containerStore, "--warning=no-file-changed", "--ignore-failed-read", "-C", home, ".")
 		if err != nil {
 			err = fmt.Errorf("read home: %v: %s", err, lastLines(stderr.String(), 2))
 		}

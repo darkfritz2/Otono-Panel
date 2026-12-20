@@ -95,6 +95,12 @@ func dispatch(req request) (map[string]any, error) {
 		return appDeploy(req.Payload)
 	case "app.control":
 		return appControl(req.Payload)
+	case "container.engine":
+		return containerEngine(req.Payload)
+	case "container.deploy":
+		return containerDeploy(req.Payload)
+	case "container.control":
+		return containerControl(req.Payload)
 	case "wordpress.manage":
 		return wordpressManage(req.Payload)
 	case "wordpress.site":

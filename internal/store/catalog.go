@@ -35,7 +35,7 @@ var (
 // ValidCatalogApp returns a problem with an entry, or "".
 func ValidCatalogApp(app CatalogApp) string {
 	switch {
-	case !catalogKeyRE.MatchString(app.Key) || app.Key == "wordpress" || app.Key == "node" || app.Key == "python" || app.Key == "ruby":
+	case !catalogKeyRE.MatchString(app.Key) || app.Key == "wordpress" || app.Key == "container" || app.Key == "node" || app.Key == "python" || app.Key == "ruby":
 		return "key: 2 to 20 lowercase letters and digits, not a runtime name"
 	case app.Name == "" || len(app.Name) > 60 || len(app.Version) > 30:
 		return "name and version are required"

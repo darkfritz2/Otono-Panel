@@ -16,6 +16,7 @@ import (
 
 	"otonopanel/v3/internal/notify"
 	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/worker"
 )
 
 // currentAccount returns the hosting account of the signed-in user: the account the user
@@ -112,7 +113,11 @@ func (s *Server) accountFeatureList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"features": features, "unavailable": stackModulesOff(s.webStack())})
+	off := stackModulesOff(s.webStack())
+	if !worker.ContainersOn(s.Store) {
+		off["containers"] = containersOffText
+	}
+	writeJSON(w, 200, map[string]any{"features": features, "unavailable": off})
 }
 
 // accountSites: GET /api/account/sites.

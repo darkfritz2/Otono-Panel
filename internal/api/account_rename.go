@@ -206,7 +206,7 @@ func (s *Server) setMainDomain(w http.ResponseWriter, r *http.Request) {
 			run("DELETE FROM sites WHERE id=?", newSite)
 		}
 		run("UPDATE sites SET domain=?,status='pending' WHERE id=?", domain, oldSite)
-		run("UPDATE app_services SET domain=?,url=? WHERE account_id=? AND domain=? AND runtime IN ('node','python','ruby')", domain, "http://"+domain+"/", id, old)
+		run("UPDATE app_services SET domain=?,url=? WHERE account_id=? AND domain=? AND runtime IN ('node','python','ruby','container')", domain, "http://"+domain+"/", id, old)
 		run(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status,site_type,parent_id)
 			SELECT account_id,node_id,?,'alias',document_root,php_version,engine,'pending','alias',id FROM sites WHERE id=?`, old, oldSite)
 	} else {

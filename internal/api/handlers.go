@@ -1753,7 +1753,7 @@ func (s *Server) createFeatureList(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := res.LastInsertId()
 	for _, feature := range store.FeatureCatalog {
-		_, _ = s.Store.DB.Exec("INSERT INTO feature_items(list_id,feature_key,enabled) VALUES (?,?,?)", id, feature.Key, store.FeatureAvailable(feature.Key))
+		_, _ = s.Store.DB.Exec("INSERT INTO feature_items(list_id,feature_key,enabled) VALUES (?,?,?)", id, feature.Key, store.FeatureDefault(feature.Key))
 	}
 	writeJSON(w, 201, map[string]any{"id": id})
 }
