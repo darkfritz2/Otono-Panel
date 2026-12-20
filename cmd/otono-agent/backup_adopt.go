@@ -10,6 +10,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
@@ -178,12 +179,13 @@ func cleanCertPair(pair tls.Certificate) (crtPEM, keyPEM []byte, err error) {
 			if k.Curve.Params().BitSize < 256 {
 				return nil, nil, errors.New("EC key size")
 			}
+		case ed25519.PublicKey:
 		default:
 			return nil, nil, errors.New("key type")
 		}
 		switch c.SignatureAlgorithm {
 		case x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA, x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512,
-			x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS:
+			x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS, x509.PureEd25519:
 		default:
 			// OpenSSL does not look at a root's signature on itself: old roots are SHA-1.
 			if !bytes.Equal(c.RawIssuer, c.RawSubject) {

@@ -116,6 +116,7 @@ cp -a "${ROOT}/." /opt/otono-v3/
 # Root's: root runs the scripts in deploy/, so the panel's own user must not be able to change
 # them. otonod writes only to these three folders.
 chown -R -h root:otono /opt/otono-v3
+chmod -R g-w,o-w /opt/otono-v3
 chmod 0750 /opt/otono-v3
 for dir in state panel-tls lsadmin-gate; do
   install -d -o otono -g otono -m 0700 "/opt/otono-v3/${dir}"

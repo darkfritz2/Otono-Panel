@@ -155,6 +155,14 @@ func TestAgentTLSHandshakeLimits(t *testing.T) {
 	}
 }
 
+func TestTLSClientKey(t *testing.T) {
+	for remote, want := range map[string]string{"192.0.2.1:5": "192.0.2.1", "[::ffff:192.0.2.1]:5": "192.0.2.1", "[2001:db8:0:1:2::3]:5": "2001:db8:0:1::/64"} {
+		if got := tlsClientKey(remote); got != want {
+			t.Errorf("%s: %s, want %s", remote, got, want)
+		}
+	}
+}
+
 // The source tree goes to root, the three state folders stay the panel's, a link is not followed.
 func TestTakePanelFolder(t *testing.T) {
 	owner, err := user.Lookup("otono")
@@ -170,6 +178,7 @@ func TestTakePanelFolder(t *testing.T) {
 	}
 	for _, file := range []string{"deploy/install.sh", "panel-tls/key.pem", "recovery-admins.json"} {
 		_ = os.WriteFile(filepath.Join(folder, file), nil, 0600)
+		_ = os.Chmod(filepath.Join(folder, file), 0660)
 	}
 	_ = os.Symlink(outside, filepath.Join(folder, "deploy/link"))
 	_ = filepath.Walk(folder, func(path string, _ os.FileInfo, _ error) error { return os.Lchown(path, uid, 0) })
@@ -193,6 +202,9 @@ func TestTakePanelFolder(t *testing.T) {
 		if got := ownerOf(path); got != want {
 			t.Errorf("%s belongs to %d, want %d", path, got, want)
 		}
+	}
+	if info, err := os.Stat(filepath.Join(folder, "deploy/install.sh")); err != nil || info.Mode().Perm() != 0640 {
+		t.Errorf("the panel's group may still write a script root runs: %v %v", info, err)
 	}
 	if fileExists(filepath.Join(folder, "recovery-admins.json")) {
 		t.Error("the old copy of the password hashes is still there")

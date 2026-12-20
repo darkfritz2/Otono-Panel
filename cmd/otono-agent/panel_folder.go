@@ -64,7 +64,7 @@ func takePanelFolder(folder string) (bool, error) {
 	}
 	owner, err := user.Lookup("otono")
 	if err != nil {
-		return true, err
+		return false, err
 	}
 	uid, _ := strconv.Atoi(owner.Uid)
 	gid, _ := strconv.Atoi(owner.Gid)
@@ -94,6 +94,13 @@ func takePanelFolder(folder string) (bool, error) {
 		// -h -P: a link is changed itself, never followed.
 		if out, err := exec.Command("chown", "-R", "-h", "-P", "root:otono", "--", filepath.Join(folder, entry.Name())).CombinedOutput(); err != nil {
 			return false, &os.PathError{Op: "chown " + strings.TrimSpace(string(out)), Path: entry.Name(), Err: err}
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue // chmod would follow it
+		}
+		// The group is still the panel's: it reads, and must not write.
+		if out, err := exec.Command("chmod", "-R", "g-w,o-w", "--", filepath.Join(folder, entry.Name())).CombinedOutput(); err != nil {
+			return false, &os.PathError{Op: "chmod " + strings.TrimSpace(string(out)), Path: entry.Name(), Err: err}
 		}
 	}
 	// The old copy of the administrators' password hashes; the state folder has the live one.

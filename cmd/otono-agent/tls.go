@@ -9,17 +9,20 @@ import (
 	"errors"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
 	"time"
 )
 
 // Until a client has shown its certificate it may be anyone: it gets agentTLSHandshake to do
-// so, and only so many connections may be in that state at once, in total and per address.
+// so, and only so many connections may be in that state at once, in total and per address (an
+// IPv6 /64 counts as one). The total only keeps file descriptors free: were it low, a few
+// addresses could fill it and keep the control plane out.
 // Afterwards it is the control plane, whose long operations hold their connection for hours.
 const (
 	agentTLSHandshake  = 10 * time.Second
-	agentTLSWaiting    = 256
+	agentTLSWaiting    = 4096
 	agentTLSWaitingPer = 16
 )
 
@@ -67,6 +70,21 @@ func startAgentTLS() {
 	serveAgentTLS(listener, config, agentTLSHandshake, handle)
 }
 
+// tlsClientKey is the address a connection counts for: an IPv6 customer has a whole /64.
+func tlsClientKey(remote string) string {
+	addr, err := netip.ParseAddrPort(remote)
+	if err != nil {
+		return remote
+	}
+	ip := addr.Addr().Unmap()
+	if ip.Is6() {
+		if prefix, err := ip.WithZone("").Prefix(64); err == nil {
+			return prefix.String()
+		}
+	}
+	return ip.String()
+}
+
 // serveAgentTLS accepts connections until the listener is closed and passes each one whose
 // handshake succeeded to serve.
 func serveAgentTLS(listener net.Listener, config *tls.Config, handshake time.Duration, serve func(net.Conn)) {
@@ -81,7 +99,7 @@ func serveAgentTLS(listener net.Listener, config *tls.Config, handshake time.Dur
 			time.Sleep(100 * time.Millisecond) // out of file descriptors: do not spin
 			continue
 		}
-		from, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
+		from := tlsClientKey(conn.RemoteAddr().String())
 		mu.Lock()
 		full := total >= agentTLSWaiting || waiting[from] >= agentTLSWaitingPer
 		if !full {

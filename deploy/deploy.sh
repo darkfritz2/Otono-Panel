@@ -139,7 +139,8 @@ rollback() {
 		fi
 	done
 	drop_policy_socket || true
-	if [ -s "$backup/user_totp.sql" ]; then mysql otono_v3 <"$backup/user_totp.sql" || echo "user_totp not restored" >&2; fi
+	# Only a new otonod changes them.
+	if [ -n "${seen[otonod]:-}" ] && [ -s "$backup/user_totp.sql" ]; then mysql otono_v3 <"$backup/user_totp.sql" || echo "user_totp not restored" >&2; fi
 	for s in $(services); do
 		systemctl restart "$s" || true
 	done

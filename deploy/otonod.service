@@ -9,6 +9,7 @@ User=otono
 Group=otono
 WorkingDirectory=/opt/otono-v3
 EnvironmentFile=/etc/otono/v3.env
+ExecStartPre=+/usr/bin/install -d -o otono -g otono -m 0700 /opt/otono-v3/state /opt/otono-v3/panel-tls /opt/otono-v3/lsadmin-gate
 ExecStart=/usr/local/bin/otonod
 Restart=always
 RestartSec=3
@@ -16,8 +17,9 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-# Its own three folders; the source tree beside them is root's.
-ReadWritePaths=-/opt/otono-v3/state -/opt/otono-v3/panel-tls -/opt/otono-v3/lsadmin-gate
+# Its own three folders; the source tree beside them is root's. Made first (as root, the +):
+# a folder that appears later stays read-only for the running service.
+ReadWritePaths=/opt/otono-v3/state /opt/otono-v3/panel-tls /opt/otono-v3/lsadmin-gate
 RestrictSUIDSGID=true
 LockPersonality=true
 LimitNOFILE=65536
