@@ -5590,61 +5590,23 @@ async function renderJobs(content) {
 // the page; an unknown route shows the account dashboard.
 async function renderAccountPage(route, content) {
   if (route === '2fa') return renderTwoFactor(content);
-  if (route === 'databases' && state.accountFeatures?.databases === false) {
-    content.innerHTML = head('Databases', 'This feature is disabled for your account.');
-    return;
-  }
-  if (route === 'backups' && state.accountFeatures?.backup_manager === false) {
-    content.innerHTML = head('Backups', 'This feature is disabled for your account.');
-    return;
-  }
-  if (route === 'files' && state.accountFeatures?.file_manager === false) {
-    content.innerHTML = head('File Manager', 'This feature is disabled for your account.');
+  // The menu's own table, so a page that leaves the menu always says why, also one of pages-extra.js.
+  if (state.accountFeatures?.[accountNavGate[route]] === false) {
+    const [, label] = NAV.account.flatMap(([, , items]) => items).find(([key]) => key === route);
+    content.innerHTML = head(label, 'This feature is disabled for your account.');
     return;
   }
   if (route === 'files') return renderFiles(content);
-  if (route === 'cron' && state.accountFeatures?.cron_jobs === false) {
-    content.innerHTML = head('Cron Jobs', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'cron') return renderCron(content);
-  if (route === 'git' && state.accountFeatures?.app_manager === false) {
-    content.innerHTML = head('Git Deploy', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'domains') return renderDomains(content);
-  if (route === 'apps' && state.accountFeatures?.app_manager === false) {
-    content.innerHTML = head('Applications', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'apps') return renderApps(content);
   if (route === 'git') return renderGit(content);
-  if (route === 'stats' && state.accountFeatures?.awstats === false) {
-    content.innerHTML = head('Statistics', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'stats') return renderStats(content);
-  if (route === 'cache' && state.accountFeatures?.nginx_cache === false) {
-    content.innerHTML = head('NGINX Cache', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'cache') return renderCache(content);
   if (route === 'mailtracking') return renderMailTracking(content);
   if (route === 'waf') return renderWAF(content);
-  if (route === 'terminal' && state.accountFeatures?.browser_terminal === false) {
-    content.innerHTML = head('Terminal', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'terminal') return renderAdminTerminal(content, true);
-  if (route === 'ipblocker' && state.accountFeatures?.ip_blocker === false) {
-    content.innerHTML = head('IP Blocker', 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'ipblocker') return renderIPBlocker(content);
-  if (accountFeatureKey[route] && state.accountFeatures?.[accountFeatureKey[route]] === false) {
-    content.innerHTML = head(route, 'This feature is disabled for your account.');
-    return;
-  }
   if (route === 'mail') return renderMail(content);
   if (route === 'dns') return renderDNS(content);
   if (route === 'ftp') return renderFTP(content);
