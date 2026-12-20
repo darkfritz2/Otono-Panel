@@ -184,15 +184,5 @@ func TestLSCacheEmpty(t *testing.T) {
 		if _, err := lscacheOp(map[string]any{"action": "purge", "domains": []any{bad}}); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
-		if err := lscacheRemove(bad); err == nil {
-			t.Errorf("remove %q accepted", bad)
-		}
-	}
-
-	if err := lscacheRemove("c.test"); err != nil || !fileExists(outside) { // the link goes, not its target
-		t.Errorf("remove of a link: %v", err)
-	}
-	if err := lscacheRemove("a.test"); err != nil || fileExists(a) || !fileExists(b) {
-		t.Errorf("remove: %v", err)
 	}
 }

@@ -39,7 +39,7 @@ func lscacheInstead(stack string) string {
 // active account's on this server. Aliases follow the site they show.
 func (s *Server) lscacheSites(accountID int64) ([]*lscacheSite, error) {
 	rows, err := s.Store.DB.Query(`SELECT s.id,s.domain,s.account_id,a.username,s.document_root,`+store.LSCacheOnSQL+`,`+store.LSCacheSiteSQL+`,
-		EXISTS(SELECT 1 FROM app_services p WHERE p.account_id=s.account_id AND p.domain=s.domain AND p.runtime IN ('node','python','ruby') AND p.port>0)
+		EXISTS(SELECT 1 FROM app_services p WHERE p.account_id=s.account_id AND p.domain=s.domain AND p.runtime IN ('node','python','ruby','container') AND p.port>0)
 		FROM sites s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=s.node_id AND n.is_local=1
 		WHERE a.status='active' AND s.status NOT IN ('suspended','terminated') AND s.site_type NOT IN ('redirect','alias') AND (?=0 OR s.account_id=?)
 		ORDER BY s.domain`, accountID, accountID)

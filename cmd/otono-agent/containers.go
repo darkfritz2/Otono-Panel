@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -273,6 +274,23 @@ func stopContainers(username string) []string {
 	}
 	return ran
 }
+
+// pauseContainers stops the account's containers while a restore writes their data folders: a
+// database that runs on would mix its open files with the restored ones. The result starts them.
+func pauseContainers(username string) (resume func()) {
+	ran := stopContainers(username)
+	return func() {
+		for _, unit := range ran {
+			if out, err := startAppUnit(unit); err != nil {
+				log.Printf("start %s after a restore: %s", unit, lastLines(out, 2))
+			}
+		}
+	}
+}
+
+// containerStoreOut reports whether backups and scans leave the container store out. Without Podman
+// on the server the folder is the account's own files, like any other.
+func containerStoreOut() bool { return fileExists(podmanBinary) }
 
 // containerEnvTaken reports whether a unit other than this one reads the variables file: the number
 // comes with the payload, and a wrong one would replace another account's variables.

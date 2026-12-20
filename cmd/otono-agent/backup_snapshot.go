@@ -321,7 +321,11 @@ func usablePrevious(previous, username string, restic bool) string {
 // copyHomeAsUser copies the home into the snapshot; rsync reads it as the account (see
 // backupSnapshot). unreadable names files the account itself cannot read.
 func copyHomeAsUser(payload map[string]any, username, home, snapshot, previous string) (unreadable string, err error) {
-	args := []string{"-a", "--delete", "--exclude=/" + containerStore + "/", "-e", "/bin/sh -c 'shift; exec /usr/sbin/runuser -u " + username + " -- \"$@\"' rsh"}
+	args := []string{"-a", "--delete"}
+	if containerStoreOut() {
+		args = append(args, "--exclude=/"+containerStore+"/")
+	}
+	args = append(args, "-e", "/bin/sh -c 'shift; exec /usr/sbin/runuser -u "+username+" -- \"$@\"' rsh")
 	if previous != "" {
 		args = append(args, "--link-dest="+filepath.Join(previous, "homedir"))
 	}
@@ -787,6 +791,7 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 	}
+	defer pauseContainers(username)()
 	// Files and databases are written as the user (backupAccountRestore): root writing into a
 	// live home would follow a link the tenant swaps in mid-copy. Files made after the
 	// snapshot stay (no --delete as root). A suspended home (mode 0) is opened for the copy.

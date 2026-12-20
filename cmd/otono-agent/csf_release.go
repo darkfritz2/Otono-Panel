@@ -26,7 +26,9 @@ const (
 	// whoever serves it.
 	csfKeyFingerprint = "E8BA8C94B33416730D8C05C257697A1CBA63B9FE"
 	csfVersionFile    = "/etc/csf/version.txt"
-	csfUndoFile       = "/var/lib/otono/csf-before-update.tar"
+	// Not csf-before-update.tar: older agents left that one behind after an update that was undone,
+	// and csfRecover would put such an old firewall back.
+	csfUndoFile = "/var/lib/otono/csf-undo.tar"
 )
 
 //go:embed csf-release-key.gpg

@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"os/exec"
 	"os/user"
@@ -142,37 +141,6 @@ func lscacheMakeDir(dir string, uid, gid int) error {
 		}
 	}
 	return nil
-}
-
-// lscacheSettle ends a site.apply. The pages stored before it may come from another document
-// root, PHP version or stack, so the site starts with an empty cache. A site without the cache
-// loses its folder, except during a stack switch: a rollback brings back a config that names it.
-func lscacheSettle(domain string, on bool) {
-	var err error
-	if on || webStackSwitching.Load() {
-		_, err = lscacheEmpty(domain)
-	} else {
-		err = lscacheRemove(domain)
-	}
-	if err != nil {
-		log.Printf("LiteSpeed cache of %s: %v", domain, err)
-	}
-}
-
-// lscacheRemove deletes a site's cache folder.
-func lscacheRemove(domain string) error {
-	dir, err := lscacheDir(domain)
-	if err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(lscacheRoot)
-	if os.IsNotExist(err) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	defer root.Close()
-	return root.RemoveAll(filepath.Base(dir))
 }
 
 // lscacheEmpty deletes the stored pages of a site and returns how many files went. Folders stay,

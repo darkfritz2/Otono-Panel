@@ -59,6 +59,8 @@ var (
 	csfTriplesRE = regexp.MustCompile(`^[a-z0-9;,]*$`)
 	// csf does not check the ports of a redirect before the shell sees them.
 	csfRedirectRE = regexp.MustCompile(`^(\*|[0-9A-Fa-f.:]+)\|(\*|\d{1,5})\|(\*|[0-9A-Fa-f.:]+)\|(\*|\d{1,5})\|(tcp|udp)(\s+#.*)?$`)
+	// A rule with ports: tcp|in|d=22|s=192.0.2.1. Older CSF releases put the parts into a command line.
+	csfAdvancedRE = regexp.MustCompile(`(?i)^(tcp|udp|icmp|in|out|[sd]=[a-z0-9._:,/-]+|[ug]=[a-z0-9._-]+)?(\|(tcp|udp|icmp|in|out|[sd]=[a-z0-9._:,/-]+|[ug]=[a-z0-9._-]+)?)+(\s.*)?$`)
 	csfIncludeRE  = regexp.MustCompile(`^Include\s+/etc/csf/csf\.[a-z]+$`)
 	csfSecretRE   = regexp.MustCompile(`SECRET|PASS|KEY$|^URLPROXY$`)
 	csfPortsRE    = regexp.MustCompile(`^\d{1,5}(,\d{1,5}){0,14}$`)
@@ -509,6 +511,10 @@ func csfCheckList(name, content, admin string) error {
 		}
 		if name == "csf.redirect" && !csfRedirectRE.MatchString(line) {
 			return fmt.Errorf("%q is not a redirect: use address|port|address|port|tcp", line)
+		}
+		before, _, _ := strings.Cut(line, "#")
+		if (name == "csf.allow" || name == "csf.deny" || name == "csf.dyndns") && strings.Contains(first+before, "|") && !csfAdvancedRE.MatchString(line) {
+			return fmt.Errorf("%q is not a rule: use for example tcp|in|d=22|s=192.0.2.1", line)
 		}
 		if name == "csf.deny" {
 			if p, err := netip.ParsePrefix(first); err == nil && csfHits(p.Masked(), admin) {

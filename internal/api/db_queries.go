@@ -86,7 +86,6 @@ func (s *Server) databaseQueryScope(w http.ResponseWriter, r *http.Request) (pay
 		{"SELECT DISTINCT a.id,a.username FROM account_databases d JOIN accounts a ON a.id=d.account_id WHERE d.status='active' AND d.engine='postgres' AND ", role},
 		// Whose phpMyAdmin it is. An administrator who owns an account opens every database there.
 		{"SELECT a.id,CONCAT('u',u.id) FROM accounts a JOIN users u ON u.id=a.user_id WHERE u.role='account' AND ", owner},
-		{"SELECT a.id,CONCAT('u',u.id) FROM subuser_accounts x JOIN accounts a ON a.id=x.account_id JOIN users u ON u.id=x.user_id WHERE u.role='account' AND ", owner},
 	} {
 		if err := read(q.sql, q.add); err != nil {
 			return fail(err)

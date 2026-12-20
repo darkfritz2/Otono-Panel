@@ -98,7 +98,8 @@ func cleanupSite(domain, username string) {
 	_ = reloadNginx()
 	_ = exec.Command("systemctl", "reload", httpdUnit()).Run()
 	dropSuspendedPage(domain)
-	if err := lscacheRemove(domain); err != nil {
+	// The folder stays, empty: other sites on the same document root may still use it.
+	if _, err := lscacheEmpty(domain); err != nil {
 		log.Printf("LiteSpeed cache of %s: %v", domain, err)
 	}
 	if usernameRE.MatchString(username) {

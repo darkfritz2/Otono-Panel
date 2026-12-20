@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/netip"
 	"net/url"
 	"os"
@@ -329,7 +330,11 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 	if !ols {
 		olsRemoveSites(func(site olsSite) bool { return site.Domain == domain })
 	}
-	lscacheSettle(cacheSite, lscacheOn)
+	// The pages stored before may come from another document root, PHP version or stack. The folder
+	// stays: another site on this document root may use it, and only root could make it again.
+	if _, err := lscacheEmpty(cacheSite); err != nil {
+		log.Printf("LiteSpeed cache of %s: %v", cacheSite, err)
+	}
 	if err := layout.Default().WriteDomain(username, domain, root, phpVersion, siteEngine); err != nil {
 		return nil, fmt.Errorf("write site layout: %w", err)
 	}
