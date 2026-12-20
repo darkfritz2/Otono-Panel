@@ -8,11 +8,12 @@ import (
 // A premium plugin's baseline findings offer the trust action; the version finding names a
 // folder, so it must never offer quarantine.
 func TestDetectionActionsPluginBaseline(t *testing.T) {
-	got := strings.Join(detectionActions(detectionFinding{Kind: "file", Rule: "plugin-version-changed", AccountID: 1}), ",")
-	if got != "trust-baseline" {
-		t.Errorf("plugin-version-changed actions = %q", got)
+	for _, rule := range []string{"plugin-version-changed", "plugin-unverified"} {
+		if got := strings.Join(detectionActions(detectionFinding{Kind: "file", Rule: rule, AccountID: 1}), ","); got != "trust-baseline" {
+			t.Errorf("%s actions = %q", rule, got)
+		}
 	}
-	got = strings.Join(detectionActions(detectionFinding{Kind: "file", Rule: "plugin-changed", AccountID: 1}), ",")
+	got := strings.Join(detectionActions(detectionFinding{Kind: "file", Rule: "plugin-changed", AccountID: 1}), ",")
 	if got != "quarantine,restore,trust-baseline" {
 		t.Errorf("plugin-changed actions = %q", got)
 	}

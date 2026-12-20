@@ -68,7 +68,7 @@ func detectionActions(f detectionFinding) []string {
 		out = append(out, "kill")
 	case f.Rule == "plugin-too-large":
 		// Its path is the plugin folder and a partial list cannot be trusted: no reaction.
-	case f.Rule == "plugin-version-changed" && f.AccountID > 0:
+	case (f.Rule == "plugin-version-changed" || f.Rule == "plugin-unverified") && f.AccountID > 0:
 		out = append(out, "trust-baseline") // its path is the plugin folder: nothing to quarantine
 	case (f.Rule == "plugin-changed" || f.Rule == "plugin-new-php") && f.AccountID > 0:
 		out = append(out, "quarantine", "restore", "trust-baseline")
@@ -472,7 +472,7 @@ func (s *Server) runDetectionAction(r *http.Request, f detectionFinding, action,
 		}
 		// Every open finding of that plugin folder is answered by the new baseline.
 		res, _ := s.Store.DB.Exec(`UPDATE detection_findings SET status='resolved',resolved_at=UTC_TIMESTAMP(3),note='plugin baseline trusted'
-			WHERE kind='file' AND status='open' AND account_id=? AND rule IN ('plugin-changed','plugin-new-php','plugin-version-changed','plugin-too-large') AND JSON_VALUE(details,'$.plugin')=?`, f.AccountID, dir)
+			WHERE kind='file' AND status='open' AND account_id=? AND rule IN ('plugin-changed','plugin-new-php','plugin-version-changed','plugin-too-large','plugin-unverified') AND JSON_VALUE(details,'$.plugin')=?`, f.AccountID, dir)
 		resolved := int64(0)
 		if res != nil {
 			resolved, _ = res.RowsAffected()
