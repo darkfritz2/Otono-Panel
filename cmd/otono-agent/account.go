@@ -93,6 +93,7 @@ func cleanupSite(domain, username string) {
 		_ = os.Remove(filepath.Join("/etc/otono/ssl", domain+".key"))
 		_ = os.Remove(filepath.Join(acmeHTTPDir, domain))
 		removeCSRKeys(domain)
+		wafOffForget(domain)
 	}
 	_ = reloadNginx()
 	_ = exec.Command("systemctl", "reload", httpdUnit()).Run()

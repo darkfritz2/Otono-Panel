@@ -179,6 +179,12 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 			wafDirective = "SecRuleEngine DetectionOnly"
 		}
 	}
+	// The rules an administrator switched off for this site (waf_rules.go).
+	rulesOff, err := wafOffRead()
+	if err != nil {
+		return nil, err
+	}
+	wafDirective += wafOffLines(rulesOff, domain)
 	apachePath := "/etc/httpd/conf.d/otono-" + safe + ".conf"
 	var config string
 	cachePrelude, cacheDirectives := nginxCache(payload, engine, safe)
