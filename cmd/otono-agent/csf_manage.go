@@ -4,6 +4,7 @@ package main
 // pages need another control panel; this one calls the csf command and edits its files.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // csfFiles are the lists the page can edit. csf.cloudflare is left out: it holds account keys.
@@ -37,11 +39,28 @@ var csfLocked = map[string]string{
 	"TESTING":      "The panel sets it when you switch to CSF and confirm",
 	"AUTO_UPDATES": "The panel updates CSF, after checking the signature",
 	"UI":           "CSF's own web page has a sign-in of its own with a default password; this page replaces it",
+	// lfd adds the users of csf.syslogusers to this group: "disk" or "wheel" would give away root.
+	"RESTRICT_SYSLOG_GROUP": "A group with more rights would hand them to the users of csf.syslogusers",
+	"MESSENGER_USER":        "CSF works as root in the home of this user",
 }
 
 var (
 	csfConfLineRE = regexp.MustCompile(`^([A-Za-z0-9_]+)\s*=\s*"(.*)"\s*$`)
 	csfSectionRE  = regexp.MustCompile(`^#\s*SECTION:\s*(.+?)\s*$`)
+	// csf puts many values into a command line that root's shell runs, some of them unchecked. So a
+	// value is plain text without spaces, quotes or shell characters, and no option of iptables.
+	csfValueRE = regexp.MustCompile(`^([A-Za-z0-9_.,:/@%?=+][A-Za-z0-9_.,:/@%?=+-]*)?$`)
+	// Settings with a format of their own.
+	csfValueREs = map[string]*regexp.Regexp{
+		"DROP": csfTargetRE, "DROP_OUT": csfTargetRE,
+		"PORTFLOOD": csfTriplesRE, "CONNLIMIT": csfTriplesRE, "PORTKNOCKING": csfTriplesRE,
+	}
+	csfTargetRE  = regexp.MustCompile(`^(DROP|REJECT|TARPIT)$`)
+	csfTriplesRE = regexp.MustCompile(`^[a-z0-9;,]*$`)
+	// csf does not check the ports of a redirect before the shell sees them.
+	csfRedirectRE = regexp.MustCompile(`^(\*|[0-9A-Fa-f.:]+)\|(\*|\d{1,5})\|(\*|[0-9A-Fa-f.:]+)\|(\*|\d{1,5})\|(tcp|udp)(\s+#.*)?$`)
+	csfIncludeRE  = regexp.MustCompile(`^Include\s+/etc/csf/csf\.[a-z]+$`)
+	csfSecretRE   = regexp.MustCompile(`SECRET|PASS|KEY$|^URLPROXY$`)
 	csfPortsRE    = regexp.MustCompile(`^\d{1,5}(,\d{1,5}){0,14}$`)
 	csfCommentRE  = regexp.MustCompile(`[^\pL\pN .,:@/()_]+`)
 	csfSearchRE   = regexp.MustCompile(`^[0-9A-Fa-f.:/]{1,64}$`)
@@ -335,7 +354,7 @@ func csfParseConf(conf string, locked map[string]string) []csfSection {
 			continue
 		}
 		s := csfSetting{Key: m[1], Value: m[2], Help: strings.Trim(strings.ReplaceAll(strings.Join(help, "\n"), " #\n", "\n"), " #\n"), Locked: csfLockedWhy(m[1], m[2], locked)}
-		if s.Locked != "" && (strings.Contains(s.Key, "PASS") || strings.Contains(s.Key, "KEY")) && s.Value != "" {
+		if csfSecretRE.MatchString(s.Key) && s.Value != "" {
 			s.Value = "(hidden)"
 		}
 		last := &sections[len(sections)-1]
@@ -355,6 +374,9 @@ func csfLockedWhy(key, value string, locked map[string]string) string {
 	if why := locked[key]; why != "" {
 		return why
 	}
+	if strings.HasPrefix(key, "UI_") {
+		return csfLocked["UI"]
+	}
 	if strings.HasPrefix(value, "/") {
 		return "A path or program: change it in /etc/csf/csf.conf itself"
 	}
@@ -367,8 +389,8 @@ func csfApplySettings(conf string, values map[string]any, locked map[string]stri
 	left := map[string]string{}
 	for key, v := range values {
 		value, ok := v.(string)
-		if !ok || len(value) > 8000 || strings.ContainsAny(value, "\"\r\n\x00") {
-			return "", fmt.Errorf("%s: a value is one line without quotes", key)
+		if !ok || len(value) > 8000 {
+			return "", fmt.Errorf("%s: the value is too long", key)
 		}
 		left[key] = strings.TrimSpace(value)
 	}
@@ -388,6 +410,16 @@ func csfApplySettings(conf string, values map[string]any, locked map[string]stri
 		if why := csfLockedWhy(m[1], m[2], locked); why != "" {
 			return "", fmt.Errorf("%s: %s", m[1], why)
 		}
+		format := csfValueREs[m[1]]
+		if format == nil {
+			format = csfValueRE
+		}
+		if !format.MatchString(value) {
+			return "", fmt.Errorf("%s: this value is not allowed here. Use letters, digits and . , : / @ - _ only, without spaces", m[1])
+		}
+		if (m[1] == "ETH_DEVICE" || m[1] == "ETH6_DEVICE") && value != "" && value != csfNetDevice() {
+			return "", fmt.Errorf("%s: leave it empty or use %s, the card with the default route; with another one nobody reaches the server", m[1], csfNetDevice())
+		}
 		if strings.HasPrefix(value, "/") {
 			return "", fmt.Errorf("%s: a path can be set only in /etc/csf/csf.conf itself", m[1])
 		}
@@ -404,6 +436,18 @@ func csfApplySettings(conf string, values map[string]any, locked map[string]stri
 		return "", fmt.Errorf("csf.conf has no setting %s", key)
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// csfNetDevice is the network card with the default route.
+func csfNetDevice() string {
+	out, _ := runFor(30*time.Second, "ip", "-o", "route", "show", "default")
+	f := strings.Fields(out)
+	for i := range f {
+		if f[i] == "dev" && i+1 < len(f) {
+			return f[i+1]
+		}
+	}
+	return ""
 }
 
 // csfPortOpen reports whether a list such as "22,80,30000:35000" holds port.
@@ -451,11 +495,20 @@ func csfCheckList(name, content, admin string) error {
 	if len(content) > 1<<20 || strings.ContainsRune(content, 0) {
 		return errors.New("the list is too large")
 	}
+	// Perl ends a line at more characters than Go does: a comment could hide a second line.
+	if strings.ContainsFunc(content, func(r rune) bool {
+		return r < ' ' && r != '\n' && r != '\t' || r >= 0x7f && r < 0xa0 || r == 0x2028 || r == 0x2029 || r == utf8.RuneError
+	}) {
+		return errors.New("the list has control characters or is not plain UTF-8 text")
+	}
 	for _, line := range csfEntries(content) {
 		first := strings.Fields(line)[0]
 		// "Include <file>" reads the file as root, and csf shows lines it does not understand.
-		if strings.EqualFold(first, "include") && !regexp.MustCompile(`^\S+\s+/etc/csf/[A-Za-z0-9._-]+$`).MatchString(line) {
-			return errors.New("Include only takes files in /etc/csf/")
+		if strings.HasPrefix(strings.ToLower(line), "include") && (!csfIncludeRE.MatchString(line) || strings.HasSuffix(line, ".conf") || strings.HasSuffix(line, ".cloudflare")) {
+			return errors.New("Include only takes another list in /etc/csf, such as Include /etc/csf/csf.more")
+		}
+		if name == "csf.redirect" && !csfRedirectRE.MatchString(line) {
+			return fmt.Errorf("%q is not a redirect: use address|port|address|port|tcp", line)
 		}
 		if name == "csf.deny" {
 			if p, err := netip.ParsePrefix(first); err == nil && csfHits(p.Masked(), admin) {
@@ -491,7 +544,14 @@ func csfWriteAndLoad(path, hash, admin, what string, change func(old string) (st
 		return map[string]any{"saved": true}, nil
 	}
 	// The running task waits for csfMu, so it starts after this write.
-	undo := func() { _ = writeKeepingOwner(path, old) }
+	undo := func() {
+		back := old
+		// lfd adds lines to its lists at any time: keep those that came after this save.
+		if now, err := os.ReadFile(path); err == nil && len(now) > len(text) && strings.HasPrefix(string(now), text) {
+			back = append(bytes.Clone(old), now[len(text):]...)
+		}
+		_ = writeKeepingOwner(path, back)
+	}
 	if err := writeKeepingOwner(path, []byte(text)); err != nil {
 		return nil, err
 	}
@@ -502,8 +562,8 @@ func csfWriteAndLoad(path, hash, admin, what string, change func(old string) (st
 		notes := []string{"Saved and loaded: " + what}
 		if _, ip, err := csfAddress(admin); err == nil && path == csfConf {
 			// A country filter or a limit can shut out the administrator too: an hour to undo it.
-			if _, err := runFor(time.Minute, csfBin, "-ta", ip, "3600", "otono settings changed"); err == nil {
-				notes = append(notes, "Your address "+ip+" stays let in for an hour, so that you can undo a setting that locks you out")
+			if until := csfLetInHour(ip); until != "" {
+				notes = append(notes, "Your address "+ip+" stays let in until "+until+" UTC, so that you can undo a setting that locks you out")
 			}
 		}
 		if err := csfReload(); err != nil {
@@ -520,6 +580,29 @@ func csfWriteAndLoad(path, hash, admin, what string, change func(old string) (st
 		return nil, err
 	}
 	return map[string]any{"saved": true, "started": true}, nil
+}
+
+// csfLetInHour lets ip in on all ports for an hour or more and returns until when. csf does not
+// make a rule longer that is there already, so a shorter one goes first.
+func csfLetInHour(ip string) string {
+	end := func() time.Time {
+		var last time.Time
+		for _, rule := range csfTemporary("/var/lib/csf/csf.tempallow", "allow") {
+			until, _ := time.Parse(time.RFC3339, fmt.Sprint(rule["until"]))
+			if rule["ip"] == ip && rule["ports"] == "" && until.After(last) {
+				last = until
+			}
+		}
+		return last
+	}
+	if time.Until(end()) < 55*time.Minute {
+		_, _ = runFor(time.Minute, csfBin, "-tra", ip)
+		_, _ = runFor(time.Minute, csfBin, "-ta", ip, "3600", "otono settings changed")
+	}
+	if until := end(); time.Until(until) > 0 {
+		return until.UTC().Format("15:04")
+	}
+	return ""
 }
 
 // csfLogLines are the newest lines first.

@@ -79,6 +79,21 @@ func TestCSFSettings(t *testing.T) {
 	if out, err := set("TCP_IN", "22,443,2087"); err != nil || !strings.Contains(out, "\nTCP_IN = \"22,443,2087\"\n") || !strings.Contains(out, `UI_PASS = "secret"`) {
 		t.Errorf("%v\n%s", err, out)
 	}
+	// Values csf would hand to root's shell or to iptables as an option.
+	for _, value := range []string{"1;id", "a|b", "$(id)", "`id`", "a b", "a&b", "a>b", "--modprobe=/tmp/x", "-x", "a'b", `a\b`} {
+		if _, err := set("TESTING", value); err == nil {
+			t.Errorf("%q was accepted", value)
+		}
+	}
+	other := `DROP_OUT = "REJECT"` + "\n" + `ETH_DEVICE = ""` + "\n" + `PORTFLOOD = ""` + "\n" + `UI_IP = ""` + "\n"
+	for key, value := range map[string]string{"DROP_OUT": "ACCEPT", "ETH_DEVICE": "eth99", "PORTFLOOD": "22;tcp;5 -x", "UI_IP": "1"} {
+		if _, err := csfApplySettings(other, map[string]any{key: value}, locked, nil); err == nil {
+			t.Errorf("%s = %s was accepted", key, value)
+		}
+	}
+	if _, err := csfApplySettings(other, map[string]any{"PORTFLOOD": "22;tcp;5;300", "DROP_OUT": "DROP"}, locked, nil); err != nil {
+		t.Error(err)
+	}
 	for key, value := range map[string]any{"TCP_IN": "22,80", "IPTABLES": "/tmp/x", "NEW_PROGRAM": "/tmp/x", "TESTING": "0\"\nX = \"1", "NOPE": "1"} {
 		if _, err := set(key, value); err == nil {
 			t.Errorf("%s = %v was accepted", key, value)
@@ -108,6 +123,19 @@ func TestCSFAddresses(t *testing.T) {
 	}
 	if csfCheckList("csf.deny", "198.51.100.1 # x\n203.0.113.0/24\n", "203.0.113.9") == nil || csfCheckList("csf.allow", "Include /etc/shadow\n", "") == nil {
 		t.Error("a bad list was accepted")
+	}
+	for name, lines := range map[string][]string{
+		"csf.dirwatch": {"Include/etc/shadow", "# x\vInclude /etc/shadow", "# x\rInclude /etc/shadow", "# x\u0085Include /etc/shadow", "# x\x85Include /etc/shadow", "Include /etc/csf/csf.conf"},
+		"csf.redirect": {"*|22;id${IFS}x;#|*|25|tcp", "1.2.3.4|22|5.6.7.8|x|tcp"},
+	} {
+		for _, line := range lines {
+			if csfCheckList(name, line+"\n", "") == nil {
+				t.Errorf("%s: %q was accepted", name, line)
+			}
+		}
+	}
+	if err := csfCheckList("csf.redirect", "# x\n*|666|*|25|tcp\n192.0.2.60|25|10.0.0.1|25|tcp # y\n", ""); err != nil {
+		t.Error(err)
 	}
 	if err := csfCheckList("csf.allow", "Include /etc/csf/csf.more\n203.0.113.9\n", "203.0.113.9"); err != nil {
 		t.Error(err)
@@ -227,15 +255,50 @@ func TestCSFReplace(t *testing.T) {
 	if _, err := csfManage(map[string]any{"action": "settings", "hash": settings["hash"], "values": map[string]any{"DENY_IP_LIMIT": "321"}, "adminIp": "203.0.113.9"}); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 120; i++ {
-		time.Sleep(time.Second)
-		if task := csfStatus()["task"].(map[string]any); task["busy"] == false {
-			t.Log(task)
-			if task["error"] != "" {
-				t.Error(task["error"])
+	ended := func() map[string]any {
+		for i := 0; i < 180; i++ {
+			time.Sleep(time.Second)
+			if task := csfStatus()["task"].(map[string]any); task["busy"] == false {
+				t.Log(task)
+				return task
 			}
-			return
+		}
+		t.Fatal("saving did not end")
+		return nil
+	}
+	if task := ended(); task["error"] != "" {
+		t.Error(task["error"])
+	}
+	// A setting csf stops at: it drops all rules, and the old ones must come back.
+	good, _ = os.ReadFile(csfConf)
+	if _, err := csfManage(map[string]any{"action": "settings", "hash": csfHash(good), "values": map[string]any{"TCP_OUT": "80,abc"}, "adminIp": "203.0.113.9"}); err != nil {
+		t.Fatal(err)
+	}
+	task := ended()
+	if now, _ := os.ReadFile(csfConf); task["error"] == "" || string(now) != string(good) || !csfRulesLoaded() || fileExists("/etc/csf/csf.error") {
+		t.Errorf("after a bad setting: %v, rules %v", task, csfRulesLoaded())
+	}
+	// An update that stopped in the middle is undone when the agent starts.
+	if err := os.WriteFile(csfVersionFile, []byte("15.00"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runFor(time.Minute, "tar", "-cpf", csfUndoFile, "-C", "/", "etc/csf"); err != nil {
+		t.Fatal(out)
+	}
+	if err := os.WriteFile(csfVersionFile, []byte("99.00"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	csfRecover()
+	if csfInstalledVersion() != "15.00" || !csfRulesLoaded() || fileExists(csfUndoFile) {
+		t.Errorf("recover: version %s", csfInstalledVersion())
+	}
+}
+
+func TestCSFRuleOpen(t *testing.T) {
+	rules := "-A INPUT -s 8.8.8.8/32 ! -i lo -p tcp -m tcp --dport 53 -j ACCEPT\n-A INPUT ! -i lo -p tcp -m conntrack --ctstate NEW -m tcp --dport 22 -j ACCEPT\n-A INPUT ! -i lo -p tcp -m conntrack --ctstate NEW -m tcp --dport 2080:2090 -j ACCEPT\n-A OUTPUT ! -o lo -p tcp -m tcp --dport 80 -j ACCEPT"
+	for port, want := range map[int]bool{22: true, 2087: true, 53: false, 80: false} {
+		if csfRuleOpen(rules, port) != want {
+			t.Errorf("port %d", port)
 		}
 	}
-	t.Error("saving did not end")
 }

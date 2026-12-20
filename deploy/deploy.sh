@@ -20,7 +20,12 @@ set -euo pipefail
 
 BUILD_DIR=/root/build
 BIN_DIR=/usr/local/bin
-HEALTH_URL=https://127.0.0.1:2087/api/health
+# The panel's own port and scheme, as in its settings (the defaults: 2087, HTTPS).
+panel_env() { sed -n "s/^$1=//p" /etc/otono/v3.env 2>/dev/null | head -n 1 | tr -d "\"'"; }
+port=$(panel_env OTONO_ADDR) port=${port##*:}
+scheme=https
+[ "$(panel_env OTONO_TLS)" != 0 ] || scheme=http
+HEALTH_URL=$scheme://127.0.0.1:${port:-2087}/api/health
 
 usage() {
 	echo "usage: $0 [-d BUILD_DIR] {otonod|otono-agent|otono-mailfilter}..." >&2

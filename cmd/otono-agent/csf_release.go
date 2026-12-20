@@ -4,6 +4,7 @@ package main
 // project's own signature instead of a fixed version and checksum. See docs/FIREWALL_2FA.md.
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -197,16 +198,20 @@ func csfFetch(version string) (string, error) {
 // csfRunInstaller tests the server and runs the release's own installer, for a first install and
 // for an update (it keeps the settings and lists that are there).
 func csfRunInstaller(dir string) error {
-	test := exec.Command("perl", "csftest.pl")
+	// A deadline, or a hanging script would block every later firewall change.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	test := exec.CommandContext(ctx, "perl", "csftest.pl")
 	test.Dir = dir
 	result, _ := test.CombinedOutput()
 	if !strings.Contains(string(result), "RESULT: csf should function on this server") {
 		return fmt.Errorf("CSF test failed: %s", lastLines(string(result), 3))
 	}
-	install := exec.Command("sh", "install.sh")
+	install := exec.CommandContext(ctx, "sh", "install.sh")
 	install.Dir = dir
+	install.WaitDelay = 10 * time.Second
 	if out, err := install.CombinedOutput(); err != nil {
-		return fmt.Errorf("CSF install: %s", lastLines(string(out), 3))
+		return fmt.Errorf("CSF install: %v %s", err, lastLines(string(out), 3))
 	}
 	csfLabelCron()
 	return nil
@@ -251,7 +256,7 @@ func csfUpdate() ([]string, error) {
 func csfReplace(dir, have, version string) ([]string, error) {
 	active := csfActive()
 	_ = os.Remove(csfUndoFile)
-	save := []string{"--selinux", "--xattrs", "-cpf", csfUndoFile, "-C", "/", "etc/csf", "usr/local/csf", "usr/sbin/csf", "usr/sbin/lfd"}
+	save := []string{"--selinux", "--xattrs", "-cpf", csfUndoFile + ".new", "-C", "/", "etc/csf", "usr/local/csf", "usr/sbin/csf", "usr/sbin/lfd"}
 	for _, unit := range []string{"usr/lib/systemd/system/csf.service", "usr/lib/systemd/system/lfd.service"} {
 		if fileExists("/" + unit) {
 			save = append(save, unit)
@@ -260,7 +265,10 @@ func csfReplace(dir, have, version string) ([]string, error) {
 	if out, err := runFor(5*time.Minute, "tar", save...); err != nil {
 		return nil, fmt.Errorf("save the installed CSF: %s", lastLines(out, 2))
 	}
-	_ = os.Chmod(csfUndoFile, 0600)
+	// Under its name only when it is whole: csfRecover puts back what it finds there.
+	if err := os.Rename(csfUndoFile+".new", csfUndoFile); err != nil {
+		return nil, err
+	}
 	err := csfRunInstaller(dir)
 	if err == nil {
 		err = csfSetValues(map[string]string{"AUTO_UPDATES": "0"}) // the panel updates it, with this check
@@ -277,18 +285,23 @@ func csfReplace(dir, have, version string) ([]string, error) {
 		_ = os.Remove(csfUndoFile)
 		return []string{"CSF updated from " + have + " to " + version}, nil
 	}
-	if out, e := runFor(5*time.Minute, "tar", "--selinux", "--xattrs", "-xpf", csfUndoFile, "-C", "/"); e != nil {
-		return nil, fmt.Errorf("the update failed (%v) and %s could not be put back: %s", err, have, lastLines(out, 2))
-	}
-	_, _ = runFor(time.Minute, "systemctl", "daemon-reload")
-	if active {
-		if e := csfReload(); e != nil {
-			return nil, fmt.Errorf("the update failed (%v); version %s is back but its rules did not load: %v", err, have, e)
-		}
-	} else if e := csfStandDown(); e != nil {
-		return nil, e
+	if e := csfPutBack(); e != nil {
+		return nil, fmt.Errorf("the update failed (%v) and %s could not be put back: %w", err, have, e)
 	}
 	return nil, fmt.Errorf("version %s did not work, %s is back: %w", version, have, err)
+}
+
+// csfPutBack undoes an update from the saved files and loads the rules again.
+func csfPutBack() error {
+	if out, err := runFor(5*time.Minute, "tar", "--selinux", "--xattrs", "-xpf", csfUndoFile, "-C", "/"); err != nil {
+		return errors.New(lastLines(out, 2))
+	}
+	_ = os.Remove(csfUndoFile)
+	_, _ = runFor(time.Minute, "systemctl", "daemon-reload")
+	if csfActive() {
+		return csfReload()
+	}
+	return csfStandDown()
 }
 
 // csfStandDown: CSF's installer stops and masks firewalld and turns CSF on. firewalld comes
@@ -304,12 +317,15 @@ func csfStandDown() error {
 
 // csfReload loads the rules and restarts lfd, then looks whether the rules are there.
 func csfReload() error {
+	// After an error csf drops all rules and refuses "-ra" until this file is gone: the good
+	// settings could not be loaded again.
+	_ = os.Remove("/etc/csf/csf.error")
 	out, err := runFor(5*time.Minute, csfBin, "-ra")
 	if err != nil {
 		return fmt.Errorf("csf -ra: %s", lastLines(out, 2))
 	}
 	if !csfRulesLoaded() {
-		return errors.New("no CSF rules are loaded: " + lastLines(out, 2))
+		return errors.New("the CSF rules are not loaded, or SSH or the panel is missing in them: " + lastLines(out, 2))
 	}
 	return nil
 }

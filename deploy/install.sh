@@ -281,7 +281,8 @@ for dir in state panel-tls lsadmin-gate; do
   chown -R -h otono:otono "/opt/otono-v3/${dir}"
 done
 STAGE=""
-trap '[[ -z "$STAGE" ]] || { chmod -R u+w "$STAGE"; rm -rf "$STAGE"; }' EXIT # the Go module cache is read-only
+UNITS="$(mktemp -d /root/otono-units.XXXXXX)"
+trap 'rm -rf "$UNITS"; [[ -z "$STAGE" ]] || { chmod -R u+w "$STAGE"; rm -rf "$STAGE"; }' EXIT # the Go module cache is read-only
 if [[ $USE_RELEASE -eq 1 ]]; then
   log "checking signed release binaries"
   # A new root-only folder, never a fixed name in /tmp: on a second run a local user could
@@ -323,7 +324,7 @@ fi
 
 [[ ! -e /var/lib/otono/webstack/in-progress ]] || die "a web stack switch was started meanwhile: run this again when it has ended"
 for unit in otonod otono-agent; do
-  [[ ! -f "/etc/systemd/system/${unit}.service" ]] || cp -p "/etc/systemd/system/${unit}.service" "${STAGE}/${unit}.old"
+  [[ ! -f "/etc/systemd/system/${unit}.service" ]] || cp -p "/etc/systemd/system/${unit}.service" "${UNITS}/${unit}.old"
   cp "${ROOT}/deploy/${unit}.service" "/etc/systemd/system/${unit}.service"
 done
 systemctl daemon-reload
@@ -333,8 +334,9 @@ if [[ $INSTALLED -eq 1 ]]; then
   bash "${ROOT}/deploy/deploy.sh" -d "$STAGE" "${BINS[@]}" || code=$?
   # 2: deployed, but SELinux logged new denials (it says so).
   if [[ $code -ne 0 && $code -ne 2 ]]; then
-    for unit in otonod otono-agent; do [[ ! -f "${STAGE}/${unit}.old" ]] || cp -p "${STAGE}/${unit}.old" "/etc/systemd/system/${unit}.service"; done
+    for unit in otonod otono-agent; do [[ ! -f "${UNITS}/${unit}.old" ]] || cp -p "${UNITS}/${unit}.old" "/etc/systemd/system/${unit}.service"; done
     systemctl daemon-reload
+    systemctl restart otono-agent otonod || true # deploy.sh started them with the new units
     die "the new binaries do not run; the old ones are back (see above)"
   fi
 else
@@ -346,11 +348,14 @@ fi
 
 # The administrator password is needed only to create the first administrator. Once the
 # panel answers, it is removed from v3.env so it is not kept on disk (it is printed below).
+HEALTH_URL="https://127.0.0.1:$(env_value OTONO_ADDR | sed 's/.*://')/api/health"
+[[ "$(env_value OTONO_TLS)" != 0 ]] || HEALTH_URL="${HEALTH_URL/https/http}"
+[[ "$HEALTH_URL" != *1:/* ]] || HEALTH_URL="${HEALTH_URL/1:/1:2087}" # no OTONO_ADDR: the default port
 for _ in $(seq 1 30); do
-  curl -fsk https://127.0.0.1:2087/api/health >/dev/null 2>&1 && break
+  curl -fsk "$HEALTH_URL" >/dev/null 2>&1 && break
   sleep 2
 done
-curl -fsk https://127.0.0.1:2087/api/health >/dev/null 2>&1 ||
+curl -fsk "$HEALTH_URL" >/dev/null 2>&1 ||
   die "the panel did not answer (journalctl -u otonod). The administrator's password is OTONO_ADMIN_PASSWORD in $ENV_FILE; delete that line once you can sign in"
 [[ $INSTALLED -eq 1 ]] || sed -i '/^OTONO_ADMIN_PASSWORD=/d' "$ENV_FILE"
 

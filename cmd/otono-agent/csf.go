@@ -9,6 +9,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -402,6 +403,7 @@ func csfEnable(alertTo string) ([]string, error) {
 	if err := writeFileAtomic(firewallState, []byte("csf-pending\n"), 0600); err != nil {
 		return notes, err
 	}
+	_ = os.Remove("/etc/csf/csf.error")
 	_ = os.Remove("/etc/csf/csf.disable") // left by "csf -x" of an earlier rollback: CSF would load no rules
 	_, _ = runFor(time.Minute, "systemctl", "stop", "firewalld")
 	out, err := runFor(2*time.Minute, "systemctl", "start", "csf")
@@ -428,13 +430,9 @@ func csfConfirm() error {
 	if err := csfSetValues(map[string]string{"TESTING": "0"}); err != nil {
 		return err
 	}
-	out, err := runFor(3*time.Minute, csfBin, "-ra")
-	if err == nil && !csfRulesLoaded() {
-		err = errors.New("no CSF rules are loaded")
-	}
-	if err != nil {
+	if err := csfReload(); err != nil {
 		_ = csfSetValues(map[string]string{"TESTING": "1"})
-		return fmt.Errorf("CSF reload failed, the rollback stays scheduled: %v %s", err, lastLines(out, 2))
+		return fmt.Errorf("CSF reload failed, the rollback stays scheduled: %w", err)
 	}
 	if out, err := runFor(30*time.Second, "systemctl", "stop", csfRollbackUnit+".timer"); err != nil {
 		return fmt.Errorf("stop the rollback timer: %s", lastLines(out, 2))
@@ -452,7 +450,32 @@ func csfConfirm() error {
 // csfRulesLoaded checks the live ruleset, not an exit code.
 func csfRulesLoaded() bool {
 	out, err := runFor(30*time.Second, "iptables", "-S")
-	return err == nil && strings.Contains(out, "-N ALLOWIN") && strings.Contains(out, "-N LOCALINPUT")
+	if err != nil || !strings.Contains(out, "-N ALLOWIN") || !strings.Contains(out, "-N LOCALINPUT") {
+		return false
+	}
+	// csf only warns about a rule that iptables refused: look for the two that keep us in.
+	if raw, err := os.ReadFile(csfConf); err == nil {
+		if m := csfListRE("TCP_IN").FindStringSubmatch(string(raw)); m != nil {
+			for _, port := range append(sshPorts(), panelPortEnv()) {
+				if csfPortOpen(m[2], port) && !csfRuleOpen(out, port) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+var csfInputRE = regexp.MustCompile(`(?m)^-A INPUT .*-p tcp .*--dport (\d+(?::\d+)?) .*-j ACCEPT$`)
+
+// csfRuleOpen reports whether the live rules let new connections to a TCP port in from anywhere.
+func csfRuleOpen(rules string, port int) bool {
+	for _, m := range csfInputRE.FindAllStringSubmatch(rules, -1) {
+		if !strings.Contains(m[0], " -s ") && csfPortOpen(m[1], port) {
+			return true
+		}
+	}
+	return false
 }
 
 // csfDisable goes back to firewalld and opens there the ports that were opened under CSF.
@@ -501,7 +524,21 @@ func csfDisable() ([]string, error) {
 // csfRecover runs at agent start: a switch that was never confirmed and whose timer is gone
 // (for example after a reboot) goes back to firewalld.
 func csfRecover() {
+	csfMu.Lock()
+	defer csfMu.Unlock()
 	csfLabelCron() // installs before 2026-12-20 left the label crond refuses
+	// The agent stopped in the middle of CSF's installer, which turns firewalld off on its way.
+	_ = os.Remove(csfUndoFile + ".new")
+	if fileExists(csfUndoFile) {
+		if err := csfPutBack(); err != nil {
+			log.Printf("csf: undo the interrupted update: %v", err)
+		}
+	} else if fileExists(csfWorkDir) && !csfActive() {
+		if err := csfStandDown(); err != nil {
+			log.Printf("csf: undo the interrupted install: %v", err)
+		}
+	}
+	_ = os.RemoveAll(csfWorkDir)
 	if firewallMode() == "csf-pending" && !unitActive(csfRollbackUnit+".timer") {
 		_, _ = runFor(2*time.Minute, "/bin/sh", "-c", csfRollbackScript)
 	}

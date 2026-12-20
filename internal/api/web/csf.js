@@ -58,7 +58,14 @@ export async function csf(content, ui) {
       await ctx.post({ action: 'restart' }).catch((e) => fail(ui, restart, e));
     };
   }
-  if (t.busy) ui.renderSoon(4000);
+  // Redraw when the change has ended, but never over text that is being typed.
+  const again = () =>
+    setTimeout(() => {
+      if (ui.state.route !== 'csf' || !content.isConnected) return;
+      if (content.contains(document.activeElement) || ctx.dirty?.()) again();
+      else ui.renderPage();
+    }, 4000);
+  if (t.busy) again();
   const body = content.querySelector('#csf-body');
   await { addresses, blocked, log, lists, settings }[tab](body, ctx);
 }
@@ -217,6 +224,7 @@ async function lists(body, ctx) {
     'One entry per line; a line that starts with # is a comment. The comments at the top of each list explain its format.',
   );
   const text = body.querySelector('#csf-content');
+  ctx.dirty = () => text.value !== data.content;
   const select = body.querySelector('[name="file"]');
   select.onchange = () => {
     if (text.value !== data.content && !confirm('Leave without saving your changes?')) {
@@ -239,6 +247,7 @@ async function settings(body, ctx) {
   const { ui, esc } = ctx;
   const data = await ui.api(`${api}?view=settings`);
   const changed = new Map();
+  ctx.dirty = () => changed.size > 0;
   const all = data.sections.flatMap((s) => s.settings.map((x) => ({ ...x, section: s.name })));
   const input = (s) =>
     s.locked
