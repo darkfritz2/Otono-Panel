@@ -134,6 +134,10 @@ var UnavailableFeatures = map[string]bool{
 // FeatureAvailable reports whether a feature has a working handler.
 func FeatureAvailable(key string) bool { return !UnavailableFeatures[key] }
 
+// FeatureDefault is what a feature list starts with, and what counts while a list has no row for the
+// feature. Containers start off: an administrator turns them on per list (docs/CONTAINERS.md).
+func FeatureDefault(key string) bool { return FeatureAvailable(key) && key != "containers" }
+
 // FeatureCatalogView is the catalog as the Feature Manager shows it, with the available flag.
 func FeatureCatalogView() []map[string]any {
 	items := make([]map[string]any, 0, len(FeatureCatalog))
@@ -179,10 +183,12 @@ var FeatureCatalog = []Feature{
 	{"disk_usage", "Disk Usage Viewer", "Files"},
 	{"app_manager", "Application Manager", "Software"},
 	{"app_catalog", "Application Catalog", "Software"},
+	{"containers", "Containers and AI apps", "Software"},
 	{"perl_modules", "Perl Modules", "Software"},
 	{"pear_packages", "PHP PEAR Packages", "Software"},
 	{"php_selectors", "PHP version selector", "Software"},
 	{"nginx_cache", "NGINX Caching", "Software"},
+	{"lscache", "LiteSpeed Cache", "Software"},
 	{"api_shell", "API Shell", "Software"},
 	{"api_tokens", "API Tokens", "Software"},
 	{"subusers", "Extra users of an account", "Security"},
@@ -231,7 +237,7 @@ func (s *Store) SeedFeatures() error {
 			return err
 		}
 		for _, feature := range FeatureCatalog {
-			enabled := FeatureAvailable(feature.Key)
+			enabled := FeatureDefault(feature.Key)
 			if preset.Preset == "disabled" {
 				enabled = false
 			}
@@ -672,7 +678,7 @@ func (s *Store) EffectiveFeatures(accountID int64) (map[string]bool, error) {
 	}
 	result := map[string]bool{}
 	for _, feature := range FeatureCatalog {
-		result[feature.Key] = FeatureAvailable(feature.Key)
+		result[feature.Key] = FeatureDefault(feature.Key)
 	}
 	if listID > 0 {
 		// A failed query is an error, not the defaults above: those have every available feature on.

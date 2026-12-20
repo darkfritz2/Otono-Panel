@@ -13,6 +13,11 @@ set -euo pipefail
 #   OTONO_ADMIN_ALLOW="203.0.113.0/24 198.51.100.7" ./deploy/install.sh
 #                                         # admin ports 2087/2089 only from these sources
 #
+# Safe to run again. After a run that stopped half way it goes on with the same passwords. On a
+# panel that already works it only adds missing packages and installs the new files and binaries
+# (deploy.sh: with a database dump and a rollback): passwords, v3.env, the services' state and
+# the firewall stay as they are (OTONO_ADMIN_ALLOW, when given, is still applied).
+#
 # Secrets are generated unless supplied through the environment. No default
 # administrator or database password is embedded in this script.
 
@@ -38,12 +43,37 @@ if [[ $CHECK_ONLY -eq 1 ]]; then
   exit 0
 fi
 
-DB_NAME="${OTONO_DB_NAME:-otono_v3}"
-DB_USER="${OTONO_DB_USER:-otono}"
-DB_PASS="${OTONO_DB_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | head -c 28)}"
-ADMIN_PASS="${OTONO_ADMIN_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | head -c 24)}"
+# The agent rolls a web stack switch back when it is restarted half way.
+[[ ! -e /var/lib/otono/webstack/in-progress ]] || die "a web stack switch is running: wait for it to end"
+
+ENV_FILE=/etc/otono/v3.env
+random() { openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | cut -c "1-$1"; }
+# The settings of an earlier run, so that the database keeps the password the panel knows.
+env_value() { [[ ! -f "$ENV_FILE" ]] || sed -n "s/^$1=//p" "$ENV_FILE" | head -n 1 | sed "s/^[\"']//; s/[\"']\$//"; }
+DSN="$(env_value OTONO_DB_DSN)"
+if [[ -n "$DSN" ]]; then
+  [[ "$DSN" =~ ^([A-Za-z0-9_]+):(.+)@tcp\((127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?\)/([A-Za-z0-9_]+)(\?.*)?$ ]] ||
+    die "cannot read OTONO_DB_DSN in $ENV_FILE, or its database is on another server: this script installs a panel with a local one"
+  DB_USER="${BASH_REMATCH[1]}" DB_PASS="${BASH_REMATCH[2]}" DB_NAME="${BASH_REMATCH[5]}"
+  [[ "${OTONO_DB_PASSWORD:-$DB_PASS}" == "$DB_PASS" && "${OTONO_DB_NAME:-$DB_NAME}" == "$DB_NAME" && "${OTONO_DB_USER:-$DB_USER}" == "$DB_USER" ]] ||
+    die "OTONO_DB_* differs from $ENV_FILE, which an earlier run wrote: leave it out, or change that file first"
+else
+  DB_NAME="${OTONO_DB_NAME:-otono_v3}"
+  DB_USER="${OTONO_DB_USER:-otono}"
+  DB_PASS="${OTONO_DB_PASSWORD:-$(random 28)}"
+fi
+[[ "$DB_NAME" =~ ^[A-Za-z0-9_]+$ && "$DB_USER" =~ ^[A-Za-z0-9_]+$ ]] || die "OTONO_DB_NAME and OTONO_DB_USER: letters, digits and _ only"
+ADMIN_PASS="${OTONO_ADMIN_PASSWORD:-$(env_value OTONO_ADMIN_PASSWORD)}"
+ADMIN_PASS="${ADMIN_PASS:-$(random 24)}"
 ADMIN_EMAIL="${OTONO_ADMIN_EMAIL:-admin@$(hostname -f 2>/dev/null || hostname)}"
 [[ ${#ADMIN_PASS} -ge 16 ]] || die "OTONO_ADMIN_PASSWORD must be at least 16 characters"
+# Both go into v3.env, the first into SQL as well.
+for value in "$DB_PASS" "$ADMIN_PASS"; do
+  [[ ! "$value" =~ [[:space:]\'\"\\] ]] || die "a password with a space, a quote or a backslash cannot be used here"
+done
+for src in ${OTONO_ADMIN_ALLOW:-}; do
+  [[ "$src" =~ ^[0-9a-fA-F:.]+(/[0-9]{1,3})?$ ]] || die "OTONO_ADMIN_ALLOW: bad address $src"
+done
 PUBLIC_HOST="$(hostname -I | awk '{print $1}')"
 # The panel ports speak HTTPS (a self-signed certificate until one is installed).
 PUBLIC_URL="${OTONO_PUBLIC_URL:-https://${PUBLIC_HOST}:2087}"
@@ -61,12 +91,54 @@ POSTGRES="${OTONO_POSTGRES:-0}"
 [[ "$POSTGRES" == "1" ]] && PACKAGES+=(postgresql-server)
 [[ $USE_RELEASE -eq 1 ]] || PACKAGES+=(go)
 
+FW_RUNNING=0
+systemctl is-active --quiet firewalld && FW_RUNNING=1
+# Now and after a reload. Without "--reload": that would drop rules somebody added by hand for now.
+fw() {
+  if [[ $FW_RUNNING -eq 1 ]]; then
+    firewall-cmd "$@" >/dev/null && firewall-cmd --permanent "$@"
+  else
+    firewall-offline-cmd "$@"
+  fi
+}
+# The ports sshd is set to, the ones it listens on, and the one this session came in on.
+ssh_ports() {
+  {
+    sshd -T 2>/dev/null | awk '$1 == "port" {print $2} $1 == "listenaddress" {n = split($2, a, ":"); print a[n]}' || true
+    ss -Hltnp 2>/dev/null | awk '/"sshd"/ && $4 !~ /^(127\.|\[::1\])/ {n = split($4, a, ":"); print a[n]}' || true
+    systemctl show -p Listen --value sshd.socket 2>/dev/null | sed -n 's/.*[^0-9]\([0-9]\{1,5\}\) (Stream).*/\1/p; s/^\([0-9]\{1,5\}\) (Stream).*/\1/p' || true
+    awk '{print $4}' <<<"${SSH_CONNECTION:-}"
+  } | grep -xE '[0-9]{1,5}' | sort -un || true
+}
+# firewalld lets in port 22 only: turning it on must not lock out an SSH port of its own.
+# One that already runs is the administrator's, and SSH works through it.
+open_ssh_ports() {
+  [[ $FW_RUNNING -eq 0 ]] || return 0
+  local port ports
+  ports="$(ssh_ports)"
+  for port in $ports; do
+    log "SSH port ${port} stays open"
+    if [[ "$port" == 22 ]]; then fw --add-service=ssh; else fw --add-port="${port}/tcp"; fi
+  done
+  [[ -n "$ports" ]] || log "warning: no SSH server found, so no SSH port was opened in the firewall"
+}
+
 if [[ "${OTONO_INSTALL_PACKAGES:-1}" == "1" ]]; then
   log "enabling EPEL/CRB and installing packages"
-  dnf install -y epel-release >/dev/null 2>&1 || true
+  # Only what is missing: "dnf install" of a package that is there updates it (MariaDB, PHP, ...).
+  install_missing() {
+    local pkg missing=()
+    for pkg in "$@"; do rpm -q --whatprovides "$pkg" >/dev/null 2>&1 || missing+=("$pkg"); done
+    [[ ${#missing[@]} -eq 0 ]] || dnf install -y "${missing[@]}" >/dev/null
+  }
+  install_missing epel-release 2>/dev/null || true
   dnf config-manager --set-enabled crb >/dev/null 2>&1 || true
-  dnf install -y "${PACKAGES[@]}" >/dev/null
-  dnf install -y opendkim opendkim-tools phpMyAdmin >/dev/null 2>&1 || \
+  FW_NEW=0
+  rpm -q firewalld >/dev/null 2>&1 || FW_NEW=1
+  install_missing "${PACKAGES[@]}"
+  # At once: the package turns firewalld on at the next boot, also when this run stops before that.
+  [[ $FW_NEW -eq 0 ]] || open_ssh_ports
+  install_missing opendkim opendkim-tools phpMyAdmin 2>/dev/null || \
     log "warning: opendkim/phpMyAdmin not installed; mail DKIM or phpMyAdmin will be unavailable"
 fi
 
@@ -77,62 +149,146 @@ if [[ $USE_RELEASE -eq 0 ]]; then
   log "Go: $("$GO_BIN" version | awk '{print $3}')"
 fi
 
-log "initializing services"
-systemctl enable --now mariadb firewalld httpd php-fpm named postfix dovecot pure-ftpd
-if [[ "$POSTGRES" == "1" ]]; then
-  # initdb first: the postgresql unit refuses to start on an empty data directory.
-  [[ -f /var/lib/pgsql/data/PG_VERSION ]] || postgresql-setup --initdb >/dev/null
-  systemctl enable --now postgresql
+systemctl enable --now mariadb
+# A panel user exists only after otonod ran once: from then on this is an update.
+# Errors stop the script: a database that does not answer must not pass for an empty one.
+USERS=0
+if [[ "$(mysql -uroot -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_NAME}' AND table_name='users'")" != 0 ]]; then
+  USERS="$(mysql -uroot -N -B -e "SELECT COUNT(*) FROM \`${DB_NAME}\`.users")"
+fi
+INSTALLED=0
+if [[ "$USERS" != 0 ]]; then
+  [[ -n "$DSN" ]] || die "the database ${DB_NAME} holds a panel, but $ENV_FILE is gone: put /etc/otono back from a panel backup first (docs/BACKUPS.md)"
+  INSTALLED=1
+  log "this server has a working panel: updating it; passwords, settings and services stay"
 fi
 
-log "creating database"
-mysql -uroot <<SQL
+id otono >/dev/null 2>&1 || useradd --system --home-dir /opt/otono-v3 --shell /sbin/nologin otono
+install -d -o root -g otono -m 0750 /opt/otono-v3 /etc/otono
+
+if [[ $INSTALLED -eq 0 ]]; then
+  install -d -o root -g otono -m 0750 /etc/otono /etc/otono/accounts /etc/otono/nodes /etc/otono/mail /etc/otono/skeleton
+  install -d -o root -g root -m 0700 /etc/otono/ssl
+  # Web stack: Apache answers on 80/443 itself. NGINX + Apache can be chosen later under
+  # Server configuration -> Web server. The agent renders the Listen lines and the
+  # phpMyAdmin/webmail hosts when it starts.
+  [[ -f /etc/otono/web-stack ]] || echo apache > /etc/otono/web-stack
+  # Webmail answers on 2090 (Apache or NGINX): the web server domain may bind it.
+  semanage port -a -t http_port_t -p tcp 2090 2>/dev/null || true
+  install -d -o root -g otono -m 0750 /run/otono /var/lib/otono /var/log/otono /var/backups
+  install -d -o root -g nginx -m 0750 /var/cache/nginx
+  install -d -o nginx -g nginx -m 0750 /var/cache/nginx/otono
+  install -d -o root -g otono -m 0750 /var/backups/otono
+  install -d -o root -g otono -m 0750 /var/backups/otono/encrypted /var/backups/otono/archives /var/backups/otono/partials
+  install -m 0644 "${ROOT}/deploy/otono-tmpfiles.conf" /etc/tmpfiles.d/otono.conf
+  systemd-tmpfiles --create /etc/tmpfiles.d/otono.conf
+
+  # Before the database gets the password: a run that stops after this line goes on with it.
+  if [[ -z "$DSN" ]]; then
+    (
+      umask 077
+      cat > "${ENV_FILE}.new" <<EOF
+OTONO_ADDR=0.0.0.0:2087
+OTONO_USER_ADDR=0.0.0.0:2083
+OTONO_LSADMIN_ADDR=0.0.0.0:2089
+OTONO_DB_DSN=${DB_USER}:${DB_PASS}@tcp(127.0.0.1:3306)/${DB_NAME}?parseTime=true&charset=utf8mb4&collation=utf8mb4_unicode_ci&loc=UTC
+OTONO_PUBLIC_URL=${PUBLIC_URL}
+OTONO_TLS=1
+OTONO_ADMIN_EMAIL=${ADMIN_EMAIL}
+OTONO_COMPANY=Otono Hosting
+OTONO_GEOIP_DB=/var/lib/otono/geoip/dbip-country-lite.mmdb
+EOF
+    )
+  else
+    log "going on with the settings in $ENV_FILE; change them there"
+    cp -p "$ENV_FILE" "${ENV_FILE}.new"
+    sed -i -e '/^OTONO_ADMIN_PASSWORD=/d' -e '$a\' "${ENV_FILE}.new" # and a newline at the end
+  fi
+  printf 'OTONO_ADMIN_PASSWORD=%s\n' "$ADMIN_PASS" >> "${ENV_FILE}.new"
+  chown root:otono "${ENV_FILE}.new"
+  chmod 0640 "${ENV_FILE}.new"
+  mv -f "${ENV_FILE}.new" "$ENV_FILE"
+
+  log "creating database"
+  mysql -uroot <<SQL
 CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS '${DB_USER}'@'localhost' IDENTIFIED BY '${DB_PASS}';
 ALTER USER '${DB_USER}'@'localhost' IDENTIFIED BY '${DB_PASS}';
 GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${DB_USER}'@'localhost';
 FLUSH PRIVILEGES;
 SQL
+fi
 
-id otono >/dev/null 2>&1 || useradd --system --home-dir /opt/otono-v3 --shell /sbin/nologin otono
-install -d -o root -g otono -m 0750 /opt/otono-v3
-install -d -o root -g otono -m 0750 /etc/otono /etc/otono/accounts /etc/otono/nodes /etc/otono/mail /etc/otono/skeleton
-install -d -o root -g root -m 0700 /etc/otono/ssl
-# Web stack: Apache answers on 80/443 itself. NGINX + Apache can be chosen later under
-# Server configuration -> Web server. The agent renders the Listen lines and the
-# phpMyAdmin/webmail hosts when it starts.
-[[ -f /etc/otono/web-stack ]] || echo apache > /etc/otono/web-stack
-# Webmail answers on 2090 (Apache or NGINX): the web server domain may bind it.
-semanage port -a -t http_port_t -p tcp 2090 2>/dev/null || true
-install -d -o root -g otono -m 0750 /run/otono /var/lib/otono /var/log/otono /var/backups
-install -d -o root -g nginx -m 0750 /var/cache/nginx
-install -d -o nginx -g nginx -m 0750 /var/cache/nginx/otono
-install -d -o root -g otono -m 0750 /var/backups/otono
-install -d -o root -g otono -m 0750 /var/backups/otono/encrypted /var/backups/otono/archives /var/backups/otono/partials
-install -m 0644 "${ROOT}/deploy/otono-tmpfiles.conf" /etc/tmpfiles.d/otono.conf
-systemd-tmpfiles --create /etc/tmpfiles.d/otono.conf
+open_admin_ports() {
+  if [[ -n "${OTONO_ADMIN_ALLOW:-}" ]]; then
+    for src in ${OTONO_ADMIN_ALLOW}; do
+      family=ipv4
+      [[ "$src" == *:* ]] && family=ipv6
+      for port in 2087 2089; do
+        fw --add-rich-rule="rule family=${family} source address=${src} port port=${port} protocol=tcp accept"
+      done
+    done
+    # An earlier run without OTONO_ADMIN_ALLOW opened them to everyone.
+    for port in 2087 2089; do
+      fw --remove-port=${port}/tcp 2>/dev/null || true
+      ! fw --query-port=${port}/tcp 2>/dev/null || log "warning: port ${port} is still open to every address: close it on the Firewall page"
+    done
+  elif fw --list-rich-rules | grep -q 'port port="2087".* accept'; then
+    log "2087/2089 stay limited to the addresses that are allowed now"
+  else
+    fw --add-port=2087/tcp
+    fw --add-port=2089/tcp
+    log "warning: 2087/2089 are open to every address; set OTONO_ADMIN_ALLOW or add Host Access rules"
+  fi
+}
+if [[ $INSTALLED -eq 0 ]]; then
+  log "firewall"
+  # Before the services: what they open is closed until its rule is there.
+  open_ssh_ports
+  # The account panel (2083) is for customers anywhere. The administrator panel (2087) and the
+  # LiteSpeed WebAdmin gate (2089) are opened only to OTONO_ADMIN_ALLOW when it is set.
+  fw --add-port=2083/tcp
+  fw --add-service=http
+  fw --add-service=https
+  open_admin_ports
 
-cp -a "${ROOT}/." /opt/otono-v3/
+  log "initializing services"
+  systemctl enable --now firewalld httpd php-fpm named postfix dovecot pure-ftpd
+elif [[ -n "${OTONO_ADMIN_ALLOW:-}" ]]; then
+  if [[ $FW_RUNNING -eq 1 ]]; then open_admin_ports; else log "warning: firewalld does not run; OTONO_ADMIN_ALLOW was not applied"; fi
+fi
+if [[ "$POSTGRES" == "1" ]]; then
+  # initdb first: the postgresql unit refuses to start on an empty data directory.
+  [[ -f /var/lib/pgsql/data/PG_VERSION ]] || postgresql-setup --initdb >/dev/null
+  systemctl enable --now postgresql
+fi
+
+# Started from /opt/otono-v3 itself there is nothing to copy (cp would fail).
+if [[ ! "$ROOT" -ef /opt/otono-v3 ]]; then
+  # Not over the old source: a Go file that moved would be there twice and not build.
+  for dir in cmd internal; do [[ ! -d "${ROOT}/${dir}" ]] || rm -rf "/opt/otono-v3/${dir}"; done
+  cp -a "${ROOT}/." /opt/otono-v3/
+fi
 # Root's: root runs the scripts in deploy/, so the panel's own user must not be able to change
-# them. otonod writes only to these three folders.
-chown -R -h root:otono /opt/otono-v3
-chmod -R g-w,o-w /opt/otono-v3
+# them. otonod writes only to these three folders; on an update it runs while this does, so they
+# are left out here.
+own=(find /opt/otono-v3 "(" -path /opt/otono-v3/state -o -path /opt/otono-v3/panel-tls -o -path /opt/otono-v3/lsadmin-gate ")" -prune -o)
+"${own[@]}" -exec chown -h root:otono {} +
+"${own[@]}" ! -type l -exec chmod g-w,o-w {} +
 chmod 0750 /opt/otono-v3
 for dir in state panel-tls lsadmin-gate; do
   install -d -o otono -g otono -m 0700 "/opt/otono-v3/${dir}"
   chown -R -h otono:otono "/opt/otono-v3/${dir}"
 done
+STAGE=""
+UNITS="$(mktemp -d /root/otono-units.XXXXXX)"
+trap 'rm -rf "$UNITS"; [[ -z "$STAGE" ]] || { chmod -R u+w "$STAGE"; rm -rf "$STAGE"; }' EXIT # the Go module cache is read-only
 if [[ $USE_RELEASE -eq 1 ]]; then
-  log "installing signed release binaries"
+  log "checking signed release binaries"
   # A new root-only folder, never a fixed name in /tmp: on a second run a local user could
   # have made that folder first and put a binary of their own in it.
   STAGE=$(mktemp -d /root/otono-install.XXXXXX)
   bash "${ROOT}/deploy/release-verify.sh" "${RELEASE_DIR:-$RELEASE_URL}" "$STAGE"
-  for bin in otonod otono-agent otono-mailfilter; do
-    [[ -f "${STAGE}/${bin}" ]] || continue # otono-mailfilter is optional in a bundle
-    install -m 0755 "${STAGE}/${bin}" "/usr/local/bin/${bin}"
-  done
-  rm -rf "$STAGE"
 else
   log "building from source"
   cd /opt/otono-v3
@@ -141,76 +297,81 @@ else
   STAGE=$(sudo -u otono mktemp -d /tmp/otono-build.XXXXXX)
   for bin in otonod otono-agent otono-mailfilter; do
     sudo -u otono env GOTOOLCHAIN=auto GOCACHE="${STAGE}/gocache" GOMODCACHE="${STAGE}/gomod" go build -o "${STAGE}/${bin}" "./cmd/${bin}"
-    install -m 0755 "${STAGE}/${bin}" "/usr/local/bin/${bin}"
   done
-  chmod -R u+w "$STAGE" && rm -rf "$STAGE" # the module cache is read-only
 fi
+BINS=()
+for bin in otonod otono-agent otono-mailfilter; do
+  [[ ! -f "${STAGE}/${bin}" ]] || BINS+=("$bin") # otono-mailfilter is optional in a bundle
+done
 
 # `otono api ...`: the command line is otonod itself (cmd/otonod/cli.go).
 ln -sfn /usr/local/bin/otonod /usr/local/bin/otono
 
-log "agent TLS"
-bash "${ROOT}/deploy/agent-tls-init.sh"
+# Again on an update when one of the two certificates (825 days) ends within 90 days, or does not
+# belong to its key (a renewal that stopped half way).
+tls_renew() {
+  local c
+  for c in server client; do
+    openssl x509 -checkend 7776000 -noout -in "/etc/otono/agent-tls/$c.crt" >/dev/null 2>&1 || return 0
+    [[ "$(openssl x509 -pubkey -noout -in "/etc/otono/agent-tls/$c.crt")" == "$(openssl pkey -pubout -in "/etc/otono/agent-tls/$c.key" 2>/dev/null)" ]] || return 0
+  done
+  return 1
+}
+if [[ $INSTALLED -eq 0 ]] || tls_renew; then
+  log "agent TLS"
+  bash "${ROOT}/deploy/agent-tls-init.sh"
+fi
 
-cat > /etc/otono/v3.env <<EOF
-OTONO_ADDR=0.0.0.0:2087
-OTONO_USER_ADDR=0.0.0.0:2083
-OTONO_LSADMIN_ADDR=0.0.0.0:2089
-OTONO_DB_DSN=${DB_USER}:${DB_PASS}@tcp(127.0.0.1:3306)/${DB_NAME}?parseTime=true&charset=utf8mb4&collation=utf8mb4_unicode_ci&loc=UTC
-OTONO_PUBLIC_URL=${PUBLIC_URL}
-OTONO_TLS=1
-OTONO_ADMIN_PASSWORD=${ADMIN_PASS}
-OTONO_ADMIN_EMAIL=${ADMIN_EMAIL}
-OTONO_COMPANY=Otono Hosting
-OTONO_GEOIP_DB=/var/lib/otono/geoip/dbip-country-lite.mmdb
-EOF
-chown root:otono /etc/otono/v3.env
-chmod 0640 /etc/otono/v3.env
-
-cp "${ROOT}/deploy/otonod.service" /etc/systemd/system/otonod.service
-cp "${ROOT}/deploy/otono-agent.service" /etc/systemd/system/otono-agent.service
+[[ ! -e /var/lib/otono/webstack/in-progress ]] || die "a web stack switch was started meanwhile: run this again when it has ended"
+for unit in otonod otono-agent; do
+  [[ ! -f "/etc/systemd/system/${unit}.service" ]] || cp -p "/etc/systemd/system/${unit}.service" "${UNITS}/${unit}.old"
+  cp "${ROOT}/deploy/${unit}.service" "/etc/systemd/system/${unit}.service"
+done
 systemctl daemon-reload
-systemctl enable --now otono-agent otonod
+if [[ $INSTALLED -eq 1 ]]; then
+  # It dumps the database, restarts both services and puts the old binaries back on a failure.
+  code=0
+  bash "${ROOT}/deploy/deploy.sh" -d "$STAGE" "${BINS[@]}" || code=$?
+  # 2: deployed, but SELinux logged new denials (it says so).
+  if [[ $code -ne 0 && $code -ne 2 ]]; then
+    for unit in otonod otono-agent; do [[ ! -f "${UNITS}/${unit}.old" ]] || cp -p "${UNITS}/${unit}.old" "/etc/systemd/system/${unit}.service"; done
+    systemctl daemon-reload
+    systemctl restart otono-agent otonod || true # deploy.sh started them with the new units
+    die "the new binaries do not run; the old ones are back (see above)"
+  fi
+else
+  for bin in "${BINS[@]}"; do install -m 0755 "${STAGE}/${bin}" "/usr/local/bin/${bin}"; done
+  systemctl enable otono-agent otonod
+  # Restart, not start: an earlier run may have left them running with older files.
+  systemctl restart otono-agent otonod
+fi
 
 # The administrator password is needed only to create the first administrator. Once the
 # panel answers, it is removed from v3.env so it is not kept on disk (it is printed below).
+HEALTH_URL="https://127.0.0.1:$(env_value OTONO_ADDR | sed 's/.*://')/api/health"
+[[ "$(env_value OTONO_TLS)" != 0 ]] || HEALTH_URL="${HEALTH_URL/https/http}"
+[[ "$HEALTH_URL" != *1:/* ]] || HEALTH_URL="${HEALTH_URL/1:/1:2087}" # no OTONO_ADDR: the default port
 for _ in $(seq 1 30); do
-  curl -fsk https://127.0.0.1:2087/api/health >/dev/null 2>&1 && break
+  curl -fsk "$HEALTH_URL" >/dev/null 2>&1 && break
   sleep 2
 done
-if curl -fsk https://127.0.0.1:2087/api/health >/dev/null 2>&1; then
-  sed -i '/^OTONO_ADMIN_PASSWORD=/d' /etc/otono/v3.env
-else
-  log "warning: the panel did not answer; OTONO_ADMIN_PASSWORD stays in /etc/otono/v3.env until it starts once"
-fi
-
-log "firewall"
-# The account panel (2083) is for customers anywhere. The administrator panel (2087) and the
-# LiteSpeed WebAdmin gate (2089) are opened only to OTONO_ADMIN_ALLOW when it is set.
-firewall-cmd --permanent --add-port=2083/tcp >/dev/null
-if [[ -n "${OTONO_ADMIN_ALLOW:-}" ]]; then
-  for src in ${OTONO_ADMIN_ALLOW}; do
-    [[ "$src" =~ ^[0-9a-fA-F:.]+(/[0-9]{1,3})?$ ]] || die "OTONO_ADMIN_ALLOW: bad address $src"
-    family=ipv4
-    [[ "$src" == *:* ]] && family=ipv6
-    for port in 2087 2089; do
-      firewall-cmd --permanent --add-rich-rule="rule family=${family} source address=${src} port port=${port} protocol=tcp accept" >/dev/null
-    done
-  done
-else
-  firewall-cmd --permanent --add-port=2087/tcp >/dev/null
-  firewall-cmd --permanent --add-port=2089/tcp >/dev/null
-  log "warning: 2087/2089 are open to every address; set OTONO_ADMIN_ALLOW or add Host Access rules"
-fi
-firewall-cmd --permanent --add-service=http >/dev/null
-firewall-cmd --permanent --add-service=https >/dev/null
-firewall-cmd --reload >/dev/null
+curl -fsk "$HEALTH_URL" >/dev/null 2>&1 ||
+  die "the panel did not answer (journalctl -u otonod). The administrator's password is OTONO_ADMIN_PASSWORD in $ENV_FILE; delete that line once you can sign in"
+[[ $INSTALLED -eq 1 ]] || sed -i '/^OTONO_ADMIN_PASSWORD=/d' "$ENV_FILE"
 
 # phpMyAdmin, webmail and the catch-all hosts come from the agent for every web stack
 # (00-otono-stack.conf in /etc/httpd/conf.d, and in /etc/nginx/conf.d with NGINX in front).
 
 echo
-echo "Otono Panel v3: ${PUBLIC_URL}"
+if [[ $INSTALLED -eq 1 ]]; then
+  echo "Otono Panel v3 is updated: $(env_value OTONO_PUBLIC_URL)"
+  echo "Passwords, settings and services are as they were."
+  # The run that made the administrator may have stopped before it showed the password.
+  [[ -z "$(env_value OTONO_ADMIN_PASSWORD)" ]] ||
+    echo "The administrator's first password is still in $ENV_FILE (OTONO_ADMIN_PASSWORD): delete that line once you can sign in."
+  exit 0
+fi
+echo "Otono Panel v3: $(env_value OTONO_PUBLIC_URL)"
 echo "Administrator:  admin"
 echo "Password:       ${ADMIN_PASS}   (shown once; not stored on the server)"
 echo "Certificate:    self-signed; set OTONO_TLS_CERT/OTONO_TLS_KEY in /etc/otono/v3.env for your own"

@@ -5,6 +5,7 @@ package api
 import (
 	"net/http"
 	"net/netip"
+	"sort"
 	"strings"
 )
 
@@ -106,7 +107,8 @@ func (s *Server) firewallAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
-// firewallCSF: GET /api/firewall/csf (status) and POST {"action": install|enable|confirm|disable}.
+// firewallCSF: GET /api/firewall/csf (status) and POST
+// {"action": check|install|update|enable|confirm|disable}.
 // enable switches from firewalld to CSF with a 5-minute automatic rollback unless confirmed.
 func (s *Server) firewallCSF(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
@@ -121,7 +123,7 @@ func (s *Server) firewallCSF(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch body.Action {
-		case "install", "enable", "confirm", "disable":
+		case "check", "install", "update", "enable", "confirm", "disable":
 		default:
 			writeError(w, 400, "validation_failed", "Unknown action")
 			return
@@ -139,6 +141,55 @@ func (s *Server) firewallCSF(w http.ResponseWriter, r *http.Request) {
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "firewall.csf."+body.Action, "server", "firewall", map[string]any{"ip": clientIP(r)})
 	}
 	result, err := s.firewallCall("csf", payload)
+	if err != nil {
+		writeError(w, 502, "agent_error", err.Error())
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+// firewallCSFManage: the CSF page. GET /api/firewall/csf/manage?view=overview|settings|file|log|
+// blocked|search reads; POST {"action": ...} blocks or allows an address, saves a list or
+// settings, or loads the rules again. The agent checks every value.
+func (s *Server) firewallCSFManage(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	payload := map[string]any{}
+	if r.Method == http.MethodPost {
+		// csf.conf decides what runs as root and who gets in: more than an API token's scope.
+		if sessionFrom(r) == nil {
+			writeError(w, 403, "forbidden", "Sign in to the panel to change the firewall")
+			return
+		}
+		if !decode(w, r, &payload) {
+			return
+		}
+		action, _ := payload["action"].(string)
+		switch action {
+		case "allow", "deny", "temp-allow", "temp-deny", "unblock", "unallow", "ignore", "settings", "file", "restart":
+		default:
+			writeError(w, 400, "validation_failed", "Unknown action")
+			return
+		}
+		// The agent refuses a block that would shut out the address this request comes from.
+		payload["adminIp"] = clientIP(r)
+		detail := map[string]any{"ip": clientIP(r), "target": payload["ip"], "file": payload["file"]}
+		if values, ok := payload["values"].(map[string]any); ok {
+			keys := []string{}
+			for key := range values {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			detail["settings"] = keys // names only: a value can be a key or an address
+		}
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "firewall.csf."+action, "server", "firewall", detail)
+	} else {
+		for _, key := range []string{"view", "file", "q"} {
+			payload[key] = r.URL.Query().Get(key)
+		}
+	}
+	result, err := s.firewallCall("csf.manage", payload)
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return

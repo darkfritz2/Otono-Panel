@@ -59,22 +59,22 @@ var areaFeatures = map[string]string{
 	"backups":   "backup_manager",
 	"cron":      "cron_jobs",
 	"terminal":  "browser_terminal ssh_access",
-	"apps":      "nodejs_apps python_apps wordpress_installer app_manager app_catalog perl_modules pear_packages",
+	"apps":      "nodejs_apps python_apps wordpress_installer app_manager app_catalog containers perl_modules pear_packages",
 	"databases": "databases",
 	"dns":       "advanced_zone_editor zone_editor network_tools",
 	"mail": "mail_accounts spamassassin boxtrapper email_archiving email_routing forwarders greylisting default_address " +
 		"mailing_lists email_encryption calendar_delegation",
 	"websites": "ip_blocker ssl_certificates autossl addon_domains alias_domains subdomains redirects modsecurity_waf " +
-		"malware_scanner php_selectors nginx_cache hotlink_protection error_pages indexes mime_types optimize_website",
+		"malware_scanner php_selectors nginx_cache lscache hotlink_protection error_pages indexes mime_types optimize_website",
 	"stats": "metrics disk_usage awstats analog_stats bandwidth raw_access",
 }
 
 // jobAreas maps the first part of a job type to its area (GET /api/activity). Jobs of any other
 // type are not shown to limited users: their log may name what they must not see.
 var jobAreas = map[string]string{
-	"app": "apps", "catalog": "apps", "git": "apps", "software": "apps", "wordpress": "apps",
+	"app": "apps", "catalog": "apps", "container": "apps", "git": "apps", "software": "apps", "wordpress": "apps",
 	"backup": "backups", "database": "databases", "dns": "dns", "ftp": "files", "webdisk": "files",
-	"mail": "mail", "php": "websites", "site": "websites", "ssl": "websites",
+	"mail": "mail", "lscache": "websites", "php": "websites", "site": "websites", "ssl": "websites",
 }
 
 // accountGrant is what an extra user or a token may do. No grant in the request context: the

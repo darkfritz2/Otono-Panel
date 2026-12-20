@@ -8,10 +8,10 @@ func TestStackModulesOff(t *testing.T) {
 		off   []string
 		on    []string
 	}{
-		{"nginx_apache", nil, []string{"nginx_cache", "web_disk", "ip_blocker"}},
-		{"apache", []string{"nginx_cache", "web_disk"}, []string{"ip_blocker"}},
-		{"lsws", []string{"nginx_cache", "web_disk"}, []string{"ip_blocker"}},
-		{"openlitespeed", []string{"nginx_cache", "web_disk", "ip_blocker"}, nil},
+		{"nginx_apache", []string{"lscache"}, []string{"nginx_cache", "web_disk", "ip_blocker"}},
+		{"apache", []string{"nginx_cache", "web_disk", "lscache"}, []string{"ip_blocker"}},
+		{"lsws", []string{"nginx_cache", "web_disk"}, []string{"ip_blocker", "lscache"}},
+		{"openlitespeed", []string{"nginx_cache", "web_disk", "ip_blocker"}, []string{"lscache"}},
 	}
 	for _, c := range cases {
 		got := stackModulesOff(c.stack)

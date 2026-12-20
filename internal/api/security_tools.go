@@ -95,3 +95,39 @@ func (s *Server) adminWAF(w http.ResponseWriter, r *http.Request) {
 	}
 	s.saveWAF(w, r, accountID)
 }
+
+// wafRules: the administrator's part of the WAF page. GET /api/server/waf?site=&ip=&rule= lists
+// requests ModSecurity blocked or flagged and the rules switched off; POST {"action":"off"|"on",
+// "rule":942100,"site":"example.com"|"" for the whole server,"reason":""} switches one rule.
+func (s *Server) wafRules(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if r.Method == http.MethodGet {
+		q := r.URL.Query()
+		if result, ok := s.serverCall(w, "waf.hits", map[string]any{"site": q.Get("site"), "ip": q.Get("ip"), "rule": q.Get("rule")}); ok {
+			writeJSON(w, 200, result)
+		}
+		return
+	}
+	var body struct {
+		Action string `json:"action"`
+		Rule   int    `json:"rule"`
+		Site   string `json:"site"`
+		Reason string `json:"reason"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Action != "off" && body.Action != "on" || body.Rule < 1 || len(body.Reason) > 800 {
+		writeError(w, 400, "validation_failed", "send action (off or on), the number of the rule and a short reason")
+		return
+	}
+	user := currentUser(r)
+	result, ok := s.serverCall(w, "waf.rule", map[string]any{"action": body.Action, "rule": body.Rule, "site": body.Site, "reason": body.Reason, "by": user.Username})
+	if !ok {
+		return
+	}
+	_ = s.Store.Audit(user.ID, user.Username, "security.waf.rule_"+body.Action, "server", "modsecurity", map[string]any{"rule": body.Rule, "site": result["site"], "reason": body.Reason})
+	writeJSON(w, 200, result)
+}

@@ -155,7 +155,7 @@ func renameStart(oldName, newName, home, newHome, notePath string) (renameNote, 
 // renameUndo starts the apps again after a rename that changed nothing.
 func renameUndo(oldName string, note renameNote, notePath string) {
 	for _, unit := range note.Units {
-		_, _ = runFor(60*time.Second, "systemctl", "start", unit)
+		_, _ = startAppUnit(unit)
 	}
 	_ = os.Remove(notePath)
 }
@@ -284,10 +284,12 @@ func renameFollow(payload map[string]any, oldName, newName, home, newHome string
 		gid, _ := strconv.Atoi(account.Gid)
 		_, err = rewriteHtaccess(newHome, home, uid, gid)
 		check("protected folders", err)
+		removeContainerRun(uid)
 	}
+	check("user numbers for containers", renameSubIDs(oldName, newName))
 	for _, unit := range note.Units {
 		name := renamedUnit(unit, oldName, newName)
-		if out, err := runFor(60*time.Second, "systemctl", "start", name); err != nil {
+		if out, err := startAppUnit(name); err != nil {
 			warnings = append(warnings, "app "+name+" did not start: "+lastLines(out, 2))
 		}
 	}
@@ -308,7 +310,7 @@ func renameAppUnit(unit, oldName, newName, home, newHome string) error {
 		return err
 	}
 	name := renamedUnit(unit, oldName, newName)
-	lines := strings.Split(moveHomeText(string(raw), home, newHome), "\n")
+	lines := strings.Split(appUnitHome(string(raw), home, newHome), "\n")
 	for i, line := range lines {
 		switch line {
 		case "User=" + oldName:

@@ -13,7 +13,7 @@ import (
 
 // listApps returns the apps of one account.
 func (s *Server) listApps(w http.ResponseWriter, r *http.Request, accountID int64) {
-	rows, err := s.Store.DB.Query(`SELECT id,name,runtime,command,port,app_root,domain,url,db_name,db_user,status,last_error FROM app_services WHERE account_id=? ORDER BY id DESC`, accountID)
+	rows, err := s.Store.DB.Query(`SELECT id,name,runtime,command,port,app_root,domain,url,db_name,db_user,status,last_error FROM app_services WHERE account_id=? AND runtime<>'container' ORDER BY id DESC`, accountID)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -126,7 +126,7 @@ func (s *Server) appDomainFree(w http.ResponseWriter, accountID, appID int64, do
 	}
 	var sites, apps int
 	err := s.Store.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM sites WHERE account_id=? AND domain=? AND site_type NOT IN ('redirect','alias')),
-		(SELECT COUNT(*) FROM app_services WHERE account_id=? AND domain=? AND runtime IN ('node','python','ruby') AND id<>?)`, accountID, domain, accountID, domain, appID).Scan(&sites, &apps)
+		(SELECT COUNT(*) FROM app_services WHERE account_id=? AND domain=? AND runtime IN ('node','python','ruby','container') AND id<>?)`, accountID, domain, accountID, domain, appID).Scan(&sites, &apps)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return false
@@ -265,7 +265,7 @@ func (s *Server) appAction(w http.ResponseWriter, r *http.Request, accountID int
 	}
 	var owner int64
 	var name, username, endpoint, dbName, dbUser, runtime, domain string
-	if err := s.Store.DB.QueryRow(`SELECT a.account_id,a.name,ac.username,n.endpoint,a.db_name,a.db_user,a.runtime,a.domain FROM app_services a JOIN accounts ac ON ac.id=a.account_id JOIN nodes n ON n.id=ac.node_id WHERE a.id=?`, id).Scan(&owner, &name, &username, &endpoint, &dbName, &dbUser, &runtime, &domain); err != nil || (accountID > 0 && owner != accountID) {
+	if err := s.Store.DB.QueryRow(`SELECT a.account_id,a.name,ac.username,n.endpoint,a.db_name,a.db_user,a.runtime,a.domain FROM app_services a JOIN accounts ac ON ac.id=a.account_id JOIN nodes n ON n.id=ac.node_id WHERE a.id=? AND a.runtime<>'container'`, id).Scan(&owner, &name, &username, &endpoint, &dbName, &dbUser, &runtime, &domain); err != nil || (accountID > 0 && owner != accountID) {
 		writeError(w, 404, "not_found", "App not found")
 		return
 	}

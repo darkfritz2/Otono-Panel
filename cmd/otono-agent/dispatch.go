@@ -67,12 +67,20 @@ func dispatch(req request) (map[string]any, error) {
 		return networkNameservers(req.Payload)
 	case "network.ip":
 		return networkIP(req.Payload)
+	case "network.move":
+		return networkMove(req.Payload)
 	case "security.advisor":
 		return securityAdvisor(req.Payload)
 	case "mariadb.tuning":
 		return mariadbTuning(req.Payload)
 	case "waf.crs":
 		return wafCRS(req.Payload)
+	case "waf.hits": // waf_rules.go
+		return wafHits(req.Payload)
+	case "waf.rule":
+		serverToolMu.Lock()
+		defer serverToolMu.Unlock() // writes a site's config, as site.apply does
+		return wafRuleSwitch(req.Payload)
 	case "software.packages":
 		return softwarePackages(req.Payload)
 	case "dns.cluster.apply":
@@ -87,6 +95,12 @@ func dispatch(req request) (map[string]any, error) {
 		return appDeploy(req.Payload)
 	case "app.control":
 		return appControl(req.Payload)
+	case "container.engine":
+		return containerEngine(req.Payload)
+	case "container.deploy":
+		return containerDeploy(req.Payload)
+	case "container.control":
+		return containerControl(req.Payload)
 	case "wordpress.manage":
 		return wordpressManage(req.Payload)
 	case "wordpress.site":
@@ -337,6 +351,10 @@ func dispatch(req request) (map[string]any, error) {
 		return databaseRename(req.Payload)
 	case "database.repair":
 		return databaseRepair(req.Payload)
+	case "database.queries": // db_queries.go
+		return databaseQueries(req.Payload)
+	case "database.query.stop":
+		return databaseQueryStop(req.Payload)
 	case "postgres.query": // postgres_query.go
 		return postgresQuery(req.Payload)
 	case "postgres.release":
@@ -579,8 +597,12 @@ func dispatch(req request) (map[string]any, error) {
 		return nginxSettingsOp(req.Payload)
 	case "nginx.cache.purge":
 		return nginxCachePurge(req.Payload)
+	case "lscache": // lscache.go, docs/LITESPEED.md
+		return lscacheOp(req.Payload)
 	case "csf":
 		return csfOp(req.Payload)
+	case "csf.manage":
+		return csfManage(req.Payload)
 	case "fail2ban":
 		return fail2banOp(req.Payload)
 	case "lsadmin":

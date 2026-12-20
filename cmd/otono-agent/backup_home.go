@@ -31,6 +31,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -214,12 +215,16 @@ func backupHome(payload map[string]any) (map[string]any, error) {
 		outR.CloseWithError(errors.New("writer ended"))
 		writeDone <- err
 	}()
+	storeOut := "--exclude=./backups" // twice is harmless
+	if containerStoreOut() {
+		storeOut = "--exclude=./" + containerStore
+	}
 	inR, inW := io.Pipe()
 	readDone := make(chan error, 1)
 	go func() {
 		stderr := &cappedBuffer{limit: 4096}
 		err := userRunIO(username, home, 6*time.Hour, nil, strings.NewReader(""), inW, stderr,
-			"tar", "-cf", "-", "--exclude=./backups", "--warning=no-file-changed", "--ignore-failed-read", "-C", home, ".")
+			"tar", "-cf", "-", "--exclude=./backups", storeOut, "--warning=no-file-changed", "--ignore-failed-read", "-C", home, ".")
 		if err != nil {
 			err = fmt.Errorf("read home: %v: %s", err, lastLines(stderr.String(), 2))
 		}
@@ -363,6 +368,7 @@ func backupHomeRestore(payload map[string]any) (map[string]any, error) {
 	// edited archive can only give the user files they could write anyway) and the dumps to
 	// a root-only folder. The dumps are imported only when the sum matches at the end: SQL
 	// that root runs is SQL the agent itself wrote.
+	defer pauseContainers(username)()
 	staging, err := os.MkdirTemp("/var/lib/otono-agent", "homerestore-")
 	if err != nil {
 		return nil, err
@@ -607,6 +613,9 @@ func backupAccountRestore(payload map[string]any) (map[string]any, error) {
 		if len(chosen) == 0 && len(allowed) == 0 {
 			return nil, errors.New("choose files, folders or databases to restore")
 		}
+	}
+	if want == nil || slices.ContainsFunc(chosen, func(c string) bool { return c == "containers" || strings.HasPrefix(c, "containers/") }) {
+		defer pauseContainers(username)()
 	}
 	staging, err := os.MkdirTemp("/var/lib/otono-agent", "restore-")
 	if err != nil {

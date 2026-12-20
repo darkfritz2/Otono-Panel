@@ -108,6 +108,13 @@ var routeTable = map[string]string{
 		PUT /api/account/apps/{id}/domain
 		POST /api/account/apps/{id}/action
 		POST /api/account/wordpress
+		GET /api/account/containers
+		POST /api/account/containers
+		PUT /api/account/containers/{id}
+		DELETE /api/account/containers/{id}
+		POST /api/account/containers/{id}/action
+		GET /api/account/containers/{id}/logs
+		GET /api/account/containers/{id}/usage
 		GET /api/account/catalog
 		POST /api/account/catalog/{key}
 		GET /api/account/apps/{id}/wordpress
@@ -123,6 +130,7 @@ var routeTable = map[string]string{
 		POST /api/account/wordpress/sites/{id}/login session
 		POST /api/account/wordpress/sites/{id}/extensions
 		POST /api/account/wordpress/sites/{id}/clone
+		POST /api/account/lscache/plugin
 		GET /api/account/software/{kind}
 		POST /api/account/software/{kind}`,
 	"databases": `
@@ -136,6 +144,8 @@ var routeTable = map[string]string{
 		POST /api/databases/{id}/postgres
 		POST /api/databases/{id}/rename
 		POST /api/databases/{id}/repair
+		GET /api/databases/queries
+		POST /api/databases/queries/stop session
 		GET /api/databases/users
 		POST /api/databases/users
 		DELETE /api/databases/users/{name}
@@ -252,6 +262,9 @@ var routeTable = map[string]string{
 		GET /api/account/cache
 		PATCH /api/account/cache
 		POST /api/account/cache/purge
+		GET /api/account/lscache
+		PATCH /api/account/lscache
+		POST /api/account/lscache/purge
 		GET /api/account/ip-blocker
 		POST /api/account/ip-blocker
 		DELETE /api/account/ip-blocker/{id}

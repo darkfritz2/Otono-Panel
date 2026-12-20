@@ -391,6 +391,11 @@ func networkIP(payload map[string]any) (map[string]any, error) {
 		args := []string{"addr", "add", cidr, "dev", iface}
 		if addr.Is6() {
 			args = append(args, "nodad")
+			if payload["keepSource"] == true {
+				// Linux prefers the newest IPv6 address for outgoing connections. Mail would leave from
+				// it before its PTR and SPF records are ready. This way it only answers.
+				args = append(args, "preferred_lft", "0")
+			}
 		}
 		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("ip add: %s", strings.TrimSpace(string(out)))

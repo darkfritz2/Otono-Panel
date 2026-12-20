@@ -72,7 +72,7 @@ Release validation and known gaps: [docs/RELEASE_VALIDATION.md](docs/RELEASE_VAL
 Security review remediation: [docs/SECURITY_REMEDIATION.md](docs/SECURITY_REMEDIATION.md).
 
 Not fully validated in this build: real cPanel transfer, public ACME issuance,
-CSF on a host with CSF installed, live OLS/LSWS, and external S3/Drive/WebDAV/
+live OLS/LSWS, and external S3/Drive/WebDAV/
 Rsync destinations. MailScanner is installed by the agent when an
 administrator turns it on; it is not bundled.
 
@@ -183,6 +183,7 @@ docs/INSTALLATION.md        installer, health check, CI and release gate
 docs/DOMAINS.md             addon, subdomain, alias and redirect domains
 docs/ACCOUNT_TOOLS.md       rename, convert an addon domain, bulk actions
 docs/APPS.md                Node.js, Python, Ruby, WordPress and the app catalog
+docs/CONTAINERS.md          containers and ready AI apps (rootless Podman)
 docs/CRON.md                cron jobs
 docs/GIT_DEPLOY.md          Git deployment
 docs/WEB_PROTECTION.md      directory privacy and IP blocker
@@ -192,6 +193,7 @@ docs/STATS.md               website statistics
 docs/EMAIL_TOOLS.md         domain forwarding, CSV import, archive
 docs/MAIL_TOOLS.md          mail, file and log tools
 docs/SERVER_ADMIN.md        server administration, tweak settings, panel designs
+docs/IP_ADDRESSES.md        reserved addresses, moving the server to new addresses
 docs/SERVER_TOOLS.md        server tools
 docs/MONITOR.md             monitor and PHP tracing
 docs/SECURITY_CENTER.md     security center and account resources

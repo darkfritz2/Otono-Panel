@@ -7,16 +7,12 @@ package main
 // way back to firewalld carries ports opened under CSF over again.
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
+	"log"
 	"net/netip"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -26,9 +22,6 @@ import (
 )
 
 const (
-	csfVersion      = "16.01"
-	csfURL          = "https://github.com/Aetherinox/csf-firewall/releases/download/16.01/csf-firewall-v16.01.tgz"
-	csfSHA256       = "f71b47818c189318495ef4e826d4a99f59ce4e460c9119455743c53f0c8eea62"
 	csfBin          = "/usr/sbin/csf"
 	csfConf         = "/etc/csf/csf.conf"
 	firewallState   = "/etc/otono/firewall" // "csf-pending", "csf" or "firewalld"
@@ -75,50 +68,30 @@ func csfActive() bool {
 	return (m == "csf" || m == "csf-pending") && fileExists(csfBin)
 }
 
-// csfOp: {action: status|install|enable|confirm|disable}.
+// csfOp: {action: status|check|install|update|enable|confirm|disable}.
 func csfOp(payload map[string]any) (map[string]any, error) {
 	action := str(payload, "action")
 	switch action {
 	case "", "status":
 		return csfStatus(), nil
-	case "install", "enable", "disable":
+	case "check":
+		_, _ = csfLatest() // what went wrong is in the status
+		return csfStatus(), nil
+	case "install", "update", "enable", "disable":
 		// lfd mails root when LF_ALERT_TO is empty, and SELinux blocks local delivery to /root/Maildir.
 		alertTo := str(payload, "alertTo")
 		if !csfAlertRE.MatchString(alertTo) {
 			alertTo = ""
 		} // a bad stored address must not block the firewall change
-		csfTask.Lock()
-		if csfTask.busy {
-			csfTask.Unlock()
-			return nil, errors.New("a firewall change is already running")
+		run := map[string]func() ([]string, error){
+			"install": func() ([]string, error) { return csfInstall(alertTo) },
+			"update":  csfUpdate,
+			"enable":  func() ([]string, error) { return csfEnable(alertTo) },
+			"disable": csfDisable,
+		}[action]
+		if err := csfBackground(action, run); err != nil {
+			return nil, err
 		}
-		csfTask.busy, csfTask.action, csfTask.lastErr, csfTask.notes = true, action, "", nil
-		csfTask.Unlock()
-		go func() {
-			var notes []string
-			var err error
-			defer func() {
-				if r := recover(); r != nil {
-					err = fmt.Errorf("internal error: %v", r)
-				}
-				csfTask.Lock()
-				csfTask.busy, csfTask.lastEnd, csfTask.notes = false, time.Now(), notes
-				if err != nil {
-					csfTask.lastErr = err.Error()
-				}
-				csfTask.Unlock()
-			}()
-			csfMu.Lock()
-			defer csfMu.Unlock()
-			switch action {
-			case "install":
-				notes, err = csfInstall(alertTo)
-			case "enable":
-				notes, err = csfEnable(alertTo)
-			case "disable":
-				notes, err = csfDisable()
-			}
-		}()
 		return csfStatus(), nil
 	case "confirm":
 		csfMu.Lock()
@@ -129,6 +102,35 @@ func csfOp(payload map[string]any) (map[string]any, error) {
 		return csfStatus(), nil
 	}
 	return nil, errors.New("unknown action")
+}
+
+// csfBackground runs one change of the firewall at a time; the status shows how it ended.
+func csfBackground(action string, run func() ([]string, error)) error {
+	csfTask.Lock()
+	defer csfTask.Unlock()
+	if csfTask.busy {
+		return errors.New("a firewall change is already running")
+	}
+	csfTask.busy, csfTask.action, csfTask.lastErr, csfTask.notes = true, action, "", nil
+	go func() {
+		var notes []string
+		var err error
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("internal error: %v", r)
+			}
+			csfTask.Lock()
+			csfTask.busy, csfTask.lastEnd, csfTask.notes = false, time.Now(), notes
+			if err != nil {
+				csfTask.lastErr = err.Error()
+			}
+			csfTask.Unlock()
+		}()
+		csfMu.Lock()
+		defer csfMu.Unlock()
+		notes, err = run()
+	}()
+	return nil
 }
 
 // csfStatus reports the install state, the mode, the running units and the last background task.
@@ -143,7 +145,10 @@ func csfStatus() map[string]any {
 	if mode == "" {
 		mode = "firewalld"
 	}
-	out := map[string]any{"installed": fileExists(csfBin), "mode": mode, "version": csfVersion, "task": task,
+	installed := csfInstalledVersion()
+	latest, latestErr := csfLatestSeen()
+	out := map[string]any{"installed": fileExists(csfBin), "mode": mode, "version": installed, "latest": latest, "latestError": latestErr,
+		"updateAvailable": installed != "" && latest != "" && csfNewer(latest, installed), "task": task,
 		"csfRunning": unitActive("csf"), "lfdRunning": unitActive("lfd"), "firewalldRunning": unitActive("firewalld"),
 		"pending": mode == "csf-pending", "kernelReady": csfKernelReady()}
 	if raw, err := os.ReadFile(csfConf); err == nil {
@@ -169,7 +174,7 @@ func csfKernelReady() bool {
 	return true
 }
 
-// csfInstall installs the pinned CSF release with TESTING on, then puts firewalld back:
+// csfInstall installs the newest CSF release with TESTING on, then puts firewalld back:
 // CSF stays off until the administrator switches.
 func csfInstall(alertTo string) ([]string, error) {
 	var notes []string
@@ -191,71 +196,28 @@ func csfInstall(alertTo string) ([]string, error) {
 			notes = append(notes, p+" not available (optional)")
 		}
 	}
-	_ = os.RemoveAll(csfWorkDir)
-	if err := os.MkdirAll(csfWorkDir, 0700); err != nil {
+	version, err := csfLatest()
+	if err != nil {
+		return notes, err
+	}
+	dir, err := csfFetch(version)
+	if err != nil {
 		return notes, err
 	}
 	defer os.RemoveAll(csfWorkDir)
-	archive := filepath.Join(csfWorkDir, "csf.tgz")
-	if err := csfDownload(archive); err != nil {
-		return notes, err
-	}
-	if out, err := runFor(2*time.Minute, "tar", "-xzf", archive, "-C", csfWorkDir, "--no-same-owner"); err != nil {
-		return notes, fmt.Errorf("unpack: %s", lastLines(out, 2))
-	}
-	dir := filepath.Join(csfWorkDir, "csf")
-	test := exec.Command("perl", "csftest.pl")
-	test.Dir = dir
-	result, _ := test.CombinedOutput()
-	if !strings.Contains(string(result), "RESULT: csf should function on this server") {
-		return notes, fmt.Errorf("CSF test failed: %s", lastLines(string(result), 3))
-	}
-	install := exec.Command("sh", "install.sh")
-	install.Dir = dir
-	out, err := install.CombinedOutput()
-	// CSF's installer stops and masks firewalld: it comes straight back, and CSF stays off
-	// until the administrator switches.
-	_, _ = runFor(time.Minute, "systemctl", "disable", "--now", "lfd", "csf")
-	_, _ = runFor(time.Minute, "systemctl", "unmask", "firewalld")
-	if o, e := runFor(2*time.Minute, "systemctl", "enable", "--now", "firewalld"); e != nil {
-		return notes, fmt.Errorf("firewalld did not come back after the CSF install: %s", lastLines(o, 2))
+	err = csfRunInstaller(dir)
+	if e := csfStandDown(); e != nil {
+		return notes, e
 	}
 	if err != nil {
-		return notes, fmt.Errorf("CSF install: %s", lastLines(string(out), 3))
+		return notes, err
 	}
 	if err := csfSetValues(map[string]string{"TESTING": "1", "TESTING_INTERVAL": "15", "AUTO_UPDATES": "0",
 		// Outgoing traffic stays open, as under firewalld: backups, webhooks and mail must keep working.
 		"TCP_OUT": "1:65535", "UDP_OUT": "1:65535", "TCP6_OUT": "1:65535", "UDP6_OUT": "1:65535", "LF_ALERT_TO": alertTo}); err != nil {
 		return notes, err
 	}
-	return append(notes, "CSF "+csfVersion+" installed; firewalld is still the firewall"), nil
-}
-
-// csfDownload fetches the release and refuses it unless its SHA-256 matches the pinned value.
-func csfDownload(path string) error {
-	client := &http.Client{Timeout: 3 * time.Minute}
-	resp, err := client.Get(csfURL)
-	if err != nil {
-		return fmt.Errorf("download CSF: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("download CSF: HTTP %d", resp.StatusCode)
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-	if err != nil {
-		return err
-	}
-	sum := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, sum), io.LimitReader(resp.Body, 64<<20))
-	f.Close()
-	if err != nil {
-		return err
-	}
-	if hex.EncodeToString(sum.Sum(nil)) != csfSHA256 {
-		return errors.New("the CSF download does not match the expected SHA-256; not installed")
-	}
-	return nil
+	return append(notes, "CSF "+version+" installed; firewalld is still the firewall"), nil
 }
 
 // csfSetValues sets KEY = "value" lines in csf.conf.
@@ -441,6 +403,7 @@ func csfEnable(alertTo string) ([]string, error) {
 	if err := writeFileAtomic(firewallState, []byte("csf-pending\n"), 0600); err != nil {
 		return notes, err
 	}
+	_ = os.Remove("/etc/csf/csf.error")
 	_ = os.Remove("/etc/csf/csf.disable") // left by "csf -x" of an earlier rollback: CSF would load no rules
 	_, _ = runFor(time.Minute, "systemctl", "stop", "firewalld")
 	out, err := runFor(2*time.Minute, "systemctl", "start", "csf")
@@ -467,13 +430,9 @@ func csfConfirm() error {
 	if err := csfSetValues(map[string]string{"TESTING": "0"}); err != nil {
 		return err
 	}
-	out, err := runFor(3*time.Minute, csfBin, "-ra")
-	if err == nil && !csfRulesLoaded() {
-		err = errors.New("no CSF rules are loaded")
-	}
-	if err != nil {
+	if err := csfReload(); err != nil {
 		_ = csfSetValues(map[string]string{"TESTING": "1"})
-		return fmt.Errorf("CSF reload failed, the rollback stays scheduled: %v %s", err, lastLines(out, 2))
+		return fmt.Errorf("CSF reload failed, the rollback stays scheduled: %w", err)
 	}
 	if out, err := runFor(30*time.Second, "systemctl", "stop", csfRollbackUnit+".timer"); err != nil {
 		return fmt.Errorf("stop the rollback timer: %s", lastLines(out, 2))
@@ -491,7 +450,32 @@ func csfConfirm() error {
 // csfRulesLoaded checks the live ruleset, not an exit code.
 func csfRulesLoaded() bool {
 	out, err := runFor(30*time.Second, "iptables", "-S")
-	return err == nil && strings.Contains(out, "-N ALLOWIN") && strings.Contains(out, "-N LOCALINPUT")
+	if err != nil || !strings.Contains(out, "-N ALLOWIN") || !strings.Contains(out, "-N LOCALINPUT") {
+		return false
+	}
+	// csf only warns about a rule that iptables refused: look for the two that keep us in.
+	if raw, err := os.ReadFile(csfConf); err == nil {
+		if m := csfListRE("TCP_IN").FindStringSubmatch(string(raw)); m != nil {
+			for _, port := range append(sshPorts(), panelPortEnv()) {
+				if csfPortOpen(m[2], port) && !csfRuleOpen(out, port) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+var csfInputRE = regexp.MustCompile(`(?m)^-A INPUT .*-p tcp .*--dport (\d+(?::\d+)?) .*-j ACCEPT$`)
+
+// csfRuleOpen reports whether the live rules let new connections to a TCP port in from anywhere.
+func csfRuleOpen(rules string, port int) bool {
+	for _, m := range csfInputRE.FindAllStringSubmatch(rules, -1) {
+		if !strings.Contains(m[0], " -s ") && csfPortOpen(m[1], port) {
+			return true
+		}
+	}
+	return false
 }
 
 // csfDisable goes back to firewalld and opens there the ports that were opened under CSF.
@@ -540,6 +524,21 @@ func csfDisable() ([]string, error) {
 // csfRecover runs at agent start: a switch that was never confirmed and whose timer is gone
 // (for example after a reboot) goes back to firewalld.
 func csfRecover() {
+	csfMu.Lock()
+	defer csfMu.Unlock()
+	csfLabelCron() // installs before 2026-12-20 left the label crond refuses
+	// The agent stopped in the middle of CSF's installer, which turns firewalld off on its way.
+	_ = os.Remove(csfUndoFile + ".new")
+	if fileExists(csfUndoFile) {
+		if err := csfPutBack(); err != nil {
+			log.Printf("csf: undo the interrupted update: %v", err)
+		}
+	} else if fileExists(csfWorkDir) && !csfActive() {
+		if err := csfStandDown(); err != nil {
+			log.Printf("csf: undo the interrupted install: %v", err)
+		}
+	}
+	_ = os.RemoveAll(csfWorkDir)
 	if firewallMode() == "csf-pending" && !unitActive(csfRollbackUnit+".timer") {
 		_, _ = runFor(2*time.Minute, "/bin/sh", "-c", csfRollbackScript)
 	}

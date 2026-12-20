@@ -202,6 +202,7 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 	} else {
 		notes = append(notes, "FTP accounts (this backup has no FTP list: add them again)")
 	}
+	notes = append(notes, w.restoreContainers(accountID, panel["containers"])...)
 	// The certificates came back after the sites were made: write the sites again with them.
 	if _, err := w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',JSON_OBJECT('siteId',id) FROM sites WHERE account_id=? AND status='active'", accountID); err != nil {
 		notes = append(notes, "sites ("+err.Error()+")")
@@ -282,6 +283,7 @@ func (w *Worker) reapplyAccount(accountID int64, endpoint, username, home string
 			notes = append(notes, "FTP "+name+" (new password: set one)")
 		}
 	}
+	notes = append(notes, w.restoreContainers(accountID, panel["containers"])...)
 	queue("dns.apply", "JSON_OBJECT('zoneId',id) FROM dns_zones WHERE account_id=?", accountID)
 	queue("site.apply", "JSON_OBJECT('siteId',id) FROM sites WHERE account_id=? AND status='active'", accountID)
 	return notes
@@ -476,7 +478,7 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) map[string
 		}
 		rows.Close()
 	}
-	return map[string]any{"version": 1, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "catchall": catchall, "ftp": ftp}
+	return map[string]any{"version": 1, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "catchall": catchall, "ftp": ftp, "containers": w.backupContainers(accountID)}
 }
 
 // catchallOf asks the server for a mail domain's catch-all destination, "" for none.

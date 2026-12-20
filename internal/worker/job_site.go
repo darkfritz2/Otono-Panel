@@ -101,11 +101,14 @@ func (w *Worker) jobAppDeploy(j *job) {
 	}
 	_, _ = w.Store.DB.Exec("UPDATE app_services SET status='active',last_error='' WHERE id=?", j.payload.AppID)
 	// The agent only points a site at an app whose unit is there, so the site comes after it.
-	if domain != "" {
-		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',JSON_OBJECT('siteId',s.id) FROM sites s JOIN app_services a ON a.account_id=s.account_id LEFT JOIN sites p ON p.id=s.parent_id
-			WHERE a.id=? AND (s.domain=a.domain OR (s.site_type='alias' AND p.domain=a.domain)) AND s.status NOT IN ('suspended','terminated')`, j.payload.AppID)
-	}
+	w.queueAppSites(j.payload.AppID)
 	j.done()
+}
+
+// queueAppSites queues the config of the domain an app serves, aliases included.
+func (w *Worker) queueAppSites(appID int64) {
+	_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',JSON_OBJECT('siteId',s.id) FROM sites s JOIN app_services a ON a.account_id=s.account_id LEFT JOIN sites p ON p.id=s.parent_id
+		WHERE a.id=? AND a.domain<>'' AND (s.domain=a.domain OR (s.site_type='alias' AND p.domain=a.domain)) AND s.status NOT IN ('suspended','terminated')`, appID)
 }
 
 // jobWordPressManage updates a WordPress site, or copies it to a staging site.
@@ -286,12 +289,13 @@ func (w *Worker) sitePayload(siteID int64) (endpoint string, call map[string]any
 	var wafMode, siteType, redirectTo string
 	var entryProcesses int
 	var mimeTypes, handlers, compression, compressionTypes string
-	var accountStatus, siteStatus string
+	var accountStatus, siteStatus, lscacheSite string
+	var lscache int
 	if err := w.Store.DB.QueryRow(`SELECT s.domain,s.document_root,s.php_version,s.engine,a.username,n.endpoint,a.ip_address,a.nginx_cache,a.nginx_cache_ttl,a.waf_enabled,a.waf_mode,s.site_type,s.redirect_to,COALESCE(a.lim_entry_processes,p.entry_processes,10),
-		COALESCE(s.mime_types,'[]'),COALESCE(s.handlers,'[]'),s.compression,COALESCE(s.compression_types,'[]'),a.status,s.status
+		COALESCE(s.mime_types,'[]'),COALESCE(s.handlers,'[]'),s.compression,COALESCE(s.compression_types,'[]'),a.status,s.status,`+store.LSCacheOnSQL+`,`+store.LSCacheSiteSQL+`
 		FROM sites s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=s.node_id LEFT JOIN packages p ON p.id=a.package_id WHERE s.id=?`, siteID).Scan(
 		&domain, &root, &phpVersion, &engine, &username, &endpoint, &ipAddress, &cacheEnabled, &cacheTTL, &wafEnabled, &wafMode, &siteType, &redirectTo, &entryProcesses,
-		&mimeTypes, &handlers, &compression, &compressionTypes, &accountStatus, &siteStatus); err != nil {
+		&mimeTypes, &handlers, &compression, &compressionTypes, &accountStatus, &siteStatus, &lscache, &lscacheSite); err != nil {
 		return "", nil, false, err
 	}
 	if accountStatus == "suspended" || accountStatus == "terminated" || siteStatus == "suspended" || siteStatus == "terminated" {
@@ -306,13 +310,14 @@ func (w *Worker) sitePayload(siteID int64) (endpoint string, call map[string]any
 	var appPort int
 	if siteType != "redirect" {
 		if err := w.Store.DB.QueryRow(`SELECT COALESCE(MAX(a.port),0) FROM sites s LEFT JOIN sites p ON p.id=s.parent_id AND s.site_type='alias'
-			JOIN app_services a ON a.account_id=s.account_id AND a.domain IN (s.domain,p.domain) WHERE s.id=? AND a.runtime IN ('node','python','ruby')`, siteID).Scan(&appPort); err != nil {
+			JOIN app_services a ON a.account_id=s.account_id AND a.domain IN (s.domain,p.domain) WHERE s.id=? AND a.runtime IN ('node','python','ruby','container')`, siteID).Scan(&appPort); err != nil {
 			return "", nil, false, err
 		}
 	}
 	return endpoint, map[string]any{"appPort": appPort, "domain": domain, "documentRoot": root, "phpVersion": phpVersion, "engine": engine, "account": username, "ipAddress": ipAddress, "cacheEnabled": cacheEnabled != 0, "cacheTTL": cacheTTL, "wafEnabled": wafEnabled != 0, "wafMode": wafMode, "siteType": siteType, "redirectTo": redirectTo, "entryProcesses": entryProcesses,
 		"mimeTypes": mimeList, "handlers": handlerList, "compression": compression, "compressionTypes": compressionList,
-		"phpSettings": phpSettings, "phpExtOn": phpExtOn, "phpExtOff": phpExtOff, "phpDomains": phpDomains}, false, nil
+		"phpSettings": phpSettings, "phpExtOn": phpExtOn, "phpExtOff": phpExtOff, "phpDomains": phpDomains,
+		"lscache": lscache != 0, "lscacheSite": lscacheSite}, false, nil
 }
 
 // addLSPHPVersions lists the lsphp versions an OpenLiteSpeed switch installed, as the PHP

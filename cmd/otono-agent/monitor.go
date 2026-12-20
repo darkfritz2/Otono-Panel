@@ -116,7 +116,7 @@ func monitorDB() (map[string]any, error) {
 	rows, _ = mysqlRows(`SELECT ID, USER, IFNULL(DB,''), COMMAND, TIME, IFNULL(STATE,''), LEFT(IFNULL(INFO,''),400) FROM information_schema.PROCESSLIST WHERE COMMAND NOT IN ('Sleep','Daemon','Binlog Dump') AND TIME >= 2 AND ID <> CONNECTION_ID() ORDER BY TIME DESC LIMIT 30`)
 	for _, r := range rows {
 		if len(r) == 7 {
-			running = append(running, map[string]any{"id": atoi64(r[0]), "user": r[1], "db": r[2], "command": r[3], "seconds": atoi64(r[4]), "state": r[5], "query": r[6]})
+			running = append(running, map[string]any{"id": atoi64(r[0]), "user": r[1], "db": r[2], "command": r[3], "seconds": atoi64(r[4]), "state": r[5], "query": hideSecrets(r[6])})
 		}
 	}
 	idle := []map[string]any{}
@@ -130,7 +130,7 @@ func monitorDB() (map[string]any, error) {
 	rows, _ = mysqlRows(`SELECT r.trx_mysql_thread_id, LEFT(IFNULL(r.trx_query,''),300), TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW()), b.trx_mysql_thread_id, LEFT(IFNULL(b.trx_query,''),300) FROM information_schema.INNODB_LOCK_WAITS w JOIN information_schema.INNODB_TRX r ON r.trx_id = w.requesting_trx_id JOIN information_schema.INNODB_TRX b ON b.trx_id = w.blocking_trx_id LIMIT 20`)
 	for _, r := range rows {
 		if len(r) == 5 {
-			waits = append(waits, map[string]any{"waitingId": atoi64(r[0]), "waitingQuery": r[1], "seconds": atoi64(r[2]), "blockingId": atoi64(r[3]), "blockingQuery": r[4]})
+			waits = append(waits, map[string]any{"waitingId": atoi64(r[0]), "waitingQuery": hideSecrets(r[1]), "seconds": atoi64(r[2]), "blockingId": atoi64(r[3]), "blockingQuery": hideSecrets(r[4])})
 		}
 	}
 	sizes := []map[string]any{}

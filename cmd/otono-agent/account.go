@@ -93,10 +93,15 @@ func cleanupSite(domain, username string) {
 		_ = os.Remove(filepath.Join("/etc/otono/ssl", domain+".key"))
 		_ = os.Remove(filepath.Join(acmeHTTPDir, domain))
 		removeCSRKeys(domain)
+		wafOffForget(domain)
 	}
 	_ = reloadNginx()
 	_ = exec.Command("systemctl", "reload", httpdUnit()).Run()
 	dropSuspendedPage(domain)
+	// The folder stays, empty: other sites on the same document root may still use it.
+	if _, err := lscacheEmpty(domain); err != nil {
+		log.Printf("LiteSpeed cache of %s: %v", domain, err)
+	}
 	if usernameRE.MatchString(username) {
 		removeSitePools(username+"-"+safe, "")
 		_ = layout.Default().RemoveDomain(username, domain)
@@ -260,9 +265,11 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 			log.Printf("suspend %s: %v", username, err)
 		}
 	}
+	running := []string{} // the apps a suspend stops
 	if active {
 		openHome(home)
 	} else {
+		running = stopContainers(username)
 		_ = os.Chmod(home, 0)
 	}
 	if active {
@@ -272,7 +279,7 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 		if raw, err := os.ReadFile(stopped); err == nil {
 			for _, unit := range accountAppUnits(username) {
 				if slices.Contains(strings.Fields(string(raw)), unit) {
-					_, _ = runFor(60*time.Second, "systemctl", "start", unit)
+					_, _ = startAppUnit(unit)
 				}
 			}
 			_ = os.Remove(stopped)
@@ -284,7 +291,6 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 		_ = exec.Command("usermod", "-L", username).Run()
 		// What already runs as the user would go on, and could open the home again: its apps
 		// and every process end here, as for a move or a terminate.
-		running := []string{}
 		for _, unit := range accountAppUnits(username) {
 			if exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil {
 				running = append(running, unit)

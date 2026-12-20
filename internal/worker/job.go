@@ -61,6 +61,8 @@ func offLoop(handler func(*Worker, *job)) func(*Worker, *job) {
 // account.move stays running until pollMoves ends it, and panel.update can put itself
 // back in the queue.
 var jobHandlers = map[string]func(*Worker, *job){
+	"container.deploy":  (*Worker).jobContainerDeploy,
+	"container.install": (*Worker).jobContainerInstall,
 	"account.convert":   (*Worker).jobAccountConvert,
 	"account.dblock":    (*Worker).jobAccountDBLock,
 	"account.ip":        (*Worker).jobAccountIP,
@@ -105,6 +107,8 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"git.deploy": (*Worker).jobGitDeploy,
 
+	"lscache.purge": (*Worker).jobLSCachePurge,
+
 	"mail.archive":        (*Worker).jobMailArchive,
 	"mail.auth":           (*Worker).jobMailAuth,
 	"mail.cleanup":        (*Worker).jobMailCleanup,
@@ -131,6 +135,8 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"mariadb.upgrade": (*Worker).jobMariadbUpgrade,
 
+	"network.move": (*Worker).jobNetworkMove,
+
 	"php.configure": (*Worker).jobPHPConfigure,
 	"php.extension": (*Worker).jobPHPExtension,
 
@@ -150,6 +156,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"wordpress.extension": (*Worker).jobWordPressExtension,
 	"wordpress.install":   (*Worker).jobWordPressInstall,
+	"wordpress.lscache":   (*Worker).jobLSCachePlugin,
 	"wordpress.staging":   (*Worker).jobWordPressManage,
 	"wordpress.update":    (*Worker).jobWordPressManage,
 }
@@ -189,6 +196,9 @@ type jobPayload struct {
 	TLSOptional    bool           `json:"tlsOptional"`
 	Staging        bool           `json:"staging"`
 	SiteID         int64          `json:"siteId"`
+	SiteIDs        []int64        `json:"siteIds"`
+	AppIDs         []int64        `json:"appIds"`
+	All            bool           `json:"all"`
 	DatabaseID     int64          `json:"databaseId"`
 	RemoteHosts    []string       `json:"remoteHosts"`
 	Enabled        bool           `json:"enabled"`
@@ -235,4 +245,5 @@ type jobPayload struct {
 	Kind           string         `json:"kind"`
 	Name           string         `json:"name"`
 	Action         string         `json:"action"`
+	MoveID         int64          `json:"moveId"`
 }

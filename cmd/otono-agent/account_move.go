@@ -183,6 +183,15 @@ func accountMove(payload map[string]any) (map[string]any, error) {
 // freezeAccount takes the tree away from the account: root-owned top directory, no
 // crontab, no app units, no processes.
 func freezeAccount(state *moveState) error {
+	if state.Units == nil {
+		state.Units = []string{}
+		for _, unit := range accountAppUnits(state.Username) {
+			if _, err := runFor(10*time.Second, "systemctl", "is-active", "--quiet", unit); err == nil {
+				state.Units = append(state.Units, unit)
+			}
+		}
+	}
+	stopContainers(state.Username)
 	if err := os.Lchown(state.From, 0, 0); err != nil {
 		return err
 	}
@@ -198,14 +207,6 @@ func freezeAccount(state *moveState) error {
 				return err
 			}
 			_ = exec.Command("crontab", "-u", state.Username, "-r").Run()
-		}
-	}
-	if state.Units == nil {
-		state.Units = []string{}
-		for _, unit := range accountAppUnits(state.Username) {
-			if _, err := runFor(10*time.Second, "systemctl", "is-active", "--quiet", unit); err == nil {
-				state.Units = append(state.Units, unit)
-			}
 		}
 	}
 	for _, unit := range accountAppUnits(state.Username) {
@@ -240,7 +241,7 @@ func thawAccount(state *moveState, home string) {
 		}
 	}
 	for _, unit := range state.Units {
-		if out, err := runFor(60*time.Second, "systemctl", "start", unit); err != nil {
+		if out, err := startAppUnit(unit); err != nil {
 			state.Warnings = append(state.Warnings, "app "+unit+" did not start: "+lastLines(out, 2))
 		}
 	}
@@ -335,9 +336,7 @@ func finishSwitch(state *moveState) {
 		if err != nil {
 			continue
 		}
-		text := strings.ReplaceAll(string(raw), state.From+"/", state.To+"/")
-		text = strings.ReplaceAll(text, "WorkingDirectory="+state.From+"\n", "WorkingDirectory="+state.To+"\n")
-		if err := os.WriteFile(path, []byte(text), 0644); err != nil {
+		if err := os.WriteFile(path, []byte(appUnitHome(string(raw), state.From, state.To)), 0644); err != nil {
 			warn("app unit %s: %v", unit, err)
 		}
 	}
@@ -347,6 +346,7 @@ func finishSwitch(state *moveState) {
 	}
 	// No restorecon: rsync -X kept the labels, and without a /home equivalence for the
 	// new base restorecon would relabel everything default_t.
+	removeContainerRun(state.UID)
 	thawAccount(state, state.To)
 	state.Phase = "switched"
 	_ = state.save()

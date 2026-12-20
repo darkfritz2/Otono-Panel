@@ -64,7 +64,7 @@ var webStackSwitching atomic.Bool
 
 // webStackOps change web server configs.
 var webStackOps = map[string]bool{"account.provision": true, "site.apply": true, "site.remove": true, "ssl.install": true, "ssl.issue": true, "ssl.hostname": true, "ssl.selfsigned": true, "account.ip": true,
-	"account.terminate": true, "account.terminate.keephome": true, "account.suspend": true, "account.unsuspend": true, "webdisk.sync": true, "web.pages": true, "backup.restore": true, "mail.domain": true, "mail.mailbox": true, "nginx.settings": true}
+	"account.terminate": true, "account.terminate.keephome": true, "account.suspend": true, "account.unsuspend": true, "webdisk.sync": true, "web.pages": true, "backup.restore": true, "mail.domain": true, "mail.mailbox": true, "nginx.settings": true, "waf.rule": true}
 
 // stackTask is the state of the running or last switch, shown by the status action.
 var stackTask struct {

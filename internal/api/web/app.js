@@ -115,7 +115,11 @@ const activityLabels = {
   'wordpress.update': 'Update WordPress',
   'wordpress.staging': 'Copy WordPress site',
   'wordpress.extension': 'WordPress plugin or theme',
+  'wordpress.lscache': 'LiteSpeed Cache plugin',
+  'lscache.purge': 'Empty LiteSpeed cache',
   'catalog.install': 'Install application',
+  'container.deploy': 'Start container',
+  'container.install': 'Install Podman',
   'migration.restore': 'Restore archive',
   'migration.transfer': 'Transfer from another server',
   'mail.domain': 'Mail domain',
@@ -855,6 +859,11 @@ const NAV = {
           'Hostname & resolvers',
           'change hostname fqdn server name resolvers resolv.conf nameservers ip addresses alias',
         ],
+        [
+          'ipaddresses',
+          'IP addresses',
+          'reserve reserved ip move migrate migration new address renumber nameserver glue network card',
+        ],
         ['reversedns', 'Reverse DNS', 'ptr in-addr.arpa rdns'],
         ['nettools', 'Network tools', 'dns lookup traceroute'],
       ],
@@ -933,6 +942,7 @@ const NAV = {
         ['databases', 'Databases', 'mysql mariadb postgresql phpmyadmin remote sql'],
         ['dbservers', 'Database servers', 'mysql mariadb remote server upgrade version'],
         ['postgres', 'PostgreSQL', 'postgres tables query sql'],
+        ['queries', 'Running queries', 'process list slow stop kill connections sql mysql mariadb postgres'],
         ['mariadb', 'MariaDB tuning', 'my.cnf innodb configuration sql'],
       ],
     ],
@@ -945,6 +955,8 @@ const NAV = {
         ['software', 'Extensions & modules', 'php extensions apache modules packages'],
         ['apps', 'Applications', 'node python wordpress installer'],
         ['wordpress', 'WordPress', 'wp-admin login plugins themes updates staging clone maintenance'],
+        ['lscache', 'LiteSpeed Cache', 'lscache page cache purge openlitespeed wordpress plugin'],
+        ['containers', 'Containers & AI apps', 'podman docker image ollama open webui n8n flowise'],
       ],
     ],
     [
@@ -961,6 +973,7 @@ const NAV = {
       'Security',
       [
         ['firewall', 'Firewall', 'firewalld csf ports open close'],
+        ['csf', 'CSF', 'configserver lfd block allow ignore temporary ban settings lists log'],
         ['securitycenter', 'Security center', 'fork bomb compilers smtp process killer host access'],
         ['detections', 'Detections', 'compromise hacked malware miner webshell spam quarantine findings'],
         [
@@ -1056,8 +1069,10 @@ const NAV = {
         ['ssl', 'SSL/TLS', 'certificates https letsencrypt'],
         ['apps', 'Applications', 'node python wordpress installer'],
         ['wordpress', 'WordPress', 'wp-admin login plugins themes updates staging clone maintenance'],
+        ['containers', 'Containers & AI apps', 'podman docker image ollama open webui n8n flowise'],
         ['git', 'Git deploy', 'repository'],
         ['cache', 'NGINX cache', 'purge'],
+        ['lscache', 'LiteSpeed Cache', 'page cache purge wordpress plugin'],
         ['stats', 'Statistics', 'awstats visitors'],
         ['sitetools', 'Site tools', 'htaccess redirects hotlink'],
         ['sitesettings', 'Site settings', 'mime types handlers compression error pages raw access logs starter page'],
@@ -1087,6 +1102,7 @@ const NAV = {
       [
         ['databases', 'Databases', 'mysql mariadb phpmyadmin'],
         ['postgres', 'PostgreSQL', 'postgres tables query sql'],
+        ['queries', 'Running queries', 'process list slow stop connections sql mysql mariadb postgres'],
       ],
     ],
     [
@@ -1162,6 +1178,7 @@ const accountFeatureKey = {
   logs: 'metrics',
   ssh: 'ssh_access',
   postgres: 'databases',
+  queries: 'databases',
 };
 
 // Feature key that decides whether an account sees each sidebar item. Only a feature set to false
@@ -1176,9 +1193,11 @@ const accountNavGate = {
   cron: 'cron_jobs',
   stats: 'awstats',
   cache: 'nginx_cache',
+  lscache: 'lscache',
   git: 'app_manager',
   apps: 'app_manager',
   wordpress: 'wordpress_installer',
+  containers: 'containers',
   terminal: 'browser_terminal',
   webdisk: 'web_disk',
   leech: 'directory_privacy',
@@ -3696,7 +3715,7 @@ async function renderFirewall(content) {
     `<button class="btn" id="fw-reload">Reload</button>`,
   );
   content.innerHTML += `<div class="grid cols-3"><div class="card"><div class="stat-label">Backend</div><div class="stat">${esc(fw.backend)}</div><p>${badge(fw.active ? 'active' : 'inactive')}</p></div><div class="card"><h2>Ports</h2>${(fw.ports || []).map((p) => `<div class="mono small">${esc(p)}</div>`).join('') || '<p class="muted small">No open ports.</p>'}<div class="small muted" style="margin-top:8px">Services: ${esc((fw.services || []).join(', ') || 'none')}</div></div><div class="card"><h2>Rich rules</h2>${(fw.richRules || []).map((r) => `<div class="mono small">${esc(r)}</div>`).join('') || '<p class="muted small">No rich rules.</p>'}</div></div>`;
-  content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Change firewall</h2><div class="grid cols-2">${field('port', 'Port (e.g. 8080/tcp)', '', 'text', false)}${field('ip', 'IP address', '', 'text', false)}</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="fw-open">Open port</button><button class="btn" id="fw-close">Close port</button><button class="btn" id="fw-allow">Allow IP</button><button class="btn danger" id="fw-deny">Deny IP</button></div><p class="small muted" style="margin-top:10px">CSF is used when /usr/sbin/csf exists; otherwise firewalld is used. CSF port changes must be made in csf.conf.</p></div>`;
+  content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Change firewall</h2><div class="grid cols-2">${field('port', 'Port (e.g. 8080/tcp)', '', 'text', false)}${field('ip', 'IP address', '', 'text', false)}</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="fw-open">Open port</button><button class="btn" id="fw-close">Close port</button><button class="btn" id="fw-allow">Allow IP</button><button class="btn danger" id="fw-deny">Deny IP</button></div><p class="small muted" style="margin-top:10px">This changes the firewall that is in use. With CSF, ports go into TCP_IN and UDP_IN; its other settings are on the CSF page.</p></div>`;
   if (csf) {
     const t = csf.task || {};
     const mode =
@@ -3709,14 +3728,20 @@ async function renderFirewall(content) {
       actions = `<button class="btn primary" data-csf="confirm">Keep CSF</button> <button class="btn" data-csf="disable">Back to firewalld</button>`;
     else if (csf.mode === 'csf') actions = `<button class="btn" data-csf="disable">Back to firewalld</button>`;
     else actions = `<button class="btn primary" data-csf="enable">Switch to CSF</button>`;
+    if (!t.busy && csf.installed) {
+      if (csf.updateAvailable)
+        actions += ` <button class="btn primary" data-csf="update">Update CSF to ${esc(csf.latest)}</button>`;
+      actions += ` <button class="btn" data-csf="check">Check for updates</button> <a class="btn" href="/csf">Open the CSF page</a>`;
+    }
     const pending =
       csf.mode === 'csf-pending'
         ? `<p class="small" style="color:var(--danger)"><strong>Check that you can still reach the server (this panel, SSH), then click Keep CSF.</strong> Without it, firewalld comes back by itself${csf.rollbackAt ? ` at ${esc(csf.rollbackAt)}` : ''}.</p>`
         : '';
-    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>CSF firewall (optional)</h2><p class="small muted">ConfigServer Security &amp; Firewall ${esc(csf.version)} (csf-firewall project, GPLv3) with lfd login-failure blocking. firewalld is the default. Switching moves the open ports and simple IP rules over; outgoing traffic stays open. The SSH port is always kept open. Going back to firewalld opens the CSF ports in firewalld again.</p><p class="small">Firewall now: <strong>${esc(mode)}</strong>${csf.installed ? ` · CSF installed${csf.lfdRunning ? ' · lfd running' : ''}` : ''}</p>${csf.kernelReady ? '' : '<p class="small" style="color:var(--danger)">The running kernel lacks the iptables compatibility modules CSF needs (kernel-modules-extra). Install fails until the server runs a kernel that has them.</p>'}${pending}${t.busy ? `<p class="small"><strong>Running: ${esc(t.action)}.</strong> Reload this page to see when it ends.</p>` : ''}${t.error ? `<p class="small" style="color:var(--danger)">Last change failed: ${esc(t.error)}</p>` : ''}${(t.notes || []).length ? `<ul class="small">${t.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}${csf.installed && csf.tcp_in ? `<p class="small muted mono">CSF TCP in: ${esc(csf.tcp_in)}<br>CSF UDP in: ${esc(csf.udp_in || '')}</p>` : ''}<div style="display:flex;gap:8px;flex-wrap:wrap">${actions}</div></div>`;
+    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>CSF firewall (optional)</h2><p class="small muted">ConfigServer Security &amp; Firewall${csf.version ? ` ${esc(csf.version)}` : ''} (csf-firewall project, GPLv3) with lfd login-failure blocking. The newest version is installed${csf.latest ? ` (now ${esc(csf.latest)})` : ''}, after its signature was checked. firewalld is the default. Switching moves the open ports and simple IP rules over; outgoing traffic stays open. The SSH port is always kept open. Going back to firewalld opens the CSF ports in firewalld again.</p><p class="small">Firewall now: <strong>${esc(mode)}</strong>${csf.installed ? ` · CSF installed${csf.lfdRunning ? ' · lfd running' : ''}` : ''}</p>${csf.kernelReady ? '' : '<p class="small" style="color:var(--danger)">The running kernel lacks the iptables compatibility modules CSF needs (kernel-modules-extra). Install fails until the server runs a kernel that has them.</p>'}${pending}${t.busy ? `<p class="small"><strong>Running: ${esc(t.action)}.</strong> Reload this page to see when it ends.</p>` : ''}${t.error ? `<p class="small" style="color:var(--danger)">Last change failed: ${esc(t.error)}</p>` : ''}${(t.notes || []).length ? `<ul class="small">${t.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}${csf.installed && csf.tcp_in ? `<p class="small muted mono">CSF TCP in: ${esc(csf.tcp_in)}<br>CSF UDP in: ${esc(csf.udp_in || '')}</p>` : ''}<div style="display:flex;gap:8px;flex-wrap:wrap">${actions}</div></div>`;
     const ask = {
+      update: `Update CSF to ${csf.latest}? Settings and lists are kept. If the new version loads no rules, ${csf.version} comes back by itself.`,
       install:
-        'Install CSF? It downloads CSF from GitHub (checked by SHA-256) and installs Perl packages. firewalld stays the firewall.',
+        'Install CSF? It downloads CSF from GitHub (the newest version, signature checked) and installs Perl packages. firewalld stays the firewall.',
       enable:
         'Switch the firewall to CSF? Open ports move over. You then have 5 minutes to confirm; otherwise firewalld comes back by itself.',
       disable: 'Go back to firewalld? CSF stays installed but off.',
@@ -3728,10 +3753,10 @@ async function renderFirewall(content) {
         el.disabled = true;
         try {
           await api('/api/firewall/csf', { method: 'POST', body: JSON.stringify({ action }) });
-          toast(action === 'confirm' ? 'CSF kept' : 'Started');
+          toast({ confirm: 'CSF kept', check: 'Checked' }[action] || 'Started');
           // Install and switch run in the background on the server; wait a moment before reading
           // the state again.
-          renderSoon(action === 'confirm' ? 0 : 3000);
+          renderSoon(['confirm', 'check'].includes(action) ? 0 : 3000);
         } catch (e) {
           toast(e.message);
           el.disabled = false;
@@ -4287,6 +4312,7 @@ async function renderWAF(content) {
     toast(`WAF ${r.enabled ? 'enabled' : 'disabled'} for ${r.sites} site(s)`);
     renderPage();
   };
+  if (state.user.role === 'admin') await (await import('./waf.js')).wafRules(content, extraUI());
 }
 
 // ---- Admin: mail queue (/mailqueue) --------------------------------------------------------
