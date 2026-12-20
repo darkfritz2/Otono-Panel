@@ -73,6 +73,11 @@ func main() {
 		malwareScanChild()
 		return
 	}
+	// A downloaded signature list is read and tried as nobody (malware_signatures.go).
+	if len(os.Args) == 4 && os.Args[1] == "malware-signatures" {
+		signaturesChild(os.Args[2], os.Args[3])
+		return
+	}
 	// The gateway from Apache to the apps of accounts, as an unprivileged user (app_site.go).
 	if len(os.Args) == 2 && os.Args[1] == "app-gate" {
 		appGateServe()
