@@ -6990,7 +6990,7 @@ if (savedTheme) document.documentElement.dataset.theme = savedTheme;
 const DESIGNS = {
   otono: ['Otono', 'Warm autumn colours, light or dark'],
   slate: ['Slate', 'Cool blue-grey, light or dark'],
-  aurora: ['Aurora', 'Dark glass over northern lights, menu at the bottom'],
+  aurora: ['Aurora', 'Dark glass over northern lights, menu bar on the left'],
   smoked: ['Smoked', 'One dark glass window over city lights'],
 };
 const knownDesign = (d) => Object.hasOwn(DESIGNS, d || '');
@@ -7040,8 +7040,8 @@ function designModal() {
   );
 }
 
-// Aurora's menu: on a wide screen the sidebar is a bar at the bottom, and each group opens as a menu
-// above it. On a narrow one it is the usual drawer.
+// Aurora's menu: on a wide screen the sidebar is a narrow bar of buttons, and each group opens as a menu
+// beside it. On a narrow one it is the usual drawer.
 const wideScreen = matchMedia('(min-width: 1100px)');
 const docked = () => document.documentElement.dataset.design === 'aurora' && wideScreen.matches;
 const openDockMenu = () => (docked() ? app.querySelector('.nav-group[open]') : null);
@@ -7051,6 +7051,17 @@ function dockMenus() {
 wideScreen.addEventListener('change', () => {
   if (document.documentElement.dataset.design === 'aurora') dockMenus();
 });
+// Moves an opened menu up when it would end below the window. "toggle" does not bubble: caught on the way down.
+addEventListener(
+  'toggle',
+  () => {
+    const list = openDockMenu()?.querySelector('.dock-menu');
+    if (!list) return;
+    list.style.setProperty('--up', '0px');
+    list.style.setProperty('--up', `${Math.max(0, list.getBoundingClientRect().bottom + 16 - innerHeight)}px`);
+  },
+  true,
+);
 addEventListener('click', (e) => {
   const menu = openDockMenu();
   if (menu && (!menu.contains(e.target) || e.target.closest('a'))) menu.open = false;

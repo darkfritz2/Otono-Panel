@@ -2,7 +2,7 @@
    only (app.js setDesign sets data-theme="dark", so app.css's dark rules apply) and share this file, which loads
    after app.css and design-slate.css.
 
-   Aurora: panes over northern lights; on a wide screen the menu is a bar at the bottom whose groups open upward
+   Aurora: panes over northern lights; on a wide screen the menu is a bar on the left whose groups open beside it
    (app.js dockMenus). Smoked: the whole panel is one dark pane over the blurred lights of a city, with an amber
    accent.
 
@@ -214,24 +214,24 @@ html:is([data-design="aurora"], [data-design="smoked"]) .nav-solo.active .ico {
   }
 }
 
-/* Aurora, from 1100px: the menu is a bar at the bottom (app.js wideScreen has the same width). */
+/* Aurora, from 1100px: the menu is a bar of buttons on the left (app.js wideScreen has the same width). */
 @media (min-width: 1100px) {
   html[data-design="aurora"] .shell {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: 196px minmax(0, 1fr);
   }
   html[data-design="aurora"] .sidebar {
-    position: fixed;
-    inset: auto auto 16px 50%;
+    /* At most fourteen groups and the account below them fit the window: the bar cannot scroll, that would cut
+       off the menus beside it. */
+    --dock-button: clamp(28px, calc((100vh - 160px) / 14), 46px);
+    position: sticky;
+    top: 16px;
     /* Over the activity panel (40), under dialogs (50). */
     z-index: 45;
-    transform: translateX(-50%);
-    width: max-content;
-    max-width: calc(100vw - 32px);
-    height: auto;
+    width: 180px;
+    height: max-content;
+    margin: 16px 0 16px 16px;
     overflow: visible;
-    flex-direction: row;
-    align-items: center;
-    gap: 6px;
+    gap: 4px;
     padding: 7px;
     background: var(--panel);
     border: 1px solid var(--glass-edge);
@@ -241,38 +241,21 @@ html:is([data-design="aurora"], [data-design="smoked"]) .nav-solo.active .ico {
   html[data-design="aurora"] .sidebar .brand {
     display: none;
   }
-  html[data-design="aurora"] .nav-groups {
-    flex-direction: row;
-    min-width: 0;
-  }
   html[data-design="aurora"] .nav-group {
     position: relative;
-    min-width: 0;
     padding: 0;
   }
   html[data-design="aurora"] :is(.nav-group summary, .nav.nav-solo) {
-    flex-direction: column;
-    justify-content: center;
-    gap: 3px;
-    min-height: 54px;
-    min-width: 56px;
-    padding: 6px 7px;
+    min-height: var(--dock-button);
+    padding: 2px 11px;
     border-radius: 16px;
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 600;
-    line-height: 1.2;
+    line-height: 1.15;
     color: var(--nav-ink);
-  }
-  html[data-design="aurora"] :is(.nav-group summary, .nav-solo) span {
-    max-width: 82px;
-    text-align: center;
   }
   html[data-design="aurora"] .nav-group summary::after {
     content: none;
-  }
-  html[data-design="aurora"] :is(.nav-group summary, .nav-solo) .ico {
-    width: 20px;
-    height: 20px;
   }
   html[data-design="aurora"] .nav.nav-solo.active {
     color: var(--on-accent);
@@ -287,18 +270,17 @@ html:is([data-design="aurora"], [data-design="smoked"]) .nav-solo.active .ico {
   html[data-design="aurora"] .nav-group:has(.nav.active) > summary .ico {
     color: inherit;
   }
-  /* The menu of a group, above its button. */
+  /* The menu of a group, beside its button; app.js moves it up (--up) when it would leave the window. */
   html[data-design="aurora"] .dock-menu {
     position: absolute;
-    bottom: calc(100% + 14px);
-    left: 50%;
-    transform: translateX(-50%);
+    top: calc(-1 * var(--up, 0px));
+    left: calc(100% + 16px);
     display: flex;
     flex-direction: column;
     gap: 2px;
     width: max-content;
     min-width: 190px;
-    max-height: calc(100vh - 190px);
+    max-height: calc(100vh - 32px);
     overflow: auto;
     padding: 8px;
     background: var(--panel);
@@ -312,33 +294,13 @@ html:is([data-design="aurora"], [data-design="smoked"]) .nav-solo.active .ico {
     border-radius: 11px;
     font-size: 13px;
   }
-  /* The outer groups open toward the middle, so their menu never leaves the screen. */
-  html[data-design="aurora"] .nav-groups > :nth-child(-n + 3) .dock-menu {
-    left: 0;
-    transform: none;
-  }
-  html[data-design="aurora"] .nav-groups > :nth-last-child(-n + 3) .dock-menu {
-    left: auto;
-    right: 0;
-    transform: none;
-  }
   html[data-design="aurora"] .foot {
     margin: 0;
-    padding: 0 6px 0 10px;
-    border: 0;
-    border-left: 1px solid var(--glass-edge);
+    padding: 8px 4px 2px;
+    border-top: 1px solid var(--glass-edge);
   }
   html[data-design="aurora"] .foot .user > div:last-child {
     display: none;
-  }
-  html[data-design="aurora"] .jump-list {
-    max-height: min(420px, calc(100vh - 180px));
-  }
-  html[data-design="aurora"] .content {
-    padding-bottom: 130px;
-  }
-  html[data-design="aurora"] :is(.activity, .toast) {
-    bottom: 106px;
   }
 }
 

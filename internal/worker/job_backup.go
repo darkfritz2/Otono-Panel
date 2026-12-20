@@ -211,7 +211,8 @@ func retentionExpired(items []retentionItem, keep map[string]int, now time.Time)
 }
 
 // queueBackupUploads queues one upload of a finished backup per enabled off-site destination.
-func (w *Worker) queueBackupUploads(backupID int64, path string) {
+// dropArchive: the local archive goes once every upload has succeeded.
+func (w *Worker) queueBackupUploads(backupID int64, dropArchive bool) {
 	rows, err := w.Store.DB.Query("SELECT id FROM backup_destinations WHERE enabled=1")
 	if err != nil {
 		return
@@ -224,14 +225,52 @@ func (w *Worker) queueBackupUploads(backupID int64, path string) {
 		}
 	}
 	rows.Close()
+	// Every row before the first job: an upload that finished early would otherwise see no
+	// other one waiting and delete the archive the next needs.
+	uploads := []int64{}
 	for _, destinationID := range ids {
 		res, err := w.Store.DB.Exec("INSERT INTO backup_uploads(backup_id,destination_id,status) VALUES (?,?,'queued')", backupID, destinationID)
 		if err != nil {
 			continue
 		}
 		uploadID, _ := res.LastInsertId()
-		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('backup.upload','queued',?)`, fmt.Sprintf(`{"uploadId":%d}`, uploadID))
+		uploads = append(uploads, uploadID)
 	}
+	for _, uploadID := range uploads {
+		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('backup.upload','queued',?)`, fmt.Sprintf(`{"uploadId":%d,"dropArchive":%t}`, uploadID, dropArchive))
+	}
+}
+
+// dropUploadedArchive deletes a backup's local archive once all its uploads have succeeded; a
+// failed one keeps it for a retry. The snapshot stays: restores and downloads use that.
+// shortcut: a destination that stays down keeps every archive until retention, add a limit
+// when that fills a disk.
+func (w *Worker) dropUploadedArchive(endpoint string, backupID int64) error {
+	var open int
+	if err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM backup_uploads WHERE backup_id=? AND status<>'completed'", backupID).Scan(&open); err != nil || open > 0 {
+		return err
+	}
+	var archive, encrypted string
+	if err := w.Store.DB.QueryRow("SELECT archive_path,encrypted_path FROM backups WHERE id=?", backupID).Scan(&archive, &encrypted); err != nil {
+		return err
+	}
+	// One at a time, so a column never names a file that is gone: the download looks at both.
+	for column, path := range map[string]string{"archive_path": archive, "encrypted_path": encrypted} {
+		if path == "" {
+			continue
+		}
+		result, err := w.Agent.Call(endpoint, "backup.prune", map[string]any{"paths": []any{path}})
+		if err != nil {
+			return err
+		}
+		if removed, _ := result["removed"].([]any); len(removed) != 1 {
+			return fmt.Errorf("%s could not be removed", path)
+		}
+		if _, err := w.Store.DB.Exec("UPDATE backups SET "+column+"='' WHERE id=?", backupID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // jobBackupSchedule queues one backup for every account due today, then the retention job.
@@ -500,7 +539,8 @@ func (w *Worker) jobBackupCreate(j *job) {
 	_, saveErr := w.Store.DB.Exec("UPDATE backups SET status='completed', path=?, encrypted_path=?, archive_path=?, archive_format=?, size_mb=?, checksum=?, kind=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?",
 		result["path"], encryptedPath, archivePath, archiveFormat, result["sizeMb"], result["checksum"], kind, j.payload.BackupID)
 	if path, ok := result["path"].(string); ok && path != "" {
-		w.queueBackupUploads(j.payload.BackupID, path)
+		// rsync snapshots keep their archive: there it is a setting of its own, not made for the upload.
+		w.queueBackupUploads(j.payload.BackupID, engine == "restic")
 	}
 	_ = w.Store.Audit(0, "system", "backup.created", "backup", strconv.FormatInt(j.payload.BackupID, 10), map[string]any{"account": username})
 	// "Back up first" on a terminate: only a completed backup lets it go on. When this cannot be
@@ -525,9 +565,10 @@ func (w *Worker) jobBackupCreate(j *job) {
 
 // jobBackupUpload copies a finished backup to one destination.
 func (w *Worker) jobBackupUpload(j *job) {
+	var backupID int64
 	var backupPath, typ, name string
 	var config, secret []byte
-	if err := w.Store.DB.QueryRow(`SELECT COALESCE(NULLIF(b.encrypted_path,''),NULLIF(b.archive_path,''),b.path),d.type,d.name,d.config,d.secret FROM backup_uploads u JOIN backups b ON b.id=u.backup_id JOIN backup_destinations d ON d.id=u.destination_id WHERE u.id=?`, j.payload.UploadID).Scan(&backupPath, &typ, &name, &config, &secret); err != nil {
+	if err := w.Store.DB.QueryRow(`SELECT b.id,COALESCE(NULLIF(b.encrypted_path,''),NULLIF(b.archive_path,''),b.path),d.type,d.name,d.config,d.secret FROM backup_uploads u JOIN backups b ON b.id=u.backup_id JOIN backup_destinations d ON d.id=u.destination_id WHERE u.id=?`, j.payload.UploadID).Scan(&backupID, &backupPath, &typ, &name, &config, &secret); err != nil {
 		j.fail(err.Error())
 		return
 	}
@@ -545,6 +586,12 @@ func (w *Worker) jobBackupUpload(j *job) {
 	}
 	remote, _ := result["remotePath"].(string)
 	_, _ = w.Store.DB.Exec("UPDATE backup_uploads SET status='completed',remote_path=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", remote, j.payload.UploadID)
+	if j.payload.DropArchive {
+		// The upload is done either way; retention deletes the file later.
+		if err := w.dropUploadedArchive(endpoint, backupID); err != nil {
+			log.Printf("backup %d: local archive kept: %v", backupID, err)
+		}
+	}
 	j.done()
 }
 
