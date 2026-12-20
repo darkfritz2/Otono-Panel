@@ -54,17 +54,22 @@ func TestLSCachePayloadLive(t *testing.T) {
 	}
 }
 
-func TestWordpressPluginActive(t *testing.T) {
-	info := func(active bool) map[string]any {
-		return map[string]any{"info": map[string]any{"plugins": []any{
-			map[string]any{"slug": "other", "active": true},
-			map[string]any{"slug": lscachePlugin, "active": active},
-		}}}
+func TestLSCachePluginAction(t *testing.T) {
+	info := func(plugins ...any) map[string]any {
+		return map[string]any{"info": map[string]any{"plugins": append([]any{map[string]any{"slug": "other", "active": true}}, plugins...)}}
 	}
-	if !wordpressPluginActive(info(true), lscachePlugin) || wordpressPluginActive(info(false), lscachePlugin) {
-		t.Error("active state not read")
-	}
-	if wordpressPluginActive(info(true), "missing") || wordpressPluginActive(nil, lscachePlugin) {
-		t.Error("a missing plugin counts as active")
+	for _, c := range []struct {
+		result  map[string]any
+		on, off string
+	}{
+		{info(), "plugin-install", ""},
+		{nil, "plugin-install", ""},
+		{info(map[string]any{"slug": lscachePlugin, "active": false}), "plugin-on", ""},
+		{info(map[string]any{"slug": lscachePlugin, "active": true}), "", "plugin-off"},
+	} {
+		installed, active := wordpressPlugin(c.result, lscachePlugin)
+		if on, off := lscachePluginAction(installed, active, true), lscachePluginAction(installed, active, false); on != c.on || off != c.off {
+			t.Errorf("%v: on %q off %q, want %q %q", c.result, on, off, c.on, c.off)
+		}
 	}
 }

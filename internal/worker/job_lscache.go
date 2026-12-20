@@ -67,37 +67,45 @@ func (w *Worker) jobLSCachePlugin(j *job) {
 }
 
 func (w *Worker) lscachePluginSwitch(endpoint string, payload map[string]any, enable bool) error {
-	payload["name"] = lscachePlugin
-	if enable {
-		payload["action"], payload["enable"] = "plugin-install", true
-		_, err := w.Agent.Call(endpoint, "wordpress.site", payload)
-		return err
-	}
-	// Off on a site that does not have it, or has it off, is no failure.
-	payload["action"] = "info"
+	payload["name"], payload["action"] = lscachePlugin, "info"
 	result, err := w.Agent.Call(endpoint, "wordpress.site", payload)
 	if err != nil {
 		return err
 	}
-	if !wordpressPluginActive(result, lscachePlugin) {
+	installed, active := wordpressPlugin(result, lscachePlugin)
+	if payload["action"] = lscachePluginAction(installed, active, enable); payload["action"] == "" {
 		return nil
 	}
-	payload["action"] = "plugin-off"
+	payload["enable"] = true // plugin-install: activate it too
 	_, err = w.Agent.Call(endpoint, "wordpress.site", payload)
 	return err
 }
 
-// wordpressPluginActive reads one plugin out of the answer of wordpress.site "info".
-func wordpressPluginActive(result map[string]any, slug string) bool {
+// lscachePluginAction is what a site needs, or "" when it is as asked. Only a missing plugin is
+// downloaded, so the version and update settings of one that is there stay as they are.
+func lscachePluginAction(installed, active, enable bool) string {
+	switch {
+	case enable && !installed:
+		return "plugin-install"
+	case enable && !active:
+		return "plugin-on"
+	case !enable && active:
+		return "plugin-off"
+	}
+	return ""
+}
+
+// wordpressPlugin reads one plugin out of the answer of wordpress.site "info".
+func wordpressPlugin(result map[string]any, slug string) (installed, active bool) {
 	info, _ := result["info"].(map[string]any)
 	plugins, _ := info["plugins"].([]any)
 	for _, v := range plugins {
 		if p, _ := v.(map[string]any); p["slug"] == slug {
-			active, _ := p["active"].(bool)
-			return active
+			active, _ = p["active"].(bool)
+			return true, active
 		}
 	}
-	return false
+	return false, false
 }
 
 // finishList ends a job that worked through a list: failed when something did not work.
@@ -106,5 +114,6 @@ func (j *job) finishList(total int, failed []string) {
 		j.done()
 		return
 	}
-	j.fail(truncate(fmt.Sprintf("%d of %d failed: %s", len(failed), total, strings.Join(failed, "; ")), 4000))
+	// A cut inside a character would make MariaDB refuse the text, and the job would stay running.
+	j.fail(strings.ToValidUTF8(truncate(fmt.Sprintf("%d of %d failed: %s", len(failed), total, strings.Join(failed, "; ")), 4000), ""))
 }

@@ -85,6 +85,9 @@ func lscacheOwner(stack, config string) (userName, groupName string, err error) 
 	return userName, groupName, nil
 }
 
+// shortcut: a site's cache has no size limit and is outside the account's quota (the files are the
+// web server's), add one when a cache fills a disk: NGINX's has max_size.
+
 // lscachePrepare makes the cache folder of a site and returns its path.
 func lscachePrepare(stack, domain string) (string, error) {
 	dir, err := lscacheDir(domain)
