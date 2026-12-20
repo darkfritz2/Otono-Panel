@@ -595,6 +595,24 @@ func jailShellRemove(username, home string) {
 	if !hostMounts()[filepath.Join(jailShellRoot, username, "etc")] {
 		_ = os.RemoveAll(filepath.Join(jailShellEtc, username))
 	}
+	removeJailSkeleton(filepath.Join(jailShellRoot, username), home)
+}
+
+// removeJailSkeleton removes the empty mount points and links of a jail whose mounts are gone.
+// Only os.Remove, entry by entry, and never a recursive delete: a bind of /usr or of the home
+// that is still mounted answers "busy" or "not empty", and the rest of the jail then stays.
+func removeJailSkeleton(root, home string) {
+	names := []string{"bin", "sbin", "lib", "lib64", "dev/ptmx", "dev/fd", "dev/stdin", "dev/stdout", "dev/stderr",
+		"dev/null", "dev/zero", "dev/full", "dev/random", "dev/urandom", "dev/tty", "dev/pts", "dev",
+		"usr", "etc", "proc", "tmp", "var/lib/mysql", "var/lib", "var"}
+	// The home's mount point and its parents (home, or srv and srv/home), deepest first.
+	for p := strings.Trim(filepath.Clean(home), "/"); p != "" && p != "."; p = strings.Trim(filepath.Dir(p), "/") {
+		names = append(names, p)
+	}
+	for _, name := range names {
+		_ = os.Remove(filepath.Join(root, name))
+	}
+	_ = os.Remove(root)
 }
 
 // jailShellRecover re-creates the mounts of jailed accounts after a reboot or agent restart.

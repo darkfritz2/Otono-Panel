@@ -332,6 +332,15 @@ func (p Paths) RemoveDomain(username, domain string) error {
 	return nil
 }
 
+// RemoveAccount removes the folder of an account that was terminated.
+func (p Paths) RemoveAccount(username string) error {
+	dir, err := p.AccountDir(username)
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
+}
+
 // WriteNode writes the nodes/<name>.conf file of one node.
 func (p Paths) WriteNode(name, role, endpoint string) error {
 	if name == "" || strings.ContainsAny(name, "/\r\n") {

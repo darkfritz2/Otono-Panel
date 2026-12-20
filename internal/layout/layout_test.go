@@ -79,6 +79,21 @@ func TestUpdateStatusAndDomain(t *testing.T) {
 	if values["php_version"] != "8.3" || values["engine"] != "nginx" {
 		t.Fatalf("unexpected site config: %#v", values)
 	}
+	if err := p.RemoveDomain("acme", "shop.acme.test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(p.Accounts, "acme", "site-shop.acme.test.conf")); !os.IsNotExist(err) {
+		t.Fatalf("site record still there: %v", err)
+	}
+	if err := p.RemoveAccount("../acme"); err == nil {
+		t.Fatal("a name with a path was accepted")
+	}
+	if err := p.RemoveAccount("acme"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(p.Accounts, "acme")); !os.IsNotExist(err) {
+		t.Fatalf("account folder still there: %v", err)
+	}
 }
 
 func TestRenameAccount(t *testing.T) {

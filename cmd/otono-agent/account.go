@@ -99,6 +99,12 @@ func cleanupSite(domain, username string) {
 	dropSuspendedPage(domain)
 	if usernameRE.MatchString(username) {
 		removeSitePools(username+"-"+safe, "")
+		_ = layout.Default().RemoveDomain(username, domain)
+		// A site made for a name without a Linux user (a test site on the agent socket) left a
+		// folder that holds nothing else. os.Remove takes only an empty one.
+		if dir, err := layout.Default().AccountDir(username); err == nil && !linuxUserExists(username) {
+			_ = os.Remove(dir)
+		}
 	}
 	olsRemoveSites(func(site olsSite) bool { return site.Domain == domain })
 }
@@ -582,7 +588,13 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 	dropped := mailSuspendForget(username) // its domains may be reused; mail kept while suspended goes
 	forgetSuspendAliases()
 	heldOut := outholdForget(username)
-	_ = layout.Default().UpdateStatus(username, "terminated")
+	// The account's folder is what tells a panel account from a person's login (panelAccount),
+	// and a new account of this name must not find the old site records: it goes with the user.
+	if linuxUserExists(username) {
+		_ = layout.Default().UpdateStatus(username, "terminated")
+	} else if err := layout.Default().RemoveAccount(username); err != nil {
+		log.Printf("terminate %s: account folder: %v", username, err)
+	}
 	result := map[string]any{"username": username, "terminated": true}
 	if kept != "" {
 		result["keptHome"] = kept
