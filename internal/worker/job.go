@@ -193,6 +193,7 @@ type jobPayload struct {
 	RemoteHosts    []string       `json:"remoteHosts"`
 	Enabled        bool           `json:"enabled"`
 	UploadID       int64          `json:"uploadId"`
+	DropArchive    bool           `json:"dropArchive"` // backup.upload: the local archive exists only to be uploaded
 	MigrationID    int64          `json:"migrationId"`
 	Reserved       bool           `json:"reserved"`  // account.rename: the API reserved the new name for it
 	RestoreAs      int64          `json:"restoreAs"` // migration.transfer: the administrator whose list this is
