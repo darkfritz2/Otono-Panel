@@ -381,6 +381,7 @@ func mailSnapRestore(payload map[string]any) (map[string]any, error) {
 	}
 	if slices.Contains(chosen, cfgName) {
 		mailScanCfgMu.Lock()
+		cfg.Enabled = mailScannerEngine() // one switch (msFilter); the live file may be damaged
 		err := applyScanConfig(cfg)
 		mailScanCfgMu.Unlock()
 		if err != nil {

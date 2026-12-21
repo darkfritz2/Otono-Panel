@@ -325,3 +325,44 @@ func TestMSChangeLive(t *testing.T) {
 		}
 	}
 }
+
+// MailScanner and Mail filtering are one switch: the pages work only while both are on, and an account
+// is refused otherwise.
+func TestMailFilterOneSwitch(t *testing.T) {
+	oldState, oldConf := msStatePath, mailScanConfPath
+	reset := func() { mailScanMu.Lock(); mailScanCache.mod = time.Time{}; mailScanMu.Unlock() }
+	defer func() {
+		msStatePath, mailScanConfPath = oldState, oldConf
+		msStateCache.Lock()
+		msStateCache.ok = false
+		msStateCache.Unlock()
+		reset()
+	}()
+	dir := t.TempDir()
+	msStatePath, mailScanConfPath = dir+"/state.json", dir+"/config.json"
+	for _, c := range []struct {
+		state, conf string
+		on          bool
+	}{
+		{`{"engine":true}`, `{"enabled":true}`, true},
+		{`{"engine":true}`, `{"enabled":false}`, false},
+		{`{"engine":false}`, `{"enabled":true}`, false},
+		{`{"engine":false,"disabling":true}`, `{"enabled":true}`, false},
+		{`{"engine":false}`, `{"enabled":false}`, false},
+		{`{"engine":true}`, `damaged`, true},
+	} {
+		for path, text := range map[string]string{msStatePath: c.state, mailScanConfPath: c.conf} {
+			if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reset()
+		if r, err := mailScan(map[string]any{"action": "state"}); err != nil || r["on"] != c.on {
+			t.Errorf("%s %s: state %v %v", c.state, c.conf, r, err)
+		}
+		_, err := mailScan(map[string]any{"action": "domain.get", "domains": []any{"example.com"}, "names": []any{"example.com"}})
+		if (err == nil) != c.on {
+			t.Errorf("%s %s: account call: %v", c.state, c.conf, err)
+		}
+	}
+}

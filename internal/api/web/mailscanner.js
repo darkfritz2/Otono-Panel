@@ -42,7 +42,7 @@ export async function service(body, ui) {
       'MailScanner service',
       `<p style="${row}">${light(ms.holding, 'Mail goes through MailScanner', 'Mail does not go through MailScanner')} ${light(ms.running, 'Running', 'Not running')} ${light(ms.clamd && st.virusScanning, 'Virus scan on', 'No virus scan')} <span class="small muted">${ms.installed ? `Version ${esc(ms.version)}` : 'Not installed'}, ${esc(ms.held)} waiting to be scanned</span></p>
       <div style="${row}">${on ? '' : button('enable', ms.installed ? 'Start' : 'Install and start', 'primary', true)}${on ? button('disable', 'Stop', 'danger', true) : ''}${button('restart', 'Restart', '', ms.engine)}</div>
-      ${note('Start sends all incoming mail through MailScanner and switches the separate spam and virus scanners off; Stop finishes the waiting mail and puts them back. If MailScanner fails while it is on, mail waits and is not lost.')}
+      ${note('Start sends all incoming mail through MailScanner, turns Mail filtering on and switches the separate spam and virus scanners off; Stop finishes the waiting mail and puts all of it back. If MailScanner fails while it is on, mail waits and is not lost.')}
       <form id="ms-form"><div class="grid cols-2">${ui.field('orgName', 'Organisation name (in mail headers)', st.orgName, 'text', false)}<label class="small" style="align-self:center"><input type="checkbox" name="virusScanning" ${st.virusScanning ? 'checked' : ''} ${t.busy ? 'disabled' : ''}> Scan for viruses, with ClamAV when it runs</label></div><button class="btn" ${ms.installed && !t.busy ? '' : 'disabled'}>Save</button></form>`,
     ) +
     card(
@@ -73,8 +73,9 @@ export async function service(body, ui) {
     }
   };
   const ask = {
-    enable: `${ms.installed ? 'Start' : 'Install and start'} MailScanner? ${ms.installed ? '' : 'Its package and the Perl modules it needs are downloaded first. '}All incoming mail then goes through it.`,
-    disable: 'Stop MailScanner? Waiting mail is finished or released, and the scanners that were on before come back.',
+    enable: `${ms.installed ? 'Start' : 'Install and start'} MailScanner? ${ms.installed ? '' : 'Its package and the Perl modules it needs are downloaded first. '}All incoming mail then goes through it, and Mail filtering is on for you and for every account.`,
+    disable:
+      'Stop MailScanner? Waiting mail is finished or released, and the scanners that were on before come back. Mail filtering goes off with it, for you and for every account; mail in quarantine cannot be opened until it is on again, and is still deleted after its number of days.',
     restart: 'Restart MailScanner? Mail waits for a few seconds.',
   };
   body.querySelectorAll('[data-ms]').forEach((b) => {

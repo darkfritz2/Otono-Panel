@@ -1202,6 +1202,7 @@ const accountNavGate = {
   webdisk: 'web_disk',
   leech: 'directory_privacy',
   mailinglists: 'mailing_lists',
+  mailfilter: 'mail_accounts',
   emailtools: 'mail_accounts',
   nettools: 'network_tools',
   malware: 'malware_scanner',
@@ -1250,7 +1251,9 @@ function roleNav() {
 // moduleOffReason: why an account page's server module is not active (NGINX for the cache, for
 // example), or '' when it is. Such a page leaves the menu and shows the reason when opened.
 const moduleOffReason = (route) =>
-  (state.user?.role === 'account' && state.accountUnavailable?.[accountNavGate[route]]) || '';
+  (state.user?.role === 'account' &&
+    (state.accountUnavailable?.[accountNavGate[route]] || state.accountUnavailable?.[route])) ||
+  '';
 
 // navItems: currentNav() as a flat list, one entry per page.
 const navItems = () =>

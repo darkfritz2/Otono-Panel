@@ -117,6 +117,9 @@ func (s *Server) accountFeatureList(w http.ResponseWriter, r *http.Request) {
 	if !worker.ContainersOn(s.Store) {
 		off["containers"] = containersOffText
 	}
+	if features["mail_accounts"] && s.mailFilterOff(accountID) {
+		off["mailfilter"] = mailFilterOffText
+	}
 	writeJSON(w, 200, map[string]any{"features": features, "unavailable": off})
 }
 

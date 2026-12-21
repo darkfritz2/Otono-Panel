@@ -659,6 +659,9 @@ func msEnable(ctx context.Context, s msSettings) error {
 	if n, _ := msHeldCount(); n > 0 && !mailScannerEngine() {
 		return fmt.Errorf("%d messages are on hold in the mail queue: release or delete them first (MailScanner would deliver them)", n)
 	}
+	if loadScanConfig().Broken {
+		return errScanConfigBroken
+	}
 	if err := msInstall(ctx); err != nil {
 		return err
 	}
@@ -705,7 +708,41 @@ func msEnable(ctx context.Context, s msSettings) error {
 			return msRollback(prev, err)
 		}
 	}
+	if err := msFilter(true); err != nil {
+		return msRollback(prev, fmt.Errorf("mail filtering: %w", err))
+	}
 	return nil
+}
+
+// msFilter turns Mail filtering on or off. It is one switch with MailScanner: nothing else changes
+// Enabled in the filter's settings (docs/MAIL_FEATURES.md).
+func msFilter(on bool) error {
+	mailScanCfgMu.Lock()
+	defer mailScanCfgMu.Unlock()
+	cfg := loadScanConfig()
+	if cfg.Broken { // filtering is paused, and a damaged file is never overwritten
+		if on {
+			return errScanConfigBroken
+		}
+		return nil
+	}
+	if cfg.Enabled == on {
+		return nil
+	}
+	cfg.Enabled = on
+	err := applyScanConfig(cfg)
+	if err != nil && on { // msRollback puts the header checks back
+		_ = junkFolderSetup(false)
+		_ = learnSetup(false)
+	}
+	return err
+}
+
+// mailFilterOn: the mail filtering pages work, for the administrator and the accounts. With a damaged
+// settings file they stay, so that the administrator sees why filtering is paused.
+func mailFilterOn() bool {
+	cfg := loadScanConfig()
+	return mailScannerEngine() && (cfg.Enabled || cfg.Broken)
 }
 
 // msRollback undoes a failed switch-on and releases whatever was held meanwhile.
@@ -772,6 +809,9 @@ func msFinishDisable(prev msState) error {
 		if out, err := runFor(time.Minute, "postsuper", "-H", "ALL"); err != nil {
 			return fmt.Errorf("release held mail: %s", lastLines(out, 2))
 		}
+	}
+	if err := msFilter(false); err != nil { // last: what MailScanner finished was still filtered
+		return fmt.Errorf("mail filtering: %w", err)
 	}
 	prev.Disabling = false
 	return msSaveState(prev)
@@ -947,7 +987,7 @@ func msStatus() map[string]any {
 	out := map[string]any{
 		"installed": installed, "pinned": strings.TrimSuffix(strings.TrimPrefix(msRPM.name, "MailScanner-"), ".rhel.noarch.rpm"),
 		"engine": st.Engine, "disabling": st.Disabling, "running": unitActive(msUnit), "holding": msHolding(),
-		"held": held, "oldestHeldSeconds": int(oldest.Seconds()), "clamd": unitActive("clamd@scan"), "filterEnabled": loadScanConfig().Enabled, "task": task,
+		"held": held, "oldestHeldSeconds": int(oldest.Seconds()), "clamd": unitActive("clamd@scan"), "task": task,
 	}
 	if installed {
 		out["version"] = strings.TrimSpace(string(ver))
@@ -1022,6 +1062,12 @@ func msReconcile() {
 		msRestoreMilters(st)
 		if err := msFinishDisable(st); err != nil {
 			log.Printf("mailscanner: finishing switch-off: %v", err)
+		}
+	} else if !loadScanConfig().Broken && loadScanConfig().Enabled != st.Engine {
+		// A restart during turning on, or an older panel, where the two were separate switches.
+		log.Printf("mailscanner: mail filtering follows MailScanner: on=%v", st.Engine)
+		if err := msFilter(st.Engine); err != nil {
+			log.Printf("mailscanner: mail filtering: %v", err)
 		}
 	}
 }

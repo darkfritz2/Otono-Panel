@@ -13,7 +13,7 @@ import (
 // Mail filtering (agent mailscan.go): message log, quarantine and per-domain spam policies.
 // Admins see every domain; an account (feature mail_accounts) sees and changes only its own
 // mail domains: the agent gets the list and refuses anything outside it. Server settings
-// (on/off, server default policy, retention, digests) are admin only.
+// (server default policy, retention, digests) are admin only. It is on while MailScanner is on.
 
 var mailFilterIDRE = regexp.MustCompile(`^[0-9a-f]{24}$`)
 
@@ -71,6 +71,29 @@ func (s *Server) mailFilterCall(w http.ResponseWriter, endpoint string, domains 
 		return nil, false
 	}
 	return result, true
+}
+
+const mailFilterOffText = "Mail filtering is not turned on for this server."
+
+// mailFilterOff: MailScanner and Mail filtering are off on the account's server. The agent refuses an
+// account's calls then; this takes the page out of the menu. No answer within two
+// seconds leaves the page there: the whole menu waits for this.
+func (s *Server) mailFilterOff(accountID int64) bool {
+	var endpoint string
+	if s.Store.DB.QueryRow(`SELECT n.endpoint FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?`, accountID).Scan(&endpoint) != nil {
+		return false
+	}
+	off := make(chan bool, 1)
+	go func() {
+		result, err := s.Agent.Call(endpoint, "mail.scan", map[string]any{"action": "state"})
+		off <- err == nil && result["on"] == false
+	}()
+	select {
+	case v := <-off:
+		return v
+	case <-time.After(2 * time.Second):
+		return false
+	}
 }
 
 func (s *Server) mailFilterAudit(r *http.Request, action, target string, meta map[string]any) {

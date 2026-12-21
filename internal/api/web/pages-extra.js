@@ -527,7 +527,6 @@ async function serverConfigPage(content, ui, section) {
         : '<span class="muted">off</span>';
     const body = `<p class="small muted">MailScanner (upstream ${esc(mscan.pinned)}, GPL) takes incoming mail from Postfix's hold queue and scans it with SpamAssassin and, when ClamAV runs, for viruses (infected attachments are removed). It replaces the scanner milters above. What happens to spam and viruses is decided under Mail filtering: its log, quarantine, policies, lists and spam learning work on MailScanner's results, so turn Mail filtering on too. BoxTrapper, mailing lists and the diagnostic inbox keep working. The first start installs it with the Perl modules it needs. If MailScanner stops, incoming mail waits in the hold queue (nothing is lost, but nothing is delivered, mail alerts included) until it runs again or is turned off here.</p>
       <p class="small">State: ${state}${mscan.installed ? ` · installed ${esc(mscan.version || '')}` : ' · not installed'} · held now: ${mscan.held}${mscan.held ? ` (oldest ${Math.round(mscan.oldestHeldSeconds / 60)} min)` : ''}${mscan.clamd ? '' : ' · ClamAV not running: no virus scan'}</p>
-      ${mscan.engine && !mscan.filterEnabled ? '<p class="small"><strong>Mail filtering is off:</strong> spam is only marked, never quarantined. Turn it on under Mail filtering › Settings.</p>' : ''}
       ${t.busy ? `<p class="small"><strong>Working:</strong> ${esc(t.step || '')}. Reload to follow.</p>` : ''}${t.error ? `<p class="small" style="color:var(--danger)">Last change failed: ${esc(t.error)}</p>` : ''}
       <div class="grid cols-2"><div class="field"><label>Organisation name (in headers)</label><input id="ms-org" value="${esc(st.orgName)}"></div><div class="field"><label>Virus scan</label><label class="small"><input type="checkbox" id="ms-av" ${st.virusScanning ? 'checked' : ''}> with ClamAV when it runs</label></div></div>
       ${t.lint ? `<details><summary class="small">Last configuration check</summary>${pre(ui, t.lint)}</details>` : ''}`;
@@ -871,7 +870,7 @@ async function serverConfigPage(content, ui, section) {
   on('ms-on', () => {
     if (
       confirm(
-        'Turn on MailScanner? It is installed when missing (packages, Perl modules from CPAN, the MailScanner RPM), then all incoming mail goes through it. The scanner milters stay off while it is on; Mail filtering acts on its results.',
+        'Turn on MailScanner? It is installed when missing (packages, Perl modules from CPAN, the MailScanner RPM), then all incoming mail goes through it. The scanner milters stay off while it is on. Mail filtering goes on with it, for you and for every account.',
       )
     )
       msPost('enable', 'Started: this can take several minutes');
@@ -879,7 +878,7 @@ async function serverConfigPage(content, ui, section) {
   on('ms-off', () => {
     if (
       confirm(
-        'Turn off MailScanner? Held mail is finished or released, and the scanner milters that were on before come back.',
+        'Turn off MailScanner? Held mail is finished or released, and the scanner milters that were on before come back. Mail filtering goes off with it, for you and for every account; mail in quarantine cannot be opened until it is on again, and is still deleted after its number of days.',
       )
     )
       msPost('disable', 'Turning off');
@@ -2068,6 +2067,8 @@ function mfPolicyFields(ui, p, eff, inherit) {
 async function mailFilter(content, ui) {
   const { esc, state } = ui;
   const admin = state.user.role === 'admin';
+  const cfg = admin ? await ui.api('/api/mailfilter/config') : null;
+  const off = admin && cfg.on === false; // MailScanner and Mail filtering are one switch
   const tabs = [
     ...(admin
       ? [
@@ -2094,23 +2095,20 @@ async function mailFilter(content, ui) {
           ['domains', 'Domain settings'],
           ['delivery', 'Delivery and DNS'],
         ]),
-  ];
-  if (!tabs.some(([k]) => k === state.mfTab)) state.mfTab = 'stats';
+  ].filter(([k]) => !off || ['service', 'config'].includes(k));
+  if (!tabs.some(([k]) => k === state.mfTab)) state.mfTab = off ? 'service' : 'stats';
   const tab = state.mfTab;
   // Stop the statistics auto-refresh that the render before this one started.
   clearTimeout(state.mfTimer);
-  const cfg = admin ? await ui.api('/api/mailfilter/config') : null;
   content.innerHTML = ui.head(
     'Mail filtering',
     'Every incoming message with its spam score and what happened to it, held mail, and spam settings per domain.',
   );
   if (admin && cfg.broken)
     content.innerHTML += `<div class="card" style="margin-bottom:12px"><strong>The mail filtering settings file is damaged.</strong> <span class="small muted">Filtering and clean-up are paused, and settings cannot be saved, until /etc/otono/mail/scan/config.json is fixed or removed.</span></div>`;
-  else if (admin && !cfg.config.enabled)
-    content.innerHTML += `<div class="card" style="margin-bottom:12px"><strong>Mail filtering is off.</strong> <span class="small muted">Messages are not logged or held. Turn it on under Server settings.</span></div>`;
-  if (admin && cfg.config.enabled && !cfg.spamFilter)
-    content.innerHTML += `<div class="card" style="margin-bottom:12px"><strong>The spam filter is off.</strong> <span class="small muted">Without SpamAssassin scores only the allow and block lists apply. Turn it on under Server configuration › Mail scanners.</span></div>`;
-  const problem = admin && (cfg.broken ? 'settings file damaged' : !cfg.config.enabled ? 'filtering is off' : '');
+  else if (off)
+    content.innerHTML += `<div class="card" style="margin-bottom:12px"><strong>MailScanner and Mail filtering are off.</strong> <span class="small muted">They are one switch: start them under Service. Until then this page has only Service and Config, and accounts do not have it.</span></div>`;
+  const problem = admin && (cfg.broken ? 'settings file damaged' : off ? 'filtering is off' : '');
   content.innerHTML += admin
     ? `<div class="side-tabs"><nav aria-label="Mail filtering">${tabs
         .map(([k, l]) =>
@@ -2193,7 +2191,7 @@ async function mailFilter(content, ui) {
       <div class="grid cols-2">${top('Top sender domains', d.topSenderDomains, true)}${admin ? top('Top recipient domains', d.topRecipientDomains) : ''}${admin ? top('Top client IPs', d.topClients) : ''}${admin ? top('Top relayed senders (outgoing, forwarded and backup MX)', d.topOutbound) : ''}</div>`
           : card(
               'No messages yet',
-              `<p class="small muted">${d.enabled === false && admin ? 'Mail filtering is off: turn it on under Server settings and statistics start from then.' : 'Statistics start once mail is filtered; there is nothing in this period.'}</p>`,
+              `<p class="small muted">Statistics start once mail is filtered; there is nothing in this period.</p>`,
             )
       }`;
     document.getElementById('mf-sdays').onchange = (e) => {
@@ -3213,7 +3211,7 @@ async function mailFilter(content, ui) {
   };
   body.innerHTML = card(
     'Server settings',
-    `<label class="small" style="display:block;margin-bottom:12px"><input type="checkbox" id="mf-enabled" ${c.enabled ? 'checked' : ''}> <strong>Mail filtering on</strong>: log every message, apply the policies below and hold mail in quarantine</label>
+    `<p class="small muted">Mail filtering is on while MailScanner is on (Service).</p>
     <form id="mf-settings">${mfPolicyFields(ui, c.default || {}, fixed, 'Built-in')}
     <div class="grid cols-2">${ui.field('quarantineDays', 'Keep held mail (days)', c.quarantineDays, 'number')}${ui.field('logDays', 'Keep the message log (days)', c.logDays, 'number')}${ui.field('quarantineMb', 'Quarantine size limit (MB; one domain may use a quarter; past it spam goes to Junk)', c.quarantineMb, 'number')}${ui.field('digestHour', 'Send digests at (hour, 0–23)', c.digestHour, 'number')}</div>
     <h3 class="small" style="margin-top:14px">Archive</h3>
@@ -3242,7 +3240,6 @@ async function mailFilter(content, ui) {
       return;
     }
     const next = {
-      enabled: document.getElementById('mf-enabled').checked,
       noUserLearn: !document.getElementById('mf-userlearn').checked,
       default: policy,
       quarantineDays: Number(v.quarantineDays),

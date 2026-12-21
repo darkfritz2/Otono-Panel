@@ -46,20 +46,22 @@ import (
 )
 
 const (
-	mailScanConfDir  = "/etc/otono/mail/scan"
-	mailScanConfPath = mailScanConfDir + "/config.json"
-	mailScanDir      = "/var/lib/otono/mailscan"
-	mailScanQDir     = mailScanDir + "/quarantine"
-	mailScanFolderH  = "X-Otono-Folder"
-	mailScanSieve    = "/etc/dovecot/sieve/otono-junk.sieve"
-	mailScanDovecot  = "/etc/dovecot/conf.d/90-otono-junk.conf"
-	mailScanHChecks  = "/etc/postfix/otono-header-checks"
-	mailScanLogMax   = 200 << 20 // per day file; past it messages are still filtered, not logged
-	mailScanDigestN  = 50        // items listed per digest
+	mailScanConfDir = "/etc/otono/mail/scan"
+	mailScanDir     = "/var/lib/otono/mailscan"
+	mailScanQDir    = mailScanDir + "/quarantine"
+	mailScanFolderH = "X-Otono-Folder"
+	mailScanSieve   = "/etc/dovecot/sieve/otono-junk.sieve"
+	mailScanDovecot = "/etc/dovecot/conf.d/90-otono-junk.conf"
+	mailScanHChecks = "/etc/postfix/otono-header-checks"
+	mailScanLogMax  = 200 << 20 // per day file; past it messages are still filtered, not logged
+	mailScanDigestN = 50        // items listed per digest
 )
 
-// A var so tests can point it at a temporary directory.
-var mailScanLogDir = mailScanDir + "/log"
+// Vars so tests can point them at a temporary directory.
+var (
+	mailScanConfPath = mailScanConfDir + "/config.json"
+	mailScanLogDir   = mailScanDir + "/log"
+)
 
 var (
 	mailScanIDRE    = regexp.MustCompile(`^[0-9a-f]{24}$`)
@@ -937,6 +939,12 @@ func mailScan(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	action := str(payload, "action")
+	if action == "state" {
+		return map[string]any{"on": mailFilterOn()}, nil
+	}
+	if scope != nil && !mailFilterOn() {
+		return nil, errors.New("mail filtering is off on this server")
+	}
 	switch action {
 	case "config.get", "config.set", "digest.run", "domain.forget", "alerts", "bans", "unban", "doctor", "doctor.fix", "conftest", "simulate", "sa.get", "sa.set", "sa.restore",
 		"analyse", "diag.create", "diag.get", "diag.list", "testsend", "testsend.status",
@@ -954,7 +962,7 @@ func mailScan(payload map[string]any) (map[string]any, error) {
 		used := quarantineUsage.total
 		quarantineUsage.Unlock()
 		_, sieveErr := os.Stat(mailScanDovecot)
-		return map[string]any{"config": cfg, "broken": cfg.Broken, "spamFilter": spamFilterOn(), "junkFolder": sieveErr == nil, "junkLearn": fileExists(learnDovecot), "quarantineBytes": used}, nil
+		return map[string]any{"config": cfg, "on": mailFilterOn(), "broken": cfg.Broken, "spamFilter": spamFilterOn(), "junkFolder": sieveErr == nil, "junkLearn": fileExists(learnDovecot), "quarantineBytes": used}, nil
 	case "config.set":
 		raw, _ := json.Marshal(payload["config"])
 		var next scanConfig
@@ -976,6 +984,7 @@ func mailScan(payload map[string]any) (map[string]any, error) {
 			}
 		}
 		next.Domains = cur.Domains // domain policies change through domain.set only
+		next.Enabled = cur.Enabled // on and off with MailScanner only (msFilter)
 		if c, _ := payload["config"].(map[string]any); c != nil {
 			if _, given := c["noUserLearn"]; !given {
 				next.NoUserLearn = cur.NoUserLearn
