@@ -30,7 +30,13 @@ func (s *Server) accountName(accountID int64, suffix string, limit int) (string,
 	}
 	name := username + "_" + suffix
 	var other int
-	if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM (SELECT username FROM accounts UNION SELECT username FROM account_former_names) n WHERE username=? OR LENGTH(username)>LENGTH(?) AND LEFT(?,LENGTH(username)+1)=CONCAT(username,'_')`, name, username, name).Scan(&other); err != nil || other > 0 {
+	// One count per table, not a UNION: on a new installation the two columns have different
+	// collations, the UNION failed (error 1271) and every name was refused.
+	const taken = `username=? OR LENGTH(username)>LENGTH(?) AND LEFT(?,LENGTH(username)+1)=CONCAT(username,'_')`
+	if err := s.Store.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM accounts WHERE `+taken+`)+(SELECT COUNT(*) FROM account_former_names WHERE `+taken+`)`,
+		name, username, name, name, username, name).Scan(&other); err != nil {
+		return "", errors.New("The name could not be checked: " + err.Error())
+	} else if other > 0 {
 		return "", errors.New("This name belongs to another account: choose another one")
 	}
 	if len(name) > limit {
