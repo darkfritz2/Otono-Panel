@@ -5,8 +5,56 @@ package api
 // socket only, with the memory limit of the tweak redis.memory_mb.
 
 import (
+	"log"
 	"net/http"
 )
+
+// redisSweepAsked holds at most one waiting request for a sweep: a change made while a
+// sweep runs is not lost, and many changes in a row make one more run, not many.
+var redisSweepAsked = make(chan struct{}, 1)
+
+// RedisSweepAsked is read by the one loop that runs the sweeps (cmd/otonod).
+func RedisSweepAsked() <-chan struct{} { return redisSweepAsked }
+
+// redisSweepSoon asks for a sweep after a change to what an account may use.
+func redisSweepSoon() {
+	select {
+	case redisSweepAsked <- struct{}{}:
+	default:
+	}
+}
+
+// RedisSweep turns off the Redis of every account whose feature list no longer has the
+// feature. A feature goes in many ways (the list is edited, the account or its package gets
+// another list, the package changes in a job or through WHMCS), so this one check runs after
+// the changes made on the panel's pages (redisSweepSoon) and once an hour for the rest.
+// A unit whose user is no account of the panel is left for the administrator's page.
+// shortcut: this server's accounts only, like the administrator's page.
+func (s *Server) RedisSweep() {
+	var endpoint string
+	if s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint) != nil {
+		return
+	}
+	res, err := s.Agent.Call(endpoint, "redis.server", map[string]any{"action": "status"})
+	if err != nil {
+		return
+	}
+	for _, username := range anyStrings(res["users"]) {
+		var id int64
+		if s.Store.DB.QueryRow("SELECT id FROM accounts WHERE username=? AND status IN ('active','suspended') AND node_id IN (SELECT id FROM nodes WHERE is_local=1)", username).Scan(&id) != nil {
+			continue
+		}
+		// A failed read keeps the Redis: only a clear "off" removes it.
+		if features, err := s.effectiveFeatures(id); err != nil || features["redis"] {
+			continue
+		}
+		if _, err := s.Agent.Call(endpoint, "redis.server", map[string]any{"action": "disable", "username": username}); err != nil {
+			log.Printf("redis of %s (feature removed): %v", username, err)
+			continue
+		}
+		_ = s.Store.Audit(0, "system", "redis.disable", "account", username, map[string]any{"reason": "the feature list no longer has Redis"})
+	}
+}
 
 // redisTarget is the account's user name and its server's agent. Suspended accounts have none.
 func (s *Server) redisTarget(accountID int64) (username, endpoint string, ok bool) {

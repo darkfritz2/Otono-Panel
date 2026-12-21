@@ -448,6 +448,7 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = s.Store.DB.Exec("UPDATE accounts SET feature_list_id=? WHERE id=?", body.FeatureListID, id)
 		s.Store.QueuePHPSiteApply(id)
+		redisSweepSoon() // a Redis the new list does not allow goes
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account.features.change", "account", security.Itoa(id), map[string]any{"featureListId": body.FeatureListID})
 		writeJSON(w, 200, map[string]any{"status": "updated", "featureListId": body.FeatureListID})
 		return
@@ -635,6 +636,7 @@ func (s *Server) bindPackageFeatures(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = s.Store.DB.Exec("UPDATE packages SET feature_list_id=? WHERE id=?", body.FeatureListID, id)
 	s.Store.QueuePHPSiteApply(0)
+	redisSweepSoon()
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "package.features", "package", security.Itoa(id), map[string]any{"featureListId": body.FeatureListID})
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -1787,6 +1789,9 @@ func (s *Server) updateFeatureList(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := body.Items["php_selectors"]; ok {
 		s.Store.QueuePHPSiteApply(0)
+	}
+	if _, ok := body.Items["redis"]; ok {
+		redisSweepSoon()
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

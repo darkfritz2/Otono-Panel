@@ -55,6 +55,16 @@ func TestRedisAccountLive(t *testing.T) {
 	if err != nil || res["enabled"] != true || res["active"] != true || res["memoryMb"] != 32 {
 		t.Fatalf("enable: %v %v", res, err)
 	}
+	// The names of the accounts with Redis are not for other users to list.
+	if info, err := os.Stat(redisRunDir); err != nil || info.Mode().Perm() != 0711 {
+		t.Errorf("%s: %v %v", redisRunDir, info, err)
+	}
+	if out, err := exec.Command("runuser", "-u", "nobody", "--", "ls", redisRunDir).CombinedOutput(); err == nil {
+		t.Errorf("another user listed the folder: %s", out)
+	}
+	if raw, _ := os.ReadFile("/etc/tmpfiles.d/otono-redis.conf"); !strings.Contains(string(raw), "d /run/otono-redis 0711 root root") {
+		t.Errorf("tmpfiles.d: %q", raw)
+	}
 	if out, err := as(username, "set", "zz", "1"); err != nil || out != "OK" {
 		t.Fatalf("the account cannot use its Redis: %s %v", out, err)
 	}

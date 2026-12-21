@@ -140,6 +140,9 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 		if err != nil || !usernameRE.MatchString(group.Name) {
 			return nil, errors.New("the account's group could not be read")
 		}
+		if err := redisParentDir(); err != nil {
+			return nil, err
+		}
 		if err := writeFileAtomic("/etc/systemd/system/"+redisMountUnit(username), []byte(redisMountText(username, account.Uid, account.Gid)), 0644); err != nil {
 			return nil, err
 		}
@@ -176,6 +179,19 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("unknown action")
 	}
 	return redisStatus(username), nil
+}
+
+// redisParentDir makes /run/otono-redis with mode 0711, now and at every boot (tmpfiles.d):
+// each account passes through to its own folder, and none can list the names of the
+// accounts that use Redis. Without it systemd would make the folder 0755 for the mount.
+func redisParentDir() error {
+	if err := writeFileAtomic("/etc/tmpfiles.d/otono-redis.conf", []byte("# Written by Otono Panel (docs/REDIS.md).\nd "+redisRunDir+" 0711 root root -\n"), 0644); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(redisRunDir, 0711); err != nil {
+		return err
+	}
+	return os.Chmod(redisRunDir, 0711)
 }
 
 // redisWait gives a started server up to five seconds to open its socket: systemd reports
@@ -239,8 +255,8 @@ func redisUnits() []string {
 }
 
 // redisServerOp is the "redis.server" operation of the administrator: {"action": "status"},
-// {"action": "install"} or {"action": "disable", "username"} (an account whose feature list
-// lost Redis keeps its server until someone turns it off).
+// {"action": "install"} or {"action": "disable", "username"} (the administrator's page, and
+// the panel itself when an account's feature list loses Redis).
 func redisServerOp(payload map[string]any) (map[string]any, error) {
 	switch str(payload, "action") {
 	case "status":

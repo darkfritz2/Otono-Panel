@@ -214,6 +214,19 @@ func main() {
 	current.Store(box{rec.Wrap(apiServer.Handler())})
 	rec.SetDown(nil)
 	go rec.Probe(ctx, cfg.DSN)
+	// An account's Redis goes when its feature list loses the feature (docs/REDIS.md): the
+	// panel's pages ask for this check after a change, the hourly one covers jobs and WHMCS.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			case <-api.RedisSweepAsked():
+			}
+			apiServer.RedisSweep()
+		}
+	}()
 	// The recovery sign-in copy follows password, 2FA and role changes within a minute.
 	go func() {
 		for {
