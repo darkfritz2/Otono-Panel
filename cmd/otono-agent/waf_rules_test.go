@@ -395,6 +395,11 @@ func TestWafPrivateApache(t *testing.T) {
 	if h := run([]wafOff{{Rule: 1001, Site: "a.example"}}); has(h["a.example"], 1001) || !has(h["b.example"], 1001) {
 		t.Errorf("own rule off for a.example: %+v", h)
 	}
+	// ModSecurity ends an action at "|" as well: this is a chain, so its first part does not match alone.
+	own = []wafOwn{{ID: 1002, Text: "SecRule ARGS:q \"@contains wp_users\" \"id:1002,phase:1,t:none,status:403,log,msg:'zz',deny|chain\"\nSecRule ARGS:q \"@contains zz-never\""}}
+	if h := run(nil)["a.example"]; has(h, 1002) || !has(h, 942100) {
+		t.Errorf("chain after |: %+v", h)
+	}
 	own = nil
 	if h := run(nil)["a.example"]; has(h, 1001) || !has(h, 942100) {
 		t.Errorf("own rule deleted: %+v", h)

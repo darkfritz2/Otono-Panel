@@ -49,11 +49,13 @@ func msConfOptions(text string) []msOption {
 		case line == "":
 			comment = nil
 		case msRulerRE.MatchString(line):
-			// A heading is a comment line with a ruler below it.
-			if n := len(comment); n > 0 && comment[n-1] != "" {
-				section = comment[n-1]
+			// A heading is one line with a ruler below it; inside a longer comment it belongs to the help.
+			if text := strings.TrimSpace(strings.Join(comment, "\n")); !strings.Contains(text, "\n") {
+				if text != "" {
+					section = text
+				}
+				comment = nil
 			}
-			comment = nil
 		case line[0] == '#':
 			comment = append(comment, strings.TrimPrefix(strings.TrimLeft(line, "#"), " "))
 		default:
@@ -76,6 +78,19 @@ func msConfOptions(text string) []msOption {
 	return options
 }
 
+// Options for how MailScanner runs beside Postfix: Debug ends it after one batch, Delivery Method can
+// leave mail lying in the queue, the others belong to other mail servers.
+var msRunKeyRE = regexp.MustCompile(`(?i)\bdebug\b|foreground|background|delivery method|lock type|split exim|version number|minimum code|milter|msmail|\bport\b`)
+
+// msValueOK: a value the page writes. A path anywhere in it could point MailScanner at any file, and
+// "&" names a Perl function of its own. MailScanner drops a %name% it does not know, so "%x%/home"
+// would be a path too. A ruleset is written with its folder's variable.
+func msValueOK(value string) bool {
+	return msRuleValueRE.MatchString(value) || !strings.HasPrefix(value, "&") && !strings.ContainsAny(strings.ReplaceAll(value, "%org-name%", ""), "/%`|$")
+}
+
+var msSecretKeyRE = regexp.MustCompile(`(?i)password|secret|\bdsn\b`)
+
 // msKept are options the panel only relies on: without that header or those checks it no longer sees
 // what MailScanner found. Their values stay as the package or the administrator's file has them.
 var msKept = map[string]bool{"mailheader": true, "scanmessages": true, "spamchecks": true}
@@ -87,14 +102,20 @@ func msNorm(key string) string { return strings.ToLower(msKeyNorm.Replace(key)) 
 func msFixed(o msOption, pinned map[string]bool, overrides map[string]string) string {
 	norm := msNorm(o.Key)
 	switch {
+	case msSecretKeyRE.MatchString(o.Key):
+		return "A secret, so its value is not shown: change it in the file, as root."
 	case norm == msNorm("%org-name%") || norm == msNorm("Virus Scanning"):
 		return "Set it under Service."
 	case msKept[norm]:
 		return "The panel reads MailScanner's results through this one: change it in the file, as root."
 	case pinned[norm]:
 		return "The panel sets this one: its message log, quarantine, policies and mail signatures depend on it."
-	case strings.HasPrefix(o.Key, "%") || msSystemKeyRE.MatchString(o.Key) || strings.HasPrefix(o.Value, "/"):
+	case strings.HasPrefix(o.Key, "%") || msSystemKeyRE.MatchString(o.Key):
 		return "This decides where mail goes, or names a program, folder or user of the server: change it in the file, as root."
+	case msRunKeyRE.MatchString(o.Key):
+		return "This decides how MailScanner runs, and a wrong value stops the mail: change it in the file, as root."
+	case !msValueOK(o.Value): // it could not be set back here either
+		return "Its value names a file or has a form this page does not write: change it in the file, as root."
 	case overrides[norm] != "":
 		return "Set in " + overrides[norm] + ", which counts instead of this file."
 	}
@@ -126,6 +147,9 @@ func msOptionsNow() (string, []msOption, error) {
 	options := msConfOptions(string(raw))
 	for i := range options {
 		options[i].Fixed = msFixed(options[i], pinned, overrides)
+		if msSecretKeyRE.MatchString(options[i].Key) {
+			options[i].Value = ""
+		}
 	}
 	return string(raw), options, nil
 }
@@ -176,9 +200,7 @@ func msCheckChanges(options []msOption, changes map[string]any) ([][2]string, er
 		if !ok || len(value) > 1000 || strings.ContainsFunc(value, func(r rune) bool { return r < 32 || r == 127 || r == 0xFFFD }) {
 			return nil, fmt.Errorf("%s: a value is one line of at most 1000 characters", key)
 		}
-		// A path anywhere in the value could point MailScanner at any file, and "&" names a Perl function
-		// of its own. MailScanner drops a %name% it does not know, so "%x%/home" would be a path too.
-		if !msRuleValueRE.MatchString(value) && (strings.HasPrefix(value, "&") || strings.ContainsAny(strings.ReplaceAll(value, "%org-name%", ""), "/%`|$")) {
+		if !msValueOK(value) {
 			return nil, fmt.Errorf("%s: a path or function is not allowed here; name a ruleset as %%rules-dir%%/name.rules", key)
 		}
 		list = append(list, [2]string{key, value})

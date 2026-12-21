@@ -247,13 +247,13 @@ func TestSendLimitEntryRE(t *testing.T) {
 }
 
 func TestMSConfOptions(t *testing.T) {
-	options := msConfOptions("# Main file\n#\n# Example = not an option\n\n%org-name% = zz\n\n#\n# Limits\n# ------\n#\n\n# How many children.\n#   Second line.\nMax Children = 5\n" +
+	options := msConfOptions("# Main file\n#\n# Example = not an option\n\n%org-name% = zz\n\n#\n# Limits\n# ------\n#\n\n# How many children.\n#   Second line.\n#\n# Note\n# ====\n# Third.\nMax Children = 5\n" +
 		"Lock Dir = /run/x\n# Tag it\nSpam Text = {a=b}\ninclude /etc/x/*\n\nmax_children = 7\nMTA = postfix\nFile Command = \n")
 	got := map[string]msOption{}
 	for _, o := range options {
 		got[o.Key] = o
 	}
-	if len(options) != 6 || got["Max Children"].Value != "7" || got["Max Children"].Section != "Limits" || got["Max Children"].Help != "How many children.\n  Second line." ||
+	if len(options) != 6 || got["Max Children"].Value != "7" || got["Max Children"].Section != "Limits" || got["Max Children"].Help != "How many children.\n  Second line.\n\nNote\nThird." ||
 		got["Spam Text"].Value != "{a=b}" || got["Spam Text"].Help != "Tag it" || got["%org-name%"].Help != "" {
 		t.Fatalf("%+v", options)
 	}
@@ -280,9 +280,14 @@ func TestMSConfOptions(t *testing.T) {
 }
 
 func TestMSFixedKeys(t *testing.T) {
-	for _, key := range []string{"SpamAssassin Rule Actions", "Non MCP Actions", "Archive Mail", "SpamAssassin Install Prefix", "Always Looked Up Last", "Mail Header", "Scan Messages", "Spam Checks"} {
+	for _, key := range []string{"SpamAssassin Rule Actions", "Non MCP Actions", "Archive Mail", "SpamAssassin Install Prefix", "Always Looked Up Last", "Mail Header", "Scan Messages", "Spam Checks", "Debug", "Delivery Method", "Milter Bind", "Watermark Secret", "MSMail Relay Address", "Clamd Port"} {
 		if msFixed(msOption{Key: key}, nil, nil) == "" {
 			t.Errorf("%s can be changed", key)
+		}
+	}
+	for value, free := range map[string]bool{"%rules-dir%/a.rules": true, "%etc-dir%/filename.rules.conf": false, "X-%org-name%-MailScanner-ID:": true, "/usr/bin/tnef": false, "": true} {
+		if (msFixed(msOption{Key: "Information Header", Value: value}, nil, nil) == "") != free {
+			t.Errorf("%q", value)
 		}
 	}
 }

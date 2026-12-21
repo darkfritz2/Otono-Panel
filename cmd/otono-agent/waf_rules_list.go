@@ -297,7 +297,8 @@ var (
 	wafJoinRE     = regexp.MustCompile(`\\\n`)
 	wafNumQuoteRE = regexp.MustCompile(`'(\d+)'`)
 	wafQuotedRE   = regexp.MustCompile(`'(?:[^'\\]|\\.)*'`)
-	// ModSecurity ends an action at a comma, a "|" or a space.
+	// ModSecurity ends an action at a comma or a "|". Apache refuses a space there; it counts here all
+	// the same, so that the reason given is a clear one.
 	wafActIDRE    = regexp.MustCompile(`(?i)(?:^|[,|\s])\s*id\s*:\s*(\d{1,10})\b`)
 	wafActChainRE = regexp.MustCompile(`(?i)(?:^|[,|\s])chain(?:[,|\s]|$)`)
 	// setenv reaches PHP-FPM with the request, where PHP_ADMIN_VALUE sets any PHP option of a site.
