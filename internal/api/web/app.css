@@ -1647,6 +1647,11 @@ html[data-theme="dark"] .CodeMirror-matchingbracket {
   box-shadow: var(--shadow-pop);
   padding: 8px 12px;
 }
+.act-all {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
 .act-item + .act-item {
   border-top: 1px solid var(--line);
   margin-top: 8px;

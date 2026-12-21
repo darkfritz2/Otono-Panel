@@ -62,7 +62,7 @@ func htaccessFingerprint(root string) string {
 
 // olsHtaccessState is the fingerprint of all OLS sites, or "" when OLS is not in use.
 func olsHtaccessState() string {
-	if !olsInstalled() {
+	if !olsInstalled() || !olsInUse() {
 		return ""
 	}
 	h := sha256.New()

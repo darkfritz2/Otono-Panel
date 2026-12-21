@@ -18,7 +18,7 @@ package main
 // front server, starts the new one and compares each site's answer with its answer
 // before the switch. Any failure restores the configs from a snapshot taken first
 // and starts the old stack again. Only after a good switch are the engines the new
-// stack does not use uninstalled.
+// stack does not use parked: stopped and masked, but still installed for the way back.
 
 import (
 	"crypto/tls"
@@ -921,8 +921,8 @@ func olsStackReady(sites []map[string]any) ([]string, error) {
 		}
 		return notes, fmt.Errorf("OpenLiteSpeed cannot apply this .htaccess access rule: %s%s; change it, or switch with the site suspended", blocked[0], more)
 	}
-	if !olsInstalled() {
-		// Vhosts left from an earlier OpenLiteSpeed install may name gone accounts; nothing
+	if !olsInstalled() || !olsInUse() {
+		// Vhosts left from an earlier OpenLiteSpeed period may name gone accounts; nothing
 		// serves them, and every live site is written again during the switch.
 		dirs, _ := filepath.Glob(filepath.Join(olsVhosts, "otono-*"))
 		for _, dir := range dirs {
@@ -1111,6 +1111,17 @@ func switchWebStack(target string, sites []map[string]any) (notes []string, err 
 			return rollback(fmt.Errorf("OpenLiteSpeed config: %w", err))
 		}
 	}
+	if olsInstalled() && (old == "openlitespeed" && target != old || target == "apache" && len(olsSites()) > 0) {
+		// Vhosts left here (suspended accounts, older sites behind NGINX) would count as sites OpenLiteSpeed still serves
+		// (olsInUse), and its config must not keep the public listeners while it is parked.
+		olsRemoveSites(func(olsSite) bool { return true })
+		olsMu.Lock()
+		err := olsCommit("", "", func() {})
+		olsMu.Unlock()
+		if err != nil {
+			return rollback(fmt.Errorf("OpenLiteSpeed config: %w", err))
+		}
+	}
 	if out, err := exec.Command("httpd", "-t").CombinedOutput(); err != nil {
 		return rollback(fmt.Errorf("httpd test: %s", lastLines(string(out), 3)))
 	}
@@ -1181,9 +1192,9 @@ func switchWebStack(target string, sites []map[string]any) (notes []string, err 
 	if len(differed) > 0 {
 		notes = append(notes, "answered differently: "+strings.Join(differed, "; "))
 	}
-	_ = os.Remove(webStackMarker) // the new stack stands; engine removal cannot break it
-	stackStep("removing web servers %s does not use", target)
-	notes = append(notes, removeUnusedEngines(target)...)
+	_ = os.Remove(webStackMarker) // the new stack stands; parking the others cannot break it
+	stackStep("turning off web servers %s does not use", target)
+	notes = append(notes, parkUnusedEngines(target)...)
 	if target == "nginx_apache" {
 		if err := ensureAutoconfig(panelPortEnv()); err != nil {
 			notes = append(notes, "mail autoconfig: "+err.Error())
@@ -1221,6 +1232,7 @@ func startStack(stack string) error {
 		if err := lswsSetOffset(0); err != nil {
 			return err
 		}
+		_, _ = runFor(time.Minute, "systemctl", "unmask", olsUnit)
 		if err := run("enable", olsUnit); err != nil {
 			return err
 		}
@@ -1267,6 +1279,7 @@ func startStack(stack string) error {
 		return err
 	}
 	if legacyOLS {
+		_, _ = runFor(time.Minute, "systemctl", "unmask", olsUnit)
 		if err := run("enable", olsUnit); err != nil {
 			return err
 		}
@@ -1324,8 +1337,6 @@ func restoreWebStack(old, snapshot string) error {
 	_, _ = runFor(time.Minute, "systemctl", "stop", "nginx")
 	_, _ = runFor(time.Minute, "systemctl", "stop", "httpd")
 	if olsInstalled() || lswsInstalled() {
-		// shortcut: up to ~2.5 min under webStackMu when workers hang; fine for a rollback,
-		// make it async if other web operations must not wait.
 		// Waits for the workers to go: a graceful stop leaves them on 80/443. The old stack's
 		// start enables the unit again if it was LiteSpeed.
 		lswsStop()
@@ -1357,7 +1368,17 @@ func restoreWebStack(old, snapshot string) error {
 		}
 	}
 	startAccountFPMs()
-	return startStack(old)
+	if err := startStack(old); err != nil {
+		return err
+	}
+	// The failed switch unmasked the other server. Not on lsws: Enterprise has OpenLiteSpeed's unit
+	// name, and putting it back by hand (docs/WEB_SERVER.md) needs that unit.
+	if old != "lsws" {
+		for _, note := range parkUnusedEngines(old) {
+			log.Printf("web stack rollback: %s", note)
+		}
+	}
+	return nil
 }
 
 // restoreNginxConf brings back the panel's nginx.conf after NGINX was removed and
@@ -1380,54 +1401,71 @@ func restoreNginxConf() {
 	}
 }
 
-// removeUnusedEngines uninstalls the web servers the stack does not use. dnf must not
-// take anything else along (phpMyAdmin and webmail need only the web server
-// filesystem packages); if it would, the server is stopped and masked instead.
-func removeUnusedEngines(stack string) []string {
+// parkUnusedEngines stops the web servers the stack does not use and keeps them installed, so
+// the way back needs no download. Masked, not only disabled: the openlitespeed package restarts
+// its service after every update, which would bring up a second web server. startStack unmasks.
+func parkUnusedEngines(stack string) []string {
 	var notes []string
-	type engine struct {
-		service  string
-		packages []string
+	park := func(service, name string) {
+		_, _ = runFor(time.Minute, "systemctl", "disable", "--now", service)
+		if out, err := runFor(time.Minute, "systemctl", "mask", service); err != nil {
+			notes = append(notes, fmt.Sprintf("%s could not be masked, an update may start it: %s", name, lastLines(out, 2)))
+			return
+		}
+		notes = append(notes, name+" stopped, kept installed")
 	}
-	var unused []engine
 	if stack != "nginx_apache" && installedPackage("nginx") {
-		unused = append(unused, engine{"nginx", []string{"nginx", "nginx-core"}})
+		park("nginx", "NGINX")
 	}
-	if stack != "openlitespeed" && installedPackage("openlitespeed") {
-		unused = append(unused, engine{olsUnit, []string{"openlitespeed"}})
-	}
-	if stack != "openlitespeed" {
-		_ = os.Remove(olsWebAdminFlag)
-	} // a later install starts with WebAdmin off
-	for _, e := range unused {
-		allowed := map[string]bool{}
-		for _, p := range e.packages {
-			allowed[p] = true
+	if olsInstalled() && !olsInUse() {
+		if err := lsadminSetEnabled(false); err != nil { // WebAdmin starts off when the stack comes back
+			notes = append(notes, "OpenLiteSpeed WebAdmin: "+err.Error())
 		}
-		mods, _ := exec.Command("rpm", "-qa", "--qf", "%{NAME}\n", e.packages[0]+"-mod-*").Output()
-		for _, m := range strings.Fields(string(mods)) {
-			allowed[m] = true
-			e.packages = append(e.packages, m)
-		}
-		out, _ := runFor(5*time.Minute, "dnf", append([]string{"remove", "--assumeno", "--setopt=clean_requirements_on_remove=False"}, e.packages...)...)
-		extra := dnfRemovals(out, allowed)
-		if !strings.Contains(out, "Removing:") || !strings.Contains(out, "Transaction Summary") {
-			extra = append(extra, "(the dry run failed: "+lastLines(out, 1)+")") // never remove unchecked
-		}
-		_, _ = runFor(time.Minute, "systemctl", "disable", "--now", e.service)
-		if len(extra) > 0 {
-			_, _ = runFor(time.Minute, "systemctl", "mask", e.service)
-			notes = append(notes, fmt.Sprintf("%s stopped and masked, not removed: removing it would also remove %s", e.service, strings.Join(extra, " ")))
-			continue
-		}
-		if out, err := dnfChange(10*time.Minute, append([]string{"-y", "remove", "--setopt=clean_requirements_on_remove=False"}, e.packages...)...); err != nil {
-			_, _ = runFor(time.Minute, "systemctl", "mask", e.service)
-			notes = append(notes, fmt.Sprintf("%s stopped and masked; dnf remove failed: %s", e.service, lastLines(out, 2)))
-			continue
-		}
-		notes = append(notes, "removed "+strings.Join(e.packages, " "))
+		park(olsUnit, "OpenLiteSpeed")
 	}
 	return notes
+}
+
+// removeParkedOLS uninstalls an OpenLiteSpeed that serves nothing: LiteSpeed Enterprise needs its
+// folder. dnf must not take any other package along.
+func removeParkedOLS() error {
+	// No switch to OpenLiteSpeed and no other package change meanwhile. The caller holds lswsMu,
+	// which their holders take after these two: waiting without a limit could hang both.
+	deadline := time.Now().Add(time.Minute)
+	for _, mu := range []interface {
+		TryLock() bool
+		Unlock()
+	}{&webStackMu, &serverToolMu} {
+		for !mu.TryLock() {
+			if time.Now().After(deadline) {
+				return errors.New("a web server switch, a site change or a package change is running; try again when it is done")
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		defer mu.Unlock()
+	}
+	if olsInUse() {
+		return errors.New("OpenLiteSpeed serves sites; switch to Apache first")
+	}
+	packages, allowed := []string{"openlitespeed"}, map[string]bool{"openlitespeed": true}
+	mods, _ := exec.Command("rpm", "-qa", "--qf", "%{NAME}\n", "openlitespeed-mod-*").Output()
+	for _, m := range strings.Fields(string(mods)) {
+		allowed[m] = true
+		packages = append(packages, m)
+	}
+	out, _ := runFor(5*time.Minute, "dnf", append([]string{"remove", "--assumeno", "--setopt=clean_requirements_on_remove=False"}, packages...)...)
+	if !strings.Contains(out, "Removing:") || !strings.Contains(out, "Transaction Summary") {
+		return fmt.Errorf("remove OpenLiteSpeed: the dry run failed: %s", lastLines(out, 1)) // never remove unchecked
+	}
+	if extra := dnfRemovals(out, allowed); len(extra) > 0 {
+		return fmt.Errorf("remove OpenLiteSpeed: it would also remove %s", strings.Join(extra, " "))
+	}
+	lswsStop()
+	if out, err := dnfChange(10*time.Minute, append([]string{"-y", "remove", "--setopt=clean_requirements_on_remove=False"}, packages...)...); err != nil {
+		return fmt.Errorf("remove OpenLiteSpeed: %s", lastLines(out, 2))
+	}
+	_, _ = runFor(time.Minute, "systemctl", "unmask", olsUnit) // Enterprise uses the same unit name
+	return nil
 }
 
 // dnfRemovals lists the packages in a dnf remove transaction that are not allowed.

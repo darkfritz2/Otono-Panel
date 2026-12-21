@@ -55,6 +55,15 @@ var (
 // olsInstalled reports whether the OpenLiteSpeed binary is present.
 func olsInstalled() bool { return fileExists(olsRoot + "/bin/openlitespeed") }
 
+// olsInUse tells whether OpenLiteSpeed should run. It stays installed, stopped and masked, on
+// stacks that do not use it (parkUnusedEngines), so installed alone does not mean in use.
+func olsInUse() bool { return olsUsedBy(currentStack(), len(olsSites())) }
+
+// olsUsedBy: OpenLiteSpeed is the front server, or serves older sites behind NGINX.
+func olsUsedBy(stack string, sites int) bool {
+	return stack == "openlitespeed" || stack == "nginx_apache" && sites > 0
+}
+
 // olsProxyKey is the root-only key from which each site's proxy secret is derived.
 const olsProxyKey = "/etc/otono/ols-proxy.key"
 
@@ -312,6 +321,9 @@ func phpStackPackages(rt phprt.Runtime) []string {
 			names = append([]string{"oniguruma5php"}, names...)
 		}
 		for _, ext := range []string{"common", "mysqlnd", "opcache", "gd", "mbstring", "xml", "process", "pdo"} {
+			if ext == "opcache" && rt.Version >= "8.5" {
+				continue // part of PHP itself since 8.5: LiteSpeed has no package of it (Remi's names still resolve)
+			}
 			names = append(names, "lsphp"+d+"-"+ext)
 		}
 		return names
@@ -875,6 +887,7 @@ func installOLS() ([]string, error) {
 	}
 	// NGINX (httpd_t) must reach the backend port, as for Apache.
 	_, _ = runFor(120*time.Second, "setsebool", "-P", "httpd_can_network_connect", "1")
+	_, _ = runFor(time.Minute, "systemctl", "unmask", olsUnit) // it may be parked
 	if out, err := runFor(90*time.Second, "systemctl", "enable", "--now", olsUnit); err != nil {
 		return fail(fmt.Errorf("start OpenLiteSpeed: %s", lastLines(out, 3)))
 	}
@@ -1009,8 +1022,13 @@ func olsCommit(probeHost, probeRoot string, undo func()) error {
 		if out, err := olsReload(); err != nil {
 			return rollback(fmt.Errorf("openlitespeed reload: %s", lastLines(out, 3)))
 		}
-	} else if out, err := runFor(90*time.Second, "systemctl", "enable", "--now", olsUnit); err != nil {
-		return rollback(fmt.Errorf("start OpenLiteSpeed: %s", lastLines(out, 3)))
+	} else if !olsInUse() {
+		return nil // parked: the config is ready for the next switch, the server stays off
+	} else {
+		_, _ = runFor(time.Minute, "systemctl", "unmask", olsUnit) // it may be parked
+		if out, err := runFor(90*time.Second, "systemctl", "enable", "--now", olsUnit); err != nil {
+			return rollback(fmt.Errorf("start OpenLiteSpeed: %s", lastLines(out, 3)))
+		}
 	}
 	time.Sleep(2 * time.Second) // a graceful restart hands over to new workers asynchronously
 	if err := olsProbe(probeHost, probeRoot, before); err != nil {

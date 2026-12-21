@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,6 +28,23 @@ func TestPHPExtraPackages(t *testing.T) {
 	}
 	if got := phpExtraPackages(ls, map[string]bool{"lsphp84-imap": true, "lsphp84-zip": true}); strings.Join(got, " ") != "lsphp84-zip lsphp84-imap" {
 		t.Fatalf("lsphp: %v", got)
+	}
+}
+
+// LiteSpeed builds no opcache package from 8.5 on, and dnf refuses a list with an unknown name.
+func TestPHPStackPackagesOpcache(t *testing.T) {
+	for _, c := range []struct {
+		version, handler, name string
+		want                   bool
+	}{{"8.4", phprt.LSPHP, "lsphp84-opcache", true}, {"8.5", phprt.LSPHP, "lsphp85-opcache", false},
+		{"8.6", phprt.LSPHP, "lsphp86-opcache", false}, {"8.6", phprt.FPM, "php86-php-opcache", true}} {
+		rt, err := phprt.Get(c.version, c.handler)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(phpStackPackages(rt), c.name); got != c.want {
+			t.Errorf("%s asked for: %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

@@ -65,8 +65,12 @@ func securityAdvisor(map[string]any) (map[string]any, error) {
 	if out, err := runFor(5*time.Second, "getenforce"); err == nil && out != "Enforcing" {
 		add("selinux", "medium", "SELinux is "+out, "SELinux confines services if one is compromised.", "Set SELINUX=enforcing in /etc/selinux/config and reboot.")
 	}
-	if out, _ := runFor(5*time.Second, "systemctl", "is-active", "firewalld"); out != "active" {
-		add("firewall", "high", "The firewall is not running", "firewalld is "+out+".", "Start and enable firewalld.")
+	firewall := "firewalld"
+	if csfActive() {
+		firewall = "csf"
+	}
+	if out, _ := runFor(5*time.Second, "systemctl", "is-active", firewall); out != "active" {
+		add("firewall", "high", "The firewall is not running", firewall+" is "+out+".", "Start and enable "+firewall+".")
 	}
 	sql := func(q string) string { out, _ := runFor(10*time.Second, "mariadb", "-N", "-B", "-e", q); return out }
 	if bind := sql("SELECT @@bind_address"); bind != "" && bind != "127.0.0.1" && bind != "localhost" && bind != "::1" {

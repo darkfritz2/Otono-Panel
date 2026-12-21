@@ -455,8 +455,8 @@ func lswsPlaceLicence(dir, serial string, trial bool) error {
 func lswsInstall(serial string, trial bool) error {
 	lswsMu.Lock()
 	defer lswsMu.Unlock()
-	if olsInstalled() || installedPackage("openlitespeed") {
-		return errors.New("OpenLiteSpeed is installed; LiteSpeed Enterprise cannot be installed next to it")
+	if olsInstalled() && olsInUse() {
+		return errors.New("OpenLiteSpeed serves sites; switch to Apache first")
 	}
 	if fileExists(lswsXML) {
 		return errors.New("LiteSpeed Enterprise is already installed")
@@ -529,6 +529,12 @@ func lswsInstall(serial string, trial bool) error {
 	// configuration as user apache, read from /etc/httpd/conf/httpd.conf), port offset,
 	// suEXEC (set below), start at boot (no), two notes, start now (no).
 	answers := fmt.Sprintf("Yes\n\n\n%s\n%s\n\n5\n%d\n0\nn\n\n\nn\n", pass, pass, lswsPortOffset)
+	if olsInstalled() || installedPackage("openlitespeed") { // both live in /usr/local/lsws
+		lswsProgress.step("removing the unused OpenLiteSpeed")
+		if err := removeParkedOLS(); err != nil {
+			return err
+		}
+	}
 	lswsProgress.step("running the LiteSpeed installer (up to 8 minutes)")
 	cmd := exec.Command("./install.sh")
 	cmd.Dir = src
@@ -617,23 +623,34 @@ func lswsLockConsole() error {
 	return writeKeepingOwner(lswsAdminXML, []byte(locked))
 }
 
+// lswsStopGrace is how long open requests may finish. No web server answers meanwhile, and one slow
+// download holds the ports until it ends: SIGTERM does not shorten that (measured 2026-12-21).
+const lswsStopGrace = 4 * time.Second
+
+// litespeedGone waits until no LiteSpeed process is left, for at most limit.
+func litespeedGone(limit time.Duration) bool {
+	for deadline := time.Now().Add(limit); ; time.Sleep(200 * time.Millisecond) {
+		if exec.Command("pgrep", "-x", "litespeed").Run() != nil {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+}
+
 // lswsStop stops LiteSpeed and waits until it is gone. The unit's stop is "lswsctrl
 // delay-stop" with KillMode=none: systemd reports it stopped while the old processes still
 // hold 80/443 for minutes, and Apache then cannot start.
 func lswsStop() {
 	_, _ = runFor(time.Minute, "systemctl", "disable", "--now", olsUnit)
-	_, _ = runFor(time.Minute, phprt.LSWSRoot+"/bin/lswsctrl", "stop")
-	for try := 0; try < 30; try++ {
-		if exec.Command("pgrep", "-x", "litespeed").Run() != nil {
-			return
-		}
-		if try == 20 {
-			_ = exec.Command("pkill", "-TERM", "-x", "litespeed").Run()
-		}
-		time.Sleep(time.Second)
+	// Not "lswsctrl stop" too: it waits up to 15 s for open requests before it kills.
+	_ = exec.Command("pkill", "-x", "wswatch.sh").Run() // would start a killed LiteSpeed again
+	if litespeedGone(lswsStopGrace) {
+		return
 	}
 	_ = exec.Command("pkill", "-KILL", "-x", "litespeed").Run()
-	time.Sleep(time.Second)
+	litespeedGone(5 * time.Second)
 }
 
 // lswsRemove takes LiteSpeed Enterprise off, so OpenLiteSpeed can go in its place (both use
@@ -828,7 +845,7 @@ func lswsOp(payload map[string]any) (map[string]any, error) {
 		lswsTask.Unlock()
 		task["log"] = lswsProgress.snapshot()["log"]
 		result := map[string]any{"installed": lswsInstalled(), "running": lswsInstalled() && serviceActive(olsUnit),
-			"olsInstalled": olsInstalled(), "versions": lswsInstalledVersions(), "task": task,
+			"olsInUse": olsInstalled() && olsInUse(), "versions": lswsInstalledVersions(), "task": task,
 			"product": litespeedProduct(), "productVersion": litespeedVersion(), "productRunning": litespeedProduct() != "" && serviceActive(olsUnit)}
 		if lswsInstalled() {
 			result["licensed"] = lswsLicensed()
