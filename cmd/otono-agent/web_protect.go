@@ -112,8 +112,8 @@ func ipBlocker(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	username := str(payload, "username")
-	if !usernameRE.MatchString(username) {
-		return nil, errors.New("invalid account")
+	if err := panelUserHome(username, home); err != nil {
+		return nil, err
 	}
 	path := filepath.Join(home, "public_html", ".htaccess")
 	raw, err := readNoFollow(path)

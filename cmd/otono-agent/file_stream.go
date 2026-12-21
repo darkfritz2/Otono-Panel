@@ -31,6 +31,11 @@ func fileUploadChunk(payload map[string]any) (map[string]any, error) {
 	if offset < 0 || len(raw) > fileChunkSize {
 		return nil, errors.New("invalid chunk")
 	}
+	// Root writes the chunk, so no quota stops it: keep 1 GiB free for MariaDB, mail and logs.
+	var fs unix.Statfs_t
+	if unix.Statfs(home, &fs) == nil && fs.Bavail*uint64(fs.Bsize) < 1<<30 {
+		return nil, errors.New("the server's disk is almost full: upload refused")
+	}
 	if err := mkdirOwned(str(payload, "username"), home, filePathDir(abs)); err != nil {
 		return nil, err
 	}

@@ -72,7 +72,8 @@ func userRun(username, home string, timeout time.Duration, stdin string, env []s
 // userRunIO is userRun with streams: stdin, stdout and stderr are the caller's (an archive
 // written into the home, read out of it).
 func userRunIO(username, home string, timeout time.Duration, env []string, stdin io.Reader, stdout, stderr io.Writer, args ...string) error {
-	account, err := user.Lookup(username)
+	// Never root or a system user, whatever the caller checked: usernameRE also matches "root".
+	account, _, err := panelUser(username)
 	if err != nil {
 		return err
 	}

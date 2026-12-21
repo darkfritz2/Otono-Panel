@@ -25,6 +25,25 @@ const (
 	argonKeyLen  = 32
 )
 
+// hashSlots caps the argon2id runs at a time. Each one takes 64 MiB: a burst of sign-ins
+// without a cap used all the server's memory (40 at once stopped a 2 GB server).
+var (
+	hashSlots   = make(chan struct{}, 4)
+	hashWaiting atomic.Int32
+)
+
+// HashBusy reports that many password checks are already waiting for a slot. A public caller
+// (sign-in) refuses new work then, so a flood cannot queue without end.
+func HashBusy() bool { return hashWaiting.Load() >= 16 }
+
+func argonKey(password string, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
+	hashWaiting.Add(1)
+	hashSlots <- struct{}{}
+	hashWaiting.Add(-1)
+	defer func() { <-hashSlots }()
+	return argon2.IDKey([]byte(password), salt, time, memory, threads, keyLen)
+}
+
 // HashPassword returns an argon2id hash in the standard encoded form
 // ($argon2id$v=19$m=..,t=..,p=..$salt$hash) with a fresh 16-byte salt.
 func HashPassword(password string) (string, error) {
@@ -32,7 +51,7 @@ func HashPassword(password string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	hash := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	hash := argonKey(password, salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	return fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s",
 		argonMemory, argonTime, argonThreads,
 		base64.RawStdEncoding.EncodeToString(salt),
@@ -60,7 +79,11 @@ func VerifyPassword(password, encoded string) bool {
 	if err != nil {
 		return false
 	}
-	actual := argon2.IDKey([]byte(password), salt, iterations, memory, threads, uint32(len(expected)))
+	// The cost comes from the stored string: never more memory than this build writes itself.
+	if memory > argonMemory || iterations < 1 || iterations > 10 || threads < 1 { // argon2 panics on zero
+		return false
+	}
+	actual := argonKey(password, salt, iterations, memory, threads, uint32(len(expected)))
 	return subtle.ConstantTimeCompare(actual, expected) == 1
 }
 

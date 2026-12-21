@@ -215,6 +215,11 @@ func ftpCreate(payload map[string]any) (map[string]any, error) {
 	if home != accountHome && !strings.HasPrefix(home, accountHome+"/") {
 		return nil, errors.New("FTP home escapes the account home")
 	}
+	// The files' owner and the home belong together: else the login gets another account's
+	// uid (or root's) in this home.
+	if err := panelUserHome(systemUser, accountHome); err != nil {
+		return nil, err
+	}
 	if len(password) < 12 || strings.ContainsAny(password, ":\r\n") {
 		return nil, errors.New("invalid FTP password")
 	}
