@@ -66,6 +66,11 @@ func (s *Server) twoFactorSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 401, "unauthorized", "Sign in required")
 		return
 	}
+	// The second factor of a sign-in is more than a token's scope: a panel session only.
+	if sessionFrom(r) == nil {
+		writeError(w, http.StatusForbidden, "session_required", "Sign in to the panel to change two-factor sign-in")
+		return
+	}
 	// Setup resets 2FA, so it is refused while 2FA is on: turning it off needs the password.
 	var enabled int
 	_ = s.Store.DB.QueryRow("SELECT enabled FROM user_totp WHERE user_id=?", user.ID).Scan(&enabled)
@@ -102,6 +107,11 @@ func (s *Server) twoFactorEnable(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	if user == nil {
 		writeError(w, 401, "unauthorized", "Sign in required")
+		return
+	}
+	// The second factor of a sign-in is more than a token's scope: a panel session only.
+	if sessionFrom(r) == nil {
+		writeError(w, http.StatusForbidden, "session_required", "Sign in to the panel to change two-factor sign-in")
 		return
 	}
 	var body struct {
@@ -144,6 +154,11 @@ func (s *Server) twoFactorDisable(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	if user == nil {
 		writeError(w, 401, "unauthorized", "Sign in required")
+		return
+	}
+	// The second factor of a sign-in is more than a token's scope: a panel session only.
+	if sessionFrom(r) == nil {
+		writeError(w, http.StatusForbidden, "session_required", "Sign in to the panel to change two-factor sign-in")
 		return
 	}
 	var body struct {

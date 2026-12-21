@@ -61,12 +61,31 @@ func liftQuota(username string, limits quotaLimits) error {
 	return nil
 }
 
-// restoreQuota puts the limits back. If that fails, the file stays and the next start of the agent tries
-// again (on a server without quotas that does nothing).
+// restoreQuota puts the limits back. If that fails, the file stays and retryLiftedQuotas tries
+// again every ten minutes (on a server without quotas that does nothing).
 func restoreQuota(username string) {
 	quotaLiftMu.Lock()
 	defer quotaLiftMu.Unlock()
 	delete(quotaLifted, username)
+	putQuotaBack(username, true)
+}
+
+// retryLiftedQuotas sets limits again that could not be set when their restore ended: without
+// it an account stayed without a disk limit until the agent's next start. Accounts whose
+// restore still runs are left alone. Quiet: a server without quotas fails every time.
+func retryLiftedQuotas() {
+	quotaLiftMu.Lock()
+	defer quotaLiftMu.Unlock()
+	paths, _ := filepath.Glob(quotaLiftPath("*"))
+	for _, path := range paths {
+		if username := strings.TrimSuffix(filepath.Base(path), ".json"); !quotaLifted[username] {
+			putQuotaBack(username, false)
+		}
+	}
+}
+
+// putQuotaBack is called with quotaLiftMu held.
+func putQuotaBack(username string, logFailure bool) {
 	path := quotaLiftPath(username)
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -79,7 +98,9 @@ func restoreQuota(username string) {
 	}
 	out, err := applyDiskQuota(username, limits.Home, limits.DiskMB, limits.Inodes)
 	if err != nil {
-		log.Printf("disk limit of %s not set again (normal on a server without quotas): %s", username, out)
+		if logFailure {
+			log.Printf("disk limit of %s not set again (normal on a server without quotas; tried again every ten minutes): %s", username, out)
+		}
 		return
 	}
 	_ = os.Remove(path)

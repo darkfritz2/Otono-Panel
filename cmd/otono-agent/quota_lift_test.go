@@ -35,9 +35,18 @@ func TestLiftedQuota(t *testing.T) {
 	want("put back, fails", "zzone /home/zzone 800 0")
 	_, _ = changeQuota("zzone", "/home/zzone", 900, 0) // no restore runs: tried at once
 	want("change after a failure", "zzone /home/zzone 900 0")
+	// The timer leaves an account alone while its restore runs, and tries the others again.
+	quotaLifted["zzone"] = true
+	retryLiftedQuotas()
+	want("retry during a restore")
+	delete(quotaLifted, "zzone")
+	retryLiftedQuotas()
+	want("retry, still failing", "zzone /home/zzone 900 0")
 	failure = nil
-	restoreLiftedQuotas() // the agent's next start
+	retryLiftedQuotas()
 	want("put back", "zzone /home/zzone 900 0")
+	restoreLiftedQuotas() // the agent's next start: nothing left
+	want("nothing left")
 	restoreQuota("zzone")
 	want("only once")
 	if left, _ := os.ReadDir(quotaLiftDir); len(left) != 0 {

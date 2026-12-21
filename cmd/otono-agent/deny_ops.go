@@ -7,6 +7,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 )
@@ -24,6 +25,13 @@ func opDenied(path, op string) error {
 	if err == nil {
 		if st, ok := info.Sys().(*syscall.Stat_t); !info.Mode().IsRegular() || !ok || int(st.Uid) != os.Geteuid() || info.Mode().Perm()&0022 != 0 {
 			err = fmt.Errorf("must be a file only root can write")
+		}
+	}
+	// The folder too: whoever can write it can replace or remove the list.
+	if err == nil {
+		dir, dirErr := os.Lstat(filepath.Dir(path))
+		if st, ok := dir.Sys().(*syscall.Stat_t); dirErr != nil || !dir.IsDir() || !ok || int(st.Uid) != os.Geteuid() || dir.Mode().Perm()&0022 != 0 {
+			err = fmt.Errorf("its folder must be one only root can write")
 		}
 	}
 	var raw []byte

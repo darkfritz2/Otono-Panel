@@ -25,4 +25,14 @@ func TestOpDenied(t *testing.T) {
 	if opDenied(path, "site.apply") == nil {
 		t.Error("a list others can write must refuse everything")
 	}
+	// A good list in a folder others can write is no better: they can swap the file.
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(path), 0777); err != nil {
+		t.Fatal(err)
+	}
+	if opDenied(path, "site.apply") == nil {
+		t.Error("a list in a folder others can write must refuse everything")
+	}
 }

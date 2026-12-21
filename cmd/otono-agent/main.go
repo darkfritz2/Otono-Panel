@@ -131,7 +131,12 @@ func main() {
 	}
 	recoverMariadbUpgrade()
 	restoreLiftedQuotas() // a restore cut off half way (quota_lift.go)
-	go undoRenames()      // a database rename cut off by a crash (database_users.go)
+	go func() {
+		for range time.Tick(10 * time.Minute) {
+			retryLiftedQuotas()
+		}
+	}()
+	go undoRenames() // a database rename cut off by a crash (database_users.go)
 	// The gateway runs this program too: after an update it must not stay on the old one.
 	go func() { _, _ = runFor(time.Minute, "systemctl", "try-restart", appGateUnit) }()
 	go panelBackupSchedule()
