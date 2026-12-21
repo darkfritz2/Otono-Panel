@@ -131,3 +131,38 @@ func (s *Server) wafRules(w http.ResponseWriter, r *http.Request) {
 	_ = s.Store.Audit(user.ID, user.Username, "security.waf.rule_"+body.Action, "server", "modsecurity", map[string]any{"rule": body.Rule, "site": result["site"], "reason": body.Reason})
 	writeJSON(w, 200, result)
 }
+
+// wafRuleList: the Rules tab. GET /api/server/waf/rules?q=&vendor=&state=on|off&page= lists the
+// loaded rules, ?id= gives one with its text; POST {"action":"save","old":0,"text":"SecRule ..."}
+// adds or replaces (old = its number) an own rule, {"action":"delete","old":1001} removes one.
+func (s *Server) wafRuleList(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if r.Method == http.MethodGet {
+		q := r.URL.Query()
+		if result, ok := s.serverCall(w, "waf.rules", map[string]any{"q": q.Get("q"), "vendor": q.Get("vendor"), "state": q.Get("state"), "page": q.Get("page"), "id": q.Get("id")}); ok {
+			writeJSON(w, 200, result)
+		}
+		return
+	}
+	var body struct {
+		Action string `json:"action"`
+		Old    int    `json:"old"`
+		Text   string `json:"text"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Action != "save" && body.Action != "delete" || body.Old < 0 {
+		writeError(w, 400, "validation_failed", "send action (save or delete), the number of the rule to replace and its text")
+		return
+	}
+	user := currentUser(r)
+	result, ok := s.serverCall(w, "waf.own", map[string]any{"action": body.Action, "old": body.Old, "text": body.Text, "by": user.Username})
+	if !ok {
+		return
+	}
+	_ = s.Store.Audit(user.ID, user.Username, "security.waf.own_"+body.Action, "server", "modsecurity", map[string]any{"rule": result["rule"], "old": body.Old, "text": body.Text})
+	writeJSON(w, 200, result)
+}

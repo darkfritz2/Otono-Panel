@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -86,21 +88,68 @@ func TestWafPath(t *testing.T) {
 	}
 }
 
-func TestWafRuleTexts(t *testing.T) {
-	texts := map[int]string{}
-	wafRuleTexts(`SecRule ARGS "@rx id:5" \
+func TestWafParseRules(t *testing.T) {
+	rules := wafParseRules(`# SecRule X "y" "id:7,msg:'comment'"
+SecRule ARGS "@rx id:5" \
     "id:920450,\
     phase:1,\
     msg:'HTTP header is restricted by policy (%{MATCHED_VAR})',\
     severity:'CRITICAL',\
     chain"
     SecRule TX:a "@eq 1"
-SecRule X "!@eq 0" "id:'200001', phase:2,msg:'Failed to parse request body.'"
-#SecRule X "y" "id:7,msg:'comment'"
+
+SecMarker "END"
+SecRule X "!@eq 0" "id:'200001', phase:2,msg:'Failed to parse request body.',severity:2"
 SecAction "id:900990,pass"
-`, texts)
-	if len(texts) != 2 || texts[920450] != "HTTP header is restricted by policy (...)" || texts[200001] != "Failed to parse request body." {
-		t.Errorf("%v", texts)
+`)
+	if len(rules) != 3 {
+		t.Fatalf("%+v", rules)
+	}
+	a, b, c := rules[0], rules[1], rules[2]
+	if a.ID != 920450 || a.Message != "HTTP header is restricted by policy (...)" || a.Severity != "CRITICAL" || !strings.HasSuffix(a.Text, "chain\"\n    SecRule TX:a \"@eq 1\"\n") || strings.Contains(a.Text, "comment") {
+		t.Errorf("chain: %+v", a)
+	}
+	if b.ID != 200001 || b.Message != "Failed to parse request body." || b.Severity != "CRITICAL" || c.ID != 900990 || c.Message != "" {
+		t.Errorf("%+v %+v", b, c)
+	}
+	if got := fmt.Sprint(wafRemoved("SecRuleRemoveById 200004\n  SecRuleRemoveById \"10-12\" 15\n#SecRuleRemoveById 9\n")); got != "[[200004 200004] [10 12] [15 15]]" {
+		t.Errorf("removed: %s", got)
+	}
+}
+
+func TestWafOwnCheck(t *testing.T) {
+	for text, want := range map[string]int{
+		`SecRule REQUEST_URI "@contains /zz" "id:1001,phase:1,deny,status:403,msg:'No, id:5, chain, here'"`: 1001,
+		"# why\nSecRule ARGS:a \\\n    \"@rx a\\\"b\" \\\n    \"id:'1002',phase:2,deny\"\n":                 1002,
+		"SecRule A \"@eq 1\" \"id:7,phase:1,deny,chain\"\n  SecRule B \"@eq 2\"":                            7,
+		`SecAction "phase:1, id:89999, pass"`:                                                               89999,
+	} {
+		if _, id, err := wafOwnCheck(text); err != nil || id != want {
+			t.Errorf("%q: %d %v", text, id, err)
+		}
+	}
+	for _, bad := range []string{
+		"", "# only a comment", `SecRule A "@eq 1" "phase:1,deny"`, `SecRule A "@eq 1" "id:90000,deny"`, `SecRule A "@eq 1" "id:0,deny"`,
+		`SecRuleEngine Off`, `Include /etc/shadow`, `SecRuleScript /tmp/x.lua "id:1,deny"`, "SecRule A \"@eq 1\" \"id:1,deny\"\nUser root",
+		"SecRule A \"@eq 1\" \"id:1,deny\"\n</IfModule>", "# a \\\nSecRule A \"@eq 1\" \"id:1,deny\"", "SecRule A \"@eq 1\" \"id:1,deny\" \\",
+		`SecRule A "@eq 1" "id:1,exec:/tmp/x"`, "SecRule A \"@eq 1\" \"id:1,exe\\\nc:/tmp/x\"", `SecRule A "@eq 1" "id:1,'exec' :/tmp/x"` + "x", `SecRule A "@inspectFile /tmp/x" "id:1,deny"`,
+		`SecRule A "! @pmFromFile /etc/shadow" "id:1,deny"`, `SecRule A @pmf "id:1,deny"`, `SecRule A "@ipMatchFromFile x" "id:1,deny"`,
+		"SecRule A \"@eq 1\" \"id:1,deny\"\nSecRule B \"@eq 1\" \"id:2,deny\"", `SecRule A "@eq 1" "id:1,deny,chain"`, "SecRule A \"@eq 1\" \"id:1,chain\"\nSecRule B \"@eq 1\" \"id:2\"",
+		`SecRule A "@eq 1" "id:1,deny`, `SecRule A "@eq 1" "id:1,deny" extra`, "SecRule A \"@eq 1\" \"id:1,deny\x00\"", strings.Repeat("#", wafOwnTextMax+1),
+	} {
+		if _, id, err := wafOwnCheck(bad); err == nil {
+			t.Errorf("accepted %q as %d", bad, id)
+		}
+	}
+	good := []wafOwn{{ID: 7, Text: `SecAction "id:7,phase:1,pass"`}}
+	raw, _ := json.Marshal(good)
+	if back, err := wafOwnParse(raw); err != nil || len(back) != 1 || !strings.Contains(wafOwnRender(back), "\n"+good[0].Text+"\n") {
+		t.Errorf("%v %+v", err, back)
+	}
+	for _, bad := range []string{"", "{", `[{"id":8,"text":"SecAction \"id:7,pass\""}]`, `[{"id":7,"text":"Include /x"}]`} {
+		if _, err := wafOwnParse([]byte(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
 	}
 }
 
@@ -164,6 +213,34 @@ func TestWafOffChange(t *testing.T) {
 	}
 }
 
+// TestWafRulesInstalled reads the rule files of this server: every id in them must be listed.
+func TestWafRulesInstalled(t *testing.T) {
+	if version := crsReadState().Version; version == "" || !fileExists(crsInclude) {
+		t.Skip("no rule set installed")
+	}
+	rules, unread, err := wafAllRules()
+	if err != nil || len(unread) > 0 {
+		t.Fatal(err, unread)
+	}
+	listed := map[int]int{}
+	for _, r := range rules {
+		listed[r.ID]++
+		if r.Text == "" || r.Vendor == "" {
+			t.Errorf("incomplete: %+v", r)
+		}
+	}
+	ids := regexp.MustCompile(`(?m)^[^#\n]*["\s,]id:'?(\d+)`)
+	for _, f := range wafLoadedFiles() {
+		raw, _ := os.ReadFile(f.path)
+		for _, m := range ids.FindAllStringSubmatch(string(raw), -1) {
+			if n, _ := strconv.Atoi(m[1]); listed[n] != 1 {
+				t.Errorf("%s: rule %d is listed %d times", f.path, n, listed[n])
+			}
+		}
+	}
+	t.Logf("%d rules", len(rules))
+}
+
 // TestWafPrivateApache runs the installed rule set in an Apache of its own on a local port, and
 // needs OTONO_WAF_APACHE=1 and root. It changes nothing outside its temporary folder.
 func TestWafPrivateApache(t *testing.T) {
@@ -197,12 +274,16 @@ func TestWafPrivateApache(t *testing.T) {
 	}
 	const attack = "/search?q=1%27%20UNION%20SELECT%20user_login,user_pass%20FROM%20wp_users--%20-secretquery"
 
+	own := []wafOwn{}
 	// run starts Apache with the list switched off and sends the attack to both sites.
 	run := func(list []wafOff) map[string]wafHit {
 		t.Helper()
 		auditLog := work + "/audit.log"
 		_ = os.Remove(auditLog)
 		if err := os.WriteFile(work+"/off.conf", []byte(wafOffServerConf(list)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(work+"/own.conf", []byte(wafOwnRender(own)), 0600); err != nil {
 			t.Fatal(err)
 		}
 		conf := "ServerRoot /etc/httpd\nInclude conf.modules.d/*.conf\nUser apache\nGroup apache\nServerName localhost\nListen " + address +
@@ -212,7 +293,7 @@ func TestWafPrivateApache(t *testing.T) {
 			strings.Replace(remoteIPConf, "LogFormat", "#LogFormat", 1) +
 			"SecRequestBodyAccess On\nSecAuditEngine RelevantOnly\nSecAuditLogRelevantStatus \"^(?:5|4(?!04))\"\nSecAuditLogParts ABIJDEFHZ\nSecAuditLogType Serial\nSecAuditLog " + auditLog +
 			"\nSecTmpDir " + work + "\nSecDataDir " + work + "\nSecRuleEngine Off\n" + crsLimits +
-			"Include " + crsBase + "/" + version + "/crs-setup.conf.example\nInclude " + crsBase + "/" + version + "/rules/*.conf\nInclude " + work + "/off.conf\n"
+			"Include " + crsBase + "/" + version + "/crs-setup.conf.example\nInclude " + crsBase + "/" + version + "/rules/*.conf\nInclude " + work + "/own.conf\nInclude " + work + "/off.conf\n"
 		for _, site := range []string{"a.example", "b.example"} {
 			block, ok := wafOffSiteConf("<IfModule security2_module>\n        SecRuleEngine On\n    </IfModule>", list, site)
 			if !ok {
@@ -302,5 +383,17 @@ func TestWafPrivateApache(t *testing.T) {
 	}
 	if pass := run(list); pass["a.example"].Blocked || !pass["b.example"].Blocked {
 		t.Errorf("every cause off for a.example: %+v", pass)
+	}
+	// An own rule blocks alone, can be switched off, and is gone after it was deleted.
+	own = []wafOwn{{ID: 1001, Text: "SecRule ARGS:q \"@contains wp_users\" \\\n    \"id:1001,phase:1,t:none,deny,status:403,log,msg:'zz'\""}}
+	if h := run(nil)["a.example"]; !h.Blocked || h.Status != 403 || len(h.Rules) != 1 || h.Rules[0].ID != 1001 {
+		t.Errorf("own rule: %+v", h)
+	}
+	if h := run([]wafOff{{Rule: 1001, Site: "a.example"}}); has(h["a.example"], 1001) || !has(h["b.example"], 1001) {
+		t.Errorf("own rule off for a.example: %+v", h)
+	}
+	own = nil
+	if h := run(nil)["a.example"]; has(h, 1001) || !has(h, 942100) {
+		t.Errorf("own rule deleted: %+v", h)
 	}
 }

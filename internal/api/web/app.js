@@ -985,7 +985,7 @@ const NAV = {
         ['security', 'Brute-force protection', 'brute force login failures countries'],
         ['ipblocker', 'IP blocker', 'deny block'],
         ['malware', 'Malware scanner', 'virus clamav infected webshell quarantine clean scan'],
-        ['waf', 'WAF', 'modsecurity firewall web application'],
+        ['waf', 'ModSecurity', 'waf modsec firewall web application hits list rules list'],
         ['crs', 'OWASP rule set', 'crs modsecurity rules'],
         ['geoip', 'GeoIP', 'country database'],
         ['2fa', 'Two-factor', '2fa totp authentication'],
@@ -4292,6 +4292,12 @@ async function databaseUsersCard(box, accounts) {
 
 // ---- WAF (/waf) ---------------------------------------------------------------------------
 async function renderWAF(content) {
+  if (state.user.role === 'admin') return (await import('./waf.js')).modSecurity(content, extraUI(), accountWAF);
+  content.innerHTML = head('WAF', 'ModSecurity rules for the sites of the account.');
+  return accountWAF(content);
+}
+// accountWAF: the switch of one account, below what content already shows.
+async function accountWAF(content) {
   const isAccount = state.user.role === 'account';
   let accountId = 0;
   let accounts = null;
@@ -4299,15 +4305,14 @@ async function renderWAF(content) {
   else {
     accounts = await api('/api/accounts');
     if (!accounts.items.length) {
-      content.innerHTML = head('WAF', 'No accounts.');
+      content.innerHTML += '<p class="muted">No accounts.</p>';
       return;
     }
     accountId = Number(state.wafAccount || accounts.items[0].id);
   }
   const base = isAccount ? '/api/account' : `/api/accounts/${accountId}`;
   const waf = await api(`${base}/waf`);
-  content.innerHTML = head('WAF', 'ModSecurity rules for the sites of the account.');
-  content.innerHTML += `<div class="card">${isAccount ? '' : `<label class="small">Account <select id="waf-account">${accounts.items.map((a) => `<option value="${a.id}" ${a.id === accountId ? 'selected' : ''}>${esc(a.domain)}</option>`).join('')}</select></label>`}${waf.unavailable ? `<div class="alert">${esc(waf.unavailable)}</div>` : ''}<div style="margin-top:8px"><label class="small"><input type="checkbox" id="waf-enabled" ${waf.enabled ? 'checked' : ''} ${waf.unavailable ? 'disabled' : ''}> Enable ModSecurity WAF for this account</label></div><label class="small">Mode <select id="waf-mode" ${waf.unavailable ? 'disabled' : ''}><option value="on" ${waf.mode !== 'detection' ? 'selected' : ''}>Blocking</option><option value="detection" ${waf.mode === 'detection' ? 'selected' : ''}>Detection only</option></select></label> <button class="btn primary" id="save-waf" ${waf.unavailable ? 'disabled' : ''}>Save WAF</button><p class="small muted">Uses the Otono minimal WAF rules; site.apply is queued for Apache sites.</p></div>`;
+  content.innerHTML += `<div class="card">${isAccount ? '' : `<label class="small">Account <select id="waf-account">${accounts.items.map((a) => `<option value="${a.id}" ${a.id === accountId ? 'selected' : ''}>${esc(a.domain)}</option>`).join('')}</select></label>`}${waf.unavailable ? `<div class="alert">${esc(waf.unavailable)}</div>` : ''}<div style="margin-top:8px"><label class="small"><input type="checkbox" id="waf-enabled" ${waf.enabled ? 'checked' : ''} ${waf.unavailable ? 'disabled' : ''}> Enable ModSecurity WAF for this account</label></div><label class="small">Mode <select id="waf-mode" ${waf.unavailable ? 'disabled' : ''}><option value="on" ${waf.mode !== 'detection' ? 'selected' : ''}>Blocking</option><option value="detection" ${waf.mode === 'detection' ? 'selected' : ''}>Detection only</option></select></label> <button class="btn primary" id="save-waf" ${waf.unavailable ? 'disabled' : ''}>Save WAF</button><p class="small muted">The sites are written again in the background.</p></div>`;
   if (!isAccount)
     document.getElementById('waf-account').onchange = (e) => {
       state.wafAccount = Number(e.target.value);
@@ -4324,7 +4329,6 @@ async function renderWAF(content) {
     toast(`WAF ${r.enabled ? 'enabled' : 'disabled'} for ${r.sites} site(s)`);
     renderPage();
   };
-  if (state.user.role === 'admin') await (await import('./waf.js')).wafRules(content, extraUI());
 }
 
 // ---- Delivery tracking (/mailtracking) -----------------------------------------------------

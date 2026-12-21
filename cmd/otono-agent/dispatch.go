@@ -81,6 +81,12 @@ func dispatch(req request) (map[string]any, error) {
 		serverToolMu.Lock()
 		defer serverToolMu.Unlock() // writes a site's config, as site.apply does
 		return wafRuleSwitch(req.Payload)
+	case "waf.rules": // waf_rules_list.go
+		return wafRulesList(req.Payload)
+	case "waf.own":
+		serverToolMu.Lock()
+		defer serverToolMu.Unlock()
+		return wafOwnRule(req.Payload)
 	case "software.packages":
 		return softwarePackages(req.Payload)
 	case "dns.cluster.apply":

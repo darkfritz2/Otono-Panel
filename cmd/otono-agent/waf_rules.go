@@ -11,7 +11,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -207,36 +206,14 @@ var (
 	wafContinueRE  = regexp.MustCompile(`\\\r?\n\s*`)
 )
 
-// wafRuleTexts reads the message of each rule from a rule file. Not from the log: a message there
-// may have parts of the request filled in (%{MATCHED_VAR}).
-func wafRuleTexts(conf string, texts map[int]string) {
-	conf = wafContinueRE.ReplaceAllString(conf, "")
-	starts := wafDirectiveRE.FindAllStringIndex(conf, -1)
-	for i, s := range starts {
-		end := len(conf)
-		if i+1 < len(starts) {
-			end = starts[i+1][0]
-		}
-		block := conf[s[0]:end]
-		id, msg := wafRuleIDRE.FindStringSubmatch(block), wafRuleMsgRE.FindStringSubmatch(block)
-		if id != nil && msg != nil {
-			n, _ := strconv.Atoi(id[1])
-			texts[n] = wafMacroRE.ReplaceAllString(msg[1], "...")
-		}
-	}
-}
-
+// wafLoadedTexts maps each loaded rule to its message. Not from the log: a message there may have
+// parts of the request filled in (%{MATCHED_VAR}).
 func wafLoadedTexts() map[int]string {
 	texts := map[int]string{}
-	for _, pattern := range []string{
-		"/etc/httpd/conf.d/mod_security.conf", crsDir + "/activated_rules/*.conf", crsDir + "/local_rules/*.conf",
-		crsBase + "/custom/*.conf", crsBase + "/" + crsReadState().Version + "/rules/*.conf",
-		"/etc/sysconfig/imunify360/generic/*.conf",
-	} {
-		files, _ := filepath.Glob(pattern)
-		for _, f := range files {
-			if raw, err := tailFile(f, 4<<20); err == nil { // a rule without its text is still listed
-				wafRuleTexts(string(raw), texts)
+	for _, f := range wafLoadedFiles() {
+		if raw, err := tailFile(f.path, 4<<20); err == nil { // a rule without its text is still listed
+			for _, r := range wafParseRules(string(raw)) {
+				texts[r.ID] = r.Message
 			}
 		}
 	}
@@ -375,7 +352,7 @@ func wafOffLines(list []wafOff, site string) string {
 }
 
 func wafOffServerConf(list []wafOff) string {
-	return "# Written by Otono Panel (Security > WAF, rules switched off); changes here are lost.\n" +
+	return "# Written by Otono Panel (Security > ModSecurity, rules switched off); changes here are lost.\n" +
 		"# Your own exceptions: " + crsBase + "/custom/\n<IfModule security2_module>" + wafOffLines(list, "") + "\n</IfModule>\n"
 }
 
