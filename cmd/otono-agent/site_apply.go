@@ -252,7 +252,7 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 			restoreApache()
 			return nil, fmt.Errorf("httpd test: %s", strings.TrimSpace(string(out)))
 		}
-		config = cachePrelude + fmt.Sprintf("server {\n    listen %s;\n    server_name %s;\n    location / {\n%s        proxy_pass http://127.0.0.1:8008;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n    location ~ /\\.(?!well-known) { deny all; }\n}\n", listen, domain, cacheDirectives)
+		config = cachePrelude + nginxApacheSite(listen, domain, cacheDirectives)
 	} else if engine == "openlitespeed" || engine == "litespeed" {
 		// The site's OpenLiteSpeed vhost refuses requests without this secret (see olsProxySecret).
 		proxySecret, err := olsProxySecret(domain)
@@ -264,7 +264,7 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 		if appPort > 0 { // only "/" goes to the app: no PHP or MIME rule may come before it
 			phpBlock, ws.nginxLocations = "", ""
 		}
-		config = fmt.Sprintf("server {\n    listen %s;\n    server_name %s;\n    root %s;\n    disable_symlinks if_not_owner from=%s;\n    index index.php index.html index.htm;\n    location / { try_files $uri $uri/ /index.php?$query_string; }\n%s    location ~ /\\.(?!well-known) { deny all; }\n    location ~ (^|/)error_log$ { deny all; }\n}\n", listen, domain, root, symlinkBase(root), phpBlock)
+		config = nginxOwnSite(listen, domain, root, phpBlock)
 	}
 	if appPort > 0 {
 		config = appNginx(config, appPort)
@@ -673,6 +673,63 @@ func nginxCache(payload map[string]any, engine, safe string) (prelude, directive
 // password is never stored, or the next visitor would get it without the password.
 func nginxCacheLines(cacheZone string, cacheTTL int) string {
 	return fmt.Sprintf("        proxy_cache %s;\n        proxy_cache_key \"$scheme$request_method$host$request_uri\";\n        proxy_cache_valid 200 301 302 %ds;\n        proxy_cache_bypass $http_cache_control $http_authorization;\n        proxy_no_cache $http_authorization;\n        add_header X-Otono-Cache $upstream_cache_status;\n", cacheZone, cacheTTL)
+}
+
+// nginxApacheSite is the NGINX server in front of a site on Apache (127.0.0.1:8008, plain HTTP).
+//
+// Apache writes "http://" in the redirects it makes itself (a folder without its last slash,
+// RewriteRule [R]), so a visitor on HTTPS would be sent to HTTP. The proxy_redirect lines, of which
+// the first match counts, put the visitor's scheme back for the site's own name. A redirect to the
+// address just asked for is left alone: an application that turns HTTPS into HTTP would loop.
+// shortcut: that match is by prefix, so a request for "/" keeps every http:// redirect; a map on
+// $upstream_http_location can tell them apart if a site needs it.
+func nginxApacheSite(listen, domain, cacheLines string) string {
+	return fmt.Sprintf(`server {
+    listen %s;
+    server_name %s;
+    location / {
+%s        proxy_pass http://127.0.0.1:8008;
+        proxy_redirect http://$host$uri/ $scheme://$host$uri/;
+        proxy_redirect http://$host$request_uri http://$host$request_uri;
+        proxy_redirect http://$host/ $scheme://$host/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    location ~ /\.(?!well-known) { deny all; }
+}
+`, listen, domain, cacheLines)
+}
+
+// nginxOwnSite is the server of a site NGINX serves itself. NGINX reads no .htaccess, so an address
+// that is no file goes to the index.php of the domain or, inside the folder of a WordPress site
+// (wp-load.php), to that site's index.php: the nearest one. try_files cannot do the second part: it
+// would send the source of an index.php it finds.
+// shortcut: WordPress up to 3 folders below the document root; add a level in the loops for more.
+func nginxOwnSite(listen, domain, root, phpBlock string) string {
+	front := "    location @front {\n"
+	folder := ""
+	for depth := 1; depth <= 3; depth++ {
+		folder += "/[^/]+"
+		// "/-" is what a shallower address tests: never the document root, which comes last.
+		front += fmt.Sprintf("        set $otono_wp%d /-;\n        if ($uri ~ ^(%s)/) { set $otono_wp%d $1; }\n", depth, folder, depth)
+	}
+	for depth := 3; depth >= 1; depth-- {
+		front += fmt.Sprintf("        if (-f $document_root$otono_wp%d/wp-load.php) { rewrite ^ $otono_wp%d/index.php last; }\n", depth, depth)
+	}
+	front += "        rewrite ^ /index.php last;\n    }\n"
+	return fmt.Sprintf(`server {
+    listen %s;
+    server_name %s;
+    root %s;
+    disable_symlinks if_not_owner from=%s;
+    index index.php index.html index.htm;
+    location / { try_files $uri $uri/ @front; }
+%s%s    location ~ /\.(?!well-known) { deny all; }
+    location ~ (^|/)error_log$ { deny all; }
+}
+`, listen, domain, root, symlinkBase(root), front, phpBlock)
 }
 
 // apacheSiteVhost renders the Apache vhost of a site; LiteSpeed Enterprise reads it too.

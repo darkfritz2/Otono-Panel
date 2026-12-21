@@ -106,7 +106,7 @@ func siteWebSettings(payload map[string]any, engine, root string) (webSettings, 
 		}
 		switch engine {
 		case "nginx":
-			ws.nginxLocations += fmt.Sprintf("    location ~* \\.%s$ { types { } default_type %s; try_files $uri $uri/ /index.php?$query_string; }\n", ext, mime)
+			ws.nginxLocations += fmt.Sprintf("    location ~* \\.%s$ { types { } default_type %s; try_files $uri $uri/ @front; }\n", ext, mime)
 		case "apache":
 			ws.apache += fmt.Sprintf("    AddType %s .%s\n", mime, ext)
 		}

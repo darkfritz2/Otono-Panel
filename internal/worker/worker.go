@@ -36,7 +36,7 @@ var updateHandedOff atomic.Bool
 
 // webConfigLevel is raised when site.apply writes vhosts or pools that existing sites
 // must get too; Start queues site.apply for every live site once per level.
-const webConfigLevel = "4" // 3: OpenLiteSpeed proxy secret; 4: web stack (Listen lines in 00-otono-stack.conf)
+const webConfigLevel = "5" // 3: OpenLiteSpeed proxy secret; 4: web stack (Listen lines in 00-otono-stack.conf); 5: NGINX redirects and WordPress in a subfolder
 
 // background runs fn off the job loop. processOne only picks a long job when a slot is
 // free (and only this loop takes slots), so the inline fallback is a safety net. A panic
