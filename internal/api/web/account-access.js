@@ -42,7 +42,6 @@ const navArea = {
   mailinglists: 'mail',
   emailtools: 'mail',
   databases: 'databases',
-  postgres: 'databases',
   queries: 'databases',
   files: 'files',
   ftp: 'files',

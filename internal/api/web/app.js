@@ -954,10 +954,9 @@ const NAV = {
       'databases',
       'Databases',
       [
-        ['databases', 'Databases', 'mysql mariadb postgresql phpmyadmin remote sql'],
+        ['databases', 'Databases', 'mysql mariadb phpmyadmin remote sql'],
         ['dbservers', 'Database servers', 'mysql mariadb remote server upgrade version'],
-        ['postgres', 'PostgreSQL', 'postgres tables query sql'],
-        ['queries', 'Running queries', 'process list slow stop kill connections sql mysql mariadb postgres'],
+        ['queries', 'Running queries', 'process list slow stop kill connections sql mysql mariadb'],
         ['mariadb', 'MariaDB tuning', 'my.cnf innodb configuration sql'],
       ],
     ],
@@ -1118,8 +1117,7 @@ const NAV = {
       'Databases',
       [
         ['databases', 'Databases', 'mysql mariadb phpmyadmin'],
-        ['postgres', 'PostgreSQL', 'postgres tables query sql'],
-        ['queries', 'Running queries', 'process list slow stop connections sql mysql mariadb postgres'],
+        ['queries', 'Running queries', 'process list slow stop connections sql mysql mariadb'],
       ],
     ],
     [
@@ -1194,7 +1192,6 @@ const accountFeatureKey = {
   diskusage: 'disk_usage',
   logs: 'metrics',
   ssh: 'ssh_access',
-  postgres: 'databases',
   queries: 'databases',
 };
 
@@ -4113,7 +4110,7 @@ async function renderDatabases(content) {
   ]);
   content.innerHTML = head(
     'Databases',
-    'MariaDB/MySQL and PostgreSQL databases, remote grants.',
+    'MariaDB/MySQL databases, remote grants.',
     `${isAdmin() ? '<button class="btn" id="remote-mysql">Remote MySQL</button> ' : ''}<button class="btn primary" id="add-db">Create database</button> ${pma.installed ? (data.servers.length ? data.servers : [{ id: 0, host: 'localhost' }]).map((s) => `<button class="btn" data-pma="${esc(s.id)}">phpMyAdmin${data.servers.length > 1 ? `: ${esc(s.name || s.host)}` : ''}</button>`).join(' ') : ''}`,
   );
   content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Database</th><th>User</th><th>Account</th><th>Engine</th><th>Host for your app</th><th>Charset</th><th>Size</th><th>Remote</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((d) => `<tr><td class="mono">${esc(d.name)}</td><td class="mono">${esc(d.username)}</td><td>${esc(d.account)}</td><td>${esc(d.engine)}</td><td class="mono small">${esc(d.host)}${d.tls ? '<div class="muted">with TLS</div>' : ''}</td><td>${esc(d.charset || 'utf8mb4')}</td><td>${stats.sizes?.[d.name] !== undefined ? stats.sizes[d.name] + ' MB' : '—'}</td><td class="small">${esc((d.remoteHosts || []).join(', ') || 'local')}</td><td>${badge(d.status)}</td><td><button class="btn sm" data-db-pass="${d.id}">Password</button> <button class="btn sm" data-db-remote="${d.id}">Remote</button> ${d.status === 'active' ? `<button class="btn sm" data-db-rename="${d.id}">Rename</button>` : ''} ${d.status === 'active' && d.engine !== 'postgres' ? `<button class="btn sm" data-db-repair="${d.id}">Check</button>` : ''} <button class="btn sm danger" data-delete-db="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="10" class="muted">No databases.</td></tr>'}</tbody></table></div><div id="db-users" style="margin-top:20px"></div>`;
@@ -4157,7 +4154,7 @@ async function renderDatabases(content) {
   document.getElementById('add-db').onclick = () =>
     openModal(
       'Create database',
-      `${data.postgres ? 'MariaDB or PostgreSQL' : 'MariaDB'}. Remote hosts accept CIDR-free hostnames, IPs or %.`,
+      'MariaDB. Remote hosts accept CIDR-free hostnames, IPs or %.',
       field(
         'accountId',
         'Account',
@@ -4167,10 +4164,6 @@ async function renderDatabases(content) {
         accounts.items.map((a) => ({ value: a.id, label: a.domain })),
       ) +
         field('name', 'Suffix', 'app') +
-        field('engine', 'Engine', 'mariadb', 'text', true, [
-          { value: 'mariadb', label: 'MariaDB' },
-          ...(data.postgres ? [{ value: 'postgres', label: 'PostgreSQL' }] : []),
-        ]) +
         field('charset', 'Charset', 'utf8mb4', 'text', true, [
           { value: 'utf8mb4', label: 'utf8mb4' },
           { value: 'utf8', label: 'utf8' },
@@ -4193,7 +4186,7 @@ async function renderDatabases(content) {
           body: JSON.stringify({
             ...v,
             accountId: Number(v.accountId),
-            serverId: v.serverId === undefined || v.engine === 'postgres' ? undefined : Number(v.serverId),
+            serverId: v.serverId === undefined ? undefined : Number(v.serverId),
             remoteHosts: v.remoteHosts
               .split(',')
               .map((x) => x.trim())
@@ -5829,7 +5822,7 @@ async function renderAccountPage(route, content) {
       `Account ${data.accountId}`,
       `${badge(data.status)}${allowed.has('files') ? ` <a class="btn" href="/files">File manager</a>` : ''}`,
     ) +
-    `<div class="grid cols-3">${statCard('Sites', fmt(data.counts.sites), 'Websites on this account', link('sites'))}${statCard('Databases', fmt(data.counts.databases), 'MariaDB / PostgreSQL', link('databases'))}${statCard('Backups', fmt(data.counts.backups), 'Stored archives', link('backups'))}${data.inodes != null ? statCard('Files', fmt(data.inodes), data.maxInodes ? `inodes · limit ${fmt(data.maxInodes)}` : 'inodes (files and folders)', link('files')) : ''}</div>` +
+    `<div class="grid cols-3">${statCard('Sites', fmt(data.counts.sites), 'Websites on this account', link('sites'))}${statCard('Databases', fmt(data.counts.databases), 'MariaDB', link('databases'))}${statCard('Backups', fmt(data.counts.backups), 'Stored archives', link('backups'))}${data.inodes != null ? statCard('Files', fmt(data.inodes), data.maxInodes ? `inodes · limit ${fmt(data.maxInodes)}` : 'inodes (files and folders)', link('files')) : ''}</div>` +
     `<h2 class="section-title">Common tasks</h2>${quickActions()}<h2 class="section-title">All tools</h2>${toolDirectory()}`;
 }
 

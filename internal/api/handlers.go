@@ -978,15 +978,7 @@ func (s *Server) listDatabases(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "postgres": postgresInstalled(), "servers": used})
-}
-
-// postgresInstalled reports whether the PostgreSQL server is on this host; the installer
-// adds it only with OTONO_POSTGRES=1.
-// shortcut: checks the panel host only, when databases move to remote nodes ask the node's agent.
-func postgresInstalled() bool {
-	_, err := os.Stat("/usr/bin/postgres")
-	return err == nil
+	writeJSON(w, 200, map[string]any{"items": items, "servers": used})
 }
 
 // createDatabase: POST /api/databases. The password is generated here and shown once; the
@@ -1020,12 +1012,8 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	if body.Engine == "" || body.Engine == "mysql" {
 		body.Engine = "mariadb"
 	}
-	if body.Engine != "mariadb" && body.Engine != "postgres" {
+	if body.Engine != "mariadb" { // PostgreSQL support was removed (docs/DATABASES.md)
 		writeError(w, 400, "validation_failed", "Unsupported database engine")
-		return
-	}
-	if body.Engine == "postgres" && !postgresInstalled() {
-		writeError(w, 400, "postgres_not_installed", "PostgreSQL is not installed on this server")
 		return
 	}
 	if body.Charset == "" {
@@ -1042,14 +1030,8 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The name is the account user name, "_", then the suffix the user chose; it is also the
-	// database user. MariaDB allows 64 characters for a database (80 for a user); PostgreSQL
-	// silently cuts identifiers at 63. Refuse instead of cutting, so two suffixes never collapse
-	// into one name.
-	maxName := 64
-	if body.Engine == "postgres" {
-		maxName = 63
-	}
-	name, err := s.accountName(body.AccountID, body.Name, maxName)
+	// database user. MariaDB allows 64 characters for a database (80 for a user).
+	name, err := s.accountName(body.AccountID, body.Name, 64)
 	if err != nil {
 		writeError(w, 400, "validation_failed", err.Error())
 		return
@@ -1059,7 +1041,7 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", "A database user of this name exists")
 		return
 	}
-	server, err := s.newDatabaseServer(body.ServerID, scope == 0, body.Engine)
+	server, err := s.newDatabaseServer(body.ServerID, scope == 0)
 	if err != nil {
 		writeError(w, 400, "validation_failed", err.Error())
 		return

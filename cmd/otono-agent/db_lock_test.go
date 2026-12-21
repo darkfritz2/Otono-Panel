@@ -1,11 +1,9 @@
 package main
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -99,57 +97,6 @@ func TestDatabaseLockLive(t *testing.T) {
 	}
 }
 
-// TestDatabaseLockRoles: PostgreSQL through a stand-in; what cannot be opened is kept for the next try.
-func TestDatabaseLockRoles(t *testing.T) {
-	testRegistry(t)
-	oldDir, oldAdmin := dbLockDir, pgAdmin
-	dbLockDir = t.TempDir()
-	defer func() { dbLockDir, pgAdmin = oldDir, oldAdmin }()
-	login := map[string]bool{"zz_one": true, "zz_two": false, "templateshop_db": true}
-	down := false
-	named := regexp.MustCompile(`["'](zz_[a-z]+|templateshop_db)["']`)
-	pgAdmin = func(sql string) (string, error) {
-		if down {
-			return "down", errors.New("down")
-		}
-		role := named.FindStringSubmatch(sql)[1]
-		_, there := login[role]
-		switch {
-		case strings.Contains(sql, "NOLOGIN"):
-			if !there {
-				return "no role", errors.New("no role")
-			}
-			login[role] = false
-		case strings.Contains(sql, "LOGIN;"):
-			login[role] = true
-		case there && (login[role] || !strings.Contains(sql, "rolcanlogin")):
-			return "1", nil
-		}
-		return "", nil
-	}
-	run := func(action string) error {
-		_, err := databaseLock(map[string]any{"account": "a8", "action": action, "roles": []any{"zz_one", "zz_two", "zz_gone", "templateshop_db"}})
-		return err
-	}
-	if err := run("lock"); err != nil || login["zz_one"] || login["templateshop_db"] {
-		t.Fatalf("lock: %v %v", err, login)
-	}
-	down = true
-	if run("unlock") == nil {
-		t.Error("no error while the server is down")
-	}
-	down = false
-	if err := run("unlock"); err != nil || !login["zz_one"] || login["zz_two"] || !login["templateshop_db"] {
-		t.Errorf("unlock: %v %v", err, login)
-	}
-	if err := run("lock"); err != nil {
-		t.Fatal(err)
-	}
-	if err := run("forget"); err != nil || fileExists(filepath.Join(dbLockDir, "a8.json")) {
-		t.Errorf("forget: %v", err)
-	}
-}
-
 func TestDatabaseLockRefuses(t *testing.T) {
 	testRegistry(t)
 	old := dbLockDir
@@ -161,7 +108,6 @@ func TestDatabaseLockRefuses(t *testing.T) {
 		{"account": "a1", "action": "lock", "users": []any{"root"}},
 		{"account": "a1", "action": "lock", "users": []any{"roundcube"}},
 		{"account": "a1", "action": "lock", "users": []any{"x' OR '1"}},
-		{"account": "a1", "action": "lock", "roles": []any{"postgres"}},
 	} {
 		if _, err := databaseLock(p); err == nil {
 			t.Errorf("accepted: %v", p)

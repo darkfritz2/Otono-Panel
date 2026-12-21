@@ -31,7 +31,7 @@ const (
 
 // dbThread is one connection of a database server.
 type dbThread struct {
-	Engine   string `json:"engine"` // mariadb or postgres
+	Engine   string `json:"engine"` // mariadb
 	Server   int    `json:"server"` // 0: the local one
 	ID       int64  `json:"id"`
 	QueryID  string `json:"queryId"` // names the query: a connection runs many, and its id comes back after a restart
@@ -53,8 +53,7 @@ type dbThread struct {
 // dbThreadAccount is what an account signs in with and the databases it has.
 type dbThreadAccount struct {
 	ID        int64
-	Users     []string // MariaDB
-	Roles     []string // PostgreSQL
+	Users     []string
 	Databases []string
 	Owners    []string // panel users ("u12"), for their phpMyAdmin sign-ons
 }
@@ -63,14 +62,13 @@ type dbThreadScope struct {
 	own       bool // only the accounts' connections, for a customer
 	panelUser string
 	users     map[string]int64
-	roles     map[string]int64
 	databases map[string]int64
 	reg       dbRegistry
 }
 
 // dbThreadScopeOf reads {own, panelUser, accounts}.
 func dbThreadScopeOf(payload map[string]any) (*dbThreadScope, error) {
-	sc := &dbThreadScope{own: boolValue(payload, "own"), panelUser: str(payload, "panelUser"), users: map[string]int64{}, roles: map[string]int64{}, databases: map[string]int64{}}
+	sc := &dbThreadScope{own: boolValue(payload, "own"), panelUser: str(payload, "panelUser"), users: map[string]int64{}, databases: map[string]int64{}}
 	raw, _ := json.Marshal(payload["accounts"])
 	var accounts []dbThreadAccount
 	if err := json.Unmarshal(raw, &accounts); err != nil || sc.panelUser == "" || sc.own && len(accounts) != 1 {
@@ -84,11 +82,6 @@ func dbThreadScopeOf(payload map[string]any) (*dbThreadScope, error) {
 		for _, user := range a.Users {
 			if dbUserRE.MatchString(user) {
 				sc.users[user] = a.ID
-			}
-		}
-		for _, role := range a.Roles {
-			if pgName(role) {
-				sc.roles[role] = a.ID
 			}
 		}
 		for _, db := range a.Databases {
@@ -114,13 +107,6 @@ func dbThreadScopeOf(payload map[string]any) (*dbThreadScope, error) {
 // mark sets whose connection it is and whether it may be stopped. The user decides, never the
 // database alone: an administrator's phpMyAdmin is in a customer's database too.
 func (sc *dbThreadScope) mark(t *dbThread, s *dbServer) {
-	if t.Engine == "postgres" {
-		// A role of an account's name that the panel did not make has none of its databases.
-		if id := sc.roles[t.User]; id != 0 && sc.databases[t.Database] == id {
-			t.Account = id
-		}
-		return // t.System came with the row
-	}
 	// On another server a user of the same name can be somebody else's, but not in our database.
 	if id := sc.users[t.User]; id != 0 && (s == nil || pmaSSOName(t.User) || sc.databases[t.Database] == id && slices.Contains(sc.reg.Users[t.User], s.ID)) {
 		t.Account = id
@@ -223,50 +209,6 @@ func (sc *dbThreadScope) mariadbThreads(s *dbServer, id int64, read int) ([]dbTh
 	return threads, nil
 }
 
-// pgThreadID names a PostgreSQL session and its query: a process id alone is used again.
-const pgThreadID = `(extract(epoch FROM a.backend_start)::text||'/'||COALESCE(extract(epoch FROM a.query_start)::text,''))`
-
-// postgresThreads is mariadbThreads for PostgreSQL. One JSON value, because a query text can hold
-// whatever separates columns and rows.
-func (sc *dbThreadScope) postgresThreads(id int64, read int) ([]dbThread, error) {
-	where := "a.pid<>pg_backend_pid()"
-	if id > 0 {
-		where += fmt.Sprintf(" AND a.pid=%d", id)
-	}
-	if sc.own {
-		if len(sc.roles) == 0 {
-			return nil, nil
-		}
-		names := []string{}
-		for role := range sc.roles { // each passed pgName
-			names = append(names, "'"+role+"'")
-		}
-		where += " AND a.usename IN (" + strings.Join(names, ",") + ")"
-	}
-	// A null role is a process of the server itself.
-	out, err := pgAdmin(fmt.Sprintf(`SET statement_timeout='10s';
-SELECT COALESCE(json_agg(t),'[]') FROM (SELECT 'postgres' AS "engine", a.pid AS "id", %[1]s AS "queryId", COALESCE(a.usename,'') AS "user", COALESCE(host(a.client_addr),'local') AS "client", COALESCE(a.datname,'') AS "database",
-COALESCE(a.state,a.backend_type,'') AS "command", COALESCE(a.wait_event_type||': '||a.wait_event,'') AS "state", COALESCE(a.state='active',false) AS "active",
-GREATEST(0,COALESCE(extract(epoch FROM now()-CASE WHEN a.state='active' THEN a.query_start ELSE a.state_change END),0))::bigint AS "seconds",
-CASE WHEN a.state='idle' THEN '' ELSE left(COALESCE(a.query,''),%[2]d) END AS "query", a.state<>'idle' AND length(a.query)>%[2]d AS "cut",
-COALESCE(a.backend_type,'')<>'client backend' OR COALESCE(r.rolsuper OR r.rolreplication,true) AS "system"
-FROM pg_stat_activity a LEFT JOIN pg_roles r ON r.oid=a.usesysid WHERE %[3]s ORDER BY COALESCE(a.state='active',false) DESC, 10 DESC LIMIT %[4]d) t;`, pgThreadID, read, where, dbThreadMax+1))
-	if err != nil {
-		return nil, fmt.Errorf("postgresql: %s", pgMessage(out))
-	}
-	var all []dbThread
-	if err := json.Unmarshal([]byte(out), &all); err != nil {
-		return nil, errors.New("postgresql: unexpected answer")
-	}
-	threads := []dbThread{}
-	for _, t := range all {
-		if sc.mark(&t, nil); t.Account != 0 || !sc.own {
-			threads = append(threads, t)
-		}
-	}
-	return threads, nil
-}
-
 // one reads a single connection and checks that it still is the one that was shown: {engine,
 // server, id, queryId, user}.
 func (sc *dbThreadScope) one(payload map[string]any) (*dbServer, dbThread, error) {
@@ -286,11 +228,6 @@ func (sc *dbThreadScope) one(payload map[string]any) (*dbServer, dbThread, error
 			}
 			threads, err = sc.mariadbThreads(s, id, dbThreadFullText)
 		}
-	case "postgres":
-		if !fileExists("/usr/bin/postgres") {
-			return nil, dbThread{}, ended
-		}
-		threads, err = sc.postgresThreads(id, dbThreadFullText)
 	default:
 		err = errors.New("invalid engine")
 	}
@@ -324,9 +261,6 @@ func databaseQueries(payload map[string]any) (map[string]any, error) {
 		if sc.uses(s) {
 			lists = append(lists, func() ([]dbThread, error) { return sc.mariadbThreads(s, 0, dbThreadListText) })
 		}
-	}
-	if fileExists("/usr/bin/postgres") {
-		lists = append(lists, func() ([]dbThread, error) { return sc.postgresThreads(0, dbThreadListText) })
 	}
 	// At once: a server that does not answer must not hold up the others.
 	found, failed := make([][]dbThread, len(lists)), make([]error, len(lists))
@@ -385,25 +319,8 @@ func databaseQueryStop(payload map[string]any) (map[string]any, error) {
 }
 
 // stopThread stops what one() just read. MariaDB takes the query's own number; a connection's
-// number is used again only after a restart. PostgreSQL checks and stops in one statement.
+// number is used again only after a restart.
 func stopThread(s *dbServer, t dbThread, action string) error {
-	if t.Engine == "postgres" {
-		call, active := "pg_terminate_backend", ""
-		if action == "query" {
-			call, active = "pg_cancel_backend", " AND a.state='active'"
-		}
-		if !pgThreadIDRE.MatchString(t.QueryID) {
-			return errors.New("invalid query")
-		}
-		out, err := pgAdmin(fmt.Sprintf("SELECT %s(a.pid) FROM pg_stat_activity a WHERE a.pid=%d AND %s='%s'%s;", call, t.ID, pgThreadID, t.QueryID, active))
-		if err != nil {
-			return fmt.Errorf("postgresql: %s", pgMessage(out))
-		}
-		if out != "t" {
-			return errThreadEnded
-		}
-		return nil
-	}
 	query, err := strconv.ParseInt(t.QueryID, 10, 64)
 	if err != nil {
 		return errors.New("invalid query")
@@ -420,5 +337,3 @@ func stopThread(s *dbServer, t dbThread, action string) error {
 }
 
 var errThreadEnded = errors.New("the query has ended already")
-
-var pgThreadIDRE = regexp.MustCompile(`^[0-9.]{1,40}/[0-9.]{0,40}$`)

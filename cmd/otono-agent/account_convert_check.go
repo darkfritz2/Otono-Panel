@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -365,45 +364,22 @@ func accountConvertVenv(payload map[string]any) (map[string]any, error) {
 // accountConvertDBCheck reports which of the databases and users do not exist.
 func accountConvertDBCheck(payload map[string]any) (map[string]any, error) {
 	raw, _ := payload["databases"].([]any)
-	var myDBs, myUsers, pgDBs, pgUsers []string
+	var myDBs, myUsers []string
 	for _, x := range raw {
 		db, _ := x.(map[string]any)
 		name, user, engine := str(db, "name"), str(db, "username"), str(db, "engine")
 		if !databaseIdent(name) || (user != "" && !databaseIdent(user)) {
 			return nil, errors.New("invalid database name")
 		}
-		if engine == "postgres" || engine == "postgresql" {
-			pgDBs = append(pgDBs, name)
-			if user != "" {
-				pgUsers = append(pgUsers, user)
-			}
-		} else {
-			myDBs = append(myDBs, name)
-			if user != "" {
-				myUsers = append(myUsers, user)
-			}
+		if postgresEngine(engine) {
+			return nil, errNoPostgres
+		}
+		myDBs = append(myDBs, name)
+		if user != "" {
+			myUsers = append(myUsers, user)
 		}
 	}
 	missing := []string{}
-	check := func(label string, names []string, cmd func(list string) *exec.Cmd) error {
-		if len(names) == 0 {
-			return nil
-		}
-		out, err := cmd("'" + strings.Join(names, "','") + "'").Output() // names checked: [a-z0-9_]
-		if err != nil {
-			return fmt.Errorf("list %ss: %v", label, err)
-		}
-		have := map[string]bool{}
-		for _, line := range strings.Split(string(out), "\n") {
-			have[strings.TrimSpace(line)] = true
-		}
-		for _, n := range names {
-			if !have[n] {
-				missing = append(missing, label+" "+n)
-			}
-		}
-		return nil
-	}
 	for _, name := range myDBs {
 		s, err := serverOf(name)
 		if err != nil {
@@ -424,24 +400,6 @@ func accountConvertDBCheck(payload map[string]any) (map[string]any, error) {
 		}
 		if !there {
 			missing = append(missing, "database user "+user)
-		}
-	}
-	psql := func(q string) func(string) *exec.Cmd {
-		return func(list string) *exec.Cmd {
-			return exec.Command("runuser", "-u", "postgres", "--", "psql", "-tAc", fmt.Sprintf(q, list))
-		}
-	}
-	for _, c := range []struct {
-		label string
-		names []string
-		cmd   func(string) *exec.Cmd
-	}{
-
-		{"database", pgDBs, psql("SELECT datname FROM pg_database WHERE datname IN (%s)")},
-		{"database user", pgUsers, psql("SELECT rolname FROM pg_roles WHERE rolname IN (%s)")},
-	} {
-		if err := check(c.label, c.names, c.cmd); err != nil {
-			return nil, err
 		}
 	}
 	return map[string]any{"missing": missing}, nil

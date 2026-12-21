@@ -13,7 +13,6 @@ import (
 type dbThreadAccount struct {
 	ID        int64    `json:"id"`
 	Users     []string `json:"users"`
-	Roles     []string `json:"roles"`
 	Databases []string `json:"databases"`
 	Owners    []string `json:"owners"`
 }
@@ -67,7 +66,6 @@ func (s *Server) databaseQueryScope(w http.ResponseWriter, r *http.Request) (pay
 		return rows.Err()
 	}
 	user := func(a *dbThreadAccount, v string) { a.Users = append(a.Users, v) }
-	role := func(a *dbThreadAccount, v string) { a.Roles = append(a.Roles, v) }
 	database := func(a *dbThreadAccount, v string) { a.Databases = append(a.Databases, v) }
 	owner := func(a *dbThreadAccount, v string) { a.Owners = append(a.Owners, v) }
 	// Active databases only: one that failed can have the name of somebody else's user.
@@ -81,9 +79,6 @@ func (s *Server) databaseQueryScope(w http.ResponseWriter, r *http.Request) (pay
 		{"SELECT a.id,p.db_name FROM app_services p JOIN accounts a ON a.id=p.account_id WHERE p.db_name<>'' AND ", database},
 		{"SELECT a.id,p.db_user FROM app_services p JOIN accounts a ON a.id=p.account_id WHERE p.db_name<>'' AND p.db_user<>'' AND ", user},
 		{"SELECT a.id,u.username FROM account_database_users u JOIN accounts a ON a.id=u.account_id WHERE ", user},
-		// PostgreSQL: the databases' own users, and the account's role of the query page.
-		{"SELECT a.id,d.username FROM account_databases d JOIN accounts a ON a.id=d.account_id WHERE d.status='active' AND d.engine='postgres' AND ", role},
-		{"SELECT DISTINCT a.id,a.username FROM account_databases d JOIN accounts a ON a.id=d.account_id WHERE d.status='active' AND d.engine='postgres' AND ", role},
 		// Whose phpMyAdmin it is. An administrator who owns an account opens every database there.
 		{"SELECT a.id,CONCAT('u',u.id) FROM accounts a JOIN users u ON u.id=a.user_id WHERE u.role='account' AND ", owner},
 	} {

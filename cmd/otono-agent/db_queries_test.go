@@ -66,7 +66,7 @@ func fakeQueries(t *testing.T, rows ...string) (sent func() string) {
 }
 
 func queryAccounts(own bool) map[string]any {
-	accounts := []any{map[string]any{"id": 5.0, "users": []any{"zz_a", "x' OR '1"}, "databases": []any{"zz_db", "zz_far"}, "roles": []any{"zz_r"}, "owners": []any{"u1", "../u2"}}}
+	accounts := []any{map[string]any{"id": 5.0, "users": []any{"zz_a", "x' OR '1"}, "databases": []any{"zz_db", "zz_far"}, "owners": []any{"u1", "../u2"}}}
 	if !own {
 		accounts = append(accounts, map[string]any{"id": 6.0, "users": []any{"zz_b"}, "databases": []any{"zz_dbb"}})
 	}
@@ -197,39 +197,6 @@ func TestQueryList(t *testing.T) {
 	sc := &dbThreadScope{own: true, panelUser: "otono"}
 	if threads, err := sc.mariadbThreads(nil, 0, 10); err != nil || len(threads) != 0 {
 		t.Errorf("no users: %v %v", threads, err)
-	}
-	if threads, err := sc.postgresThreads(0, 10); err != nil || len(threads) != 0 {
-		t.Errorf("no roles: %v %v", threads, err)
-	}
-}
-
-func TestPostgresThreads(t *testing.T) {
-	testRegistry(t)
-	old := pgAdmin
-	defer func() { pgAdmin = old }()
-	asked, answer := "", ""
-	pgAdmin = func(sql string) (string, error) { asked = sql; return answer, nil }
-	answer = `[{"engine":"postgres","id":9,"queryId":"1.5/2.5","user":"zz_r","database":"zz_db","active":true,"query":"a\tb\n|c","cut":null},
-		{"engine":"postgres","id":10,"queryId":"1.5/","user":"zz_r","database":"other","active":true}]`
-	sc, err := dbThreadScopeOf(queryAccounts(true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	threads, err := sc.postgresThreads(0, 10)
-	if err != nil || len(threads) != 1 || threads[0].Account != 5 || threads[0].Query != "a\tb\n|c" || !strings.Contains(asked, "a.usename IN ('zz_r')") {
-		t.Fatalf("%+v %v\n%s", threads, err, asked)
-	}
-	answer = "t"
-	if err := stopThread(nil, threads[0], "query"); err != nil || !strings.Contains(asked, "pg_cancel_backend(a.pid)") || !strings.Contains(asked, "a.pid=9 AND "+pgThreadID+"='1.5/2.5' AND a.state='active'") {
-		t.Errorf("%v\n%s", err, asked)
-	}
-	answer = "" // no row: the process is another session by now
-	if stopThread(nil, threads[0], "connection") == nil || !strings.Contains(asked, "pg_terminate_backend") {
-		t.Error("a session that is gone counts as stopped")
-	}
-	asked, threads[0].QueryID = "", "1' OR '1"
-	if stopThread(nil, threads[0], "query") == nil || asked != "" {
-		t.Error("an invalid query id reaches PostgreSQL")
 	}
 }
 

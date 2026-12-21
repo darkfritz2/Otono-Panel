@@ -344,8 +344,7 @@ func (s *Server) reservedUsername(username string) bool {
 	case "backups", "nginx", "apache", "nobody", "lswrkr", "imunify360", "imunify":
 		return true
 	}
-	// The old name of a renamed account (migration 087), or another account's database user: the
-	// account's own PostgreSQL role (agent postgres_query.go) would have its name. An account that
+	// The old name of a renamed account (migration 087), or another account's database user. An account that
 	// came from cPanel may have a database user named like itself.
 	var taken int
 	err := s.Store.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM account_former_names WHERE username=?)
