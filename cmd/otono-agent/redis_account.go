@@ -9,8 +9,8 @@ package main
 //
 // SELinux: systemd moves the server into redis_t, also when a shell starts it. redis_t may
 // not enter a home folder and may only create its socket in a folder labelled
-// redis_var_run_t, so the socket is in /run/otono-redis/<user>/ (0700, the account's), not in
-// the home. PHP-FPM (httpd_t) and lsphp may connect to it. No policy change is needed.
+// redis_var_run_t, so the socket is in /run/otono-redis/<user>/ (0700, the account's, a small
+// mount of its own), not in the home. PHP-FPM (httpd_t) and lsphp may connect to it. No policy change is needed.
 
 import (
 	"errors"
@@ -19,13 +19,13 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	redisConfDir   = "/etc/otono/redis"
 	redisRunDir    = "/run/otono-redis"
 	redisMinMemory = 16
 	redisMaxMemory = 4096
@@ -33,6 +33,8 @@ const (
 	// kernel ends it, which also holds for a customer who raised maxmemory with CONFIG SET.
 	redisOverhead = 48
 )
+
+var redisMemoryRE = regexp.MustCompile(`--maxmemory (\d+)mb `)
 
 // redisServers are the programs in the order they are looked for, with their package.
 var redisServers = [][2]string{{"/usr/bin/valkey-server", "valkey"}, {"/usr/bin/redis-server", "redis"}}
@@ -53,39 +55,47 @@ func redisUnitPath(username string) string {
 }
 func redisSocket(username string) string { return filepath.Join(redisRunDir, username, "redis.sock") }
 
-// redisConfig is the server's config. Nothing in it comes from the account but its name and
-// the limit, both checked by the caller.
-func redisConfig(username string, memoryMB int) string {
+// redisArgs are the server's settings, given on its command line: /etc/otono is closed to
+// the accounts, so the server, which runs as one, could not read a config file there.
+// Nothing in them comes from the account but its name and the limit, both checked by the caller.
+func redisArgs(username string, memoryMB int) string {
 	dir := filepath.Join(redisRunDir, username)
-	return fmt.Sprintf(`# Written by Otono Panel; changes are overwritten.
-port 0
-unixsocket %s
-unixsocketperm 600
-daemonize no
-supervised no
-logfile ""
-dir %s
-databases 16
-maxmemory %dmb
-maxmemory-policy allkeys-lru
-save ""
-appendonly no
-`, filepath.Join(dir, "redis.sock"), dir, memoryMB)
+	return fmt.Sprintf(`--port 0 --unixsocket %s --unixsocketperm 600 --daemonize no --dir %s --maxmemory %dmb --maxmemory-policy allkeys-lru --save "" --appendonly no`,
+		filepath.Join(dir, "redis.sock"), dir, memoryMB)
 }
 
-// redisUnitText is the systemd unit. The two root steps before the start make the socket
-// folder again after a reboot (/run is empty then) with the label redis_t may write to.
+// redisMountUnit is the name systemd demands for the mount unit of the account's socket
+// folder: the path with "/" as "-" and every "-" of the path as \x2d.
+func redisMountUnit(username string) string {
+	return `run-otono\x2dredis-` + strings.ReplaceAll(username, "-", `\x2d`) + ".mount"
+}
+
+// redisMountText is the socket folder as a mount of its own. The account owns the folder and
+// /run is memory without a quota: the mount's size is what keeps the account from filling
+// it. The mount also carries the label redis_t may write to, and systemd makes it again
+// after a reboot. It is not made in the service: the service's sandbox would hide it.
+func redisMountText(username, uid, gid string) string {
+	return fmt.Sprintf(`[Unit]
+Description=Socket folder of the Otono Redis of %s
+[Mount]
+What=tmpfs
+Where=%s
+Type=tmpfs
+Options=size=256k,nr_inodes=32,mode=0700,uid=%s,gid=%s,nosuid,nodev,noexec,rootcontext=system_u:object_r:redis_var_run_t:s0
+`, username, filepath.Join(redisRunDir, username), uid, gid)
+}
+
+// redisUnitText is the systemd unit of the server.
 func redisUnitText(username, group, uid, server string, memoryMB int) string {
 	dir := filepath.Join(redisRunDir, username)
 	return fmt.Sprintf(`[Unit]
 Description=Otono Redis of %s
 After=network.target
+RequiresMountsFor=%s
 [Service]
 Slice=user-%s.slice
 User=%s
 Group=%s
-ExecStartPre=+/usr/bin/install -d -m 0700 -o %s -g %s %s
-ExecStartPre=+/usr/bin/chcon -t redis_var_run_t %s
 ExecStart=%s %s
 MemoryMax=%dM
 MemorySwapMax=0
@@ -98,7 +108,7 @@ Restart=on-failure
 RestartSec=3
 [Install]
 WantedBy=multi-user.target
-`, username, uid, username, group, username, group, dir, dir, server, filepath.Join(redisConfDir, username+".conf"), memoryMB+redisOverhead, dir)
+`, username, dir, uid, username, group, server, redisArgs(username, memoryMB), memoryMB+redisOverhead, dir)
 }
 
 // redisAccount is the "redis.account" operation: {"action": "status"|"enable"|"disable"|
@@ -109,8 +119,7 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	unit, conf := redisUnit(username), filepath.Join(redisConfDir, username+".conf")
-	unitPath := redisUnitPath(username)
+	unit, unitPath := redisUnit(username), redisUnitPath(username)
 	switch str(payload, "action") {
 	case "status":
 	case "enable":
@@ -127,11 +136,7 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 		if err != nil || !usernameRE.MatchString(group.Name) {
 			return nil, errors.New("the account's group could not be read")
 		}
-		if err := os.MkdirAll(redisConfDir, 0755); err != nil {
-			return nil, err
-		}
-		// The account reads its config (the server runs as it) and cannot change it.
-		if err := writeFileAtomic(conf, []byte(redisConfig(username, memory)), 0644); err != nil {
+		if err := writeFileAtomic("/etc/systemd/system/"+redisMountUnit(username), []byte(redisMountText(username, account.Uid, account.Gid)), 0644); err != nil {
 			return nil, err
 		}
 		if err := writeFileAtomic(unitPath, []byte(redisUnitText(username, group.Name, account.Uid, server, memory)), 0644); err != nil {
@@ -167,15 +172,13 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 func redisStatus(username string) map[string]any {
 	unit := redisUnit(username)
 	out := map[string]any{"installed": redisServer() != "", "enabled": false, "active": false, "socket": redisSocket(username), "memoryMb": 0, "usedMb": 0}
-	raw, err := os.ReadFile(filepath.Join(redisConfDir, username+".conf"))
+	raw, err := os.ReadFile(redisUnitPath(username))
 	if err != nil || exec.Command("systemctl", "is-enabled", "--quiet", unit).Run() != nil {
 		return out
 	}
 	out["enabled"] = true
-	for _, line := range strings.Split(string(raw), "\n") {
-		if v, ok := strings.CutPrefix(line, "maxmemory "); ok {
-			out["memoryMb"], _ = strconv.Atoi(strings.TrimSuffix(v, "mb"))
-		}
+	if m := redisMemoryRE.FindSubmatch(raw); m != nil {
+		out["memoryMb"], _ = strconv.Atoi(string(m[1]))
 	}
 	out["active"] = exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil
 	if used, err := exec.Command("systemctl", "show", "-p", "MemoryCurrent", "--value", unit).Output(); err == nil {
@@ -194,11 +197,12 @@ func removeAccountRedis(username string) {
 	unit, unitPath := redisUnit(username), redisUnitPath(username)
 	if _, err := os.Stat(unitPath); err == nil {
 		_, _ = runFor(60*time.Second, "systemctl", "disable", "--now", unit)
+		_, _ = runFor(30*time.Second, "systemctl", "stop", redisMountUnit(username))
 		_ = os.Remove(unitPath)
+		_ = os.Remove("/etc/systemd/system/" + redisMountUnit(username))
 		_, _ = runFor(30*time.Second, "systemctl", "daemon-reload")
 	}
-	_ = os.Remove(filepath.Join(redisConfDir, username+".conf"))
-	_ = os.RemoveAll(filepath.Join(redisRunDir, username))
+	_ = os.Remove(filepath.Join(redisRunDir, username)) // the empty mount point
 }
 
 // redisUnits lists the units of the accounts that have Redis, for the watchdog (which skips

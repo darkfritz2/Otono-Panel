@@ -600,20 +600,31 @@ func TestRadicaleDropCollections(t *testing.T) {
 }
 
 // TestRedisAccountFiles: an account's Redis has no network port, a socket only its user opens,
-// no data on disk and a memory limit in both the config and the unit.
+// no data on disk and a memory limit in both its settings and the unit.
 func TestRedisAccountFiles(t *testing.T) {
-	conf := redisConfig("zzuser", 64)
-	for _, want := range []string{"port 0\n", "unixsocket /run/otono-redis/zzuser/redis.sock\n", "unixsocketperm 600\n", "maxmemory 64mb\n", "save \"\"\n", "appendonly no\n"} {
-		if !strings.Contains(conf, want) {
-			t.Errorf("config lacks %q", want)
+	args := redisArgs("zzuser", 64) + " "
+	for _, want := range []string{"--port 0 ", "--unixsocket /run/otono-redis/zzuser/redis.sock ", "--unixsocketperm 600 ", "--maxmemory 64mb ", `--save "" `, "--appendonly no "} {
+		if !strings.Contains(args, want) {
+			t.Errorf("settings lack %q", want)
 		}
+	}
+	if m := redisMemoryRE.FindStringSubmatch(args); m == nil || m[1] != "64" {
+		t.Errorf("the limit is not read back: %v", m)
 	}
 	unit := redisUnitText("zzuser", "zzuser", "1234", "/usr/bin/valkey-server", 64)
 	for _, want := range []string{"User=zzuser\n", "Group=zzuser\n", "Slice=user-1234.slice\n", "MemoryMax=112M\n", "ProtectHome=yes\n", "NoNewPrivileges=yes\n",
-		"ExecStartPre=+/usr/bin/install -d -m 0700 -o zzuser -g zzuser /run/otono-redis/zzuser\n", "ExecStart=/usr/bin/valkey-server /etc/otono/redis/zzuser.conf\n"} {
+		"RequiresMountsFor=/run/otono-redis/zzuser\n", "ReadWritePaths=/run/otono-redis/zzuser\n", "ExecStart=/usr/bin/valkey-server --port 0 --unixsocket /run/otono-redis/zzuser/redis.sock "} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit lacks %q", want)
 		}
+	}
+	// The mount unit's name must be the escaped path, or systemd refuses the unit.
+	if got := redisMountUnit("zz-us_er"); got != `run-otono\x2dredis-zz\x2dus_er.mount` {
+		t.Errorf("mount unit name %q", got)
+	}
+	if mount := redisMountText("zzuser", "1234", "1235"); !strings.Contains(mount, "Where=/run/otono-redis/zzuser\n") ||
+		!strings.Contains(mount, "size=256k,nr_inodes=32,mode=0700,uid=1234,gid=1235,nosuid,nodev,noexec,rootcontext=system_u:object_r:redis_var_run_t:s0\n") {
+		t.Errorf("mount unit: %s", mount)
 	}
 	for _, payload := range []map[string]any{
 		{"action": "enable", "username": "root", "memoryMb": 64},
