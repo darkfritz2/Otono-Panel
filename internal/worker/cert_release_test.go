@@ -42,12 +42,49 @@ func TestPendingCertificateReleasedLive(t *testing.T) {
 	lost, fresh, waiting := cert("lost.zzcert.test", "10 MINUTE"), cert("fresh.zzcert.test", "5 SECOND"), cert("waiting.zzcert.test", "10 MINUTE")
 	exec("INSERT INTO jobs(type,status,payload) VALUES ('ssl.issue','queued',JSON_OBJECT('certificateId',?))", waiting)
 
+	// Backups and uploads cut off the same way: the old ones without a job end as failed.
+	backup := func(age string) int64 {
+		return exec("INSERT INTO backups(account_id,type,kind,status,created_at) VALUES (?,'account','full','queued',UTC_TIMESTAMP(3) - INTERVAL "+age+")", account)
+	}
+	lostBackup, freshBackup, waitingBackup := backup("10 MINUTE"), backup("5 SECOND"), backup("10 MINUTE")
+	exec("INSERT INTO jobs(type,status,payload) VALUES ('backup.create','queued',JSON_OBJECT('backupId',?))", waitingBackup)
+	destination := exec("INSERT INTO backup_destinations(name,type,config,secret,enabled) VALUES ('zz','local','{}','{}',1)")
+	upload := func(age string) int64 {
+		return exec("INSERT INTO backup_uploads(backup_id,destination_id,status,created_at) VALUES (?,?,'queued',UTC_TIMESTAMP(3) - INTERVAL "+age+")", waitingBackup, destination)
+	}
+	lostUpload, freshUpload, waitingUpload := upload("10 MINUTE"), upload("5 SECOND"), upload("10 MINUTE")
+	exec("INSERT INTO jobs(type,status,payload) VALUES ('backup.upload','queued',JSON_OBJECT('uploadId',?))", waitingUpload)
+
 	(&Worker{Store: st}).releaseHomeBackups()
+
+	for table, rows := range map[string]map[int64]string{
+		"backups":        {lostBackup: "failed", freshBackup: "queued", waitingBackup: "queued"},
+		"backup_uploads": {lostUpload: "failed", freshUpload: "queued", waitingUpload: "queued"},
+	} {
+		for id, want := range rows {
+			var status string
+			if err := st.DB.QueryRow("SELECT status FROM "+table+" WHERE id=?", id).Scan(&status); err != nil || status != want {
+				t.Errorf("%s %d: status %q (%v), want %q", table, id, status, err, want)
+			}
+		}
+	}
 
 	for id, want := range map[int64]string{lost: "failed", fresh: "pending", waiting: "pending"} {
 		var status string
 		if err := st.DB.QueryRow("SELECT status FROM certificates WHERE id=?", id).Scan(&status); err != nil || status != want {
 			t.Errorf("certificate %d: status %q (%v), want %q", id, status, err, want)
+		}
+	}
+}
+
+func TestRedirectTarget(t *testing.T) {
+	for target, want := range map[string]bool{
+		"https://example.com/shop?a=1": true, "http://example.com": true,
+		"": false, "ftp://example.com": false, "https://example.com/ x": false, "https://example.com/\"": false,
+		"https://example.com/\nServerName x": false, "javascript:alert(1)": false, "https://": false,
+	} {
+		if redirectTargetRE.MatchString(target) != want {
+			t.Errorf("%q: want %v", target, want)
 		}
 	}
 }

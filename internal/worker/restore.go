@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -417,19 +418,34 @@ func (w *Worker) replaceZoneRecords(zoneID int64, records []any) error {
 // records, mailboxes, forwarders, FTP logins and PHP versions. The agent adds the
 // mailboxes' and FTP logins' password hashes.
 // The keys are the ones importCPanelParts reads.
-func (w *Worker) backupPanelRecords(accountID int64, endpoint string) map[string]any {
+func (w *Worker) backupPanelRecords(accountID int64, endpoint string) (map[string]any, error) {
+	// A list that could not be read is an error: an empty one in panel.json would look like an
+	// account without sites or mailboxes when it is restored.
+	var failed error
+	query := func(q string, args ...any) *sql.Rows {
+		rows, err := w.Store.DB.Query(q, args...)
+		if err != nil {
+			if failed == nil {
+				failed = fmt.Errorf("the panel's records of the account could not be read: %w", err)
+			}
+			return nil
+		}
+		return rows
+	}
 	sites := []any{}
-	if rows, err := w.Store.DB.Query("SELECT s.domain,s.type,s.document_root,s.php_version FROM sites s WHERE s.account_id=? AND s.type<>'main' ORDER BY s.id", accountID); err == nil {
+	if rows := query(`SELECT s.domain,s.type,s.document_root,s.php_version,COALESCE(s.redirect_to,''),COALESCE((SELECT p.domain FROM sites p WHERE p.id=s.parent_id),''),s.status
+		FROM sites s WHERE s.account_id=? AND s.type<>'main' ORDER BY s.id`, accountID); rows != nil {
 		for rows.Next() {
-			var domain, typ, root, php string
-			if rows.Scan(&domain, &typ, &root, &php) == nil {
-				sites = append(sites, map[string]any{"domain": domain, "type": typ, "documentRoot": root, "phpVersion": php})
+			var domain, typ, root, php, redirect, parent, status string
+			if rows.Scan(&domain, &typ, &root, &php, &redirect, &parent, &status) == nil {
+				sites = append(sites, map[string]any{"domain": domain, "type": typ, "documentRoot": root, "phpVersion": php, "redirectTo": redirect, "parent": parent, "suspended": status == "suspended"})
 			}
 		}
+		failed = errors.Join(failed, rows.Err())
 		rows.Close()
 	}
 	zones := map[string]any{}
-	if rows, err := w.Store.DB.Query("SELECT z.domain,r.name,r.type,r.content,r.ttl,r.priority FROM dns_records r JOIN dns_zones z ON z.id=r.zone_id WHERE z.account_id=? AND r.status='active' ORDER BY r.id", accountID); err == nil {
+	if rows := query("SELECT z.domain,r.name,r.type,r.content,r.ttl,r.priority FROM dns_records r JOIN dns_zones z ON z.id=r.zone_id WHERE z.account_id=? AND r.status='active' ORDER BY r.id", accountID); rows != nil {
 		for rows.Next() {
 			var zone, name, typ, content string
 			var ttl, priority int
@@ -441,7 +457,7 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) map[string
 		rows.Close()
 	}
 	boxes := []any{}
-	if rows, err := w.Store.DB.Query("SELECT b.email,b.quota_mb FROM mailboxes b JOIN mail_domains m ON m.id=b.domain_id WHERE m.account_id=? ORDER BY b.id", accountID); err == nil {
+	if rows := query("SELECT b.email,b.quota_mb FROM mailboxes b JOIN mail_domains m ON m.id=b.domain_id WHERE m.account_id=? ORDER BY b.id", accountID); rows != nil {
 		for rows.Next() {
 			var email string
 			var quota int64
@@ -452,7 +468,7 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) map[string
 		rows.Close()
 	}
 	forwarders := []any{}
-	if rows, err := w.Store.DB.Query("SELECT f.source,f.destination FROM mail_forwarders f JOIN mail_domains m ON m.id=f.domain_id WHERE m.account_id=? ORDER BY f.id", accountID); err == nil {
+	if rows := query("SELECT f.source,f.destination FROM mail_forwarders f JOIN mail_domains m ON m.id=f.domain_id WHERE m.account_id=? ORDER BY f.id", accountID); rows != nil {
 		for rows.Next() {
 			var source, destination string
 			if rows.Scan(&source, &destination) == nil {
@@ -464,20 +480,24 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) map[string
 	// Catch-all addresses are only in Postfix's map on the server.
 	catchall := map[string]any{}
 	domains, err := w.column("SELECT domain FROM mail_domains WHERE account_id=? ORDER BY id", accountID)
-	if err != nil {
-		log.Printf("backup of account %d: catch-all addresses: %v", accountID, err)
+	if err != nil && failed == nil {
+		failed = fmt.Errorf("the account's mail domains could not be read: %w", err)
 	}
 	for _, d := range domains {
 		if dest, err := w.catchallOf(endpoint, d); err != nil {
-			log.Printf("backup of account %d: catch-all of %v: %v", accountID, d, err)
+			if failed == nil {
+				failed = fmt.Errorf("the catch-all address of %v could not be read: %w", d, err)
+			}
 		} else if dest != "" {
 			catchall[fmt.Sprint(d)] = dest
 		}
 	}
 	var home, domain, mainPHP string
-	_ = w.Store.DB.QueryRow("SELECT a.home_dir,a.domain,COALESCE((SELECT s.php_version FROM sites s WHERE s.account_id=a.id AND s.type='main' ORDER BY s.id LIMIT 1),'') FROM accounts a WHERE a.id=?", accountID).Scan(&home, &domain, &mainPHP)
+	if err := w.Store.DB.QueryRow("SELECT a.home_dir,a.domain,COALESCE((SELECT s.php_version FROM sites s WHERE s.account_id=a.id AND s.type='main' ORDER BY s.id LIMIT 1),'') FROM accounts a WHERE a.id=?", accountID).Scan(&home, &domain, &mainPHP); err != nil && failed == nil {
+		failed = fmt.Errorf("the account could not be read: %w", err)
+	}
 	ftp := []any{}
-	if rows, err := w.Store.DB.Query("SELECT username,home_dir FROM ftp_accounts WHERE account_id=? AND status='active' ORDER BY id", accountID); err == nil {
+	if rows := query("SELECT username,home_dir FROM ftp_accounts WHERE account_id=? AND status='active' ORDER BY id", accountID); rows != nil {
 		for rows.Next() {
 			var username, dir string
 			if rows.Scan(&username, &dir) == nil {
@@ -486,7 +506,7 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) map[string
 		}
 		rows.Close()
 	}
-	return map[string]any{"version": 1, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "catchall": catchall, "ftp": ftp, "containers": w.backupContainers(accountID)}
+	return map[string]any{"version": 2, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "catchall": catchall, "ftp": ftp, "containers": w.backupContainers(accountID)}, failed
 }
 
 // catchallOf asks the server for a mail domain's catch-all destination, "" for none.

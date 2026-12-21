@@ -3,8 +3,10 @@
 package worker
 
 import (
+	"cmp"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +20,17 @@ import (
 // into panel rows and the usual jobs: the other domains as sites, the certificates, the
 // mailboxes with their own password hashes, the forwarders, the catch-all, the extra
 // database users and the contact email. It returns what was not imported, named.
+// redirectTargetRE is a redirect target a restore accepts: an http(s) address without spaces,
+// quotes or control characters.
+var redirectTargetRE = regexp.MustCompile(`^https?://[^\s"'<>\\\x00-\x1f]+$`)
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain string, result map[string]any) []string {
 	notImported := []string{}
 	for _, item := range anyList(result["skipped"]) {
@@ -53,9 +66,23 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 			}
 		}
 	}
-	for _, raw := range anyList(result["sites"]) {
+	// Aliases last: each needs its parent site, which may be one of the others.
+	list := anyList(result["sites"])
+	slices.SortStableFunc(list, func(a, b any) int {
+		x, _ := a.(map[string]any)
+		y, _ := b.(map[string]any)
+		return cmp.Compare(btoi(str(x, "type") == "alias"), btoi(str(y, "type") == "alias"))
+	})
+	for _, raw := range list {
 		site, _ := raw.(map[string]any)
 		domain, kind, root := str(site, "domain"), str(site, "type"), str(site, "documentRoot")
+		// The archive is the account's to edit: its target gets the API's check (domains.go)
+		// and the agent checks again before it writes the vhost.
+		redirect := str(site, "redirectTo")
+		if redirect != "" && (kind != "redirect" || len(redirect) > 1000 || !redirectTargetRE.MatchString(redirect)) {
+			notImported = append(notImported, "redirect target of "+domain+" (not a valid http(s) address: set it again)")
+			redirect = ""
+		}
 		php := "8.3"
 		if kind != "alias" {
 			if v := phpFor(domain, str(site, "phpVersion")); v != "" {
@@ -69,15 +96,20 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 		}
 		var parentID any
 		if kind == "alias" {
-			parentID = mainSiteID
+			// The site it pointed at, when that is one of this account's; else the main site.
+			id := mainSiteID
+			if parent := str(site, "parent"); parent != "" {
+				_ = w.Store.DB.QueryRow("SELECT id FROM sites WHERE account_id=? AND domain=? AND site_type NOT IN ('alias','redirect')", accountID, parent).Scan(&id)
+			}
+			parentID = id
 		}
 		// As the API does for a new domain: no name under another customer's domain.
 		if other, err := w.Store.DomainBelongsToOther(accountID, domain); err != nil || other {
 			notImported = append(notImported, "domain "+domain+" (belongs to another account)")
 			continue
 		}
-		res, err := w.Store.DB.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status,site_type,parent_id,redirect_to) VALUES (?,?,?,?,?,?,?,'pending',?,?,'')`,
-			accountID, nodeID, domain, kind, root, php, engine, kind, parentID)
+		res, err := w.Store.DB.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status,site_type,parent_id,redirect_to) VALUES (?,?,?,?,?,?,?,'pending',?,?,?)`,
+			accountID, nodeID, domain, kind, root, php, engine, kind, parentID, redirect)
 		if err != nil {
 			notImported = append(notImported, "domain "+domain+" (exists already)")
 			continue
@@ -85,6 +117,9 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 		id, _ := res.LastInsertId()
 		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('site.apply','queued',?)`, fmt.Sprintf(`{"siteId":%d}`, id))
 		domains = append(domains, domain)
+		if suspended, _ := site["suspended"].(bool); suspended {
+			notImported = append(notImported, "suspension of "+domain+" (the site was suspended and is active again: suspend it again if needed)")
+		}
 	}
 	// Only domains this import gave the account (the main one and the sites inserted above):
 	// a certificate or catch-all in the archive for another account's domain is dropped.

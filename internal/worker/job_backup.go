@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"otonopanel/v3/internal/notify"
 	"otonopanel/v3/internal/security"
 )
 
@@ -21,6 +22,15 @@ import (
 func (w *Worker) releaseHomeBackups() {
 	active := `EXISTS (SELECT 1 FROM jobs j WHERE j.type IN ('backup.create','backup.restore') AND j.status IN ('queued','running') AND JSON_VALUE(j.payload,'$.backupId')=b.id)`
 	_, _ = w.Store.DB.Exec(`UPDATE backups b SET b.status='failed', b.error='interrupted; create it again', b.finished_at=UTC_TIMESTAMP(3) WHERE b.type='home' AND b.status IN ('queued','running') AND NOT ` + active)
+	// The other backups too, or one cut off by a restart stays "queued" in the list for good.
+	// The minute: the schedule makes the row just before its job.
+	_, _ = w.Store.DB.Exec(`UPDATE backups b SET b.status='failed', b.error='interrupted; create it again', b.finished_at=UTC_TIMESTAMP(3) WHERE b.type<>'home' AND b.status IN ('queued','running')
+		AND b.created_at < UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE AND NOT ` + active)
+	// An upload without its job would keep its backup from ever being pruned (retention skips
+	// a backup with one under way). backup.upload is retryable: start it again on the Jobs page.
+	_, _ = w.Store.DB.Exec(`UPDATE backup_uploads u SET u.status='failed', u.error='interrupted; retry the upload on the Jobs page', u.finished_at=UTC_TIMESTAMP(3) WHERE u.status IN ('queued','running')
+		AND u.created_at < UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE
+		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.type='backup.upload' AND j.status IN ('queued','running') AND JSON_VALUE(j.payload,'$.uploadId')=u.id)`)
 	// The backup before a terminate failed (or was cut off): nothing was removed, so the account
 	// goes back to what it was.
 	_, _ = w.Store.DB.Exec(`UPDATE accounts a JOIN jobs j ON j.id=(SELECT MAX(id) FROM jobs WHERE type='backup.create' AND JSON_VALUE(payload,'$.thenTerminate.accountId')=a.id)
@@ -527,8 +537,14 @@ func (w *Worker) jobBackupCreate(j *job) {
 	}
 	// restic makes the portable archive only when it will be uploaded (agent backup_restic.go).
 	_ = w.Store.DB.QueryRow("SELECT COUNT(*) FROM backup_destinations WHERE enabled=1").Scan(&destinations)
+	panel, err := w.backupPanelRecords(accountID, endpoint)
+	if err != nil {
+		_, _ = w.Store.DB.Exec("UPDATE backups SET status='failed', error=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), j.payload.BackupID)
+		j.fail(err.Error())
+		return
+	}
 	j.log.step("backing up %s (%d databases)", username, len(dbs))
-	result, err := w.Agent.Call(endpoint, "backup.create", map[string]any{"username": username, "homeDir": home, "databases": dbs, "dbUsers": dbUsers, "compressed": compressed != 0, "snapshot": true, "incremental": incremental, "previousPath": previous, "mailDomains": mailDomains, "sslDomains": sslDomains, "dnsDomains": dnsDomains, "logDomains": logDomains, "encrypt": encrypt != 0, "databaseMode": databaseMode, "engine": engine, "portable": destinations > 0, "ioPriority": w.Store.TweakString("system.background_io"), "panel": w.backupPanelRecords(accountID, endpoint)})
+	result, err := w.Agent.Call(endpoint, "backup.create", map[string]any{"username": username, "homeDir": home, "databases": dbs, "dbUsers": dbUsers, "compressed": compressed != 0, "snapshot": true, "incremental": incremental, "previousPath": previous, "mailDomains": mailDomains, "sslDomains": sslDomains, "dnsDomains": dnsDomains, "logDomains": logDomains, "encrypt": encrypt != 0, "databaseMode": databaseMode, "engine": engine, "portable": destinations > 0, "ioPriority": w.Store.TweakString("system.background_io"), "panel": panel})
 	if err != nil {
 		_, _ = w.Store.DB.Exec("UPDATE backups SET status='failed', error=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), j.payload.BackupID)
 		j.fail(err.Error())
@@ -588,6 +604,8 @@ func (w *Worker) jobBackupUpload(j *job) {
 		j.fail(message)
 		return
 	}
+	// Also on a retry: retention leaves a backup alone while an upload of it runs.
+	_, _ = w.Store.DB.Exec("UPDATE backup_uploads SET status='running',error='',finished_at=NULL WHERE id=?", j.payload.UploadID)
 	j.log.step("uploading to destination %s (%s)", name, typ)
 	result, err := w.Agent.Call(endpoint, "backup.destination", map[string]any{"action": "upload", "type": typ, "config": cfg, "secret": sec, "path": backupPath, "name": name})
 	if err != nil {
@@ -614,7 +632,7 @@ func (w *Worker) pruneBackups(endpoint string, remove []map[string]any) error {
 
 // pruneBackupsWith is pruneBackups with more fields for the agent's backup.prune.
 func (w *Worker) pruneBackupsWith(endpoint string, remove []map[string]any, extra map[string]any) error {
-	paths := []any{}
+	paths, leftover := []any{}, []string{}
 	for _, r := range remove {
 		paths = append(paths, r["path"])
 		if encrypted, _ := r["encrypted"].(string); encrypted != "" {
@@ -639,7 +657,12 @@ func (w *Worker) pruneBackupsWith(endpoint string, remove []map[string]any, extr
 						log.Printf("retention: a destination's login does not open: %v", err)
 						continue
 					}
-					_, _ = w.Agent.Call(endpoint, "backup.destination", map[string]any{"action": "delete", "type": typ, "config": cfg, "secret": sec, "remotePath": remote})
+					if _, err := w.Agent.Call(endpoint, "backup.destination", map[string]any{"action": "delete", "type": typ, "config": cfg, "secret": sec, "remotePath": remote}); err != nil {
+						// The copy on the server goes all the same (a dead destination must not fill
+						// the disk); the one left behind is named, since its row goes too.
+						leftover = append(leftover, typ+": "+remote)
+						log.Printf("retention: remote copy %s (%s) not deleted: %v", remote, typ, err)
+					}
 				}
 			}
 			uploads.Close()
@@ -654,6 +677,10 @@ func (w *Worker) pruneBackupsWith(endpoint string, remove []map[string]any, extr
 	}
 	for _, r := range remove {
 		_, _ = w.Store.DB.Exec("DELETE FROM backups WHERE id=?", r["id"])
+	}
+	if len(leftover) > 0 {
+		notify.Admin(w.Store.DB, "job_failed", fmt.Sprintf("%d old backup copies could not be deleted on a destination", len(leftover)),
+			"These copies are past their retention and no longer listed in the panel. Delete them on the destination by hand:\n"+strings.Join(leftover[:min(len(leftover), 50)], "\n"))
 	}
 	return nil
 }
