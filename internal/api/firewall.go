@@ -206,6 +206,13 @@ func (s *Server) firewallCSFUI(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Set("Referrer-Policy", "no-referrer") // the key is in the address
+	// The sandboxed frame has the opaque origin "null", so its fonts and CSF's log tail (an XHR GET)
+	// count as cross-origin. The key in the address is the credential, so letting "null" read a GET
+	// gives nothing to someone without it; cookies are not involved (no Allow-Credentials).
+	if r.Method == http.MethodGet && r.Header.Get("Origin") == "null" {
+		w.Header().Set("Access-Control-Allow-Origin", "null")
+	}
+	w.Header().Add("Vary", "Origin")
 	path := r.PathValue("path")
 	if path != "index" {
 		if r.Method != http.MethodGet {

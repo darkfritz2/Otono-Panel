@@ -44,7 +44,25 @@ unless ($bare) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ConfigServer Security &amp; Firewall</title>
-<script>try { document.documentElement.setAttribute('data-theme', localStorage.getItem('theme') || 'light'); } catch (e) {}</script>
+<script>
+// The panel frames this page sandboxed (opaque origin), where reading localStorage throws and stops
+// CSF's scripts. A store in memory stands in.
+// shortcut: CSF's theme choice is forgotten on the next page, upgrade if admins miss it.
+try { window.localStorage; } catch (e) {
+  ['localStorage', 'sessionStorage'].forEach(function (name) {
+    var m = {};
+    Object.defineProperty(window, name, { configurable: true, value: {
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null; },
+      setItem: function (k, v) { m[k] = String(v); },
+      removeItem: function (k) { delete m[k]; },
+      clear: function () { m = {}; },
+      key: function (i) { var k = Object.keys(m); return i < k.length ? k[i] : null; },
+      get length() { return Object.keys(m).length; }
+    } });
+  });
+}
+try { document.documentElement.setAttribute('data-theme', localStorage.getItem('theme') || 'light'); } catch (e) {}
+</script>
 <link rel="stylesheet" href="$images/bootstrap/css/bootstrap.min.css?v=$version">
 <link rel="stylesheet" href="$images/configserver.css?v=$version">
 <script>var csfCodename = "$codename";</script>
