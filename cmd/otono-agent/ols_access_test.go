@@ -43,6 +43,8 @@ func TestParseHtaccessAccess(t *testing.T) {
 		{"files order only", "<Files a>\nOrder allow,deny\n</Files>\n", func(r htaccessRules) bool { return len(r.files) == 1 && !r.files[0].open }},
 		{"files unloaded allow", "<Files a>\n<IfModule !mod_authz_core.c>\nAllow from all\n</IfModule>\n</Files>\n", func(r htaccessRules) bool { return len(r.files) == 0 }},
 		{"files old deny", "<Files a>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n</Files>\n", func(r htaccessRules) bool { return len(r.files) == 1 && !r.files[0].open }},
+		{"files maybe denied", "<Files a>\nAllow from all\n<IfVersion >= 2.4>\nRequire all denied\n</IfVersion>\n</Files>\n", func(r htaccessRules) bool { return len(r.files) == 1 && !r.files[0].open }},
+		{"allow in an unknown module", "Order allow,deny\n<IfModule mod_php5.c>\nAllow from all\n</IfModule>\n", func(r htaccessRules) bool { return r.denyAll }},
 		{"order only", "Order allow,deny\n", func(r htaccessRules) bool { return r.denyAll }},
 		{"order only, open", "Order deny,allow\n", func(r htaccessRules) bool { return r.hasAuthz && !r.denyAll }},
 		{"order and require", "Order allow,deny\nRequire all granted\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
@@ -183,6 +185,7 @@ func TestFilesRegexp(t *testing.T) {
 		{"filesmatch", `(^#.*#|\.(bak|sw[op]))$`, "/a.bak", true},
 		{"filesmatch", `^logo.*\.png$`, "/logos/secret.png", false},
 		{"filesmatch", `^[^.]+\.png$`, "/a/b.png", true},
+		{"filesmatch", `^[^-_]+\.sql$`, "/a/BACKUP2024.sql", true}, {"filesmatch", `^[^-+]\.sql$`, "/a.sql", true}, {"filesmatch", `^[^-+]\.sql$`, "/-.sql", false},
 		{"files", "*.p?p", "/a/x.php", true}, {"files", "*.p?p", "/a.php5", false}, {"files", "a.b", "/axb", false},
 		{"files", `~ "^\.ht`, "/x/.htpasswd", true},
 	} {
@@ -211,6 +214,8 @@ func TestOLSAccessKinds(t *testing.T) {
 		"site/a/.htaccess":        "Require all denied\n<Files readme.txt>\nAllow from all\n</Files>\n<Files ok.txt>\nRequire all granted\n</Files>\n",
 		"site/a/sub/.htaccess":    "Allow from all\n",
 		"site/a/open/.htaccess":   "Require all granted\n",
+		"site/b/.htaccess":        "Deny from all\n<Files ok.txt>\nAllow from all\n</Files>\n",
+		"site/b/c/.htaccess":      "Require all denied\n<Files x.txt>\nRequire all granted\n</Files>\n",
 		"site/p/.htaccess":        "Require all denied\n",
 		"site/p/public/.htaccess": "<FilesMatch \"^.*\\.jpg$|^.*\\.txt$\">\nRequire all granted\n</FilesMatch>\n",
 		"big/.htaccess":           big,
@@ -229,12 +234,14 @@ func TestOLSAccessKinds(t *testing.T) {
 	contexts, rewrites := olsAccessBlocks(olsSite{Domain: "a.test"}, folders, true)
 	for uri, denied := range map[string]bool{
 		"/a/readme.txt": true, "/a/ok.txt": false, "/a/sub/x.txt": true, "/a/open/x.txt": false,
+		"/b/ok.txt": false, "/b/y.txt": true, "/b/c/x.txt": true, "/b/c/ok.txt": true,
 		"/p/secret.txt": true, "/p/public/x.txt": false, "/p/public/y/x.txt": false, "/p/public/x.php": true,
 	} {
-		if olsDenies(t, rewrites, uri) != denied {
+		// A folder without open files has a plain context and no rewrite rule.
+		byContext := strings.HasPrefix(uri, "/b/c/") && strings.Contains(contexts, "context /b/c/ {\n") && !strings.Contains(rewrites, "^/b/c/\nRewriteRule")
+		if !byContext && olsDenies(t, rewrites, uri) != denied {
 			t.Errorf("%s: denied = %v\n%s", uri, !denied, rewrites)
 		}
-		byContext := false
 		for _, m := range regexp.MustCompile(`(?m)^context exp:(.*) \{$`).FindAllStringSubmatch(contexts, -1) {
 			byContext = byContext || pcre(t, m[1], uri)
 		}
@@ -242,10 +249,22 @@ func TestOLSAccessKinds(t *testing.T) {
 			t.Errorf("%s: denied by a context = %v\n%s", uri, byContext, contexts)
 		}
 	}
-	folders, _ = olsAccessScan(filepath.Join(root, "big"), home)
+	folders, problems = olsAccessScan(filepath.Join(root, "big"), home)
+	if len(problems) != 1 {
+		t.Errorf("a huge .htaccess: %q", problems)
+	}
 	contexts, rewrites = olsAccessBlocks(olsSite{Domain: "a.test", Root: root}, folders, true)
-	if len(contexts)+len(rewrites) > 1000 || !strings.Contains(contexts, "context / {") {
+	if len(contexts)+len(rewrites) > 100000 || !strings.Contains(contexts, "context / {") {
 		t.Errorf("a huge .htaccess: %d bytes", len(contexts)+len(rewrites))
+	}
+	// The size cap: long folder names with many open files.
+	rules := htaccessRules{denyAll: true, kind: byAllow}
+	for range 1500 {
+		rules.files = append(rules.files, fileRule{"a", false, byAllow}, fileRule{"b", true, byAllow})
+	}
+	contexts, rewrites = olsAccessBlocks(olsSite{Domain: "a.test", Root: root}, []olsFolderAccess{{uri: "/" + strings.Repeat("x/", 1500), dir: root, rules: rules}}, true)
+	if len(contexts)+len(rewrites) > 1000 || !strings.Contains(contexts, "context / {") {
+		t.Errorf("too much config: %d bytes", len(contexts)+len(rewrites))
 	}
 }
 

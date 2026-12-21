@@ -92,8 +92,9 @@ func parseHtaccessAccess(text string) htaccessRules {
 	var stack []section
 	order, orderDenies := "", false // orderDenies: "Order allow,deny", whose default is to refuse
 	var allowFrom, denyFrom []string
-	filesDeny, filesOpen, filesMaybe := 0, 0, 0 // byRequire | byAllow; maybe: a denial Apache may skip
+	filesDeny, filesOpen, filesMaybe := 0, 0, 0 // byRequire | byAllow; maybe: a denial Apache skips, counted when it is the only rule
 	filesOrder := false                         // "Order allow,deny" in this <Files>
+	tooMany := false
 	requires := 0
 	plainCompat := false // Allow/Deny outside an <IfModule !mod_authz_core.c> (Apache 2.2 only) block
 	problem := func(s string) { r.problems = append(r.problems, s) }
@@ -113,6 +114,15 @@ func parseHtaccessAccess(text string) htaccessRules {
 			}
 		}
 		return true
+	}
+	// skipped: Apache does not read this line, as it has the module of an <IfModule !...>.
+	skipped := func() bool {
+		for _, sec := range stack {
+			if module, not := strings.CutPrefix(sec.arg, "!"); not && sec.name == "ifmodule" && htModuleRE.MatchString(module) {
+				return true
+			}
+		}
+		return false
 	}
 	inFiles := func() *section {
 		for i := len(stack) - 1; i >= 0; i-- {
@@ -144,7 +154,12 @@ func parseHtaccessAccess(text string) htaccessRules {
 							problem("<" + top.name + " " + top.arg + "> denies and allows everyone")
 						} else if filesDeny|filesOpen != 0 {
 							re := filesRegexp(top.name, top.arg)
-							if re == "" {
+							if len(r.files) == olsAccessMaxFiles {
+								if !tooMany {
+									problem("too many <Files> blocks")
+								}
+								tooMany = true
+							} else if re == "" {
 								problem("<" + top.name + " " + top.arg + "> (pattern not supported)")
 							} else if filesDeny != 0 {
 								r.files = append(r.files, fileRule{re, false, filesDeny}) // the other module's "everyone" does not help
@@ -185,10 +200,10 @@ func parseHtaccessAccess(text string) htaccessRules {
 			}
 			switch all := strings.Join(words, " "); {
 			case key == "require" && all == "all denied", key == "deny" && all == "from all":
-				if sure() {
-					filesDeny |= kind
-				} else {
+				if skipped() {
 					filesMaybe |= kind
+				} else {
+					filesDeny |= kind
 				}
 			case key == "require" && all == "all granted", key == "allow" && all == "from all":
 				if sure() {
@@ -254,17 +269,21 @@ func parseHtaccessAccess(text string) htaccessRules {
 				problem("Require " + m[2])
 			}
 		case "order":
+			if !sure() {
+				continue
+			}
 			order = strings.Join(words, "")
 			if order != "deny,allow" && order != "allow,deny" {
 				problem("Order " + m[2])
 			}
-			if sure() {
-				r.hasAuthz = true
-				orderDenies = order == "allow,deny"
-				plainCompat = plainCompat || orderDenies
-			}
+			r.hasAuthz = true
+			orderDenies = order == "allow,deny"
+			plainCompat = plainCompat || orderDenies
 		case "allow", "deny":
-			r.hasAuthz = r.hasAuthz || key == "deny" || sure()
+			if key == "allow" && !sure() {
+				continue
+			}
+			r.hasAuthz = true
 			if !inCompat() {
 				plainCompat = true
 			}
@@ -430,6 +449,10 @@ func filesRegexp(kind, arg string) string {
 			if i+1 < len(arg) && arg[i+1] == '^' {
 				i++
 				b.WriteString("^/")
+				if i+1 < len(arg) && arg[i+1] == '-' { // "/-_" would be a range
+					i++
+					b.WriteString(`\-`)
+				}
 			}
 			if i+1 < len(arg) && arg[i+1] == ']' {
 				return ""
@@ -500,6 +523,14 @@ func olsAccessScan(root, home string) (folders []olsFolderAccess, problems []str
 		dirs = append(dirs, dir)
 	}
 	sort.Strings(dirs) // parents before children
+	blocks := 0
+	for _, rules := range files {
+		blocks += len(rules.files)
+	}
+	if blocks > olsAccessMaxBlocks {
+		why := "too many <Files> blocks in the site's .htaccess files"
+		return []olsFolderAccess{{uri: "/", dir: root, closedWhy: why}}, append(problems, root+": "+why)
+	}
 	merged := map[string]htaccessRules{}
 	for _, dir := range dirs {
 		own := files[dir]
@@ -524,7 +555,7 @@ func olsAccessScan(root, home string) (folders []olsFolderAccess, problems []str
 				eff.userFile = p.userFile
 			}
 			restricts := p.denyAll || p.validUser || len(p.users)+len(p.allow)+len(p.deny) > 0
-			if own.hasAuthz && restricts && p.kind != own.kind {
+			if own.hasAuthz && restricts && p.kind&^own.kind != 0 {
 				// The parent's rules are the other module's: they still count.
 				if own.validUser || len(own.users)+len(own.allow)+len(own.deny) > 0 {
 					problem := "Require together with Allow/Deny lines (one of them in a folder above)"
@@ -532,6 +563,9 @@ func olsAccessScan(root, home string) (folders []olsFolderAccess, problems []str
 					own.problems = append(own.problems, problem)
 				}
 				own.hasAuthz = own.denyAll
+			}
+			if own.denyAll && p.denyAll {
+				eff.kind |= p.kind // a file is open only when both modules open it
 			}
 			if !own.hasAuthz {
 				eff.kind = p.kind
@@ -590,6 +624,12 @@ const olsAccessMaxWalk = 1000000
 // olsAccessMaxSize caps the config made from one site's .htaccess files: every denied file repeats the
 // files opened after it. A site past it is denied to everyone.
 const olsAccessMaxSize = 4 << 20
+
+// Caps on the <Files> blocks of one .htaccess and of one site. The switch refuses a site past them.
+const (
+	olsAccessMaxFiles  = 200
+	olsAccessMaxBlocks = 2000
+)
 
 // unsafeName says that the config cannot hold the folder's name in a context (a space, a quote,
 // non-ASCII). Such a folder is closed with a rewrite rule, which matches the name by olsURIRegexp.
@@ -806,19 +846,20 @@ func olsDenyRule(c, w *strings.Builder, f olsFolderAccess, file string, open []s
 
 // olsDeny denies the request paths that match every regexp of match and none of except.
 func olsDeny(c, w *strings.Builder, match, except []string) {
-	re := "^"
+	var b strings.Builder
+	b.WriteString("^")
 	for _, m := range match {
 		w.WriteString("RewriteCond %{REQUEST_URI} " + m + "\n")
-		re += lookahead("=", m)
+		b.WriteString(lookahead("=", m))
 	}
 	for _, m := range except {
 		w.WriteString("RewriteCond %{REQUEST_URI} !" + m + "\n")
-		re += lookahead("!", m)
+		b.WriteString(lookahead("!", m))
 	}
 	w.WriteString("RewriteRule .* - [F,L]\n")
 	// shortcut: a regexp with braces or quotes cannot be a context's name; the rewrite rule alone
 	// closes those files. Give each a context without them if a site needs it.
-	if re = strings.ReplaceAll(re, " ", `\x20`); !strings.ContainsAny(re, "{}\"'`\t") {
+	if re := strings.ReplaceAll(b.String(), " ", `\x20`); !strings.ContainsAny(re, "{}\"'`\t") {
 		c.WriteString("context exp:" + re + " {\n  allowBrowse             1\n  accessControl  {\n    deny                  ALL\n  }\n}\n\n")
 	}
 }
