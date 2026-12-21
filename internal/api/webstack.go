@@ -130,8 +130,7 @@ func (s *Server) stackPreflight(target string) map[string]any {
 		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT account_id) FROM webdisk_accounts")
 		result["unavailable"] = []string{"NGINX page cache", "Web Disk", "mail client autoconfiguration (autoconfig.<domain>)",
 			".htaccess access rules it cannot express, such as Require host (a site with one blocks the switch)", "dedicated IP per site (every site answers on all addresses)",
-			"Apache handlers and custom MIME types", "ModSecurity (WAF)", "IP blocker", "custom error pages",
-			"full account isolation for static files (a document root swapped for a symlink serves another account's files, see ISOLATION.md)"}
+			"Apache handlers and custom MIME types", "ModSecurity (WAF)", "IP blocker", "custom error pages"}
 	}
 	if target == "lsws" {
 		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1")

@@ -303,6 +303,10 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 		if err := startWebdisk(username); err != nil {
 			log.Printf("unsuspend %s: %v", username, err)
 		}
+		// The account's Redis, if it has one (the suspend only stopped it).
+		if exec.Command("systemctl", "is-enabled", "--quiet", redisUnit(username)).Run() == nil {
+			_, _ = runFor(60*time.Second, "systemctl", "start", redisUnit(username))
+		}
 	} else {
 		_ = exec.Command("usermod", "-L", username).Run()
 		// What already runs as the user would go on, and could open the home again: its apps
@@ -313,6 +317,9 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 			}
 			_, _ = runFor(60*time.Second, "systemctl", "stop", unit)
 		}
+		// Its Redis stops too: the kill below would only make systemd start it again.
+		// shortcut: it stays enabled, so a reboot starts it for a suspended account (it holds a cache only).
+		_, _ = runFor(60*time.Second, "systemctl", "stop", redisUnit(username))
 		// A second suspend of a suspended account must not forget the first one's list.
 		if _, err := os.Stat(filepath.Join(suspendedAppsDir, username)); err != nil && os.MkdirAll(suspendedAppsDir, 0700) == nil {
 			_ = os.WriteFile(filepath.Join(suspendedAppsDir, username), []byte(strings.Join(running, "\n")), 0600)
@@ -521,6 +528,7 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 	// Everything that starts processes as the user goes first: Restart=on-failure app units
 	// and FPM pools (the FPM master immediately replaces a killed pool worker).
 	removeAccountApps(username)
+	removeAccountRedis(username)
 	_ = removeWebdisk(username)
 	removeAccountPools(username)
 	if account != nil {

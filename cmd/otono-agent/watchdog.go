@@ -22,7 +22,8 @@ import (
 
 var watchedServices = []string{"httpd", "nginx", "php-fpm", "mariadb", "postgresql", "named", "postfix", "dovecot", "pure-ftpd", "sshd", msUnit, olsUnit, "opendkim", "spamassassin", "clamd@scan"}
 
-// watchdogServices is the fixed list plus every account's PHP-FPM master (fpm_account.go):
+// watchdogServices is the fixed list plus every account's PHP-FPM master (fpm_account.go)
+// and Redis:
 // a master that keeps crashing hits its unit's start limit and stays down, so its account's
 // PHP sites answer 503 until someone restarts it. A master removed on purpose is disabled
 // first, so it is skipped like any disabled service.
@@ -31,7 +32,8 @@ func watchdogServices() []string {
 	for _, m := range accountFPMMasters() {
 		out = append(out, strings.TrimSuffix(m.unit(), ".service"))
 	}
-	return out
+	// And every account's Redis (redis_account.go): the same start limit applies.
+	return append(out, redisUnits()...)
 }
 
 const watchdogIgnoreFile = "/etc/otono/watchdog-ignore"

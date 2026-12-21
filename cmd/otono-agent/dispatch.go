@@ -609,6 +609,10 @@ func dispatch(req request) (map[string]any, error) {
 		return nginxCachePurge(req.Payload)
 	case "lscache": // lscache.go, docs/LITESPEED.md
 		return lscacheOp(req.Payload)
+	case "redis.account": // redis_account.go, docs/REDIS.md
+		return redisAccount(req.Payload)
+	case "redis.server":
+		return redisServerOp(req.Payload)
 	case "csf":
 		return csfOp(req.Payload)
 	case "csf.ui":

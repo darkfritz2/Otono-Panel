@@ -202,6 +202,14 @@ func TestOLSRender(t *testing.T) {
 	if !strings.Contains(out, "map                      otono-a_test a.test") || !strings.Contains(out, "virtualhost otono-a_test {") {
 		t.Fatalf("site missing:\n%s", out)
 	}
+	// Strict ownership is switched on, whatever the config held: no block, a block without the
+	// line, or the line set to 0.
+	for _, start := range []string{conf, "fileAccessControl{\n    followSymbolLink                            1 \n}\n" + conf, "fileAccessControl{\n    forceStrictOwnership    0\n}\n" + conf} {
+		got, err := olsRenderFor(start, sites, "nginx_apache")
+		if err != nil || strings.Count(got, "forceStrictOwnership") != 1 || !strings.Contains(got, "forceStrictOwnership                        1") || strings.Count(got, "fileAccessControl") != 1 {
+			t.Fatalf("strict ownership: %v\n%s", err, got)
+		}
+	}
 	again, _ := olsRenderFor(out, sites, "nginx_apache")
 	if again != out {
 		t.Fatalf("render is not idempotent:\n%s\n----\n%s", out, again)

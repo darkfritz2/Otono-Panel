@@ -771,12 +771,34 @@ func olsRenderFor(config string, sites []olsSite, stack string) (string, error) 
 	} else {
 		config = line + "\n" + config
 	}
+	config = olsStrictOwnership(config)
 	if !olsListenerRE.MatchString(config) {
 		return "", errors.New("OpenLiteSpeed configuration has no \"listener Default\" block")
 	}
 	config = olsListenerRE.ReplaceAllLiteralString(config, listener)
 	config = olsManagedRE.ReplaceAllLiteralString(config, "\n")
 	return strings.TrimRight(config, "\n") + "\n\n" + block, nil
+}
+
+var (
+	olsStrictRE     = regexp.MustCompile(`(?m)^[ \t]*forceStrictOwnership[ \t]+.*$`)
+	olsFileAccessRE = regexp.MustCompile(`(?m)^fileAccessControl[ \t]*\{[ \t]*$`)
+)
+
+// olsStrictOwnership turns on forceStrictOwnership: OpenLiteSpeed then serves no file of
+// another owner than the site's, and refuses a site whose document root is a link. Without it
+// an account that swaps its document root for a link to another account's public_html gets
+// that account's files served (allowSymbolLink 2 and restrained do not stop it; tested
+// 2026-12-22, docs/ISOLATION.md). Files of root are still served.
+func olsStrictOwnership(config string) string {
+	const line = "    forceStrictOwnership                        1"
+	switch {
+	case olsStrictRE.MatchString(config):
+		return olsStrictRE.ReplaceAllLiteralString(config, line)
+	case olsFileAccessRE.MatchString(config):
+		return olsFileAccessRE.ReplaceAllStringFunc(config, func(open string) string { return open + "\n" + line })
+	}
+	return "fileAccessControl{\n" + line + "\n}\n" + config
 }
 
 // olsBootstrap locks a fresh install down before its first start: no WebAdmin, the
