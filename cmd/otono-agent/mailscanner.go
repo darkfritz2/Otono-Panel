@@ -247,22 +247,10 @@ func msReadSettings() msSettings {
 	return s
 }
 
-// msWriteConf sets the Postfix wiring and the chosen settings. keep says to leave Virus
-// Scanners as it is (at agent start clamd may still be loading).
-func msWriteConf(s msSettings, keep bool) error {
-	raw, err := os.ReadFile(msConf)
-	if err != nil {
-		return err
-	}
-	scanners := "none"
-	if s.VirusScanning && unitActive("clamd@scan") {
-		scanners = "clamd"
-	}
-	if v := msConfGet(string(raw), "Virus Scanners")["Virus Scanners"]; keep && v != "" {
-		scanners = v
-	}
+// msPinned lists the options the panel sets itself; the Config page shows them as fixed.
+func msPinned(s msSettings, scanners string) [][2]string {
 	yes := map[bool]string{true: "yes", false: "no"}
-	text, err := msConfSet(string(raw), [][2]string{
+	return [][2]string{
 		{"%org-name%", s.OrgName},
 		{"Run As User", "postfix"}, {"Run As Group", "postfix"},
 		{"Incoming Queue Dir", "/var/spool/postfix/hold"}, {"Outgoing Queue Dir", "/var/spool/postfix/incoming"},
@@ -289,7 +277,24 @@ func msWriteConf(s msSettings, keep bool) error {
 		{"Allow IFrame Tags", "yes"}, {"Allow Form Tags", "yes"}, {"Allow Script Tags", "yes"}, {"Allow WebBugs", "yes"}, {"Allow Object Codebase Tags", "yes"},
 		{"Virus Modify Subject", "no"}, {"Disarmed Modify Subject", "no"}, {"Spam Modify Subject", "no"}, {"High Scoring Spam Modify Subject", "no"}, {"Phishing Modify Subject", "no"},
 		{"Notify Senders", "no"},
-	})
+	}
+}
+
+// msWriteConf sets the Postfix wiring and the chosen settings. keep says to leave Virus
+// Scanners as it is (at agent start clamd may still be loading).
+func msWriteConf(s msSettings, keep bool) error {
+	raw, err := os.ReadFile(msConf)
+	if err != nil {
+		return err
+	}
+	scanners := "none"
+	if s.VirusScanning && unitActive("clamd@scan") {
+		scanners = "clamd"
+	}
+	if v := msConfGet(string(raw), "Virus Scanners")["Virus Scanners"]; keep && v != "" {
+		scanners = v
+	}
+	text, err := msConfSet(string(raw), msPinned(s, scanners))
 	if err != nil {
 		return err
 	}
@@ -597,6 +602,11 @@ func msPrepare(s msSettings) error {
 	if err := msWriteConf(s, false); err != nil {
 		return err
 	}
+	return msLint()
+}
+
+// msLint has MailScanner check its configuration; the output is kept for the page.
+func msLint() error {
 	msStep("checking the configuration (MailScanner --lint)")
 	out, err := runFor(5*time.Minute, "/usr/sbin/MailScanner", "--lint")
 	msTask.Lock()
@@ -831,6 +841,9 @@ func mailScannerOp(payload map[string]any) (map[string]any, error) {
 	if action == "status" || action == "" {
 		return msStatus(), nil
 	}
+	if action == "config" {
+		return msConfigView(str(payload, "ruleset"))
+	}
 	var s msSettings
 	if action == "enable" || action == "settings" {
 		s = msReadSettings()
@@ -844,11 +857,28 @@ func mailScannerOp(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	if action == "settings" && !fileExists(msConf) {
-		return nil, errors.New("MailScanner is not installed")
-	}
-	if action != "enable" && action != "disable" && action != "settings" {
+	changes, _ := payload["changes"].(map[string]any)
+	switch action {
+	case "enable", "disable":
+	case "settings", "lint", "change":
+		if !fileExists(msConf) {
+			return nil, errors.New("MailScanner is not installed")
+		}
+	case "restart":
+		if !mailScannerEngine() {
+			return nil, errors.New("MailScanner is off: turn it on instead")
+		}
+	default:
 		return nil, errors.New("unknown action")
+	}
+	if action == "change" { // refused at once, not in the background
+		_, options, err := msOptionsNow()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := msCheckChanges(options, changes); err != nil {
+			return nil, err
+		}
 	}
 	msTask.Lock()
 	if msTask.busy {
@@ -879,6 +909,12 @@ func mailScannerOp(payload map[string]any) (map[string]any, error) {
 			err = msEnable(ctx, s)
 		case "disable":
 			err = msDisable()
+		case "lint":
+			err = msLint()
+		case "restart":
+			err = msRestart()
+		case "change":
+			err = msChangeOptions(changes)
 		case "settings":
 			if err = msSELinux(); err == nil {
 				err = msPrepare(s)
@@ -913,6 +949,7 @@ func msStatus() map[string]any {
 	if installed {
 		out["version"] = strings.TrimSpace(string(ver))
 		out["settings"] = msReadSettings()
+		out["software"] = softwareNote("MailScanner", strings.TrimSpace(string(ver)), msTested)
 	}
 	return out
 }

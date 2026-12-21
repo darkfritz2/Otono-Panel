@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"otonopanel/v3/internal/security"
@@ -489,32 +490,42 @@ func (s *Server) mailRelay(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
-// mailScannerEngine: GET /api/mail/mailscanner; POST {action: enable|disable|settings, settings?}.
+// mailScannerEngine: GET /api/mail/mailscanner, with ?view=config for the options of MailScanner.conf
+// and &ruleset=name for one ruleset; POST {action: enable|disable|settings|restart|lint, settings?} or
+// {action: change, changes: {"Max Children": "5"}}.
 // Admin only. The agent runs the change in the background; GET reports its progress.
 func (s *Server) mailScannerEngine(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		if result, ok := s.serverCall(w, "mail.mailscanner", map[string]any{"action": "status"}); ok {
+		payload := map[string]any{"action": "status"}
+		if r.URL.Query().Get("view") == "config" {
+			payload = map[string]any{"action": "config", "ruleset": r.URL.Query().Get("ruleset")}
+		}
+		if result, ok := s.serverCall(w, "mail.mailscanner", payload); ok {
 			writeJSON(w, 200, result)
 		}
 		return
 	}
 	var body struct {
-		Action   string         `json:"action"`
-		Settings map[string]any `json:"settings"`
+		Action   string            `json:"action"`
+		Settings map[string]any    `json:"settings"`
+		Changes  map[string]string `json:"changes"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	if body.Action != "enable" && body.Action != "disable" && body.Action != "settings" {
-		writeError(w, 400, "validation_failed", "action: enable, disable or settings")
+	if !slices.Contains([]string{"enable", "disable", "settings", "restart", "lint", "change"}, body.Action) {
+		writeError(w, 400, "validation_failed", "action: enable, disable, settings, restart, lint or change")
 		return
 	}
 	payload := map[string]any{"action": body.Action}
 	if body.Settings != nil {
 		payload["settings"] = body.Settings
+	}
+	if body.Changes != nil {
+		payload["changes"] = body.Changes
 	}
 	result, ok := s.serverCall(w, "mail.mailscanner", payload)
 	if !ok {

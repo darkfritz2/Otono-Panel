@@ -709,6 +709,41 @@ kbd {
   outline-offset: 2px;
 }
 
+/* The same tabs as a menu at the side (Mail filtering); on a narrow screen it goes on top. */
+.side-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+}
+.side-tabs > nav {
+  flex: 1 0 170px;
+  max-width: 100%;
+  display: flex;
+  flex-flow: row wrap;
+}
+.side-tabs > nav .tab {
+  flex: 1 0 150px;
+  box-sizing: border-box;
+  text-align: left;
+  text-decoration: none;
+  border-bottom: 0;
+  border-left: 2px solid transparent;
+  margin: 0;
+}
+.side-tabs > nav .tab[aria-current] {
+  color: var(--ink);
+  border-left-color: var(--teal);
+}
+.side-tabs > nav p {
+  flex: 1 0 100%;
+  padding: 0 12px;
+}
+.side-tabs > div {
+  flex: 1000 1 560px;
+  min-width: 0;
+}
+
 /* Card contents */
 .card h2 {
   margin: 0 0 12px;

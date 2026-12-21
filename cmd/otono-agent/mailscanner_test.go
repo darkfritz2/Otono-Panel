@@ -245,3 +245,35 @@ func TestSendLimitEntryRE(t *testing.T) {
 		}
 	}
 }
+
+func TestMSConfOptions(t *testing.T) {
+	options := msConfOptions("# Main file\n#\n# Example = not an option\n\n%org-name% = zz\n\n#\n# Limits\n# ------\n#\n\n# How many children.\n#   Second line.\nMax Children = 5\n" +
+		"Lock Dir = /run/x\n# Tag it\nSpam Text = {a=b}\ninclude /etc/x/*\n\nmax_children = 7\nMTA = postfix\nFile Command = \n")
+	got := map[string]msOption{}
+	for _, o := range options {
+		got[o.Key] = o
+	}
+	if len(options) != 6 || got["Max Children"].Value != "7" || got["Max Children"].Section != "Limits" || got["Max Children"].Help != "How many children.\n  Second line." ||
+		got["Spam Text"].Value != "{a=b}" || got["Spam Text"].Help != "Tag it" || got["%org-name%"].Help != "" {
+		t.Fatalf("%+v", options)
+	}
+	pinned := map[string]bool{}
+	for _, kv := range msPinned(msSettings{}, "none") {
+		pinned[msNorm(kv[0])] = true
+	}
+	for i := range options {
+		options[i].Fixed = msFixed(options[i], pinned, map[string]string{"spamtext": "/etc/MailScanner/conf.d/zz"})
+		if free := options[i].Key == "Max Children"; free != (options[i].Fixed == "") {
+			t.Errorf("%s: %q", options[i].Key, options[i].Fixed)
+		}
+	}
+	if list, err := msCheckChanges(options, map[string]any{"Max Children": " %rules-dir%/a.rules "}); err != nil || list[0][1] != "%rules-dir%/a.rules" {
+		t.Errorf("%v %v", list, err)
+	}
+	for _, bad := range []map[string]any{nil, {"Nope": "1"}, {"MTA": "exim"}, {"Lock Dir": "x"}, {"File Command": "x"}, {"Spam Text": "x"}, {"%org-name%": "x"}, {"Max Children": 5},
+		{"Max Children": "5\nMTA = exim"}, {"Max Children": "/etc/shadow"}, {"Max Children": "&Code"}, {"Max Children": "%rules-dir%/../x"}, {"Max Children": "`id`"}} {
+		if _, err := msCheckChanges(options, bad); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+}

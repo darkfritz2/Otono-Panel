@@ -2059,8 +2059,9 @@ function mfPolicyFields(ui, p, eff, inherit) {
     ${ui.field('rules', 'Match rules, one per line: action field contains|regex pattern. Fields: subject, from, to, sender, body, header:Name. Example: quarantine subject contains invoice overdue', (p.rules || []).map((r) => `${r.action} ${r.field} ${r.match} ${r.pattern}`).join('\n'), 'textarea', false)}`;
 }
 
-// mailFilter: one page with tabs. The tab bar goes into content; the chosen tab then fills #mf-body
-// and returns. Accounts see their own domains; the last five tabs are for administrators only.
+// mailFilter: one page with tabs. The tabs go into content; the chosen one then fills #mf-body and
+// returns. Accounts see their own domains and a tab bar. Administrators get the side menu they know
+// from MailScanner's front ends; Service, Lists and Config are in mailscanner.js.
 //
 // Most strings on this page come from mail that strangers sent (senders, subjects, headers) or from
 // DNS answers. Each one is escaped, or shown as plain text through pre().
@@ -2068,20 +2069,31 @@ async function mailFilter(content, ui) {
   const { esc, state } = ui;
   const admin = state.user.role === 'admin';
   const tabs = [
-    ['stats', 'Statistics'],
-    ['messages', 'Messages'],
-    ['quarantine', 'Quarantine'],
-    ['domains', 'Domain settings'],
-    ['delivery', 'Delivery and DNS'],
     ...(admin
       ? [
-          ['bans', 'Bans'],
-          ['health', 'Health and tests'],
-          ['sarules', 'SpamAssassin rules'],
-          ['snapshots', 'Snapshots'],
+          ['stats', 'Dashboard'],
           ['settings', 'Server settings'],
+          ['lists', 'Lists'],
+          ['messages', 'Messages'],
+          ['domains', 'Rules per domain'],
+          ['sarules', 'SpamAssassin rules'],
+          ['service', 'Service'],
+          ['health', 'Health and tests'],
+          ['/mailtracking', 'Logs'],
+          ['/mailqueue', 'Queues'],
+          ['quarantine', 'Quarantine'],
+          ['bans', 'Bans'],
+          ['delivery', 'Delivery and DNS'],
+          ['config', 'Config'],
+          ['snapshots', 'Snapshots'],
         ]
-      : []),
+      : [
+          ['stats', 'Statistics'],
+          ['messages', 'Messages'],
+          ['quarantine', 'Quarantine'],
+          ['domains', 'Domain settings'],
+          ['delivery', 'Delivery and DNS'],
+        ]),
   ];
   if (!tabs.some(([k]) => k === state.mfTab)) state.mfTab = 'stats';
   const tab = state.mfTab;
@@ -2098,7 +2110,18 @@ async function mailFilter(content, ui) {
     content.innerHTML += `<div class="card" style="margin-bottom:12px"><strong>Mail filtering is off.</strong> <span class="small muted">Messages are not logged or held. Turn it on under Server settings.</span></div>`;
   if (admin && cfg.config.enabled && !cfg.spamFilter)
     content.innerHTML += `<div class="card" style="margin-bottom:12px"><strong>The spam filter is off.</strong> <span class="small muted">Without SpamAssassin scores only the allow and block lists apply. Turn it on under Server configuration › Mail scanners.</span></div>`;
-  content.innerHTML += `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab" role="tab" aria-selected="${k === tab}" data-mf-tab="${k}">${esc(l)}</button>`).join('')}</div><div id="mf-body"></div>`;
+  const problem = admin && (cfg.broken ? 'settings file damaged' : !cfg.config.enabled ? 'filtering is off' : '');
+  content.innerHTML += admin
+    ? `<div class="side-tabs"><nav aria-label="Mail filtering">${tabs
+        .map(([k, l]) =>
+          k.startsWith('/')
+            ? `<a class="tab" href="${k}">${esc(l)}</a>`
+            : `<button class="tab" ${k === tab ? 'aria-current="page"' : ''} data-mf-tab="${k}">${esc(l)}</button>`,
+        )
+        .join(
+          '',
+        )}<p><span class="badge ${problem ? 'warn' : 'ok'}">${problem || 'filtering is on'}</span></p></nav><div id="mf-body"></div></div>`
+    : `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab" role="tab" aria-selected="${k === tab}" data-mf-tab="${k}">${esc(l)}</button>`).join('')}</div><div id="mf-body"></div>`;
   each(content, 'mf-tab', (k) => {
     state.mfTab = k;
     state.mfOffset = 0;
@@ -2121,6 +2144,8 @@ async function mailFilter(content, ui) {
     });
   };
   const f = (state.mfFilter ||= { q: '', days: 1, verdict: '', status: '' });
+
+  if (['service', 'lists', 'config'].includes(tab)) return (await import('./mailscanner.js'))[tab](body, ui, cfg);
 
   // Tab: statistics
   if (tab === 'stats') {

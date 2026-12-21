@@ -923,8 +923,8 @@ const NAV = {
         ['mailqueue', 'Mail queues', 'postfix queue flush frozen deferred retry delete spam queued'],
         [
           'mailfilter',
-          'Mail filtering',
-          'spam quarantine message log mailscanner whitelist blacklist allow block digest',
+          'Mail filtering (MailScanner)',
+          'spam quarantine message log mailscanner whitelist blacklist allow block digest rules config service',
         ],
         ['mailtracking', 'Delivery tracking', 'track delivery logs'],
         ['mailinglists', 'Mailing lists', 'list members'],
