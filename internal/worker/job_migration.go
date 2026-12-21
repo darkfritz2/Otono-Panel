@@ -204,6 +204,7 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 		}
 		_ = w.Store.Audit(0, "system", "account.restored", "migration", strconv.FormatInt(j.payload.MigrationID, 10), map[string]any{"account": username, "notRestored": notes})
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='completed',progress=100,message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, j.payload.MigrationID)
+		w.dropFetched(endpoint, archive)
 		j.done()
 		return
 	}

@@ -104,6 +104,7 @@ async function api(path, options = {}) {
 const activityLabels = {
   'site.apply': 'Apply site settings',
   'backup.create': 'Backup',
+  'backup.fetch': 'Fetch backup from destination',
   'backup.restore': 'Restore',
   'backup.upload': 'Upload backup',
   'account.provision': 'Create account',
@@ -892,6 +893,11 @@ const NAV = {
       [
         ['backups', 'Backup configuration', 'backup schedule retention destinations create snapshots offsite'],
         ['restore', 'Restore', 'restore backups download archives wizard'],
+        [
+          'restoreremote',
+          'Restore from destination',
+          'rebuild wiped new server disaster recovery ssh nfs s3 remote offsite',
+        ],
         ['migrations', 'Transfers & migration', 'cpanel transfer restore import copy account'],
       ],
     ],
@@ -1580,6 +1586,7 @@ const extraUI = () => ({
   renderSoon,
   state,
   selectSearch,
+  addDestination,
 });
 
 // renderSoon: draw the page again after a background step on the server, unless the user has gone
@@ -5082,19 +5089,137 @@ async function renderCertificates(content) {
   });
 }
 
+// addDestination: the dialog for a new backup destination. enabled false: only read from, by Restore
+// from destination; a new server must not send its own backups there yet.
+function addDestination(enabled) {
+  openModal(
+    'Add backup destination',
+    'Secrets are stored in MariaDB and used only by the agent.',
+    field('name', 'Name', 'offsite') +
+      field('type', 'Type', 's3', 'text', true, [
+        { value: 's3', label: 'S3' },
+        { value: 'ftp', label: 'FTP' },
+        { value: 'google-drive', label: 'Google Drive' },
+        { value: 'rsync', label: 'Rsync/SSH' },
+        { value: 'webdav', label: 'WebDAV' },
+        { value: 'local', label: 'Local folder (second disk or mount)' },
+        { value: 'nfs', label: 'NFS export' },
+      ]) +
+      field('path', 'Remote path (sub-folder)', 'otono') +
+      field('endpoint', 'S3 endpoint / WebDAV URL / host / NFS server', '', 'text', false) +
+      field('folder', 'Local folder, e.g. /mnt/backup (local only)', '', 'text', false) +
+      field('export', 'NFS export, e.g. /srv/backups (NFS only)', '', 'text', false) +
+      field('options', 'NFS mount options, e.g. vers=4.2 (optional)', '', 'text', false) +
+      field('bucket', 'S3 bucket', '', 'text', false) +
+      field('region', 'S3 region', '', 'text', false) +
+      field('accessKey', 'Access key', '', 'text', false) +
+      field('secretKey', 'Secret key / FTP/WebDAV password', '', 'password', false) +
+      field('username', 'FTP/SSH username', '', 'text', false) +
+      field('port', 'Port', '', 'number', false) +
+      field('privateKey', 'SSH private key', '', 'textarea', false) +
+      field('serviceAccount', 'Google service account JSON', '', 'textarea', false),
+    async (v) => {
+      const type = v.type;
+      const config = { path: v.path };
+      const secret = {};
+      if (type === 's3') {
+        config.endpoint = v.endpoint;
+        config.bucket = v.bucket;
+        config.region = v.region;
+        secret.accessKey = v.accessKey;
+        secret.secretKey = v.secretKey;
+      }
+      if (type === 'ftp') {
+        config.host = v.endpoint;
+        config.port = v.port;
+        config.username = v.username;
+        secret.password = v.secretKey;
+      }
+      if (type === 'webdav') {
+        config.url = v.endpoint;
+        config.username = v.username;
+        secret.password = v.secretKey;
+      }
+      if (type === 'rsync') {
+        config.host = v.endpoint;
+        config.port = v.port;
+        config.username = v.username;
+        secret.privateKey = v.privateKey;
+      }
+      if (type === 'google-drive') {
+        secret.serviceAccount = v.serviceAccount;
+      }
+      if (type === 'local') {
+        config.folder = v.folder;
+      }
+      if (type === 'nfs') {
+        config.host = v.endpoint;
+        config.export = v.export;
+        config.options = v.options;
+      }
+      await api('/api/backup-destinations', {
+        method: 'POST',
+        body: JSON.stringify({ name: v.name, type, config, secret, enabled }),
+      });
+      toast('Destination added');
+      renderPage();
+    },
+  );
+  // Only the fields the chosen type uses are shown, with labels for that type.
+  const fieldsFor = {
+    s3: ['endpoint', 'bucket', 'region', 'accessKey', 'secretKey'],
+    ftp: ['endpoint', 'port', 'username', 'secretKey'],
+    webdav: ['endpoint', 'username', 'secretKey'],
+    rsync: ['endpoint', 'port', 'username', 'privateKey'],
+    'google-drive': ['serviceAccount'],
+    local: ['folder'],
+    nfs: ['endpoint', 'export', 'options'],
+  };
+  const endpointLabel = {
+    s3: 'S3 endpoint (empty for AWS)',
+    ftp: 'FTP host',
+    webdav: 'WebDAV URL',
+    rsync: 'SSH host',
+    nfs: 'NFS server',
+  };
+  const form = document.getElementById('modal-form');
+  const typeSelect = form.elements.namedItem('type');
+  const label = (name, text) => {
+    const el = form.elements.namedItem(name)?.closest('.field')?.querySelector('label');
+    if (el) el.textContent = text;
+  };
+  const sync = () => {
+    const type = typeSelect.value;
+    form.querySelectorAll('.field').forEach((el) => {
+      const name = el.querySelector('[name]')?.name;
+      if (!name || ['name', 'type', 'path'].includes(name)) return;
+      el.style.display = (fieldsFor[type] || []).includes(name) ? '' : 'none';
+    });
+    label('endpoint', endpointLabel[type] || 'Host');
+    label('secretKey', type === 's3' ? 'Secret key' : 'Password');
+    label('username', type === 'rsync' ? 'SSH username' : 'Username');
+    label('folder', 'Local folder, e.g. /mnt/backup');
+    label('export', 'NFS export, e.g. /srv/backups');
+    label('path', type === 'local' || type === 'nfs' ? 'Sub-folder' : 'Remote path (sub-folder)');
+  };
+  typeSelect.onchange = sync;
+  sync();
+}
+
 // view 'config': schedule, destinations, create; 'restore': the stored backups with restore and download.
 async function renderBackups(content, view = 'config') {
-  const [data, accounts, settings, destinations] = await Promise.all([
+  const [data, accounts, settings, destinations, rebuild] = await Promise.all([
     api('/api/backups'),
     api('/api/accounts'),
     api('/api/backups/settings'),
     api('/api/backup-destinations'),
+    view === 'config' ? api('/api/server/panel-restore').catch(() => ({})) : {},
   ]);
   if (view === 'restore') {
     content.innerHTML = head(
       'Restore',
       'Stored account backups. Restore one over the account, or download all or part of it.',
-      `<a class="btn" href="/backups">Backup configuration</a> <button class="btn primary" id="upload-backup">Upload backup</button>`,
+      `<a class="btn" href="/backups">Backup configuration</a> <a class="btn" href="/restoreremote">Restore from destination</a> <button class="btn primary" id="upload-backup">Upload backup</button>`,
     );
   } else {
     content.innerHTML = head(
@@ -5108,6 +5233,8 @@ async function renderBackups(content, view = 'config') {
     const dayChecks = weekdays.map((d, i) => check(`bk-dd-${i}`, d, settings.dailyDays & (1 << i))).join('<br>');
     const excluded = settings.excludedAccounts || [];
     const excludable = accounts.items.filter((a) => a.status !== 'terminated' && !excluded.some((x) => x.id === a.id));
+    if (rebuild.held)
+      content.innerHTML += `<div class="card" style="margin-bottom:14px" role="note"><strong>Scheduled backups are paused</strong> while this server is rebuilt. They start again with the last step under <a href="/restoreremote">Restore from destination</a>.</div>`;
     content.innerHTML += `<div class="card" style="margin-bottom:14px"><h2>Scheduling and retention</h2>
       <div class="grid cols-2">${check('bk-enabled', '<b>Scheduled backups enabled</b>', settings.enabled)}${field(
         'bk-hour',
@@ -5147,7 +5274,7 @@ async function renderBackups(content, view = 'config') {
         <div style="display:flex;gap:6px;margin-top:6px"><input id="bk-exclude-q" placeholder="Search accounts" style="max-width:200px"><select id="bk-exclude">${excludable.map((a) => `<option value="${a.id}">${esc(a.username)}${a.domain ? ` (${esc(a.domain)})` : ''}</option>`).join('')}</select><button class="btn sm" id="bk-exclude-go">Leave out</button></div></div>
       <div class="small muted" style="margin-top:10px">last run: ${settings.lastRun && settings.lastRun !== '0001-01-01T00:00:00Z' ? new Date(settings.lastRun).toLocaleString() : 'never'}<br>${esc(settings.lastResult || '')}</div>
       <button class="btn primary" id="save-backup-settings" style="margin-top:10px">Save schedule</button></div>`;
-    content.innerHTML += `<div class="card" style="margin-bottom:14px"><div style="display:flex;justify-content:space-between;align-items:center"><h2>Destinations</h2><button class="btn" id="add-destination">Add destination</button></div><div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Enabled</th><th>Last test</th><th></th></tr></thead><tbody>${destinations.items.map((d) => `<tr><td>${esc(d.name)}</td><td>${esc(d.type)}</td><td>${d.enabled ? 'yes' : 'no'}</td><td class="small">${esc(d.lastResult || '—')}</td><td><button class="btn sm" data-test-destination="${d.id}">Test</button> <button class="btn sm danger" data-del-destination="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No destinations.</td></tr>'}</tbody></table></div></div>`;
+    content.innerHTML += `<div class="card" style="margin-bottom:14px"><div style="display:flex;justify-content:space-between;align-items:center"><h2>Destinations</h2><button class="btn" id="add-destination">Add destination</button></div><div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Enabled</th><th>Last test</th><th></th></tr></thead><tbody>${destinations.items.map((d) => `<tr><td>${esc(d.name)}</td><td>${esc(d.type)}</td><td>${d.enabled ? 'yes' : 'no'}</td><td class="small">${esc(d.lastResult || '—')}</td><td><button class="btn sm" data-test-destination="${d.id}">Test</button> <button class="btn sm" data-switch-destination="${d.id}" data-on="${d.enabled ? 1 : 0}">${d.enabled ? 'Turn off' : 'Turn on'}</button> <button class="btn sm danger" data-del-destination="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No destinations.</td></tr>'}</tbody></table></div></div>`;
     content.innerHTML += `<p class="small muted">${data.items.length} stored backup(s). <a href="/restore">Restore or download them</a>.</p>`;
   }
   if (view === 'restore')
@@ -5215,126 +5342,29 @@ async function renderBackups(content, view = 'config') {
           backupSwitch(Number(el.dataset.bkInclude), true);
         }),
     );
-    document.getElementById('add-destination').onclick = () => {
-      openModal(
-        'Add backup destination',
-        'Secrets are stored in MariaDB and used only by the agent.',
-        field('name', 'Name', 'offsite') +
-          field('type', 'Type', 's3', 'text', true, [
-            { value: 's3', label: 'S3' },
-            { value: 'ftp', label: 'FTP' },
-            { value: 'google-drive', label: 'Google Drive' },
-            { value: 'rsync', label: 'Rsync/SSH' },
-            { value: 'webdav', label: 'WebDAV' },
-            { value: 'local', label: 'Local folder (second disk or mount)' },
-            { value: 'nfs', label: 'NFS export' },
-          ]) +
-          field('path', 'Remote path (sub-folder)', 'otono') +
-          field('endpoint', 'S3 endpoint / WebDAV URL / host / NFS server', '', 'text', false) +
-          field('folder', 'Local folder, e.g. /mnt/backup (local only)', '', 'text', false) +
-          field('export', 'NFS export, e.g. /srv/backups (NFS only)', '', 'text', false) +
-          field('options', 'NFS mount options, e.g. vers=4.2 (optional)', '', 'text', false) +
-          field('bucket', 'S3 bucket', '', 'text', false) +
-          field('region', 'S3 region', '', 'text', false) +
-          field('accessKey', 'Access key', '', 'text', false) +
-          field('secretKey', 'Secret key / FTP/WebDAV password', '', 'password', false) +
-          field('username', 'FTP/SSH username', '', 'text', false) +
-          field('port', 'Port', '', 'number', false) +
-          field('privateKey', 'SSH private key', '', 'textarea', false) +
-          field('serviceAccount', 'Google service account JSON', '', 'textarea', false),
-        async (v) => {
-          const type = v.type;
-          const config = { path: v.path };
-          const secret = {};
-          if (type === 's3') {
-            config.endpoint = v.endpoint;
-            config.bucket = v.bucket;
-            config.region = v.region;
-            secret.accessKey = v.accessKey;
-            secret.secretKey = v.secretKey;
-          }
-          if (type === 'ftp') {
-            config.host = v.endpoint;
-            config.port = v.port;
-            config.username = v.username;
-            secret.password = v.secretKey;
-          }
-          if (type === 'webdav') {
-            config.url = v.endpoint;
-            config.username = v.username;
-            secret.password = v.secretKey;
-          }
-          if (type === 'rsync') {
-            config.host = v.endpoint;
-            config.port = v.port;
-            config.username = v.username;
-            secret.privateKey = v.privateKey;
-          }
-          if (type === 'google-drive') {
-            secret.serviceAccount = v.serviceAccount;
-          }
-          if (type === 'local') {
-            config.folder = v.folder;
-          }
-          if (type === 'nfs') {
-            config.host = v.endpoint;
-            config.export = v.export;
-            config.options = v.options;
-          }
-          await api('/api/backup-destinations', {
-            method: 'POST',
-            body: JSON.stringify({ name: v.name, type, config, secret, enabled: true }),
-          });
-          toast('Destination added');
-          renderPage();
-        },
-      );
-      // Only the fields the chosen type uses are shown, with labels for that type.
-      const fieldsFor = {
-        s3: ['endpoint', 'bucket', 'region', 'accessKey', 'secretKey'],
-        ftp: ['endpoint', 'port', 'username', 'secretKey'],
-        webdav: ['endpoint', 'username', 'secretKey'],
-        rsync: ['endpoint', 'port', 'username', 'privateKey'],
-        'google-drive': ['serviceAccount'],
-        local: ['folder'],
-        nfs: ['endpoint', 'export', 'options'],
-      };
-      const endpointLabel = {
-        s3: 'S3 endpoint (empty for AWS)',
-        ftp: 'FTP host',
-        webdav: 'WebDAV URL',
-        rsync: 'SSH host',
-        nfs: 'NFS server',
-      };
-      const form = document.getElementById('modal-form');
-      const typeSelect = form.elements.namedItem('type');
-      const label = (name, text) => {
-        const el = form.elements.namedItem(name)?.closest('.field')?.querySelector('label');
-        if (el) el.textContent = text;
-      };
-      const sync = () => {
-        const type = typeSelect.value;
-        form.querySelectorAll('.field').forEach((el) => {
-          const name = el.querySelector('[name]')?.name;
-          if (!name || ['name', 'type', 'path'].includes(name)) return;
-          el.style.display = (fieldsFor[type] || []).includes(name) ? '' : 'none';
-        });
-        label('endpoint', endpointLabel[type] || 'Host');
-        label('secretKey', type === 's3' ? 'Secret key' : 'Password');
-        label('username', type === 'rsync' ? 'SSH username' : 'Username');
-        label('folder', 'Local folder, e.g. /mnt/backup');
-        label('export', 'NFS export, e.g. /srv/backups');
-        label('path', type === 'local' || type === 'nfs' ? 'Sub-folder' : 'Remote path (sub-folder)');
-      };
-      typeSelect.onchange = sync;
-      sync();
-    };
+    document.getElementById('add-destination').onclick = () => addDestination(true);
     content.querySelectorAll('[data-test-destination]').forEach(
       (b) =>
         (b.onclick = async () => {
           const r = await api(`/api/backup-destinations/${b.dataset.testDestination}/test`, { method: 'POST' });
           toast(r.ok ? 'Destination test passed' : r.error);
           renderPage();
+        }),
+    );
+    content.querySelectorAll('[data-switch-destination]').forEach(
+      (b) =>
+        (b.onclick = async () => {
+          const enabled = b.dataset.on === '0';
+          if (!enabled && !confirm('Turn this destination off? No new backups are sent there.')) return;
+          try {
+            await api(`/api/backup-destinations/${b.dataset.switchDestination}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ enabled }),
+            });
+            renderPage();
+          } catch (e) {
+            toast(e.message);
+          }
         }),
     );
     content.querySelectorAll('[data-del-destination]').forEach(

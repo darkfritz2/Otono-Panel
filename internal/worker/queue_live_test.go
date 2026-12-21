@@ -87,4 +87,22 @@ func TestBackupQueueOrderLive(t *testing.T) {
 	if got := next(); got != retention {
 		t.Fatalf("after the backup job %d runs, want retention %d", got, retention)
 	}
+
+	// Restore from destination: one archive at a time, and not while a restore waits or an account is made.
+	exec("UPDATE jobs SET status='completed'")
+	fetch := exec("INSERT INTO jobs(type,status,payload) VALUES ('backup.fetch','queued','{}')")
+	if got := next(); got != fetch {
+		t.Fatalf("job %d runs, want the fetch %d", got, fetch)
+	}
+	for _, busy := range [][2]string{{"backup.fetch", "running"}, {"migration.restore", "running"}, {"account.provision", "running"}} {
+		id := exec("INSERT INTO jobs(type,status,payload) VALUES (?,?,'{}')", busy[0], busy[1])
+		if got := next(); got != 0 {
+			t.Errorf("beside a %s %s job %d runs, want none", busy[1], busy[0], got)
+		}
+		exec("UPDATE jobs SET status='completed' WHERE id=?", id)
+	}
+	restore := exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued','{}')")
+	if got := next(); got != restore {
+		t.Errorf("job %d runs, want the queued restore %d before the next fetch", got, restore)
+	}
 }

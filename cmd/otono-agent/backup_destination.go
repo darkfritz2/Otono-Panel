@@ -182,8 +182,12 @@ func rsyncDeletePath(stored, folder string) (string, error) {
 	return remote, nil
 }
 
-// backupDestination runs one action against a destination: test, delete, or upload (the default).
+// backupDestination runs one action against a destination: test, delete, list or fetch
+// (backup_remote.go), or upload (the default). drop removes a fetched archive from this server.
 func backupDestination(payload map[string]any) (map[string]any, error) {
+	if str(payload, "action") == "drop" {
+		return remoteDrop(payload)
+	}
 	typ, config, secret, err := destinationConfig(payload)
 	if err != nil {
 		return nil, err
@@ -246,6 +250,9 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 			}
 			return map[string]any{"ok": true}, nil
 		}
+		if action == "list" || action == "fetch" {
+			return remoteAction(action, rsyncRemote(target, sshOpts), payload)
+		}
 		local := str(payload, "path")
 		if !backupStoragePath(local) {
 			return nil, errors.New("local path is outside backup storage")
@@ -279,7 +286,7 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	if typ == "local" || typ == "nfs" {
-		folder, cleanup, err := localDestination(typ, config)
+		folder, cleanup, err := localDestination(typ, config, action != "list" && action != "fetch")
 		if err != nil {
 			return nil, err
 		}
@@ -313,6 +320,9 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 			return nil, fmt.Errorf("destination test: %s", strings.TrimSpace(string(out)))
 		}
 		return map[string]any{"ok": true}, nil
+	}
+	if action == "list" || action == "fetch" {
+		return remoteAction(action, rcloneRemote(configPath, remote), payload)
 	}
 	local := str(payload, "path")
 	if !backupStoragePath(local) {

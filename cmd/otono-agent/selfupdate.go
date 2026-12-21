@@ -795,7 +795,8 @@ func panelBackupSchedule() {
 				}
 			}
 		}
-		if time.Since(newest) >= 24*time.Hour {
+		// Not while scheduled backups are held: a restore of that copy would leave them off for good.
+		if time.Since(newest) >= 24*time.Hour && !fileExists(panelRestoreHold) {
 			if _, err := panelBackupNow(nil); err != nil {
 				log.Printf("panel backup: %v", err)
 			}

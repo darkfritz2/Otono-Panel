@@ -63,14 +63,20 @@ func notSystemFolder(resolved string) error {
 	return nil
 }
 
-// insideFolder creates dir and checks that, with links resolved, it is still inside base
+// insideFolder creates dir (create: not when the destination is only read, where a mistyped
+// folder must not look like an empty one) and checks that, with links resolved, it is still inside base
 // (a link in the sub-folder, or one on an NFS share, could point anywhere on this server)
 // and not a system folder.
-func insideFolder(base, dir string) (string, error) {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+func insideFolder(base, dir string, create bool) (string, error) {
+	if create {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return "", err
+		}
 	}
 	resolved, err := filepath.EvalSymlinks(dir)
+	if os.IsNotExist(err) {
+		return "", errors.New("the sub-folder does not exist at the destination")
+	}
 	if err != nil {
 		return "", err
 	}
@@ -122,7 +128,7 @@ func nfsMount(config map[string]any) (string, func(), error) {
 
 // localDestination resolves the folder of a local or NFS destination (mounting NFS) and
 // returns it with a cleanup function.
-func localDestination(typ string, config map[string]any) (string, func(), error) {
+func localDestination(typ string, config map[string]any, create bool) (string, func(), error) {
 	sub := strings.Trim(fmt.Sprint(config["path"]), "/")
 	if config["path"] == nil {
 		sub = ""
@@ -135,7 +141,7 @@ func localDestination(typ string, config map[string]any) (string, func(), error)
 		if err != nil {
 			return "", nil, err
 		}
-		dir, err := insideFolder(base, filepath.Join(base, sub))
+		dir, err := insideFolder(base, filepath.Join(base, sub), create)
 		if err != nil {
 			return "", nil, err
 		}
@@ -154,7 +160,7 @@ func localDestination(typ string, config map[string]any) (string, func(), error)
 		release()
 		return "", nil, errors.New("the NFS export is not mounted")
 	}
-	dir, err := insideFolder(point, filepath.Join(point, sub))
+	dir, err := insideFolder(point, filepath.Join(point, sub), create)
 	if err != nil {
 		release()
 		return "", nil, err

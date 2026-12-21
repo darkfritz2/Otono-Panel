@@ -206,6 +206,10 @@ func dispatch(req request) (map[string]any, error) {
 		return panelUpdateStatus(req.Payload)
 	case "panel.backup":
 		return panelBackupNow(req.Payload)
+	case "panel.restore": // panel_restore.go
+		return panelRestoreOp(req.Payload)
+	case "backup.sshkey":
+		return backupSSHKey(req.Payload)
 	case "panel.backup.pack":
 		return panelBackupPack(req.Payload)
 	case "drift.facts":

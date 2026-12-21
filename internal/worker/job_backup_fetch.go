@@ -1,0 +1,81 @@
+// Restore from destination: fetching an account's archive (api/backup_remote.go).
+
+package worker
+
+import (
+	"encoding/json"
+	"fmt"
+	"path"
+	"strings"
+)
+
+// fetchedPrefix marks an archive the agent fetched from a destination (agent backup_remote.go).
+const fetchedPrefix = "fetched-"
+
+// jobBackupFetch copies one archive from a destination and queues its restore. One at a time, and
+// not while a restore waits (nextJobQuery): the server never holds every archive at once.
+func (w *Worker) jobBackupFetch(j *job) {
+	id := j.payload.MigrationID
+	fail := func(message string) {
+		if r := []rune(message); len(r) > 900 { // a longer one is refused, and the status with it
+			message = string(r[:900])
+		}
+		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, id)
+		j.fail(message)
+	}
+	var name, username, typ string
+	var config, secret []byte
+	if err := w.Store.DB.QueryRow("SELECT m.archive_path,m.username,d.type,d.config,d.secret FROM migrations m JOIN backup_destinations d ON d.id=? WHERE m.id=?", j.payload.DestinationID, id).
+		Scan(&name, &username, &typ, &config, &secret); err != nil {
+		fail("the destination is gone: " + err.Error())
+		return
+	}
+	var endpoint string
+	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+		fail(err.Error())
+		return
+	}
+	var cfg, sec map[string]any
+	_ = json.Unmarshal(config, &cfg)
+	_ = json.Unmarshal(secret, &sec)
+	_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=5,message='fetching the backup from the destination' WHERE id=?", id)
+	result, err := w.Agent.Call(endpoint, "backup.destination", map[string]any{"action": "fetch", "type": typ, "config": cfg, "secret": sec, "name": path.Base(name)})
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+	archive, _ := result["path"].(string)
+	var accountID int64
+	var domain string
+	if w.Store.DB.QueryRow("SELECT id,domain FROM accounts WHERE username=? AND status<>'terminated'", username).Scan(&accountID, &domain) != nil {
+		restore, err := w.RestoreNew(j.payload.RestoreAs, archive, 0, nil)
+		if err != nil {
+			w.dropFetched(endpoint, archive)
+			fail("fetched, but not restored: " + err.Error())
+			return
+		}
+		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='completed',progress=100,message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", fmt.Sprintf("fetched; the account is made by migration %d", restore), id)
+		j.done()
+		return
+	}
+	// The account has its panel records, as after a panel restore: the same restore as of an uploaded
+	// archive over an account (api createMigrationRestore). The agent checks whose archive it is.
+	_, err = w.Store.DB.Exec("UPDATE migrations SET status='queued',progress=20,message='fetched; waiting for the restore',archive_path=?,account_id=?,domain=? WHERE id=?", archive, accountID, domain, id)
+	if err == nil {
+		_, err = w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)", fmt.Sprintf(`{"migrationId":%d,"existing":true}`, id))
+	}
+	if err != nil {
+		w.dropFetched(endpoint, archive)
+		fail(err.Error())
+		return
+	}
+	j.done()
+}
+
+// dropFetched removes an archive from this server once it is restored. One the administrator
+// uploaded or copied here stays.
+func (w *Worker) dropFetched(endpoint, archive string) {
+	if name := path.Base(archive); strings.HasPrefix(name, fetchedPrefix) {
+		_, _ = w.Agent.Call(endpoint, "backup.destination", map[string]any{"action": "drop", "name": name})
+	}
+}

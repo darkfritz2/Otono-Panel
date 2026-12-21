@@ -81,6 +81,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 	"autossl.scan": (*Worker).jobAutoSSLScan,
 
 	"backup.create":    offLoop((*Worker).jobBackupCreate),
+	"backup.fetch":     offLoop((*Worker).jobBackupFetch), // job_backup_fetch.go
 	"backup.restore":   offLoop((*Worker).jobBackupRestore),
 	"backup.retention": (*Worker).jobBackupRetention,
 	"backup.schedule":  (*Worker).jobBackupSchedule,
@@ -205,6 +206,7 @@ type jobPayload struct {
 	UploadID       int64          `json:"uploadId"`
 	DropArchive    bool           `json:"dropArchive"` // backup.upload: the local archive exists only to be uploaded
 	MigrationID    int64          `json:"migrationId"`
+	DestinationID  int64          `json:"destinationId"`
 	Reserved       bool           `json:"reserved"`  // account.rename: the API reserved the new name for it
 	RestoreAs      int64          `json:"restoreAs"` // migration.transfer: the administrator whose list this is
 	Existing       bool           `json:"existing"`

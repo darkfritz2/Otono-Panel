@@ -43,10 +43,10 @@ func TestInsideFolderRefusesEscape(t *testing.T) {
 	if err := os.Symlink("/etc", filepath.Join(base, "out")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := insideFolder(base, filepath.Join(base, "out")); err == nil {
+	if _, err := insideFolder(base, filepath.Join(base, "out"), true); err == nil {
 		t.Error("a link to /etc was accepted")
 	}
-	if _, err := insideFolder(base, filepath.Join(base, "ok/sub")); err != nil && !strings.Contains(err.Error(), "system folder") {
+	if _, err := insideFolder(base, filepath.Join(base, "ok/sub"), true); err != nil && !strings.Contains(err.Error(), "system folder") {
 		t.Errorf("plain sub-folder refused: %v", err)
 	}
 	if err := notSystemFolder("/var/lib/mysql"); err == nil {

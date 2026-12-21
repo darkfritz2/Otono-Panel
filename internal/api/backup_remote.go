@@ -1,0 +1,276 @@
+package api
+
+// Restore from destination: what a backup destination holds, and restoring the panel or accounts
+// from it on a rebuilt server (docs/BACKUPS.md). Administrators only.
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"time"
+
+	"otonopanel/v3/internal/security"
+)
+
+var (
+	remoteArchiveRE  = regexp.MustCompile(`^cpmove-([a-z][a-z0-9_]{0,31})-\d{8}T\d{6}Z\.tar(?:\.gz)?$`)
+	remotePanelTarRE = regexp.MustCompile(`^otono-panel-\d{8}T\d{6}Z\.tar$`)
+)
+
+// destinationPayload reads a destination, with its login, for an agent call.
+func (s *Server) destinationPayload(w http.ResponseWriter, r *http.Request) (map[string]any, string, bool) {
+	id, ok := parseID(r)
+	if !ok {
+		writeError(w, 400, "invalid_id", "Invalid destination")
+		return nil, "", false
+	}
+	var name, typ string
+	var config, secret []byte
+	if err := s.Store.DB.QueryRow("SELECT name,type,config,secret FROM backup_destinations WHERE id=?", id).Scan(&name, &typ, &config, &secret); err != nil {
+		writeError(w, 404, "not_found", "Destination not found")
+		return nil, "", false
+	}
+	var cfg, sec map[string]any
+	_ = json.Unmarshal(config, &cfg)
+	_ = json.Unmarshal(secret, &sec)
+	return map[string]any{"type": typ, "config": cfg, "secret": sec}, name, true
+}
+
+// remoteBackups: GET /api/backup-destinations/{id}/backups. The backups of this panel at the
+// destination; each account archive says which account here has its name.
+func (s *Server) remoteBackups(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	payload, _, ok := s.destinationPayload(w, r)
+	if !ok {
+		return
+	}
+	payload["action"] = "list"
+	extendWriteDeadline(w, 13*time.Minute) // the first NFS destination installs nfs-utils
+	result, ok := s.serverCall(w, "backup.destination", payload)
+	if !ok {
+		return
+	}
+	known := map[string]any{}
+	rows, err := s.Store.DB.Query("SELECT a.id,a.username,a.domain,a.status,n.is_local FROM accounts a JOIN nodes n ON n.id=a.node_id")
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	defer rows.Close()
+	total := 0
+	for rows.Next() {
+		var id int64
+		var username, domain, status string
+		var local bool
+		if err := rows.Scan(&id, &username, &domain, &status, &local); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		known[username] = map[string]any{"id": id, "domain": domain, "status": status, "local": local}
+		total++
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	result["known"], result["panelAccounts"] = known, total
+	writeJSON(w, 200, result)
+}
+
+// restoreRemoteAccounts: POST /api/backup-destinations/{id}/restore-accounts {names}. One job per
+// archive: it fetches the archive, then restores it as an uploaded one (worker backup.fetch).
+func (s *Server) restoreRemoteAccounts(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	id, ok := parseID(r)
+	if !ok {
+		writeError(w, 400, "invalid_id", "Invalid destination")
+		return
+	}
+	var body struct{ Names []string }
+	if !decode(w, r, &body) {
+		return
+	}
+	if len(body.Names) == 0 || len(body.Names) > 1000 {
+		writeError(w, 400, "validation_failed", "Choose 1 to 1000 accounts")
+		return
+	}
+	var destination string
+	if err := s.Store.DB.QueryRow("SELECT name FROM backup_destinations WHERE id=?", id).Scan(&destination); err != nil {
+		writeError(w, 404, "not_found", "Destination not found")
+		return
+	}
+	seen := map[string]bool{}
+	for _, name := range body.Names {
+		m := remoteArchiveRE.FindStringSubmatch(name)
+		if m == nil {
+			writeError(w, 400, "validation_failed", "Not an account backup of this panel: "+name)
+			return
+		}
+		if seen[m[1]] {
+			writeError(w, 400, "validation_failed", "Choose one backup of "+m[1])
+			return
+		}
+		seen[m[1]] = true
+		var status string
+		var local bool
+		if s.Store.DB.QueryRow("SELECT a.status,n.is_local FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.username=?", m[1]).Scan(&status, &local) == nil {
+			if status != "active" {
+				writeError(w, 409, "account_inactive", "The account "+m[1]+" is "+status+": only an active account can be restored")
+				return
+			}
+			if !local {
+				writeError(w, 409, "not_available", "The account "+m[1]+" is on another server: restore it there")
+				return
+			}
+		}
+		var busy int
+		if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM migrations WHERE username=? AND status IN ('queued','running')", m[1]).Scan(&busy); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		if busy > 0 {
+			writeError(w, 409, "conflict", "A restore of "+m[1]+" is waiting or running already")
+			return
+		}
+	}
+	tx, err := s.Store.DB.Begin()
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	defer tx.Rollback()
+	for _, name := range body.Names {
+		username := remoteArchiveRE.FindStringSubmatch(name)[1]
+		res, err := tx.Exec("INSERT INTO migrations(kind,source_host,username,status,progress,message,archive_path) VALUES ('restore',?,?,'queued',0,'waiting to be fetched',?)", destination, username, name)
+		if err == nil {
+			migrationID, _ := res.LastInsertId()
+			_, err = tx.Exec("INSERT INTO jobs(type,status,payload) VALUES ('backup.fetch','queued',?)", fmt.Sprintf(`{"migrationId":%d,"destinationId":%d,"restoreAs":%d}`, migrationID, id, currentUser(r).ID))
+		}
+		if err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "backup.remote.restore", "backup_destination", security.Itoa(id), map[string]any{"names": body.Names, "ip": clientIP(r)})
+	writeJSON(w, 202, map[string]any{"queued": len(body.Names)})
+}
+
+// restoreRemotePanel: POST /api/backup-destinations/{id}/restore-panel {name, password}. Replaces
+// this panel's database and settings, users and passwords included, so it asks for a signed-in
+// administrator's password and works only while the panel has no accounts.
+func (s *Server) restoreRemotePanel(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if sessionFrom(r) == nil {
+		writeError(w, 403, "forbidden", "Sign in to the panel to restore it")
+		return
+	}
+	var body struct{ Name, Password string }
+	if !decode(w, r, &body) {
+		return
+	}
+	if !remotePanelTarRE.MatchString(body.Name) {
+		writeError(w, 400, "validation_failed", "Not a panel backup")
+		return
+	}
+	if !s.confirmPassword(w, r, currentUser(r), body.Password) {
+		return
+	}
+	var accounts, busy int
+	if err := s.Store.DB.QueryRow("SELECT (SELECT COUNT(*) FROM accounts),(SELECT COUNT(*) FROM jobs WHERE status='running')").Scan(&accounts, &busy); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if accounts > 0 {
+		writeError(w, 409, "conflict", fmt.Sprintf("This panel has %d account(s). Its backup is restored here only on a new, empty panel", accounts))
+		return
+	}
+	if busy > 0 {
+		writeError(w, 409, "conflict", "A job is running: wait until it is done")
+		return
+	}
+	payload, destination, ok := s.destinationPayload(w, r)
+	if !ok {
+		return
+	}
+	payload["action"], payload["name"] = "start", body.Name
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "panel.restore", "backup_destination", destination, map[string]any{"name": body.Name, "ip": clientIP(r)})
+	extendWriteDeadline(w, 6*time.Hour) // the copy is fetched first
+	if result, ok := s.serverCall(w, "panel.restore", payload); ok {
+		writeJSON(w, 202, result)
+	}
+}
+
+// panelRestore: GET /api/server/panel-restore is the state of the last run; POST runs the last step
+// (server-wide settings, calendars, scheduled backups on again).
+func (s *Server) panelRestore(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if r.Method == http.MethodGet {
+		s.adminAgent(w, r, "panel.restore", map[string]any{"action": "status"}, false)
+		return
+	}
+	// It restarts the agent, which would cut a restore off, and lets the clean-up of backups run again.
+	var busy int
+	if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type IN ('backup.fetch','migration.restore','account.provision') AND status IN ('queued','running')").Scan(&busy); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if busy > 0 {
+		writeError(w, 409, "conflict", "Accounts are still being restored: wait until they are done (Transfers & migration)")
+		return
+	}
+	s.adminAgent(w, r, "panel.restore", map[string]any{"action": "finish"}, true)
+}
+
+// backupSSHKey: POST /api/backup-destinations/ssh-key. This server's public key, for the
+// authorized_keys file of an SSH destination (POST: a new server has none until it is asked for).
+func (s *Server) backupSSHKey(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	s.adminAgent(w, r, "backup.sshkey", map[string]any{}, true)
+}
+
+// switchBackupDestination: PATCH /api/backup-destinations/{id} {enabled}. Off: no uploads and no
+// clean-up there; Restore from destination still reads it.
+func (s *Server) switchBackupDestination(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	id, ok := parseID(r)
+	if !ok {
+		writeError(w, 400, "invalid_id", "Invalid destination")
+		return
+	}
+	var body struct{ Enabled *bool }
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Enabled == nil {
+		writeError(w, 400, "validation_failed", "Say whether the destination is enabled")
+		return
+	}
+	var name string
+	if err := s.Store.DB.QueryRow("SELECT name FROM backup_destinations WHERE id=?", id).Scan(&name); err != nil {
+		writeError(w, 404, "not_found", "Destination not found")
+		return
+	}
+	if _, err := s.Store.DB.Exec("UPDATE backup_destinations SET enabled=? WHERE id=?", *body.Enabled, id); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "backup.destination.switch", "backup_destination", name, map[string]any{"enabled": *body.Enabled, "ip": clientIP(r)})
+	writeJSON(w, 200, map[string]any{"enabled": *body.Enabled})
+}
