@@ -583,7 +583,7 @@ async function serverConfigPage(content, ui, section) {
     };
     const controls = (o, cur) => {
       if (o.stack === 'lsws') {
-        if (!lsws || lsws.olsInstalled) return '';
+        if (!lsws || lsws.olsInUse) return '';
         return (cur && lsws.product === 'lsws' ? lsControls() : '') + lsLicence();
       }
       if (!cur) return '';
@@ -606,8 +606,8 @@ async function serverConfigPage(content, ui, section) {
       const blocked =
         lsws && o.stack === 'openlitespeed' && lsws.installed && stack.stack === 'lsws'
           ? 'Switch to Apache first: LiteSpeed Enterprise serves the sites now'
-          : lsws && o.stack === 'lsws' && lsws.olsInstalled
-            ? 'Switch to Apache first (removes OpenLiteSpeed), then install LiteSpeed Enterprise with its serial here'
+          : lsws && o.stack === 'lsws' && lsws.olsInUse
+            ? 'Switch to Apache first, then install LiteSpeed Enterprise with its serial here'
             : '';
       if (blocked) notes.push(blocked);
       else if (lsws && o.stack === 'openlitespeed' && lsws.installed)
@@ -617,7 +617,7 @@ async function serverConfigPage(content, ui, section) {
     };
     content.innerHTML += card(
       'Web server',
-      `<p class="small muted">One stack serves every site on this server. A switch renders all sites for the new stack, checks that each one answers as before, and goes back to the old stack if any does not. Web servers the new stack does not use are uninstalled afterwards.</p>${busy ? `<p class="small"><strong>Switching to ${esc(task.target || '')}…</strong> The log below updates by itself.</p>` : ''}${task.error ? `<p class="small" style="color:var(--danger)">Last switch failed: ${esc(task.error)}</p>` : ''}${(task.log || []).length ? `<details ${busy || task.error ? 'open' : ''}><summary class="small">${busy ? 'Progress' : 'Log of the last switch'}</summary><pre id="stack-log" class="mono small" style="max-height:260px;overflow:auto;white-space:pre-wrap">${esc(task.log.join('\n'))}</pre></details>` : ''}<div class="table-wrap"><table><tbody>${(
+      `<p class="small muted">One stack serves every site on this server. A switch renders all sites for the new stack, checks that each one answers as before, and goes back to the old stack if any does not. Web servers the new stack does not use are turned off but stay installed, so switching back is quick.</p>${busy ? `<p class="small"><strong>Switching to ${esc(task.target || '')}…</strong> The log below updates by itself.</p>` : ''}${task.error ? `<p class="small" style="color:var(--danger)">Last switch failed: ${esc(task.error)}</p>` : ''}${(task.log || []).length ? `<details ${busy || task.error ? 'open' : ''}><summary class="small">${busy ? 'Progress' : 'Log of the last switch'}</summary><pre id="stack-log" class="mono small" style="max-height:260px;overflow:auto;white-space:pre-wrap">${esc(task.log.join('\n'))}</pre></details>` : ''}<div class="table-wrap"><table><tbody>${(
         stack.options || []
       )
         .map(opt)
@@ -676,7 +676,7 @@ async function serverConfigPage(content, ui, section) {
     if (
       !lsws.installed &&
       !confirm(
-        'Download LiteSpeed Web Server Enterprise and install it? Installing accepts the LiteSpeed licence agreement (EULA) for this server.',
+        `Download LiteSpeed Web Server Enterprise and install it? Installing accepts the LiteSpeed licence agreement (EULA) for this server.${lsws.product === 'openlitespeed' ? ' The unused OpenLiteSpeed is uninstalled first, also when the serial is then refused; a later switch to it downloads it again.' : ''}`,
       )
     )
       return;

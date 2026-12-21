@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The catch-all TLS host has the *:80 host's body and the given certificate.
@@ -209,5 +210,47 @@ func TestProbeBroken(t *testing.T) {
 		if got := probeBroken(c.before, c.after); got != c.want {
 			t.Errorf("%d to %d: broken %v, want %v", c.before, c.after, got, c.want)
 		}
+	}
+}
+
+// Installed is not in use: OpenLiteSpeed stays installed on every stack (parkUnusedEngines).
+func TestOLSUsedBy(t *testing.T) {
+	for _, c := range []struct {
+		stack string
+		sites int
+		want  bool
+	}{
+		{"openlitespeed", 0, true}, {"openlitespeed", 3, true}, {"nginx_apache", 0, false},
+		{"nginx_apache", 1, true}, {"apache", 0, false}, {"apache", 2, false}, {"lsws", 2, false},
+	} {
+		if got := olsUsedBy(c.stack, c.sites); got != c.want {
+			t.Errorf("%s with %d sites: in use %v, want %v", c.stack, c.sites, got, c.want)
+		}
+	}
+}
+
+func TestDNFRemovals(t *testing.T) {
+	out := "Removing:\n openlitespeed x86_64 1.9.6-1.el10 @otono-litespeed 60 M\nRemoving dependent packages:\n other x86_64 1-1 @base 1 M\n\nTransaction Summary\nRemove  2 Packages\n"
+	if got := dnfRemovals(out, map[string]bool{"openlitespeed": true}); len(got) != 1 || got[0] != "other" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// TestLSWSStopLive stops a real OpenLiteSpeed that is sending a slow download. It kills every
+// process named litespeed: run it only in its own process, mount and network namespace, with a
+// stand-in systemctl first in PATH.
+func TestLSWSStopLive(t *testing.T) {
+	if os.Getenv("OTONO_TEST_LSWS_STOP") != "namespace" {
+		t.Skip("needs OTONO_TEST_LSWS_STOP=namespace and a scratch OpenLiteSpeed")
+	}
+	if litespeedGone(0) {
+		t.Fatal("no LiteSpeed runs")
+	}
+	start := time.Now()
+	lswsStop()
+	took := time.Since(start)
+	t.Logf("stopped in %v", took)
+	if !litespeedGone(0) || took > 7*time.Second {
+		t.Errorf("gone %v after %v", litespeedGone(0), took)
 	}
 }

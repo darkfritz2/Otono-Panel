@@ -129,7 +129,7 @@ func TestLSCacheMakeDir(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for path, want := range map[string]os.FileMode{root: 0710 | os.ModeDir, dir: 0770 | os.ModeSetgid | os.ModeDir} {
+	for path, want := range map[string]os.FileMode{root: 0710 | os.ModeDir, dir: 0770 | os.ModeDir} {
 		if info, err := os.Stat(path); err != nil || info.Mode() != want {
 			t.Errorf("%s: %v, want %v (%v)", path, info.Mode(), want, err)
 		}

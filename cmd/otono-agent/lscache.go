@@ -126,7 +126,7 @@ func lscacheMakeDir(dir string, uid, gid int) error {
 		path string
 		uid  int
 		mode os.FileMode
-	}{{lscacheRoot, 0, 0710}, {dir, uid, 0770 | os.ModeSetgid}} {
+	}{{lscacheRoot, 0, 0710}, {dir, uid, 0770}} { // no setgid bit: the agent's unit (RestrictSUIDSGID) refuses it
 		if err := os.Mkdir(d.path, 0700); err != nil && !os.IsExist(err) {
 			return err
 		}

@@ -35,6 +35,9 @@ func lsadminOp(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	if action := str(payload, "action"); action == "enable" || action == "disable" {
+		if action == "enable" && !olsInUse() {
+			return nil, errors.New("OpenLiteSpeed is turned off: switch the web server to it first")
+		}
 		if err := lsadminSetEnabled(action == "enable"); err != nil {
 			return nil, err
 		}
