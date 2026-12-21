@@ -369,7 +369,8 @@ html[data-design="slate"] .tab:hover {
   color: var(--ink);
   background: color-mix(in srgb, var(--ink) 5%, transparent);
 }
-html[data-design="slate"] .tab[aria-selected="true"] {
+html[data-design="slate"] .tab[aria-selected="true"],
+html[data-design="slate"] .tab[aria-current] {
   color: var(--ink);
   background: var(--panel);
   box-shadow:

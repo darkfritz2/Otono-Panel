@@ -1016,6 +1016,10 @@ td .btn + .btn {
 .btn:active:not(:disabled) {
   transform: translateY(1px);
 }
+input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
 .btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
