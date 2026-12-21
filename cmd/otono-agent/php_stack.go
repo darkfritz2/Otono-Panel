@@ -782,7 +782,7 @@ func olsRenderFor(config string, sites []olsSite, stack string) (string, error) 
 
 var (
 	olsStrictRE     = regexp.MustCompile(`(?m)^[ \t]*forceStrictOwnership[ \t]+.*$`)
-	olsFileAccessRE = regexp.MustCompile(`(?m)^fileAccessControl[ \t]*\{[ \t]*$`)
+	olsFileAccessRE = regexp.MustCompile(`(?m)^[ \t]*fileAccessControl[ \t]*\{[ \t\r]*$`)
 )
 
 // olsStrictOwnership turns on forceStrictOwnership: OpenLiteSpeed then serves no file of

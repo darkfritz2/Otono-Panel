@@ -454,6 +454,7 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) (map[strin
 				zones[zone] = append(list, map[string]any{"name": name, "type": typ, "content": content, "ttl": ttl, "priority": priority})
 			}
 		}
+		failed = errors.Join(failed, rows.Err())
 		rows.Close()
 	}
 	boxes := []any{}
@@ -465,6 +466,7 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) (map[strin
 				boxes = append(boxes, map[string]any{"email": email, "quotaMb": quota})
 			}
 		}
+		failed = errors.Join(failed, rows.Err())
 		rows.Close()
 	}
 	forwarders := []any{}
@@ -475,6 +477,7 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) (map[strin
 				forwarders = append(forwarders, map[string]any{"source": source, "destination": destination})
 			}
 		}
+		failed = errors.Join(failed, rows.Err())
 		rows.Close()
 	}
 	// Catch-all addresses are only in Postfix's map on the server.
@@ -504,6 +507,7 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) (map[strin
 				ftp = append(ftp, map[string]any{"username": username, "homeDir": dir})
 			}
 		}
+		failed = errors.Join(failed, rows.Err())
 		rows.Close()
 	}
 	return map[string]any{"version": 2, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "catchall": catchall, "ftp": ftp, "containers": w.backupContainers(accountID)}, failed

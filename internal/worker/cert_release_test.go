@@ -82,6 +82,7 @@ func TestRedirectTarget(t *testing.T) {
 		"https://example.com/shop?a=1": true, "http://example.com": true,
 		"": false, "ftp://example.com": false, "https://example.com/ x": false, "https://example.com/\"": false,
 		"https://example.com/\nServerName x": false, "javascript:alert(1)": false, "https://": false,
+		"https://a.com/;}server{": false, "https://a.com/$x": false, "https://a.com/`id`": false,
 	} {
 		if redirectTargetRE.MatchString(target) != want {
 			t.Errorf("%q: want %v", target, want)

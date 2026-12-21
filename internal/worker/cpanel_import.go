@@ -21,8 +21,9 @@ import (
 // mailboxes with their own password hashes, the forwarders, the catch-all, the extra
 // database users and the contact email. It returns what was not imported, named.
 // redirectTargetRE is a redirect target a restore accepts: an http(s) address without spaces,
-// quotes or control characters.
-var redirectTargetRE = regexp.MustCompile(`^https?://[^\s"'<>\\\x00-\x1f]+$`)
+// quotes, control characters or what the agent refuses in a config line (; { } $ and a
+// backtick, as safeRedirectURL of the API). The column holds 500 characters.
+var redirectTargetRE = regexp.MustCompile(`^https?://[^\s"'<>\\;{}$\x60\x00-\x1f]+$`)
 
 func btoi(b bool) int {
 	if b {
@@ -79,7 +80,7 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 		// The archive is the account's to edit: its target gets the API's check (domains.go)
 		// and the agent checks again before it writes the vhost.
 		redirect := str(site, "redirectTo")
-		if redirect != "" && (kind != "redirect" || len(redirect) > 1000 || !redirectTargetRE.MatchString(redirect)) {
+		if redirect != "" && (kind != "redirect" || len(redirect) > 500 || !redirectTargetRE.MatchString(redirect)) {
 			notImported = append(notImported, "redirect target of "+domain+" (not a valid http(s) address: set it again)")
 			redirect = ""
 		}
