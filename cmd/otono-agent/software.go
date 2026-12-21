@@ -51,7 +51,7 @@ func ensureTool(binary string, packages ...string) error {
 		return fmt.Errorf("%s is not installed (the last install failed; ask the administrator)", strings.Join(packages, " "))
 	}
 	args := append([]string{"-y", "install"}, packages...)
-	if out, err := runFor(8*time.Minute, "dnf", args...); err != nil {
+	if out, err := dnfChange(8*time.Minute, args...); err != nil {
 		dnfFailed[binary] = time.Now()
 		return fmt.Errorf("installing %s failed: %s", strings.Join(packages, " "), lastLines(out, 4))
 	}

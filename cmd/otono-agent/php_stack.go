@@ -115,6 +115,17 @@ func osMajor() (string, error) {
 	return "", errors.New("cannot read the OS release")
 }
 
+// dnfChange runs a dnf command that installs, removes or updates packages. Every such command goes
+// through it or dnfGuarded, never a plain dnf: packages such as procmail and nfs-utils have setuid or
+// setgid files, which the agent's sandbox refuses (unitRun).
+func dnfChange(timeout time.Duration, args ...string) (string, error) {
+	return dnfStream(timeout, nil, args...)
+}
+
+func dnfStream(timeout time.Duration, sink stepFunc, args ...string) (string, error) {
+	return unitRun(timeout, sink, []string{"--property=TimeoutStopSec=120"}, append([]string{"dnf"}, args...)...)
+}
+
 // dnfGuarded dry-runs a dnf transaction, refuses any section outside allowed, then runs it.
 func dnfGuarded(timeout time.Duration, allowed map[string]bool, args ...string) ([]string, error) {
 	sink := func(string, ...any) {}
@@ -140,7 +151,7 @@ func dnfGuarded(timeout time.Duration, allowed map[string]bool, args ...string) 
 		}
 	}
 	sink("dnf: %s", strings.Join(sections, ", "))
-	if out, err := runStream(timeout, sink, "dnf", append([]string{"-y", "--setopt=metadata_expire=-1"}, args...)...); err != nil {
+	if out, err := dnfStream(timeout, sink, append([]string{"-y", "--setopt=metadata_expire=-1"}, args...)...); err != nil {
 		return nil, fmt.Errorf("dnf failed: %s", lastLines(out, 4))
 	}
 	return sections, nil

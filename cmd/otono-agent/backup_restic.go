@@ -142,8 +142,7 @@ func runCmdFor(cmd *exec.Cmd, timeout time.Duration) (string, error) {
 // chooses the engine (backup.engine), never from a backup run.
 func resticEnsure() (string, error) {
 	if _, err := exec.LookPath("restic"); err != nil {
-		// No weak dependencies: fuse (only for restic mount, never used) is setuid, which
-		// the agent's RestrictSUIDSGID=true sandbox refuses, and its failure fails dnf.
+		// No weak dependencies: fuse is only for restic mount, which is never used, and is setuid.
 		if _, err := dnfGuarded(10*time.Minute, installSections, "--setopt=install_weak_deps=False", "install", "restic"); err != nil {
 			return "", fmt.Errorf("install restic (EPEL): %v", err)
 		}

@@ -96,7 +96,7 @@ func nfsMount(config map[string]any) (string, func(), error) {
 		return "", nil, errors.New("NFS server, export or options are not valid")
 	}
 	if _, err := exec.LookPath("mount.nfs"); err != nil {
-		if out, err := runFor(10*time.Minute, "dnf", "-y", "install", "nfs-utils"); err != nil {
+		if out, err := dnfChange(10*time.Minute, "-y", "install", "nfs-utils"); err != nil {
 			return "", nil, fmt.Errorf("installing nfs-utils: %s", lastLines(out, 2))
 		}
 	}

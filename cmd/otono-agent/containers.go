@@ -154,15 +154,14 @@ func containerEnvFile(env []containers.Env) string {
 // podmanRun runs one podman command as the account, in a unit systemd itself starts: a child of the
 // agent would inherit the agent's own restrictions (no suid files, private /tmp).
 func podmanRun(username string, uid int, timeout time.Duration, args ...string) (string, error) {
-	full := []string{"--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", fmt.Sprintf("--property=RuntimeMaxSec=%d", int(timeout.Seconds()))}
+	full := []string{}
 	for _, p := range containerProperties(username, uid) {
 		full = append(full, "--property="+p)
 	}
 	for _, e := range containerEnviron(uid) {
 		full = append(full, "--setenv="+e)
 	}
-	full = append(append(append(full, podmanBinary), podmanGlobals...), args...)
-	return runFor(timeout+time.Minute, "systemd-run", full...)
+	return unitRun(timeout, nil, full, append(append([]string{podmanBinary}, podmanGlobals...), args...)...)
 }
 
 // subIDs reads /etc/subuid or /etc/subgid: whether name has a full range, and the first number

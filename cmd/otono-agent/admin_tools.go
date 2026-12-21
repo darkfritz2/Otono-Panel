@@ -372,7 +372,7 @@ func wafCRS(payload map[string]any) (map[string]any, error) {
 	switch action {
 	case "install":
 		if !fileExists(modSecurityModule) {
-			if out, err := runFor(5*time.Minute, "dnf", "-y", "install", "mod_security"); err != nil {
+			if out, err := dnfChange(5*time.Minute, "-y", "install", "mod_security"); err != nil {
 				return nil, fmt.Errorf("install ModSecurity: %s", lastLines(out, 5))
 			}
 		}
@@ -625,12 +625,12 @@ func softwarePackages(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	// Keep the metadata the plan was made with (no refresh), but allow package downloads.
-	if out, err := runFor(8*time.Minute, "dnf", append([]string{"-y", "--setopt=metadata_expire=-1"}, args...)...); err != nil {
+	if out, err := dnfChange(8*time.Minute, append([]string{"-y", "--setopt=metadata_expire=-1"}, args...)...); err != nil {
 		return nil, fmt.Errorf("dnf failed: %s", lastLines(out, 4))
 	}
 	// Undo the whole transaction (dependencies included); services are touched only if the config passes again.
 	undo := func() string {
-		out, err := runFor(8*time.Minute, "dnf", "-y", "--setopt=metadata_expire=-1", "history", "undo", "last")
+		out, err := dnfChange(8*time.Minute, "-y", "--setopt=metadata_expire=-1", "history", "undo", "last")
 		if err != nil {
 			return "; undo failed: " + lastLines(out, 2)
 		}

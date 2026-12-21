@@ -977,7 +977,7 @@ func olsStackReady(sites []map[string]any) ([]string, error) {
 			}
 		}
 		stackStep("downloading OpenLiteSpeed")
-		if out, err := runFor(10*time.Minute, "dnf", "-y", "install", "--downloadonly", "openlitespeed"); err != nil {
+		if out, err := dnfChange(10*time.Minute, "-y", "install", "--downloadonly", "openlitespeed"); err != nil {
 			return notes, fmt.Errorf("download OpenLiteSpeed: %s", lastLines(out, 3))
 		}
 		// shortcut: an OpenLiteSpeed install that fails after this (bootstrap, start) leaves
@@ -1016,7 +1016,7 @@ func switchWebStack(target string, sites []map[string]any) (notes []string, err 
 	}
 	if len(missing) > 0 {
 		stackStep("installing %s", strings.Join(missing, " "))
-		if out, err := runFor(15*time.Minute, "dnf", append([]string{"-y", "install"}, missing...)...); err != nil {
+		if out, err := dnfChange(15*time.Minute, append([]string{"-y", "install"}, missing...)...); err != nil {
 			return nil, fmt.Errorf("install %s: %s", strings.Join(missing, " "), lastLines(out, 3))
 		}
 		notes = append(notes, "installed "+strings.Join(missing, " "))
@@ -1412,7 +1412,7 @@ func removeUnusedEngines(stack string) []string {
 			notes = append(notes, fmt.Sprintf("%s stopped and masked, not removed: removing it would also remove %s", e.service, strings.Join(extra, " ")))
 			continue
 		}
-		if out, err := runFor(10*time.Minute, "dnf", append([]string{"-y", "remove", "--setopt=clean_requirements_on_remove=False"}, e.packages...)...); err != nil {
+		if out, err := dnfChange(10*time.Minute, append([]string{"-y", "remove", "--setopt=clean_requirements_on_remove=False"}, e.packages...)...); err != nil {
 			_, _ = runFor(time.Minute, "systemctl", "mask", e.service)
 			notes = append(notes, fmt.Sprintf("%s stopped and masked; dnf remove failed: %s", e.service, lastLines(out, 2)))
 			continue

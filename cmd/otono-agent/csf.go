@@ -200,16 +200,16 @@ func csfInstall(alertTo string) ([]string, error) {
 	}
 	if !csfKernelReady() {
 		kernel, _ := exec.Command("uname", "-r").Output()
-		_, _ = runFor(10*time.Minute, "dnf", "-y", "install", "kernel-modules-extra-"+strings.TrimSpace(string(kernel)))
+		_, _ = dnfChange(10*time.Minute, "-y", "install", "kernel-modules-extra-"+strings.TrimSpace(string(kernel)))
 		if !csfKernelReady() {
 			return notes, fmt.Errorf("the running kernel %s has no iptables compatibility modules (package kernel-modules-extra). Install the latest kernel and kernel-modules-extra, reboot into it, then install CSF again", strings.TrimSpace(string(kernel)))
 		}
 	}
-	if out, err := runFor(10*time.Minute, "dnf", append([]string{"-y", "install"}, csfRequired...)...); err != nil {
+	if out, err := dnfChange(10*time.Minute, append([]string{"-y", "install"}, csfRequired...)...); err != nil {
 		return nil, fmt.Errorf("install %s: %s", strings.Join(csfRequired, " "), lastLines(out, 3))
 	}
 	for _, p := range csfOptional {
-		if _, err := runFor(5*time.Minute, "dnf", "-y", "install", p); err != nil {
+		if _, err := dnfChange(5*time.Minute, "-y", "install", p); err != nil {
 			notes = append(notes, p+" not available (optional)")
 		}
 	}

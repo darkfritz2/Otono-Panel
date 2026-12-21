@@ -111,7 +111,7 @@ func fail2banEnable(conf string) error {
 		if !repoEnabled(repos, "epel") {
 			return errors.New("the epel repository is not enabled; enable it (dnf install epel-release) and try again")
 		}
-		if out, err := runFor(10*time.Minute, "dnf", "-y", "install", "fail2ban-server", "fail2ban-firewalld"); err != nil {
+		if out, err := dnfChange(10*time.Minute, "-y", "install", "fail2ban-server", "fail2ban-firewalld"); err != nil {
 			return fmt.Errorf("install fail2ban: %s", lastLines(out, 3))
 		}
 	}

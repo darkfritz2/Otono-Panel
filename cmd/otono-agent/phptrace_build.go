@@ -46,7 +46,7 @@ func excimerDevel(rt phprt.Runtime) (pkg, bin string) {
 // processes. The build runs in a fresh root-only folder that is removed afterwards.
 func excimerBuild(rt phprt.Runtime) error {
 	pkg, bin := excimerDevel(rt)
-	if out, err := runFor(10*time.Minute, "dnf", "-y", "-q", "install", pkg); err != nil {
+	if out, err := dnfChange(10*time.Minute, "-y", "-q", "install", pkg); err != nil {
 		return fmt.Errorf("dnf install %s: %s", pkg, lastLines(out, 3))
 	}
 	phpize, phpConfig := filepath.Join(bin, "phpize"), filepath.Join(bin, "php-config")

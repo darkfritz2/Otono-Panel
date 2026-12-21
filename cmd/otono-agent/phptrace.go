@@ -601,7 +601,7 @@ func phptraceInstall(payload map[string]any) (map[string]any, error) {
 		installed = "excimer " + excimerVersion + " (built from source)"
 	} else {
 		installed = rt.PkgPrefix + "pecl-excimer"
-		if out, err := runFor(10*time.Minute, "dnf", "-y", "-q", "install", installed); err != nil {
+		if out, err := dnfChange(10*time.Minute, "-y", "-q", "install", installed); err != nil {
 			return nil, fmt.Errorf("dnf install %s: %s", installed, lastLines(out, 3))
 		}
 	}

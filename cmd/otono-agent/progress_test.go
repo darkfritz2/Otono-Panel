@@ -2,23 +2,32 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
-// runStream hands only dnf's meaningful lines to the sink and still returns all output.
-func TestRunStream(t *testing.T) {
+// unitRun hands only dnf's meaningful lines to the sink and still returns all output. It needs root
+// and systemd.
+func TestUnitRun(t *testing.T) {
+	if os.Geteuid() != 0 || !fileExists("/run/systemd/system") {
+		t.Skip("needs root and systemd")
+	}
 	var got []string
 	sink := func(format string, args ...any) { got = append(got, fmt.Sprintf(format, args...)) }
-	out, err := runStream(10e9, sink, "sh", "-c", `printf 'Installing:\n noise 45%%\n  Installing       : lsphp83-1.x86_64   1/2\nComplete!\n'`)
+	out, err := unitRun(10*time.Second, sink, nil, "sh", "-c", `printf 'Installing:\n noise 45%%\n  Installing       : lsphp83-1.x86_64   1/2\nComplete!\n'`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(got, "|") != "Installing:|Installing       : lsphp83-1.x86_64   1/2|Complete!" || !strings.Contains(out, "noise") {
 		t.Errorf("lines %q, out %q", got, out)
 	}
-	if _, err := runStream(10e9, sink, "sh", "-c", "exit 3"); err == nil {
-		t.Error("exit 3 gave no error")
+	if out, err := unitRun(10*time.Second, nil, nil, "sh", "-c", "echo why >&2; exit 3"); err == nil || out != "why" {
+		t.Errorf("exit 3: %q %v", out, err)
+	}
+	if _, err := unitRun(time.Second, nil, nil, "sleep", "20"); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("time limit: %v", err)
 	}
 }
 
@@ -75,5 +84,21 @@ func TestJobProgress(t *testing.T) {
 	}
 	if _, err := jobProgressOp(map[string]any{}); err == nil {
 		t.Fatal("missing job accepted")
+	}
+}
+
+// Installs OTONO_DNF_TEST, a package with a setuid or setgid file that is not installed yet. Run it
+// in the agent's sandbox: systemd-run --pipe --wait -p RestrictSUIDSGID=true --setenv=OTONO_DNF_TEST=...
+// and the test binary in /usr/local/bin, where systemd may start it.
+func TestDnfOutsideSandbox(t *testing.T) {
+	pkg := os.Getenv("OTONO_DNF_TEST")
+	if pkg == "" {
+		t.Skip("OTONO_DNF_TEST is not set")
+	}
+	if _, err := dnfGuarded(5*time.Minute, installSections, "install", pkg); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runFor(time.Minute, "rpm", "-V", pkg); err != nil {
+		t.Errorf("rpm -V: %s", out)
 	}
 }

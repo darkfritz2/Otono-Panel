@@ -5,18 +5,15 @@ package main
 // while the change runs. The logs live in memory and end with an agent restart.
 
 import (
-	"bufio"
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -123,36 +120,64 @@ func (l *lineWriter) flush() {
 	}
 }
 
-// runStream is runFor that also hands each output line to sink as it comes.
-func runStream(timeout time.Duration, sink stepFunc, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 2 * time.Minute
-	pr, pw := io.Pipe()
-	cmd.Stdout, cmd.Stderr = pw, pw
-	var out strings.Builder
-	done := make(chan struct{})
+// unitGrace is how long a command may take to finish or roll back after its time is up.
+const unitGrace = 3 * time.Minute
+
+// unitRun runs a command in a unit that systemd starts, waits for it and returns its output; each
+// line also goes to sink (or nil) as it comes. A child of the agent inherits the agent's sandbox,
+// where RestrictSUIDSGID refuses every setuid or setgid file. The output goes through a file:
+// SELinux does not let systemd write to a service's pipe, so systemd-run --pipe fails here (it works
+// from a shell). The unit ends itself, since stopping systemd-run would leave the command running.
+func unitRun(timeout time.Duration, sink stepFunc, properties []string, command ...string) (string, error) {
+	dir, err := os.MkdirTemp("/run", "otono-unit-") // 0700, root
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "out")
+	full := []string{"--quiet", "--wait", "--collect", "--service-type=exec", "--setenv=LC_ALL=C", fmt.Sprintf("--property=RuntimeMaxSec=%d", int(timeout.Seconds())),
+		"--property=StandardOutput=truncate:" + path, "--property=StandardError=inherit"}
+	full = append(append(append(full, properties...), "--"), command...)
+	start := time.Now()
+	var note string
+	done := make(chan error, 1)
 	go func() {
-		defer close(done)
-		scanner := bufio.NewScanner(pr)
-		scanner.Buffer(make([]byte, 64<<10), 1<<20)
-		for scanner.Scan() {
-			line := scanner.Text()
-			out.WriteString(line + "\n")
-			if dnfLineRE.MatchString(line) {
-				sink("%s", strings.TrimSpace(line))
+		var err error
+		note, err = runFor(timeout+unitGrace, "systemd-run", full...)
+		done <- err
+	}()
+	var out strings.Builder
+	lines := &lineWriter{onLine: func(line string) {
+		if sink != nil && dnfLineRE.MatchString(line) {
+			sink("%s", strings.TrimSpace(line))
+		}
+	}}
+	var file *os.File
+	follow := func() {
+		if file == nil {
+			if file, _ = os.Open(path); file == nil {
+				return // the unit has not started yet
 			}
 		}
-		_, _ = io.Copy(io.Discard, pr) // a line over 1 MB: keep the pipe drained
-	}()
-	err := cmd.Run()
-	pw.Close()
-	<-done
-	if ctx.Err() != nil {
-		return strings.TrimSpace(out.String()), fmt.Errorf("%s timed out", name)
+		_, _ = io.Copy(io.MultiWriter(&out, lines), file)
 	}
-	return strings.TrimSpace(out.String()), err
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	for running := true; running; {
+		select {
+		case err = <-done:
+			running = false
+		case <-tick.C:
+		}
+		follow()
+	}
+	lines.flush()
+	if file != nil {
+		file.Close()
+	}
+	text := strings.TrimSpace(out.String() + "\n" + note) // note: why systemd-run could not start it
+	if err != nil && time.Since(start) >= timeout {
+		return text, fmt.Errorf("%s timed out", command[0])
+	}
+	return text, err
 }
