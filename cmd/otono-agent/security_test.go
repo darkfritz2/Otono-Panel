@@ -296,6 +296,46 @@ func TestHtaccessFingerprint(t *testing.T) {
 	if htaccessFingerprint(root) == first {
 		t.Fatal("edit not detected")
 	}
+	// The same size with the modification time set back: the change time still tells.
+	file := filepath.Join(root, "sub", ".htaccess")
+	info, _ := os.Stat(file)
+	first = htaccessFingerprint(root)
+	time.Sleep(20 * time.Millisecond)
+	if err := os.WriteFile(file, []byte("RewriteEngine On!\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(file, info.ModTime(), info.ModTime())
+	if htaccessFingerprint(root) == first {
+		t.Error("a rewrite of the same size with the old time was not detected")
+	}
+	// vendor/ is not walked, but its own .htaccess counts.
+	_ = os.MkdirAll(filepath.Join(root, "vendor", "deep"), 0755)
+	first = htaccessFingerprint(root)
+	if err := os.WriteFile(filepath.Join(root, "vendor", ".htaccess"), []byte("Require all denied\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if htaccessFingerprint(root) == first {
+		t.Error("vendor/.htaccess was not detected")
+	}
+
+	// When a tick reloads: only for a change, with OLS running, after the pause. A change that
+	// has to wait stays a change (the caller keeps the old fingerprint).
+	for _, c := range []struct {
+		last, now string
+		running   bool
+		since     time.Duration
+		want      bool
+	}{
+		{"a", "b", true, time.Minute, true},
+		{"a", "a", true, time.Minute, false},
+		{"", "b", true, time.Minute, false},
+		{"a", "b", false, time.Minute, false},
+		{"a", "b", true, 5 * time.Second, false},
+	} {
+		if got := olsHtaccessDue(c.last, c.now, c.running, c.since); got != c.want {
+			t.Errorf("olsHtaccessDue(%q,%q,%v,%s) = %v", c.last, c.now, c.running, c.since, got)
+		}
+	}
 }
 
 func TestMailHomeLine(t *testing.T) {

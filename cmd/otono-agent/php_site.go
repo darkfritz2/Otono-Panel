@@ -437,10 +437,10 @@ func phpSite(payload map[string]any) (map[string]any, error) {
 		// LiteSpeed Enterprise starts them per account and PHP handler. Options need a pool.
 		if rt.Handler != phprt.FPM {
 			if len(settings) > 0 {
-				return nil, errors.New("PHP options need PHP-FPM (Apache or NGINX sites)")
+				return nil, errors.New("allow_url_fopen, file_uploads, include_path, open_basedir, session.save_path and mail.force_extra_parameters per site need PHP-FPM (Apache or NGINX; on OpenLiteSpeed only PHP versions without lsphp). With lsphp, set values in .user.ini")
 			}
 			if len(on)+len(off) > 0 && currentStack() != "openlitespeed" {
-				return nil, errors.New("per-site extensions need PHP-FPM or OpenLiteSpeed")
+				return nil, errors.New("LiteSpeed Enterprise loads one set of extensions per PHP version: extensions per site need PHP-FPM or OpenLiteSpeed")
 			}
 		}
 		if err := phpCheckChoices(rt, on, off); err != nil {

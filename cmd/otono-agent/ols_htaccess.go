@@ -12,10 +12,14 @@ package main
 import (
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -25,10 +29,19 @@ const (
 	olsHtaccessMaxWalk   = 200000 // entries per site and tick; the rest of a huge tree is not seen
 )
 
-// Folders that hold no site .htaccess worth a reload, and can be huge.
+// Folders that can be huge: only their own .htaccess is looked at (it is often "Deny from
+// all"), not the tree below.
+// shortcut: an .htaccess deeper inside one of them goes live with the next change elsewhere.
 var htaccessSkipDirs = map[string]bool{"node_modules": true, ".git": true, "vendor": true, "cache": true}
 
-// htaccessFingerprint hashes path, size and mtime of every .htaccess below root. WalkDir uses
+// olsHtaccessStateFile keeps the fingerprint OLS was last loaded with across agent restarts:
+// an edit made while the agent was down (every deploy) is then still seen.
+var olsHtaccessStateFile = "/var/lib/otono-agent/ols-htaccess.state"
+
+var htaccessCapped sync.Map // roots whose tree is over olsHtaccessMaxWalk, logged once
+
+// htaccessFingerprint hashes path, size, times and inode of every .htaccess below root (the
+// change time too: an account can set the modification time back, not that one). WalkDir uses
 // lstat and never descends into a symlinked folder, so a link in a user's site cannot send
 // this root-run walk elsewhere; nothing is opened or read.
 func htaccessFingerprint(root string) string {
@@ -36,9 +49,15 @@ func htaccessFingerprint(root string) string {
 	seen := 0
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if seen++; seen > olsHtaccessMaxWalk {
+			if _, logged := htaccessCapped.LoadOrStore(root, true); !logged {
+				log.Printf("ols htaccess: %s has more than %d entries; .htaccess files past them go live only with another change", root, olsHtaccessMaxWalk)
+			}
 			return fs.SkipAll
 		}
 		if err == nil && d.IsDir() && path != root && htaccessSkipDirs[d.Name()] {
+			if info, err := os.Lstat(filepath.Join(path, ".htaccess")); err == nil && info.Mode().IsRegular() {
+				htaccessStamp(h, filepath.Join(path, ".htaccess"), info)
+			}
 			return fs.SkipDir
 		}
 		if err != nil {
@@ -54,10 +73,19 @@ func htaccessFingerprint(root string) string {
 		if err != nil {
 			return nil
 		}
-		fmt.Fprintf(h, "%s\x00%d\x00%d\n", path, info.Size(), info.ModTime().UnixNano())
+		htaccessStamp(h, path, info)
 		return nil
 	})
 	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func htaccessStamp(h io.Writer, path string, info fs.FileInfo) {
+	var inode uint64
+	var changed int64
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		inode, changed = st.Ino, st.Ctim.Nano()
+	}
+	fmt.Fprintf(h, "%s\x00%d\x00%d\x00%d\x00%d\n", path, info.Size(), info.ModTime().UnixNano(), changed, inode)
 }
 
 // olsHtaccessState is the fingerprint of all OLS sites, or "" when OLS is not in use.
@@ -78,37 +106,56 @@ func olsHtaccessState() string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-// olsHtaccessWatch reloads OLS when any site's .htaccess changed since the last tick. The
-// first tick only records the state. A reload never runs while a config change holds olsMu.
+// olsHtaccessDue says whether a tick reloads OLS: the files differ from what OLS was loaded
+// with, it runs, and the last reload is long enough ago. While it is false for a change, the
+// caller keeps the old fingerprint, so the change is picked up later (also one made while OLS
+// was stopped: the access blocks in its vhosts are ours to refresh).
+func olsHtaccessDue(last, now string, running bool, sinceReload time.Duration) bool {
+	return last != "" && now != "" && now != last && running && sinceReload >= olsHtaccessMinReload
+}
+
+// olsHtaccessWatch reloads OLS when any site's .htaccess changed since OLS was last loaded
+// with them. With no stored state the first tick only records. A reload never runs while a
+// config change holds olsMu.
 func olsHtaccessWatch() {
-	last := ""
+	stored, _ := os.ReadFile(olsHtaccessStateFile)
+	last := strings.TrimSpace(string(stored))
+	keep := func(state string) {
+		last = state
+		if state == "" {
+			_ = os.Remove(olsHtaccessStateFile)
+		} else if err := writeFileAtomic(olsHtaccessStateFile, []byte(state+"\n"), 0600); err != nil {
+			log.Printf("ols htaccess state: %v", err)
+		}
+	}
 	var reloaded time.Time
 	for range time.Tick(olsHtaccessEvery) {
 		now := olsHtaccessState()
-		if now == "" {
-			last = ""
+		if now == "" || last == "" {
+			if now != last {
+				keep(now)
+			}
 			continue
 		}
-		if last != "" && now != last && olsRunning() {
-			if time.Since(reloaded) < olsHtaccessMinReload {
-				continue // keep last: the change is picked up once the pause is over
-			}
-			reloaded = time.Now() // a failed reload also waits, so failures do not loop every tick
-			// The scan walks the trees: outside the lock.
-			blocks := olsAccessRender()
-			olsMu.Lock()
-			undo := olsRefreshAccess(blocks) // password and deny rules (ols_access.go)
-			out, err := olsReload()
-			if err != nil && undo != nil {
-				undo()
-				_, _ = olsReload()
-			}
-			olsMu.Unlock()
-			if err != nil {
-				log.Printf("ols htaccess reload: %v %s", err, strings.TrimSpace(out))
-				continue
-			}
+		if !olsHtaccessDue(last, now, olsRunning(), time.Since(reloaded)) {
+			continue
 		}
-		last = now
+		reloaded = time.Now() // a failed reload also waits, so failures do not loop every tick
+		// The scan walks the trees: outside the lock.
+		blocks := olsAccessRender()
+		olsMu.Lock()
+		undo := olsRefreshAccess(blocks) // password and deny rules (ols_access.go)
+		out, err := olsReload()
+		if err != nil && undo != nil {
+			undo()
+			_, _ = olsReload()
+		}
+		olsMu.Unlock()
+		if err != nil {
+			// shortcut: only logged; the panel is not told that a change is not live yet.
+			log.Printf("ols htaccess reload: %v %s", err, strings.TrimSpace(out))
+			continue
+		}
+		keep(now)
 	}
 }

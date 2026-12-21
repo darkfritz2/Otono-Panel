@@ -94,6 +94,29 @@ func (s *Server) stackPreflight(target string) map[string]any {
 		"suspendedSites": count("SELECT COUNT(*) FROM sites s " + local + " JOIN accounts a ON a.id=s.account_id WHERE a.status<>'active' OR s.status IN ('suspended','terminated')"),
 		"unavailable":    []string{},
 	}
+	// Sites whose own PHP choices the target does not apply (they stay stored and come back
+	// with a switch back). Named, because an extension a customer turned off is on again.
+	choices := func(column, none string) []string {
+		names := []string{}
+		rows, err := s.Store.DB.Query("SELECT s.domain FROM site_php_settings p JOIN sites s ON s.id=p.site_id "+local+" WHERE p."+column+"<>? ORDER BY s.domain LIMIT 200", none)
+		if err != nil {
+			return names
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var d string
+			if rows.Scan(&d) == nil {
+				names = append(names, d)
+			}
+		}
+		return names
+	}
+	if target == "openlitespeed" {
+		result["phpOptionSites"] = choices("settings", "{}")
+	}
+	if target == "lsws" {
+		result["phpExtensionSites"] = choices("extensions", "[]")
+	}
 	if target == "apache" {
 		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1")
 		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT account_id) FROM webdisk_accounts")

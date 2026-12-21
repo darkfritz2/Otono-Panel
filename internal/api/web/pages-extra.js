@@ -600,6 +600,15 @@ async function serverConfigPage(content, ui, section) {
         );
       if (!cur && o.cacheAccounts) notes.push(`page cache off for ${o.cacheAccounts} account(s)`);
       if (!cur && o.webdiskAccounts) notes.push(`Web Disk stops for ${o.webdiskAccounts} account(s)`);
+      const named = (list) => `${list.slice(0, 5).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}`;
+      if (!cur && o.phpExtensionSites?.length)
+        notes.push(
+          `${o.phpExtensionSites.length} site(s) lose their own PHP extension choices (an extension they turned off is on again): ${named(o.phpExtensionSites)}`,
+        );
+      if (!cur && o.phpOptionSites?.length)
+        notes.push(
+          `${o.phpOptionSites.length} site(s) have own PHP options (allow_url_fopen, open_basedir, session.save_path, ...) that lsphp does not apply: ${named(o.phpOptionSites)}`,
+        );
       // OpenLiteSpeed and LiteSpeed Enterprise both live in /usr/local/lsws: one blocks the other.
       // The switch to OpenLiteSpeed moves LiteSpeed Enterprise aside (licence kept); the way back
       // needs Enterprise's serial, so it goes through Apache and the licence under its row.
@@ -720,9 +729,14 @@ async function serverConfigPage(content, ui, section) {
   });
   each(content, 'stack', async (v, el) => {
     const removesEnterprise = v === 'openlitespeed' && lsws?.installed;
+    const target = (stack.options || []).find((o) => o.stack === v) || {};
+    const lost = (target.phpExtensionSites || []).length + (target.phpOptionSites || []).length;
     if (
       !confirm(
         'Switch the web server for every site on this server? Sites are briefly unavailable while the servers restart.' +
+          (lost
+            ? `\n\n${lost} site(s) lose PHP choices of their own on this web server (named in the list). The choices stay stored and return with a switch back.`
+            : '') +
           (removesEnterprise
             ? '\n\nLiteSpeed Enterprise will be removed. Its files and licence key are moved to /var/lib/otono/lsws-removed-<time>/; going back needs a new install with your serial.'
             : ''),
