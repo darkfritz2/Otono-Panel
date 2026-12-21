@@ -152,6 +152,7 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 		if out, err := runFor(60*time.Second, "systemctl", "restart", unit); err != nil {
 			return nil, fmt.Errorf("Redis did not start: %s", strings.TrimSpace(out))
 		}
+		redisWait(username)
 	case "disable":
 		removeAccountRedis(username)
 	case "flush":
@@ -162,10 +163,19 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 		if out, err := runFor(60*time.Second, "systemctl", "restart", unit); err != nil {
 			return nil, fmt.Errorf("restart: %s", strings.TrimSpace(out))
 		}
+		redisWait(username)
 	default:
 		return nil, errors.New("unknown action")
 	}
 	return redisStatus(username), nil
+}
+
+// redisWait gives a started server up to five seconds to open its socket: systemd reports
+// the start as soon as the process exists, and an app told "on" would find no socket yet.
+func redisWait(username string) {
+	for i := 0; i < 50 && !fileExists(redisSocket(username)); i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // redisStatus describes the account's Redis.

@@ -1,0 +1,80 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+// TestRedisAccountLive runs an account's Redis for real. OTONO_REDIS_LIVE is "<user>:on"
+// (install the server if needed, turn Redis on and leave it running, so the caller can test
+// a site against it) or "<user>:off" (turn it off and check nothing is left). The user is a
+// throwaway panel account. Run as root; skipped without the variable.
+func TestRedisAccountLive(t *testing.T) {
+	username, step, ok := strings.Cut(os.Getenv("OTONO_REDIS_LIVE"), ":")
+	if !ok {
+		t.Skip("OTONO_REDIS_LIVE is not set")
+	}
+	sock := redisSocket(username)
+	cli := strings.Replace(redisServer(), "-server", "-cli", 1)
+	as := func(user string, args ...string) (string, error) {
+		out, err := exec.Command("runuser", append([]string{"-u", user, "--", cli, "-s", sock}, args...)...).CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	if step == "off" {
+		res, err := redisAccount(map[string]any{"action": "disable", "username": username})
+		if err != nil || res["enabled"] != false {
+			t.Fatalf("disable: %v %v", res, err)
+		}
+		for _, path := range []string{redisUnitPath(username), "/etc/systemd/system/" + redisMountUnit(username), sock, "/run/otono-redis/" + username} {
+			if fileExists(path) {
+				t.Errorf("%s is still there", path)
+			}
+		}
+		if out, _ := exec.Command("findmnt", "-n", "/run/otono-redis/"+username).Output(); len(out) > 0 {
+			t.Errorf("still mounted: %s", out)
+		}
+		return
+	}
+	res, err := redisServerOp(map[string]any{"action": "install"})
+	if err != nil || res["installed"] != true {
+		t.Fatalf("install: %v %v", res, err)
+	}
+	t.Logf("server: %v", res["version"])
+	for _, shared := range []string{"valkey", "redis"} {
+		if exec.Command("systemctl", "is-active", "--quiet", shared).Run() == nil {
+			t.Errorf("the shared %s service runs", shared)
+		}
+	}
+	cli = strings.Replace(redisServer(), "-server", "-cli", 1)
+	if _, err := redisAccount(map[string]any{"action": "enable", "username": username, "memoryMb": 8}); err == nil {
+		t.Error("a limit under the minimum was accepted")
+	}
+	res, err = redisAccount(map[string]any{"action": "enable", "username": username, "memoryMb": 32})
+	if err != nil || res["enabled"] != true || res["active"] != true || res["memoryMb"] != 32 {
+		t.Fatalf("enable: %v %v", res, err)
+	}
+	if out, err := as(username, "set", "zz", "1"); err != nil || out != "OK" {
+		t.Fatalf("the account cannot use its Redis: %s %v", out, err)
+	}
+	if out, _ := as(username, "config", "get", "maxmemory"); !strings.Contains(out, "33554432") {
+		t.Errorf("maxmemory: %s", out)
+	}
+	if out, _ := as(username, "config", "get", "save"); strings.TrimSpace(strings.TrimPrefix(out, "save")) != "" {
+		t.Errorf("save: %q", out)
+	}
+	// Another account's user must not get in: nobody stands in for it.
+	if out, err := as("nobody", "get", "zz"); err == nil && out == "1" {
+		t.Errorf("another user read the account's Redis")
+	}
+	if !strings.Contains(strings.Join(watchdogServices(), " "), redisUnit(username)) {
+		t.Error("the watchdog does not watch the unit")
+	}
+	if res, err = redisAccount(map[string]any{"action": "flush", "username": username}); err != nil || res["active"] != true {
+		t.Fatalf("flush: %v %v", res, err)
+	}
+	if out, _ := as(username, "get", "zz"); out != "" {
+		t.Errorf("the key survived the flush: %q", out)
+	}
+}

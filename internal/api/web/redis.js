@@ -91,6 +91,8 @@ export async function redis(content, ui) {
       <pre class="small" style="overflow:auto">define('WP_REDIS_SCHEME', 'unix');
 define('WP_REDIS_PATH', '${sock}');</pre>
       <p class="small"><strong>PHP sessions or your own code:</strong> <code>unix://${sock}</code> (phpredis: <code>$redis->connect('${sock}');</code>).</p>
+      <p class="small muted">PHP needs its “redis” extension for this. If a plugin reports that the extension is missing, it is not
+        installed for your site's PHP version: ask your hosting provider.</p>
       <p class="small muted">The content is a cache: it is empty again after a restart of Redis or of the server, and it is not in backups.</p></div>`
         : ''
     }`;
