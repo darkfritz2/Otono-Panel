@@ -3381,12 +3381,29 @@ async function renderPHP(content) {
   const phpSites = sites.items.filter(
     (x) => !['redirect', 'alias'].includes(x.type) && !['suspended', 'terminated'].includes(x.status),
   );
-  const site = phpSites.find((x) => x.id === state.phpAdminSite) || phpSites[0];
-  if (site) {
-    const usable = versions.items.filter((v) => phpRunsOn(v, site.engine)).map((v) => v.version);
-    // A version that is gone stays listed, so the box never shows another one as the site's.
-    if (!usable.includes(site.phpVersion)) usable.unshift(site.phpVersion);
-    content.innerHTML += `<div class="card" style="margin-bottom:14px"><h2>PHP version of a site</h2><div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center"><label class="small">Site <input id="php-admin-site-q" placeholder="Search domain" style="width:180px"> <select id="php-admin-site">${phpSites.map((x) => `<option value="${Number(x.id)}" ${x === site ? 'selected' : ''}>${esc(x.domain)} (PHP ${esc(x.phpVersion)})</option>`).join('')}</select></label><label class="small">PHP version <select id="php-admin-site-version">${usable.map((v) => `<option value="${esc(v)}" ${v === site.phpVersion ? 'selected' : ''}>PHP ${esc(v)}</option>`).join('')}</select></label><button class="btn primary" id="php-admin-site-save">Change version</button></div><p class="small muted">Only versions installed for this site's web server are listed. Install more under PHP stacks.</p></div>`;
+  // Every site in one table, so that the old versions among hundreds are found at a glance.
+  const defaultVersion = (versions.items.find((v) => v.default) || {}).version || '';
+  const installed = new Set(versions.items.map((v) => v.version));
+  const older = (v) => phpVersionBelow(v, defaultVersion);
+  const view = (state.phpSites ||= { filter: '', q: '', picked: new Set() });
+  const counts = {};
+  phpSites.forEach((x) => (counts[x.phpVersion] = (counts[x.phpVersion] || 0) + 1));
+  const filters = [
+    ['', `All · ${phpSites.length}`],
+    ['older', `Older than PHP ${defaultVersion} · ${phpSites.filter((x) => older(x.phpVersion)).length}`],
+    ...Object.keys(counts)
+      .sort((a, b) => (phpVersionBelow(a, b) ? -1 : 1))
+      .map((v) => [v, `PHP ${v} · ${counts[v]}`]),
+  ];
+  if (!filters.some(([key]) => key === view.filter)) view.filter = '';
+  if (phpSites.length) {
+    content.innerHTML += `<div class="card" style="margin-bottom:14px"><h2>PHP version of each site</h2><div id="php-sites-filters" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${filters.map(([key, label]) => `<button class="btn" data-php-filter="${esc(key)}">${esc(label)}</button>`).join('')}</div><input id="php-sites-q" aria-label="Search sites" placeholder="Search domain or account" value="${esc(view.q)}" style="width:260px;margin-bottom:10px"><div class="table-wrap" style="max-height:420px"><table><thead><tr><th style="width:32px"><input type="checkbox" id="php-sites-all" aria-label="Select all sites shown"></th><th>Site</th><th>Account</th><th>PHP version</th></tr></thead><tbody id="php-sites-rows"></tbody></table></div><p class="small muted" id="php-sites-note"></p><div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center"><span class="small" id="php-sites-count"></span><label class="small">Change to <select id="php-sites-version">${versions.items
+      .map((v) => v.version)
+      .filter((v, i, all) => all.indexOf(v) === i)
+      .map((v) => `<option value="${esc(v)}" ${v === defaultVersion ? 'selected' : ''}>PHP ${esc(v)}</option>`)
+      .join(
+        '',
+      )}</select></label><button class="btn primary" id="php-sites-save">Change version</button></div><p class="small muted">Tick sites, then change them together. A site keeps its version when the chosen one is not installed for its web server. Install more under PHP stacks.</p></div>`;
   }
   content.innerHTML += `<div class="card" style="margin-bottom:14px"><label class="small">Settings of PHP version <select id="php-admin-version">${versions.items.map((v) => `<option value="${esc(keyOf(v))}" ${v === chosen ? 'selected' : ''}>PHP ${esc(v.version)} · ${esc(phpHandlerLabel(v.handler))}${v.default ? ' (default)' : ''}</option>`).join('')}</select></label></div>`;
   for (const version of chosen ? [chosen] : []) {
@@ -3397,20 +3414,93 @@ async function renderPHP(content) {
     const fields = ['memory_limit', 'upload_max_filesize', 'post_max_size', 'max_execution_time', 'display_errors'];
     content.innerHTML += `<div class="card" style="margin-bottom:14px"><h2>PHP ${esc(version.version)} <span class="badge">${esc(phpHandlerLabel(version.handler))}</span> ${version.default ? '<span class="badge ok">default</span>' : ''}</h2><div class="small muted mono">${esc(version.binary)} · ${esc(version.iniPath)}</div><div class="grid cols-3" style="margin-top:12px">${fields.map((k) => `<div class="field"><label>${esc(k)}</label><input data-php-key="${esc(k)}" data-php-version="${esc(key)}" value="${esc(version.ini?.[k] ?? '')}"></div>`).join('')}</div><button class="btn primary" data-save-php="${esc(key)}">Save and apply php.ini</button><h2 style="margin-top:18px">Extensions</h2><div class="grid cols-3">${ext.modules.map((m) => `<div class="small" style="display:flex;gap:10px;align-items:center"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-ext="${esc(m.name)}" data-version="${esc(key)}" ${m.enabled ? 'checked' : ''}> ${esc(m.name)}</label></div>`).join('') || '<span class="muted small">No extension ini files found.</span>'}</div><p class="small muted">Loaded modules: ${esc(ext.installed.join(', '))}</p></div>`;
   }
-  if (site) {
-    const pick = (v) => {
-      state.phpAdminSite = Number(v);
+  if (phpSites.length) {
+    const shownMax = 300; // rows drawn at once; the search and the filters narrow the rest
+    const matching = () => {
+      const q = view.q.trim().toLowerCase();
+      return phpSites.filter(
+        (x) =>
+          (!view.filter || (view.filter === 'older' ? older(x.phpVersion) : x.phpVersion === view.filter)) &&
+          (!q ||
+            x.domain.toLowerCase().includes(q) ||
+            String(x.account || '')
+              .toLowerCase()
+              .includes(q)),
+      );
+    };
+    const draw = () => {
+      const rows = matching();
+      const shown = rows.slice(0, shownMax);
+      document.getElementById('php-sites-rows').innerHTML =
+        shown
+          .map((x) => {
+            const state = !installed.has(x.phpVersion)
+              ? '<span class="badge danger">not installed</span>'
+              : older(x.phpVersion)
+                ? '<span class="badge warn">older</span>'
+                : '';
+            return `<tr><td><input type="checkbox" data-php-site="${Number(x.id)}" aria-label="Select ${esc(x.domain)}" ${view.picked.has(x.id) ? 'checked' : ''}></td><td>${esc(x.domain)}</td><td class="small muted">${esc(x.account || '')}</td><td>PHP ${esc(x.phpVersion)} ${state}</td></tr>`;
+          })
+          .join('') || '<tr><td colspan="4" class="muted small">No site matches.</td></tr>';
+      document.getElementById('php-sites-note').textContent =
+        rows.length > shown.length
+          ? `${shown.length} of ${rows.length} sites shown: narrow the search to see the rest.`
+          : '';
+      document.getElementById('php-sites-all').checked = shown.length > 0 && shown.every((x) => view.picked.has(x.id));
+      document.getElementById('php-sites-count').textContent = `${view.picked.size} selected`;
+      document
+        .querySelectorAll('[data-php-filter]')
+        .forEach((b) => b.classList.toggle('primary', b.dataset.phpFilter === view.filter));
+      document.querySelectorAll('[data-php-site]').forEach(
+        (box) =>
+          (box.onchange = () => {
+            view.picked[box.checked ? 'add' : 'delete'](Number(box.dataset.phpSite));
+            draw();
+          }),
+      );
+    };
+    document.querySelectorAll('[data-php-filter]').forEach(
+      (b) =>
+        (b.onclick = () => {
+          view.filter = b.dataset.phpFilter;
+          draw();
+        }),
+    );
+    document.getElementById('php-sites-q').oninput = (e) => {
+      view.q = e.target.value;
+      draw();
+    };
+    document.getElementById('php-sites-all').onchange = (e) => {
+      matching()
+        .slice(0, shownMax)
+        .forEach((x) => view.picked[e.target.checked ? 'add' : 'delete'](x.id));
+      draw();
+    };
+    document.getElementById('php-sites-save').onclick = async () => {
+      const phpVersion = document.getElementById('php-sites-version').value;
+      const picked = phpSites.filter((x) => view.picked.has(x.id) && x.phpVersion !== phpVersion);
+      if (!picked.length)
+        return toast(view.picked.size ? `Already on PHP ${phpVersion}` : 'Tick the sites to change first');
+      const fits = picked.filter((x) => versions.items.some((v) => v.version === phpVersion && phpRunsOn(v, x.engine)));
+      const left = picked.length - fits.length;
+      if (!fits.length) return toast(`PHP ${phpVersion} is not installed for the web server of these sites`);
+      if (
+        !confirm(
+          `Change ${fits.length} site(s) to PHP ${phpVersion}?${left ? ` ${left} keep their version: PHP ${phpVersion} is not installed for their web server.` : ''}`,
+        )
+      )
+        return;
+      let failed = 0;
+      for (const x of fits) {
+        await api(`/api/sites/${x.id}`, { method: 'PATCH', body: JSON.stringify({ phpVersion }) }).catch(
+          () => failed++,
+        );
+      }
+      view.picked.clear();
+      toast(`${fits.length - failed} site(s): change to PHP ${phpVersion} queued${failed ? `, ${failed} failed` : ''}`);
       renderPage();
     };
-    document.getElementById('php-admin-site').onchange = (e) => pick(e.target.value);
-    selectSearch('php-admin-site-q', 'php-admin-site', pick);
-    document.getElementById('php-admin-site-save').onclick = async () => {
-      const phpVersion = document.getElementById('php-admin-site-version').value;
-      if (phpVersion === site.phpVersion) return toast(`${site.domain} already runs PHP ${phpVersion}`);
-      await api(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ phpVersion }) });
-      toast(`${site.domain}: change to PHP ${phpVersion} queued`);
-      renderPage();
-    };
+    draw();
   }
   document.getElementById('php-admin-version').onchange = (e) => {
     state.phpAdminVersion = e.target.value;
@@ -3450,6 +3540,12 @@ async function renderPHP(content) {
 function phpRunsOn(item, engine) {
   if (engine === 'lsws') return item.handler === 'lsphp'; // LiteSpeed Enterprise runs no PHP-FPM
   return engine === 'openlitespeed' || engine === 'litespeed' ? item.openlitespeed : item.handler === 'fpm';
+}
+
+// phpVersionBelow: whether PHP version a ("8.1") is lower than b.
+function phpVersionBelow(a, b) {
+  const [x, y] = [a, b].map((v) => String(v).split('.').map(Number));
+  return x[0] < y[0] || (x[0] === y[0] && (x[1] || 0) < (y[1] || 0));
 }
 
 // phpHandlerLabel: the name shown for a PHP handler.
