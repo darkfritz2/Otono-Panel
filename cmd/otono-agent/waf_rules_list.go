@@ -99,17 +99,21 @@ func wafParseRules(conf string) []wafRuleEntry {
 			}
 			continue
 		}
-		r := wafRuleEntry{Text: text}
-		r.ID, _ = strconv.Atoi(id[1])
-		if m := wafRuleMsgRE.FindStringSubmatch(flat); m != nil {
-			r.Message = wafMacroRE.ReplaceAllString(m[1], "...")
-		}
-		if m := wafSeverityInRE.FindStringSubmatch(flat); m != nil {
-			r.Severity = wafSeverityName(m[1])
-		}
-		rules = append(rules, r)
+		n, _ := strconv.Atoi(id[1])
+		rules = append(rules, wafRuleFrom(n, text))
 	}
 	return rules
+}
+
+func wafRuleFrom(id int, text string) wafRuleEntry {
+	r, flat := wafRuleEntry{ID: id, Text: text}, wafContinueRE.ReplaceAllString(text, "")
+	if m := wafRuleMsgRE.FindStringSubmatch(flat); m != nil {
+		r.Message = wafMacroRE.ReplaceAllString(m[1], "...")
+	}
+	if m := wafSeverityInRE.FindStringSubmatch(flat); m != nil {
+		r.Severity = wafSeverityName(m[1])
+	}
+	return r
 }
 
 func wafSeverityName(v string) string {
@@ -152,7 +156,20 @@ func wafAllRules() ([]wafRuleEntry, []string, error) {
 		if f.path != wafOffConf { // that file is the page's own list
 			removed = append(removed, wafRemoved(string(raw))...)
 		}
-		for _, r := range wafParseRules(string(raw)) {
+		found := wafParseRules(string(raw))
+		if f.path == wafOwnConf {
+			// From the panel's own list: it has the text as written, comments too, and also rules in a
+			// form the parser does not know.
+			own, err := wafOwnRead()
+			if err != nil {
+				return nil, nil, err
+			}
+			found = nil
+			for _, o := range own {
+				found = append(found, wafRuleFrom(o.ID, o.Text))
+			}
+		}
+		for _, r := range found {
 			r.Vendor, r.File, r.Locked = f.vendor, f.path, wafRuleLocked(r.ID)
 			rules = append(rules, r)
 		}
@@ -280,11 +297,13 @@ var (
 	wafJoinRE     = regexp.MustCompile(`\\\n`)
 	wafNumQuoteRE = regexp.MustCompile(`'(\d+)'`)
 	wafQuotedRE   = regexp.MustCompile(`'(?:[^'\\]|\\.)*'`)
-	wafActIDRE    = regexp.MustCompile(`(?i)(?:^|,)\s*id\s*:\s*(\d{1,10})\s*(?:,|$)`)
-	wafActChainRE = regexp.MustCompile(`(?i)(?:^|,)\s*chain\s*(?:,|$)`)
-	wafActExecRE  = regexp.MustCompile(`(?i)\bexec\s*:`)
+	// ModSecurity ends an action at a comma, a "|" or a space.
+	wafActIDRE    = regexp.MustCompile(`(?i)(?:^|[,|\s])\s*id\s*:\s*(\d{1,10})\b`)
+	wafActChainRE = regexp.MustCompile(`(?i)(?:^|[,|\s])chain(?:[,|\s]|$)`)
+	// setenv reaches PHP-FPM with the request, where PHP_ADMIN_VALUE sets any PHP option of a site.
+	wafActBadRE = regexp.MustCompile(`(?i)\b(?:exec|setenv|proxy)\s*:`)
 	// Operators that run a program or make the web server read a file or address of their own.
-	wafBadOperatorRE = regexp.MustCompile(`(?i)^\s*!?\s*@\s*(?:inspectfile|\w*fromfile|pmf|ipmatchf|fuzzyhash)\b`)
+	wafBadOperatorRE = regexp.MustCompile(`(?i)^\s*!?\s*@\s*(?:inspectfile|\w*fromfile|pmf|ipmatchf|fuzzyhash|validatedtd|validateschema)\b`)
 )
 
 // wafOwnCheck accepts one rule, with its chain, and returns its text and number. The text goes into
@@ -301,8 +320,12 @@ func wafOwnCheck(text string) (string, int, error) {
 	if strings.HasSuffix(text, "\\") {
 		return "", 0, errors.New("the last line ends with \\, which would continue into the next rule")
 	}
+	joined := wafJoinRE.ReplaceAllString(text, "")
+	if strings.Contains(joined, "${") { // Apache puts a variable there before the rule is read
+		return "", 0, errors.New("${ is not allowed: the web server would replace it; write \\x24{ in a pattern")
+	}
 	id, chained, count := 0, false, 0
-	for _, line := range strings.Split(wafJoinRE.ReplaceAllString(text, ""), "\n") {
+	for _, line := range strings.Split(joined, "\n") {
 		if line = strings.TrimSpace(line); line == "" || line[0] == '#' {
 			continue
 		}
@@ -326,20 +349,20 @@ func wafOwnCheck(text string) (string, int, error) {
 		default:
 			return "", 0, fmt.Errorf("only SecRule and SecAction are allowed, not %.40q", words[0])
 		}
-		if wafActExecRE.MatchString(actions) {
-			return "", 0, errors.New("the action exec is not allowed here: it runs a program")
+		if wafActBadRE.MatchString(actions) {
+			return "", 0, errors.New("the actions exec, setenv and proxy are not allowed here: they reach past the firewall")
 		}
 		bare := wafQuotedRE.ReplaceAllString(wafNumQuoteRE.ReplaceAllString(actions, "$1"), "")
-		m := wafActIDRE.FindStringSubmatch(bare)
+		ids := wafActIDRE.FindAllStringSubmatch(bare, -1)
 		switch {
 		case count > 0 && !chained:
 			return "", 0, errors.New("write one rule at a time; only a chain has several SecRule lines")
-		case count > 0 && m != nil:
+		case count > 0 && len(ids) > 0:
 			return "", 0, errors.New("only the first rule of a chain has an id")
-		case count == 0 && m == nil:
-			return "", 0, errors.New("the rule needs a number, for example id:1001")
+		case count == 0 && len(ids) != 1:
+			return "", 0, errors.New("the rule needs one number, for example id:1001")
 		case count == 0:
-			id, _ = strconv.Atoi(m[1])
+			id, _ = strconv.Atoi(ids[0][1])
 		}
 		chained = wafActChainRE.MatchString(bare)
 		count++

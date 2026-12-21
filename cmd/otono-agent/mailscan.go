@@ -453,8 +453,16 @@ func scanHeaders(message string) (map[string]string, []string) {
 
 var mimeWords = mime.WordDecoder{}
 
-// decodeHeader decodes RFC 2047 words and drops control characters; at most 300 bytes.
+// decodeHeader is decodeWords cut to 300 bytes, for lists and logs.
 func decodeHeader(v string) string {
+	if v = decodeWords(v); len(v) > 300 {
+		v = strings.TrimSpace(strings.ToValidUTF8(v[:300], ""))
+	}
+	return v
+}
+
+// decodeWords decodes RFC 2047 words and drops control characters.
+func decodeWords(v string) string {
 	if out, err := mimeWords.DecodeHeader(v); err == nil {
 		v = out
 	}
@@ -464,9 +472,6 @@ func decodeHeader(v string) string {
 		}
 		return r
 	}, v)
-	if len(v) > 300 {
-		v = strings.ToValidUTF8(v[:300], "")
-	}
 	return strings.TrimSpace(strings.ToValidUTF8(v, "?"))
 }
 

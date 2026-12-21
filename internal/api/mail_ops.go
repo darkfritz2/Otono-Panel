@@ -78,17 +78,21 @@ func (s *Server) mailQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.Agent.Call(endpoint, "mail.queue", payload)
-	if err != nil {
-		writeError(w, 502, "agent_error", err.Error())
-		return
-	}
 	target := body.ID
 	if body.Action == "bulk" || body.Action == "selected" {
 		target = body.Op
 	}
-	s.mailFilterAudit(r, "mail.queue."+body.Action, target, map[string]any{"queue": body.Queue, "sender": body.Sender, "recipient": body.Recipient,
+	details := map[string]any{"queue": body.Queue, "sender": body.Sender, "recipient": body.Recipient,
 		"olderHours": body.OlderHours, "bounces": body.Bounces, "account": body.Account, "olderMinutes": body.OlderMinutes, "direction": body.Direction,
-		"field": body.Field, "match": body.Match, "text": body.Text, "not": body.Not, "ids": ids, "count": result["count"]})
+		"field": body.Field, "match": body.Match, "text": body.Text, "not": body.Not, "ids": ids, "count": result["count"]}
+	if err != nil { // logged too: part of the messages may be gone
+		details["error"] = err.Error()
+	}
+	s.mailFilterAudit(r, "mail.queue."+body.Action, target, details)
+	if err != nil {
+		writeError(w, 502, "agent_error", err.Error())
+		return
+	}
 	writeJSON(w, 200, result)
 }
 

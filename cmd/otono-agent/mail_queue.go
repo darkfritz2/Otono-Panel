@@ -221,14 +221,15 @@ func eachMatching(f queueFilter, seen, fn func(queueMessage)) error {
 	return nil
 }
 
-// queueSubject reads a queued message's subject.
+// queueSubject reads a queued message's whole subject: a test of a shortened one could select, and
+// delete, the wrong message.
 func queueSubject(id string) (string, error) {
 	raw, err := outFor(10*time.Second, "postcat", "-hq", id)
 	if err != nil {
 		return "", err
 	}
 	headers, _ := scanHeaders(string(raw))
-	return decodeHeader(headers["subject"]), nil
+	return decodeWords(headers["subject"]), nil
 }
 
 // queueApply runs postsuper flag (-d delete, -h hold, -H release, -r requeue) on every message
@@ -285,18 +286,18 @@ func queueDeliver(ids []string) (int, error) {
 // new mail in another queue between listing and acting.
 func queueSuper(flag string, byQueue map[string][]string) (int, error) {
 	n := 0
-	for queue, ids := range byQueue {
-		n += len(ids)
-		cmd := exec.Command("postsuper", flag, "-", queue)
-		cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return 0, errors.New(lastLines(string(out), 2))
-		}
-	}
-	if n > 0 {
+	defer func() { // count again: also after a failure, when some are done
 		queueCounted.Lock()
 		queueCounted.at = time.Time{}
 		queueCounted.Unlock()
+	}()
+	for queue, ids := range byQueue {
+		cmd := exec.Command("postsuper", flag, "-", queue)
+		cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return n, errors.New(lastLines(string(out), 2))
+		}
+		n += len(ids)
 	}
 	return n, nil
 }
@@ -318,6 +319,17 @@ func queueCountCached() (int, error) {
 		queueCounted.n, queueCounted.at = n, time.Now()
 	}
 	return queueCounted.n, queueCounted.err
+}
+
+// queueDone answers a change of many messages; an error says how many were done before it.
+func queueDone(op string, n int, err error) (map[string]any, error) {
+	if err != nil && n > 0 {
+		return nil, fmt.Errorf("%s: %d email(s) were done, then: %w", op, n, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "op": op, "count": n}, nil
 }
 
 var queueFlags = map[string]string{"delete": "-d", "hold": "-h", "release": "-H", "requeue": "-r"}
@@ -435,10 +447,7 @@ func mailQueue(payload map[string]any) (map[string]any, error) {
 			} else {
 				n, err = queueSuper(flag, byQueue)
 			}
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"ok": true, "op": op, "count": n}, nil
+			return queueDone(op, n, err)
 		}
 		f, err := queueFilterFrom(payload)
 		if err != nil {
@@ -461,10 +470,7 @@ func mailQueue(payload map[string]any) (map[string]any, error) {
 		} else {
 			n, err = queueApply(flag, f)
 		}
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"ok": true, "op": op, "count": n}, nil
+		return queueDone(op, n, err)
 	case "", "list":
 	default:
 		return nil, errors.New("unknown queue action")
@@ -507,7 +513,8 @@ func mailQueue(payload map[string]any) (map[string]any, error) {
 			if time.Now().After(until) {
 				break
 			}
-			e["subject"], _ = queueSubject(e["id"].(string))
+			subject, _ := queueSubject(e["id"].(string))
+			e["subject"] = truncate(subject, 300)
 		}
 	}
 	return map[string]any{"entries": entries, "count": total, "scanner": msScored(), "software": softwareNote("Postfix", postfixVersion(), postfixTested), "byQueue": byQueue, "topSenders": queueTop(senders, 10), "topDomains": queueTop(domains, 10)}, nil

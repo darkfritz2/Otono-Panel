@@ -43,7 +43,7 @@ export async function service(body, ui) {
       `<p style="${row}">${light(ms.holding, 'Mail goes through MailScanner', 'Mail does not go through MailScanner')} ${light(ms.running, 'Running', 'Not running')} ${light(ms.clamd && st.virusScanning, 'Virus scan on', 'No virus scan')} <span class="small muted">${ms.installed ? `Version ${esc(ms.version)}` : 'Not installed'}, ${esc(ms.held)} waiting to be scanned</span></p>
       <div style="${row}">${on ? '' : button('enable', ms.installed ? 'Start' : 'Install and start', 'primary', true)}${on ? button('disable', 'Stop', 'danger', true) : ''}${button('restart', 'Restart', '', ms.engine)}</div>
       ${note('Start sends all incoming mail through MailScanner and switches the separate spam and virus scanners off; Stop finishes the waiting mail and puts them back. If MailScanner fails while it is on, mail waits and is not lost.')}
-      <form id="ms-form"><div class="grid cols-2">${ui.field('orgName', 'Organisation name (in mail headers)', st.orgName, 'text', false)}<label class="small" style="align-self:center"><input type="checkbox" name="virusScanning" ${st.virusScanning ? 'checked' : ''}> Scan for viruses, with ClamAV when it runs</label></div><button class="btn" ${ms.installed && !t.busy ? '' : 'disabled'}>Save</button></form>`,
+      <form id="ms-form"><div class="grid cols-2">${ui.field('orgName', 'Organisation name (in mail headers)', st.orgName, 'text', false)}<label class="small" style="align-self:center"><input type="checkbox" name="virusScanning" ${st.virusScanning ? 'checked' : ''} ${t.busy ? 'disabled' : ''}> Scan for viruses, with ClamAV when it runs</label></div><button class="btn" ${ms.installed && !t.busy ? '' : 'disabled'}>Save</button></form>`,
     ) +
     card(
       'Health check',
@@ -56,6 +56,7 @@ export async function service(body, ui) {
         : '<p class="muted">The queue could not be read.</p>',
     );
 
+  document.getElementById('ms-form').orgName.disabled = !!t.busy; // the page redraws meanwhile
   const settings = () => {
     const form = document.getElementById('ms-form');
     const virusScanning = form.virusScanning.checked;
@@ -170,11 +171,20 @@ export async function config(body, ui) {
         .filter((x) => !x.disabled && x.value.trim() !== data.options[x.dataset.msOpt].value)
         .map((x) => [data.options[x.dataset.msOpt].key, x.value.trim()]),
     );
-  document.getElementById('ms-options').oninput = () => {
+  const recount = () => {
     const n = Object.keys(changed()).length;
     save.disabled = !n;
     save.textContent = n ? `Save ${n} change${n > 1 ? 's' : ''}` : 'Save changes';
   };
+  document.getElementById('ms-options').oninput = recount;
+  // The check runs in the background. When it failed, what was typed comes back to be corrected.
+  if (!t.busy && t.error && ui.state.msDraft) {
+    for (const x of inputs) {
+      const typed = ui.state.msDraft[data.options[x.dataset.msOpt].key];
+      if (typed !== undefined && !x.disabled) x.value = typed;
+    }
+    recount();
+  } else if (!t.busy) delete ui.state.msDraft;
   const filter = () => {
     const q = document.getElementById('ms-find').value.trim().toLowerCase();
     const free = document.getElementById('ms-free').checked;
@@ -195,6 +205,7 @@ export async function config(body, ui) {
     save.disabled = true;
     try {
       await post(ui, { action: 'change', changes });
+      ui.state.msDraft = changes;
       ui.toast('Checking and saving');
       again(ui, 3000);
     } catch (e) {

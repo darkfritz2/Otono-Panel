@@ -29,11 +29,12 @@ type msOption struct {
 }
 
 var (
-	msRulerRE    = regexp.MustCompile(`^#\s*[-=]{3,}\s*$`)
-	msRuleFileRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$`)
-	// Options that name a program, folder, user or code. Whoever sets them decides what runs on the
-	// server, which is more than a mail setting.
-	msSystemKeyRE = regexp.MustCompile(`(?i)command|director|\bdir\b|\bfile\b|\bpath\b|program|socket|custom|definition|sendmail|\buser\b|\bgroup\b|permission|\bsql\b|\bdb\b|\bdsn\b|password`)
+	msRulerRE     = regexp.MustCompile(`^#\s*[-=]{3,}\s*$`)
+	msRuleFileRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$`)
+	msRuleValueRE = regexp.MustCompile(`^%rules-dir%/[A-Za-z0-9][A-Za-z0-9._-]{0,80}$`)
+	// Options that name a program, folder, user or code, or an action: actions store mail in a folder,
+	// forward it or call a function. Whoever sets them decides more than how mail is scored.
+	msSystemKeyRE = regexp.MustCompile(`(?i)command|prefix|\bactions?\b|archive|always looked up|director|\bdir\b|\bfile\b|\bpath\b|program|socket|custom|definition|sendmail|\buser\b|\bgroup\b|permission|\bsql\b|\bdb\b|\bdsn\b|password`)
 )
 
 // msConfOptions reads every option in the order of the file, each with the comment above it. No
@@ -75,6 +76,10 @@ func msConfOptions(text string) []msOption {
 	return options
 }
 
+// msKept are options the panel only relies on: without that header or those checks it no longer sees
+// what MailScanner found. Their values stay as the package or the administrator's file has them.
+var msKept = map[string]bool{"mailheader": true, "scanmessages": true, "spamchecks": true}
+
 func msNorm(key string) string { return strings.ToLower(msKeyNorm.Replace(key)) }
 
 // msFixed is why an option cannot be changed on the page, or "". overrides maps the options set in
@@ -84,10 +89,12 @@ func msFixed(o msOption, pinned map[string]bool, overrides map[string]string) st
 	switch {
 	case norm == msNorm("%org-name%") || norm == msNorm("Virus Scanning"):
 		return "Set it under Service."
+	case msKept[norm]:
+		return "The panel reads MailScanner's results through this one: change it in the file, as root."
 	case pinned[norm]:
 		return "The panel sets this one: its message log, quarantine, policies and mail signatures depend on it."
 	case strings.HasPrefix(o.Key, "%") || msSystemKeyRE.MatchString(o.Key) || strings.HasPrefix(o.Value, "/"):
-		return "This names a program, folder or user of the server: change it in the file, as root."
+		return "This decides where mail goes, or names a program, folder or user of the server: change it in the file, as root."
 	case overrides[norm] != "":
 		return "Set in " + overrides[norm] + ", which counts instead of this file."
 	}
@@ -169,9 +176,9 @@ func msCheckChanges(options []msOption, changes map[string]any) ([][2]string, er
 		if !ok || len(value) > 1000 || strings.ContainsFunc(value, func(r rune) bool { return r < 32 || r == 127 || r == 0xFFFD }) {
 			return nil, fmt.Errorf("%s: a value is one line of at most 1000 characters", key)
 		}
-		// A path could point MailScanner at any file, "&" names a Perl function of its own. A ruleset
-		// is written with its folder's variable.
-		if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "&") || strings.Contains(value, "..") || strings.ContainsAny(value, "`|$") {
+		// A path anywhere in the value could point MailScanner at any file, and "&" names a Perl function
+		// of its own. MailScanner drops a %name% it does not know, so "%x%/home" would be a path too.
+		if !msRuleValueRE.MatchString(value) && (strings.HasPrefix(value, "&") || strings.ContainsAny(strings.ReplaceAll(value, "%org-name%", ""), "/%`|$")) {
 			return nil, fmt.Errorf("%s: a path or function is not allowed here; name a ruleset as %%rules-dir%%/name.rules", key)
 		}
 		list = append(list, [2]string{key, value})

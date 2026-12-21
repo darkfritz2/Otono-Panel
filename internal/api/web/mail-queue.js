@@ -37,11 +37,13 @@ export async function mailQueue(content, ui) {
   // The choice lives in the page address, so a refresh, a bookmark or Back keeps it.
   const p = new URLSearchParams(location.search);
   const one = (key, allowed, other = '') => (allowed.includes(p.get(key)) ? p.get(key) : other);
+  const nobody = p.get('sender') === '<>'; // an old bookmark for bounces
   const f = {
     queue: one('queue', Object.keys(QUEUES)),
     kind: one(
       'kind',
       KINDS.map(([k]) => k),
+      nobody ? 'bounces' : '',
     ),
     account: (p.get('account') || '').match(/^\d{1,10}$/)?.[0] || '',
     older: (p.get('older') || p.get('olderHours') || '').match(/^\d{1,5}$/)?.[0] || '',
@@ -50,7 +52,7 @@ export async function mailQueue(content, ui) {
     match: one('match', ['contain', 'begin', 'end', 'equal'], 'contain'),
     field: one('field', ['from', 'to', 'subject', 'id'], 'from'),
     text: p.get('text') || '',
-    sender: p.get('sender') || '',
+    sender: nobody ? '' : p.get('sender') || '',
     recipient: p.get('recipient') || '',
     subjects: p.get('subjects') === '1' ? '1' : '',
   };
@@ -94,7 +96,7 @@ export async function mailQueue(content, ui) {
     <div class="card"><h2>Queue queries</h2><form id="mq-form">
       <div class="grid cols-2">
         <fieldset style="border:0;padding:0;margin:0"><legend class="small muted">Queue</legend>
-          ${radio('queue', '', 'All queues', `${total} emails`)}
+          ${radio('queue', '', 'All queues', failed ? '' : `${total} emails`)}
           ${Object.entries(QUEUES)
             .filter(([k]) => k !== 'maildrop' || data.byQueue[k] || f.queue === k)
             .map(([k, [l, note]]) =>
@@ -102,7 +104,7 @@ export async function mailQueue(content, ui) {
                 'queue',
                 k,
                 l,
-                `${data.byQueue[k] || 0} emails; ${k === 'hold' && data.scanner ? 'waiting for MailScanner' : note}`,
+                `${failed ? '' : `${data.byQueue[k] || 0} emails; `}${k === 'hold' && data.scanner ? 'waiting for MailScanner' : note}`,
               ),
             )
             .join('')}
@@ -146,11 +148,11 @@ export async function mailQueue(content, ui) {
       )}
       ${line(`<label for="mq-account">Emails sent by the account</label> <input id="mq-account-q" placeholder="Search" aria-label="Search accounts" style="width:120px"> <select name="account" id="mq-account" style="width:auto"><option value="">any</option>${(accounts.items || []).map((a) => `<option value="${a.id}" ${String(a.id) === f.account ? 'selected' : ''}>${esc(a.domain)} (${esc(a.username)})</option>`).join('')}</select>`)}
       ${line(`<label><input type="checkbox" name="subjects" value="1" ${f.subjects ? 'checked' : ''}> Show the subjects <span class="small muted">opens every email listed, which takes longer</span></label>`)}
-      ${narrowed.some(Boolean) ? `<p class="small">Also: ${esc(narrowed.filter(Boolean).join(', '))}. <a href="/mailqueue">Clear</a></p>` : ''}
+      ${narrowed.some(Boolean) ? `<p class="small">Also: ${esc(narrowed.filter(Boolean).join(', '))}. <a href="/mailqueue">Clear</a></p><input type="hidden" name="sender" value="${esc(f.sender)}"><input type="hidden" name="recipient" value="${esc(f.recipient)}">` : ''}
       <button class="btn primary">View emails</button> <button type="button" class="btn danger" id="mq-delete-all" ${data.count ? '' : 'disabled'}>Delete these ${data.count} emails</button>
     </form></div>
 
-    <div class="card" style="margin-top:14px"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center"><h2>Emails</h2><span class="small muted">${data.count} found${data.count > entries.length ? `, the first ${entries.length} shown` : ''}</span></div>
+    <div class="card" style="margin-top:14px"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center"><h2>Emails</h2><span class="small muted" ${failed ? 'hidden' : ''}>${data.count} found${data.count > entries.length ? `, the first ${entries.length} shown` : ''}</span></div>
       ${failed ? `<div class="alert" role="alert">${esc(failed)}</div>` : ''}
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><select id="mq-scope" aria-label="Which emails" style="width:auto"><option value="selected">Selected emails</option><option value="bulk">All ${data.count} found</option></select>
         <button class="btn sm" data-mq-op="deliver">Deliver now</button><button class="btn sm" data-mq-op="hold" ${data.scanner ? 'disabled' : ''}>Hold</button><button class="btn sm" data-mq-op="release" ${data.scanner ? 'disabled' : ''}>Release</button><button class="btn sm" data-mq-op="requeue" title="Look up the routes and rewrites again">Requeue</button><button class="btn sm danger" data-mq-op="delete">Delete</button>
@@ -162,7 +164,7 @@ export async function mailQueue(content, ui) {
               `<tr><td><input type="checkbox" data-mq-pick="${i}" aria-label="Select ${esc(m.id)}"></td><td><button class="btn sm mono" data-mq-view="${esc(m.id)}">${esc(m.id)}</button></td><td class="small">${esc((QUEUES[m.queue] || [m.queue])[0])}</td><td class="small" title="${esc(new Date(m.arrival).toLocaleString())}" style="white-space:nowrap">${esc(age(m.arrival))}</td><td class="small" style="white-space:nowrap">${esc(size(Number(m.size)))}</td><td class="small" style="overflow-wrap:anywhere">${esc(m.sender)}</td><td class="small" style="overflow-wrap:anywhere">${m.recipients.slice(0, 5).map(esc).join('<br>')}${m.recipients.length > 5 ? `<br><span class="muted">and ${m.recipients.length - 5} more</span>` : ''}</td>${f.subjects ? `<td class="small" style="overflow-wrap:anywhere">${esc(m.subject || '')}</td>` : ''}<td class="small muted" style="overflow-wrap:anywhere">${esc(m.reason)}</td></tr>`,
           )
           .join('') ||
-        `<tr><td colspan="9" class="muted">${total ? 'No queued email matches.' : 'The queue is empty.'}</td></tr>`
+        `<tr><td colspan="9" class="muted">${failed ? 'Not listed.' : total ? 'No queued email matches.' : 'The queue is empty.'}</td></tr>`
       }</tbody></table></div><div id="mq-view"></div></div>
 
     <div class="grid cols-2" style="margin-top:14px">

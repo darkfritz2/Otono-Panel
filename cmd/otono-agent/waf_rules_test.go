@@ -122,7 +122,8 @@ func TestWafOwnCheck(t *testing.T) {
 		`SecRule REQUEST_URI "@contains /zz" "id:1001,phase:1,deny,status:403,msg:'No, id:5, chain, here'"`: 1001,
 		"# why\nSecRule ARGS:a \\\n    \"@rx a\\\"b\" \\\n    \"id:'1002',phase:2,deny\"\n":                 1002,
 		"SecRule A \"@eq 1\" \"id:7,phase:1,deny,chain\"\n  SecRule B \"@eq 2\"":                            7,
-		`SecAction "phase:1, id:89999, pass"`:                                                               89999,
+		`SecAction ID:12,pass`: 12, `SecAction 'id:13,pass'`: 13, "SecRule A \"@eq 1\" \"id:14,deny chain\"\nSecRule B \"@eq 2\"": 14,
+		`SecAction "phase:1, id:89999, pass"`: 89999,
 	} {
 		if _, id, err := wafOwnCheck(text); err != nil || id != want {
 			t.Errorf("%q: %d %v", text, id, err)
@@ -133,6 +134,8 @@ func TestWafOwnCheck(t *testing.T) {
 		`SecRuleEngine Off`, `Include /etc/shadow`, `SecRuleScript /tmp/x.lua "id:1,deny"`, "SecRule A \"@eq 1\" \"id:1,deny\"\nUser root",
 		"SecRule A \"@eq 1\" \"id:1,deny\"\n</IfModule>", "# a \\\nSecRule A \"@eq 1\" \"id:1,deny\"", "SecRule A \"@eq 1\" \"id:1,deny\" \\",
 		`SecRule A "@eq 1" "id:1,exec:/tmp/x"`, "SecRule A \"@eq 1\" \"id:1,exe\\\nc:/tmp/x\"", `SecRule A "@eq 1" "id:1,'exec' :/tmp/x"` + "x", `SecRule A "@inspectFile /tmp/x" "id:1,deny"`,
+		`SecRule A "@eq 1" "id:1,deny|chain"`, `SecRule A "@eq 1" "id:1,deny chain"`, `SecRule A "@eq 1" "id:1,id:2,deny"`, `SecAction "id:1,pass,setenv:'PHP_ADMIN_VALUE=x'"`,
+		`SecAction "id:1,proxy:http://192.0.2.1/"`, `SecRule A "@inspe${X}tFile /tmp/x" "id:1"`, "SecRule A \"@eq 1\" \"id:1,e$\\\n{X}ec:/x\"", `SecRule A "@validateSchema /tmp/x" "id:1"`,
 		`SecRule A "! @pmFromFile /etc/shadow" "id:1,deny"`, `SecRule A @pmf "id:1,deny"`, `SecRule A "@ipMatchFromFile x" "id:1,deny"`,
 		"SecRule A \"@eq 1\" \"id:1,deny\"\nSecRule B \"@eq 1\" \"id:2,deny\"", `SecRule A "@eq 1" "id:1,deny,chain"`, "SecRule A \"@eq 1\" \"id:1,chain\"\nSecRule B \"@eq 1\" \"id:2\"",
 		`SecRule A "@eq 1" "id:1,deny`, `SecRule A "@eq 1" "id:1,deny" extra`, "SecRule A \"@eq 1\" \"id:1,deny\x00\"", strings.Repeat("#", wafOwnTextMax+1),

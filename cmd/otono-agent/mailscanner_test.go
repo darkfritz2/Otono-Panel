@@ -271,9 +271,18 @@ func TestMSConfOptions(t *testing.T) {
 		t.Errorf("%v %v", list, err)
 	}
 	for _, bad := range []map[string]any{nil, {"Nope": "1"}, {"MTA": "exim"}, {"Lock Dir": "x"}, {"File Command": "x"}, {"Spam Text": "x"}, {"%org-name%": "x"}, {"Max Children": 5},
-		{"Max Children": "5\nMTA = exim"}, {"Max Children": "/etc/shadow"}, {"Max Children": "&Code"}, {"Max Children": "%rules-dir%/../x"}, {"Max Children": "`id`"}} {
+		{"Max Children": "5\nMTA = exim"}, {"Max Children": "/etc/shadow"}, {"Max Children": "&Code"}, {"Max Children": "%rules-dir%/../x"}, {"Max Children": "%nosuch%/home/x"}, {"Max Children": "a@b.test /home/x"}, {"Max Children": "%rules-dir%/a.rules /x"},
+		{"Max Children": "`id`"}} {
 		if _, err := msCheckChanges(options, bad); err == nil {
 			t.Errorf("accepted %v", bad)
+		}
+	}
+}
+
+func TestMSFixedKeys(t *testing.T) {
+	for _, key := range []string{"SpamAssassin Rule Actions", "Non MCP Actions", "Archive Mail", "SpamAssassin Install Prefix", "Always Looked Up Last", "Mail Header", "Scan Messages", "Spam Checks"} {
+		if msFixed(msOption{Key: key}, nil, nil) == "" {
+			t.Errorf("%s can be changed", key)
 		}
 	}
 }
