@@ -129,12 +129,19 @@ func olsHtaccessWatch() {
 		}
 	}
 	var reloaded time.Time
+	empty := 0
 	for range time.Tick(olsHtaccessEvery) {
 		now := olsHtaccessState()
-		if now == "" || last == "" {
-			if now != last {
-				keep(now)
+		if now == "" {
+			// One tick without an answer (the stack file being rewritten) must not drop the
+			// state: an edit made meanwhile would then never be loaded.
+			if empty++; empty >= 6 && last != "" {
+				keep("")
 			}
+			continue
+		}
+		if empty = 0; last == "" {
+			keep(now)
 			continue
 		}
 		if !olsHtaccessDue(last, now, olsRunning(), time.Since(reloaded)) {

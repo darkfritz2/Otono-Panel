@@ -3463,11 +3463,13 @@ async function renderPHP(content) {
       (b) =>
         (b.onclick = () => {
           view.filter = b.dataset.phpFilter;
+          view.picked.clear(); // a tick on a row no longer shown would be changed unseen
           draw();
         }),
     );
     document.getElementById('php-sites-q').oninput = (e) => {
       view.q = e.target.value;
+      view.picked.clear();
       draw();
     };
     document.getElementById('php-sites-all').onchange = (e) => {
