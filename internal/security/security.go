@@ -28,7 +28,9 @@ const (
 // hashSlots caps the argon2id runs at a time. Each one takes 64 MiB: a burst of sign-ins
 // without a cap used all the server's memory (40 at once stopped a 2 GB server).
 var (
-	hashSlots   = make(chan struct{}, 4)
+	// Two, not more: the memory of finished runs is freed late, so the process holds about
+	// twice the live amount (4 slots measured 535 MB on the test server).
+	hashSlots   = make(chan struct{}, 2)
 	hashWaiting atomic.Int32
 )
 
