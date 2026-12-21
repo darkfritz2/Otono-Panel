@@ -120,10 +120,20 @@ for name in "${names[@]}"; do
 	if [ -f "$BIN_DIR/$name" ]; then cp -a "$BIN_DIR/$name" "$backup/"; fi
 done
 # The 2FA secrets and the logins of the backup destinations as they are now: a new otonod encrypts
-# plain ones at start, which an older binary cannot read. A rollback puts this copy back (restore it
-# by hand too when you go back to a build older than that encryption later, once no job waits:
-# mysql otono_v3 < <backup>/secrets.sql).
-mysqldump --single-transaction "$db" user_totp backup_destinations >"$backup/secrets.sql" 2>/dev/null || rm -f "$backup/secrets.sql"
+# plain ones at start, which an older binary cannot read. A rollback puts them back (run it by hand
+# too when you go back to a build older than that encryption later, once no job waits:
+# mysql otono_v3 < <backup>/secrets.sql). Only the secrets, so nothing else that changed since is lost.
+secrets_sql() {
+	local table key
+	for table in user_totp:user_id backup_destinations:id; do
+		key=${table#*:} table=${table%:*}
+		mysql -N -r "$db" -e "SELECT CONCAT('UPDATE $table SET secret=CONVERT(X\'',HEX(secret),'\' USING utf8mb4) WHERE $key=',$key,';') FROM $table" || return 1
+	done
+}
+if [ -n "${seen[otonod]:-}" ] && [ -n "$migrated_before" ]; then
+	secrets_sql >"$backup/secrets.sql" ||
+		{ echo "the copy of the stored secrets failed; nothing was changed" >&2; exit 1; }
+fi
 # The whole database, for a new otonod that migrates it. Without it there is no way back: stop.
 if [ -n "${seen[otonod]:-}" ] && [ -n "$migrated_before" ]; then
 	mysqldump --single-transaction "$db" | gzip >"$backup/otono_v3.sql.gz" ||
@@ -148,8 +158,10 @@ rollback() {
 		fi
 	done
 	drop_policy_socket || true
-	# Only a new otonod changes them.
-	if [ -n "${seen[otonod]:-}" ] && [ -s "$backup/secrets.sql" ]; then mysql "$db" <"$backup/secrets.sql" || echo "secrets.sql not restored" >&2; fi
+	if [ -s "$backup/secrets.sql" ]; then
+		systemctl stop otonod || true # the new one would encrypt them again
+		mysql "$db" <"$backup/secrets.sql" || echo "secrets.sql not restored: run it by hand" >&2
+	fi
 	for s in $(services); do
 		systemctl restart "$s" || true
 	done

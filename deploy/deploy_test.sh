@@ -21,7 +21,13 @@ is-active) ! grep -q dead "$T/bin/\$3" ;;
 esac
 EOF
 echo 'echo "{\"status\":\"ok\"}"' >"$T/stub/curl"
-echo 'cat "'"$T"'/migrations"' >"$T/stub/mysql"
+cat >"$T/stub/mysql" <<EOF
+case "\$*" in
+*schema_migrations*) cat "$T/migrations" ;;
+*HEX*) [ ! -e "$T/nosecrets" ] && echo "UPDATE secrets" ;;
+*) echo "restore \$(cat)" >>"$T/calls" ;;
+esac
+EOF
 echo '[ ! -e "'"$T"'/nodump" ] && echo "-- dump"' >"$T/stub/mysqldump"
 echo ':' >"$T/stub/ausearch"
 echo ':' >"$T/stub/sleep"
@@ -30,7 +36,7 @@ chmod 755 "$T/stub/"*
 
 failed=0
 reset() {
-	rm -rf "$T/root/"* "$T/bin/"* "$T/nodump"
+	rm -rf "$T/root/"* "$T/bin/"* "$T/nodump" "$T/nosecrets"
 	: >"$T/calls"
 	echo 7 >"$T/migrations"
 	for n in otonod otono-agent; do
@@ -49,6 +55,8 @@ check() { # name, wanted exit code, wanted program text
 
 reset; run; check "a good deploy stays" 0 new
 reset; printf '\x7fELF new bad\n' >"$T/new/otonod"; run; check "second restart fails: both back" 1 old
+grep -A2 "stop otonod" "$T/calls" | tr '\n' ' ' | grep -q "stop otonod restore UPDATE secrets UPDATE secrets" || { echo "FAIL the secrets are not put back while otonod is stopped"; cat "$T/calls"; failed=1; }
+reset; touch "$T/nosecrets"; run; check "no copy of the secrets: nothing changed" 1 old
 reset; printf '\x7fELF new dead\n' >"$T/new/otono-agent"; run; check "unhealthy: both back" 1 old
 reset; printf '#!/bin/bash\n[[ "$*" == *new/otonod* ]] && [ ! -e "%s/once" ] && { touch "%s/once"; exit 1; }\nexec /usr/bin/install "$@"\n' "$T" "$T" >"$T/stub/install"; chmod 755 "$T/stub/install"
 run; check "an install fails: both back" 1 old; rm -f "$T/stub/install" "$T/once"

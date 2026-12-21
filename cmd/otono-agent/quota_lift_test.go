@@ -9,12 +9,13 @@ import (
 
 func TestLiftedQuota(t *testing.T) {
 	var calls []string
+	failure := errors.New("no quotas here")
 	oldDir, oldApply := quotaLiftDir, applyDiskQuota
 	defer func() { quotaLiftDir, applyDiskQuota = oldDir, oldApply }()
 	quotaLiftDir = t.TempDir()
 	applyDiskQuota = func(username, home string, diskMB, inodes int) (string, error) {
 		calls = append(calls, fmt.Sprintf("%s %s %d %d", username, home, diskMB, inodes))
-		return "", errors.New("no quotas here")
+		return "", failure
 	}
 	want := func(step string, list ...string) {
 		t.Helper()
@@ -30,8 +31,13 @@ func TestLiftedQuota(t *testing.T) {
 	// A package change during the restore: its limits count afterwards.
 	_, _ = changeQuota("zzone", "/home/zzone", 800, 0)
 	want("change while lifted")
-	restoreLiftedQuotas() // as after a crash
-	want("put back, tried twice", "zzone /home/zzone 800 0", "zzone /home/zzone 800 0")
+	restoreQuota("zzone")
+	want("put back, fails", "zzone /home/zzone 800 0")
+	_, _ = changeQuota("zzone", "/home/zzone", 900, 0) // no restore runs: tried at once
+	want("change after a failure", "zzone /home/zzone 900 0")
+	failure = nil
+	restoreLiftedQuotas() // the agent's next start
+	want("put back", "zzone /home/zzone 900 0")
 	restoreQuota("zzone")
 	want("only once")
 	if left, _ := os.ReadDir(quotaLiftDir); len(left) != 0 {

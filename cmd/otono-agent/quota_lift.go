@@ -24,6 +24,7 @@ var (
 	quotaLiftDir   = "/var/lib/otono-agent/quota-lifted"
 	applyDiskQuota = setQuota
 	quotaLiftMu    sync.Mutex
+	quotaLifted    = map[string]bool{} // accounts whose limit is off for a running restore
 )
 
 func quotaLiftPath(username string) string { return filepath.Join(quotaLiftDir, username+".json") }
@@ -55,14 +56,17 @@ func liftQuota(username string, limits quotaLimits) error {
 		return err
 	}
 	// A failure is no reason to stop: a server without quotas has no limit to lift.
+	quotaLifted[username] = true
 	_, _ = applyDiskQuota(username, limits.Home, 0, 0)
 	return nil
 }
 
-// restoreQuota puts the limits back.
+// restoreQuota puts the limits back. If that fails, the file stays and the next start of the agent tries
+// again (on a server without quotas that does nothing).
 func restoreQuota(username string) {
 	quotaLiftMu.Lock()
 	defer quotaLiftMu.Unlock()
+	delete(quotaLifted, username)
 	path := quotaLiftPath(username)
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -74,11 +78,9 @@ func restoreQuota(username string) {
 		return
 	}
 	out, err := applyDiskQuota(username, limits.Home, limits.DiskMB, limits.Inodes)
-	if err != nil { // once more: the limit would stay off
-		out, err = applyDiskQuota(username, limits.Home, limits.DiskMB, limits.Inodes)
-	}
 	if err != nil {
 		log.Printf("disk limit of %s not set again (normal on a server without quotas): %s", username, out)
+		return
 	}
 	_ = os.Remove(path)
 }
@@ -87,12 +89,18 @@ func restoreQuota(username string) {
 func changeQuota(username, home string, diskMB, inodes int) (string, error) {
 	quotaLiftMu.Lock()
 	defer quotaLiftMu.Unlock()
-	if path := quotaLiftPath(username); fileExists(path) {
+	path := quotaLiftPath(username)
+	if fileExists(path) { // of a running restore, or of one whose limits could not be set again
 		raw, _ := json.Marshal(quotaLimits{home, diskMB, inodes})
-		err := writeFileAtomic(path, raw, 0600)
-		return "", err
+		if err := writeFileAtomic(path, raw, 0600); err != nil || quotaLifted[username] {
+			return "", err
+		}
 	}
-	return applyDiskQuota(username, home, diskMB, inodes)
+	out, err := applyDiskQuota(username, home, diskMB, inodes)
+	if err == nil {
+		_ = os.Remove(path)
+	}
+	return out, err
 }
 
 // restoreLiftedQuotas runs when the agent starts: no restore is running then.

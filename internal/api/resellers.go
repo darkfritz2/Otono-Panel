@@ -543,12 +543,19 @@ func (s *Server) updateReseller(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.Status != "" {
-		_, _ = s.Store.DB.Exec("UPDATE resellers SET status=? WHERE id=?", body.Status, id)
+		if _, err := s.Store.DB.Exec("UPDATE resellers SET status=? WHERE id=?", body.Status, id); err != nil {
+			writeError(w, 500, "internal_error", "The status was not changed: "+err.Error())
+			return
+		}
 	}
 	if body.Status == "disabled" {
 		// With the customers' panels it opened, as a sign-out does.
-		_, _ = s.Store.DB.Exec(`DELETE FROM sessions WHERE user_id=(SELECT user_id FROM resellers WHERE id=?)
+		_, err := s.Store.DB.Exec(`DELETE FROM sessions WHERE user_id=(SELECT user_id FROM resellers WHERE id=?)
 			OR parent_hash IN (SELECT token_hash FROM (SELECT s.token_hash FROM sessions s JOIN resellers r ON r.user_id=s.user_id WHERE r.id=?) own)`, id, id)
+		if err != nil {
+			writeError(w, 500, "internal_error", "Disabled, but the open sessions were not ended: "+err.Error())
+			return
+		}
 	}
 	if body.Company != "" {
 		_, _ = s.Store.DB.Exec("UPDATE resellers SET company=? WHERE id=?", body.Company, id)

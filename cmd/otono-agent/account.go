@@ -223,7 +223,7 @@ func accountCreate(payload map[string]any) (map[string]any, error) {
 	}
 	diskMB := intValue(payload, "diskMb", 0)
 	if inodes := intValue(payload, "inodes", 0); diskMB > 0 || inodes > 0 {
-		_, _ = setQuota(username, home, diskMB, inodes)
+		_, _ = changeQuota(username, home, diskMB, inodes)
 	}
 	if err := layout.Default().WriteAccount(layout.Account{
 		Username: username, Domain: domain, Home: home, Status: "active",
