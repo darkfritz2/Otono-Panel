@@ -102,7 +102,7 @@ func (s *Server) saveACMEAuthority(w http.ResponseWriter, r *http.Request) {
 	if body.Directory != old.Directory {
 		// The agent fetches it: public addresses only, and it must answer as an ACME directory.
 		var endpoint string
-		if err := s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+		if err := s.Store.ControlEndpoint(&endpoint); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}

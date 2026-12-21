@@ -67,7 +67,7 @@ func (w *Worker) uploadPanelBackup() error {
 		return nil
 	}
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		return fmt.Errorf("control node: %v", err)
 	}
 	list, err := w.Agent.Call(endpoint, "panel.backups", map[string]any{})
@@ -390,7 +390,7 @@ func (w *Worker) jobBackupRetention(j *job) {
 	}
 	if len(remove) > 0 {
 		var endpoint string
-		_ = w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+		_ = w.Store.ControlEndpoint(&endpoint)
 		if err := w.pruneBackups(endpoint, remove); err != nil {
 			j.fail(err.Error())
 			return
@@ -594,7 +594,7 @@ func (w *Worker) jobBackupUpload(j *job) {
 		return
 	}
 	var endpoint string
-	_ = w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	_ = w.Store.ControlEndpoint(&endpoint)
 	var cfg map[string]any
 	_ = json.Unmarshal(config, &cfg)
 	sec, err := security.OpenDestination(secret)

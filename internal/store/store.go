@@ -524,6 +524,29 @@ func (s *Store) Seed(cfg config.Config) error {
 // Close closes the database pool.
 func (s *Store) Close() error { return s.DB.Close() }
 
+// controlNode picks the node the panel itself runs on. Every caller that means "this
+// server" goes through it: "the first node" and "the local node" were two queries that
+// name the same row only while the panel's node has the lowest id.
+const controlNode = "FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1"
+
+// ControlEndpoint writes the agent endpoint of the panel's own node into dst. It is for
+// work that belongs to the panel's server (its update, its certificate, its backup); work
+// for an account, a site or a zone uses that row's node_id instead.
+func (s *Store) ControlEndpoint(dst *string) error {
+	if err := s.DB.QueryRow("SELECT endpoint " + controlNode).Scan(dst); err != nil {
+		return fmt.Errorf("the panel's own node: %w", err)
+	}
+	return nil
+}
+
+// ControlNodeID is the id of the panel's own node, the default place for a new account
+// when the caller names none.
+func (s *Store) ControlNodeID() (int64, error) {
+	var id int64
+	err := s.DB.QueryRow("SELECT id " + controlNode).Scan(&id)
+	return id, err
+}
+
 // Setting returns the JSON-decoded value of key, or fallback when the key is missing
 // or its value is not valid JSON.
 func (s *Store) Setting(key string, fallback any) any {

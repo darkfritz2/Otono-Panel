@@ -208,7 +208,7 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	var nodeID int64
 	if body.NodeID == 0 {
-		_ = s.Store.DB.QueryRow("SELECT id FROM nodes ORDER BY id LIMIT 1").Scan(&body.NodeID)
+		body.NodeID, _ = s.Store.ControlNodeID()
 	}
 	if err := s.Store.DB.QueryRow("SELECT id FROM nodes WHERE id=?", body.NodeID).Scan(&nodeID); err != nil {
 		writeError(w, 400, "invalid_node", "Select a valid node")

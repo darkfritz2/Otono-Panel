@@ -32,7 +32,7 @@ func redisSweepSoon() {
 // shortcut: this server's accounts only, like the administrator's page.
 func (s *Server) RedisSweep() {
 	var endpoint string
-	if s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint) != nil {
+	if s.Store.ControlEndpoint(&endpoint) != nil {
 		return
 	}
 	res, err := s.Agent.Call(endpoint, "redis.server", map[string]any{"action": "status"})
@@ -111,7 +111,7 @@ func (s *Server) serverRedis(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var endpoint string
-	if err := s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := s.Store.ControlEndpoint(&endpoint); err != nil {
 		writeError(w, 500, "internal_error", "This server's node could not be read")
 		return
 	}

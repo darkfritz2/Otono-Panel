@@ -93,7 +93,7 @@ func (s *Server) listMigrationArchives(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var endpoint string
-	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	_ = s.Store.ControlEndpoint(&endpoint)
 	result, err := s.Agent.Call(endpoint, "migration.archives", map[string]any{})
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
@@ -123,7 +123,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var endpoint string
-	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	_ = s.Store.ControlEndpoint(&endpoint)
 	if endpoint == "" {
 		writeError(w, 400, "no_node", "No node is configured")
 		return
@@ -201,7 +201,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if body.NodeID == 0 {
-			_ = s.Store.DB.QueryRow("SELECT id FROM nodes ORDER BY id LIMIT 1").Scan(&body.NodeID)
+			body.NodeID, _ = s.Store.ControlNodeID()
 		}
 		if body.NodeID == 0 {
 			writeError(w, 400, "invalid_node", "No node is available")
@@ -400,7 +400,7 @@ func (s *Server) migrationInspect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var endpoint string
-	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	_ = s.Store.ControlEndpoint(&endpoint)
 	result, err := s.Agent.Call(endpoint, "migration.inspect", map[string]any{"archivePath": body.ArchivePath})
 	if err != nil {
 		writeError(w, 500, "inspect_failed", err.Error())

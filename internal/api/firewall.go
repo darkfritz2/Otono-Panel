@@ -22,7 +22,7 @@ import (
 // firewallCall runs a firewall operation on the first node.
 func (s *Server) firewallCall(op string, payload map[string]any) (map[string]any, error) {
 	var endpoint string
-	if err := s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := s.Store.ControlEndpoint(&endpoint); err != nil {
 		return nil, err
 	}
 	return s.Agent.Call(endpoint, op, payload)

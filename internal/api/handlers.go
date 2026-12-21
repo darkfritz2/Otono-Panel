@@ -1221,7 +1221,7 @@ func (s *Server) databaseStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var endpoint string
-	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	_ = s.Store.ControlEndpoint(&endpoint)
 	if endpoint == "" {
 		writeJSON(w, 200, map[string]any{"sizes": map[string]any{}})
 		return
@@ -1475,7 +1475,7 @@ func (s *Server) restoreAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	includeOlder := input.IncludeOlder != nil && *input.IncludeOlder
 	if input.NodeID == 0 {
-		_ = s.Store.DB.QueryRow("SELECT MIN(id) FROM nodes").Scan(&input.NodeID)
+		input.NodeID, _ = s.Store.ControlNodeID()
 	}
 	accountID, ok := s.createAccountFrom(w, r, accountForm{Domain: domain, Username: username, Email: input.Email, Password: input.Password, PackageID: input.PackageID, NodeID: input.NodeID}, accountRestore{BackupID: id, Former: former, IncludeOlder: includeOlder})
 	if !ok {

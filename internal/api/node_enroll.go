@@ -26,10 +26,7 @@ func (s *Server) enrollNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var localEndpoint string
-	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&localEndpoint)
-	if localEndpoint == "" {
-		_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&localEndpoint)
-	}
+	_ = s.Store.ControlEndpoint(&localEndpoint)
 	if localEndpoint == "" {
 		writeError(w, 409, "no_agent", "No local agent is available")
 		return

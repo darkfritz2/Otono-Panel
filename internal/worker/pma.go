@@ -30,7 +30,7 @@ func (w *Worker) accountPeople(accountID int64) ([]int64, error) {
 // panel session. The text says what went wrong, "" when nothing did.
 func (w *Worker) endPMA(people []int64) string {
 	var endpoint string
-	failed := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint)
+	failed := w.Store.ControlEndpoint(&endpoint)
 	if failed == nil {
 		for _, id := range people { // one that fails does not keep the others open
 			if _, err := w.Agent.Call(endpoint, "pma.sso.end", map[string]any{"owner": fmt.Sprintf("u%d", id)}); err != nil {

@@ -41,7 +41,7 @@ func (w *Worker) jobNetworkMove(j *job) {
 		m.pairs, err = CheckIPPairs(m.pairs)
 	}
 	if err == nil {
-		err = w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&m.local)
+		err = w.Store.ControlEndpoint(&m.local)
 	}
 	status := ""
 	if err == nil {

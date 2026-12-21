@@ -9,7 +9,7 @@ import (
 // jobFTPDelete removes an FTP login.
 func (w *Worker) jobFTPDelete(j *job) {
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
@@ -23,7 +23,7 @@ func (w *Worker) jobFTPDelete(j *job) {
 // jobFTPSettings writes the FTP server's limits and banner.
 func (w *Worker) jobFTPSettings(j *job) {
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}

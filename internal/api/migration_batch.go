@@ -57,7 +57,7 @@ func (s *Server) migrationAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var endpoint string
-	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	_ = s.Store.ControlEndpoint(&endpoint)
 	result, err := s.Agent.Call(endpoint, "migration.accounts", map[string]any{"host": body.Host, "whmUser": body.WhmUser, "password": body.Password, "token": body.Token, "certSha256": body.CertSHA256, "insecure": body.Insecure})
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())

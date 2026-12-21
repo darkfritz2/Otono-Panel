@@ -65,7 +65,7 @@ func (w *Worker) background(finish func(status, message string), fn func()) {
 // that does not answer counts as not settled.
 func (w *Worker) updateSettled() bool {
 	var endpoint string
-	if w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint) != nil {
+	if w.Store.ControlEndpoint(&endpoint) != nil {
 		return true
 	}
 	result, err := w.Agent.Call(endpoint, "panel.update.status", map[string]any{})

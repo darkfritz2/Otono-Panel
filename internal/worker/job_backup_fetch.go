@@ -33,7 +33,7 @@ func (w *Worker) jobBackupFetch(j *job) {
 		return
 	}
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		fail(err.Error())
 		return
 	}

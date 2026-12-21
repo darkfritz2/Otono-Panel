@@ -43,7 +43,7 @@ func (w *Worker) jobMailList(j *job) {
 		// The list row is gone; its mail domain still names the node.
 		_ = w.Store.DB.QueryRow(`SELECT n.endpoint FROM mail_domains m JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id WHERE m.domain=SUBSTRING_INDEX(?,'@',-1)`, j.payload.Source).Scan(&endpoint)
 		if endpoint == "" {
-			_ = w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+			_ = w.Store.ControlEndpoint(&endpoint)
 		}
 	}
 	if _, err := w.Agent.Call(endpoint, "mail.list", agentPayload); err != nil {
@@ -100,7 +100,7 @@ func (w *Worker) jobMailForwarder(j *job) {
 			return
 		}
 		source, destination = j.payload.Source, j.payload.Destination
-		_ = w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+		_ = w.Store.ControlEndpoint(&endpoint)
 	}
 	if endpoint == "" {
 		j.fail("no node endpoint")
@@ -145,7 +145,7 @@ func (w *Worker) jobMailSieve(j *job) {
 // jobMailScanners turns the spam and virus scanners on or off for the server.
 func (w *Worker) jobMailScanners(j *job) {
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
@@ -324,7 +324,7 @@ func (w *Worker) jobMailMailboxQuota(j *job) {
 // jobMailTLS installs the certificate of the mail services.
 func (w *Worker) jobMailTLS(j *job) {
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}

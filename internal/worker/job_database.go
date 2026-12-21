@@ -9,7 +9,7 @@ import (
 // jobDatabaseRemoteService opens or closes MariaDB to other hosts.
 func (w *Worker) jobDatabaseRemoteService(j *job) {
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}

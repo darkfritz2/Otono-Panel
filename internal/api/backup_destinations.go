@@ -118,7 +118,7 @@ func (s *Server) testBackupDestination(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var endpoint string
-	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	_ = s.Store.ControlEndpoint(&endpoint)
 	if endpoint == "" {
 		writeError(w, 409, "no_node", "No node endpoint")
 		return

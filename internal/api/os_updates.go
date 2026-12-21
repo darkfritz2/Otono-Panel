@@ -13,7 +13,7 @@ func (s *Server) osUpdates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var endpoint, hostname string
-	if err := s.Store.DB.QueryRow("SELECT endpoint,name FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint, &hostname); err != nil {
+	if err := s.Store.DB.QueryRow("SELECT endpoint,name FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint, &hostname); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}

@@ -17,7 +17,7 @@ import (
 // jobPHPConfigure writes the server-wide php.ini settings of one PHP version.
 func (w *Worker) jobPHPConfigure(j *job) {
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
@@ -31,7 +31,7 @@ func (w *Worker) jobPHPConfigure(j *job) {
 // jobPHPExtension turns a PHP extension on or off for the whole server.
 func (w *Worker) jobPHPExtension(j *job) {
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
@@ -47,7 +47,7 @@ func (w *Worker) jobPHPExtension(j *job) {
 // jobGeoIPUpdate downloads the current GeoIP database.
 func (w *Worker) jobGeoIPUpdate(j *job) {
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
@@ -92,7 +92,7 @@ func (w *Worker) jobWebStack(j *job) {
 		return
 	}
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
@@ -210,7 +210,7 @@ func (w *Worker) jobPanelUpdate(j *job) {
 		return
 	}
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail("local node: " + err.Error())
 		return
 	}

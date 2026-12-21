@@ -169,7 +169,7 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 		if packageID == 0 {
 			_ = s.Store.DB.QueryRow("SELECT id FROM packages ORDER BY id LIMIT 1").Scan(&packageID)
 		}
-		_ = s.Store.DB.QueryRow("SELECT id FROM nodes ORDER BY id LIMIT 1").Scan(&nodeID)
+		nodeID, _ = s.Store.ControlNodeID()
 		if packageID == 0 || nodeID == 0 {
 			fail("package or node missing")
 			return

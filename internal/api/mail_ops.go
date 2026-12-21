@@ -4,7 +4,6 @@ package api
 // log view, and small helpers other mail files use.
 
 import (
-	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -210,10 +209,8 @@ func validHostname(host string) bool {
 // localEndpoint is the agent endpoint of the node the panel itself runs on.
 func (s *Server) localEndpoint() (string, error) {
 	var endpoint string
-	if err := s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
-		return "", fmt.Errorf("local node: %w", err)
-	}
-	return endpoint, nil
+	err := s.Store.ControlEndpoint(&endpoint)
+	return endpoint, err
 }
 
 func (s *Server) mailQueueHelp() string { return "postfix queue and maillog" }

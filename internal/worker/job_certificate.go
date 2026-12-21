@@ -37,7 +37,7 @@ func (w *Worker) jobSSLHostname(j *job) {
 	// The mail hostname's certificate, from the server-wide CA settings (mail_tls.go in the agent).
 	var endpoint, email string
 	var staging int
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
