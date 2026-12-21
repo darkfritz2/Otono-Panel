@@ -95,6 +95,9 @@ func parseHtaccessAccess(text string) htaccessRules {
 	filesDeny, filesOpen, filesMaybe := 0, 0, 0 // byRequire | byAllow; maybe: a denial Apache skips, counted when it is the only rule
 	filesOrder := false                         // "Order allow,deny" in this <Files>
 	tooMany := false
+	// "Order allow,deny" and "Allow from all" in a section that Apache may or may not read: the first
+	// without the second could be a denial. Per file, and for the folder.
+	var maybe, filesMaybeRead struct{ order, allowAll bool }
 	requires := 0
 	plainCompat := false // Allow/Deny outside an <IfModule !mod_authz_core.c> (Apache 2.2 only) block
 	problem := func(s string) { r.problems = append(r.problems, s) }
@@ -144,6 +147,7 @@ func parseHtaccessAccess(text string) htaccessRules {
 					top := stack[len(stack)-1]
 					stack = stack[:len(stack)-1]
 					if top.name == "files" || top.name == "filesmatch" {
+						filesOrder = filesOrder || filesMaybeRead.order && !filesMaybeRead.allowAll
 						if filesOrder && filesDeny&byAllow == 0 && filesOpen&byAllow == 0 {
 							filesDeny |= byAllow // "Order allow,deny" alone lets nobody in
 						}
@@ -168,6 +172,7 @@ func parseHtaccessAccess(text string) htaccessRules {
 							}
 						}
 						filesDeny, filesOpen, filesMaybe, filesOrder = 0, 0, 0, false
+						filesMaybeRead.order, filesMaybeRead.allowAll = false, false
 					}
 				}
 				continue
@@ -179,6 +184,7 @@ func parseHtaccessAccess(text string) htaccessRules {
 					problem("nested <" + m[2] + ">")
 				}
 				filesDeny, filesOpen, filesMaybe, filesOrder = 0, 0, 0, false
+				filesMaybeRead.order, filesMaybeRead.allowAll = false, false
 			case isAccessSection(name):
 				problem("<" + m[2] + " " + m[3] + ">")
 			}
@@ -208,10 +214,13 @@ func parseHtaccessAccess(text string) htaccessRules {
 			case key == "require" && all == "all granted", key == "allow" && all == "from all":
 				if sure() {
 					filesOpen |= kind
+				} else if key == "allow" {
+					filesMaybeRead.allowAll = true
 				}
 			case key == "order":
 				if strings.Join(words, "") == "allow,deny" {
 					filesOrder = filesOrder || sure()
+					filesMaybeRead.order = filesMaybeRead.order || !sure() && !skipped()
 				} else if strings.Join(words, "") != "deny,allow" {
 					problem("<" + f.name + " " + f.arg + "> " + m[1] + " " + m[2])
 				}
@@ -270,6 +279,7 @@ func parseHtaccessAccess(text string) htaccessRules {
 			}
 		case "order":
 			if !sure() {
+				maybe.order = maybe.order || !skipped() && strings.Join(words, "") == "allow,deny"
 				continue
 			}
 			order = strings.Join(words, "")
@@ -281,6 +291,11 @@ func parseHtaccessAccess(text string) htaccessRules {
 			plainCompat = plainCompat || orderDenies
 		case "allow", "deny":
 			if key == "allow" && !sure() {
+				if strings.Join(words, " ") == "from all" {
+					maybe.allowAll = true
+				} else if !skipped() {
+					problem(m[1] + " " + m[2] + " in a section that Apache may skip")
+				}
 				continue
 			}
 			r.hasAuthz = true
@@ -305,6 +320,9 @@ func parseHtaccessAccess(text string) htaccessRules {
 				}
 			}
 		}
+	}
+	if maybe.order && !maybe.allowAll && len(denyFrom) == 0 {
+		problem("Order allow,deny in a section that Apache may skip")
 	}
 	// Require (Apache 2.4) decides when present; Order/Allow/Deny is then the fallback for
 	// Apache 2.2 inside <IfModule !mod_authz_core.c>.
@@ -527,8 +545,8 @@ func olsAccessScan(root, home string) (folders []olsFolderAccess, problems []str
 	for _, rules := range files {
 		blocks += len(rules.files)
 	}
-	if blocks > olsAccessMaxBlocks {
-		why := "too many <Files> blocks in the site's .htaccess files"
+	if blocks > olsAccessMaxBlocks || len(files) > olsAccessMaxFolders {
+		why := "too many .htaccess access rules in the site"
 		return []olsFolderAccess{{uri: "/", dir: root, closedWhy: why}}, append(problems, root+": "+why)
 	}
 	merged := map[string]htaccessRules{}
@@ -625,10 +643,11 @@ const olsAccessMaxWalk = 1000000
 // files opened after it. A site past it is denied to everyone.
 const olsAccessMaxSize = 4 << 20
 
-// Caps on the <Files> blocks of one .htaccess and of one site. The switch refuses a site past them.
+// Caps on the <Files> blocks of one .htaccess and of one site, and on the folders with rules. The switch refuses a site past them.
 const (
-	olsAccessMaxFiles  = 200
-	olsAccessMaxBlocks = 2000
+	olsAccessMaxFiles   = 200
+	olsAccessMaxBlocks  = 2000
+	olsAccessMaxFolders = 5000
 )
 
 // unsafeName says that the config cannot hold the folder's name in a context (a space, a quote,
