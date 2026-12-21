@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"path"
 	"strings"
+
+	"otonopanel/v3/internal/security"
 )
 
 // fetchedPrefix marks an archive the agent fetched from a destination (agent backup_remote.go).
@@ -35,9 +37,13 @@ func (w *Worker) jobBackupFetch(j *job) {
 		fail(err.Error())
 		return
 	}
-	var cfg, sec map[string]any
+	var cfg map[string]any
 	_ = json.Unmarshal(config, &cfg)
-	_ = json.Unmarshal(secret, &sec)
+	sec, err := security.OpenDestination(secret)
+	if err != nil {
+		fail("the destination's login does not open: " + err.Error())
+		return
+	}
 	_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=5,message='fetching the backup from the destination' WHERE id=?", id)
 	result, err := w.Agent.Call(endpoint, "backup.destination", map[string]any{"action": "fetch", "type": typ, "config": cfg, "secret": sec, "name": path.Base(name)})
 	if err != nil {

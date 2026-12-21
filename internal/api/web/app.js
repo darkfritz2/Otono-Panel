@@ -3866,24 +3866,25 @@ async function renderTwoFactor(content) {
     return;
   }
   content.innerHTML += `<div class="card"><p>${badge('disabled')}</p><p class="small muted">Generate a secret, add it to your authenticator, then confirm a code.</p><button class="btn primary" id="2fa-setup">Set up 2FA</button></div>`;
-  document.getElementById('2fa-setup').onclick = async () => {
-    const setup = await api('/api/2fa/setup', { method: 'POST' });
-    openModal(
-      'Set up 2FA',
-      'Add this secret to your authenticator and enter the 6-digit code.',
-      `<div class="field"><label>Secret</label><div class="mono" style="word-break:break-all">${esc(setup.secret)}</div></div><div class="field"><label>otpauth URI</label><div class="mono small" style="word-break:break-all">${esc(setup.uri)}</div></div>${field('code', 'Authenticator code')}`,
-      async (v) => {
-        const r = await api('/api/2fa/enable', { method: 'POST', body: JSON.stringify({ code: v.code }) });
-        openModal(
-          'Recovery codes',
-          'Store these one-time codes now.',
-          `<div class="mono" style="white-space:pre-wrap">${r.recoveryCodes.join('\n')}</div>`,
-          async () => {},
-        );
-        renderPage();
-      },
-    );
-  };
+  document.getElementById('2fa-setup').onclick = () =>
+    openModal('Set up 2FA', 'Enter your password.', field('password', 'Password', '', 'password'), async (v) => {
+      const setup = await api('/api/2fa/setup', { method: 'POST', body: JSON.stringify(v) });
+      openModal(
+        'Set up 2FA',
+        'Add this secret to your authenticator and enter the 6-digit code.',
+        `<div class="field"><label>Secret</label><div class="mono" style="word-break:break-all">${esc(setup.secret)}</div></div><div class="field"><label>otpauth URI</label><div class="mono small" style="word-break:break-all">${esc(setup.uri)}</div></div>${field('code', 'Authenticator code')}`,
+        async (v) => {
+          const r = await api('/api/2fa/enable', { method: 'POST', body: JSON.stringify({ code: v.code }) });
+          openModal(
+            'Recovery codes',
+            'Store these one-time codes now.',
+            `<div class="mono" style="white-space:pre-wrap">${r.recoveryCodes.join('\n')}</div>`,
+            async () => {},
+          );
+          renderPage();
+        },
+      );
+    });
 }
 
 // metricChart: a small SVG line chart of items[key]. items arrive newest first and are drawn oldest

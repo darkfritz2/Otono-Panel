@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+
+	"otonopanel/v3/internal/security"
 )
 
 // listBackupDestinations returns the destinations. Secrets are never sent back: only
@@ -61,6 +63,11 @@ func (s *Server) saveBackupDestination(w http.ResponseWriter, r *http.Request) {
 	}
 	config, _ := json.Marshal(body.Config)
 	secret, _ := json.Marshal(body.Secret)
+	secret, err := security.SealDestination(secret)
+	if err != nil {
+		writeError(w, 500, "internal_error", "The login could not be encrypted")
+		return
+	}
 	res, err := s.Store.DB.Exec("INSERT INTO backup_destinations(name,type,config,secret,enabled) VALUES (?,?,?,?,?)", body.Name, body.Type, config, secret, body.Enabled)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
@@ -80,6 +87,9 @@ func (s *Server) deleteBackupDestination(w http.ResponseWriter, r *http.Request)
 		writeError(w, 400, "invalid_id", "Invalid destination")
 		return
 	}
+	var name string
+	_ = s.Store.DB.QueryRow("SELECT name FROM backup_destinations WHERE id=?", id).Scan(&name)
+	auditNote(r, "name", name)
 	_, _ = s.Store.DB.Exec("DELETE FROM backup_destinations WHERE id=?", id)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -100,9 +110,13 @@ func (s *Server) testBackupDestination(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "Destination not found")
 		return
 	}
-	var cfg, sec map[string]any
+	var cfg map[string]any
 	_ = json.Unmarshal(config, &cfg)
-	_ = json.Unmarshal(secret, &sec)
+	sec, err := security.OpenDestination(secret)
+	if err != nil {
+		writeError(w, 500, "internal_error", "The destination's login does not open: "+err.Error())
+		return
+	}
 	var endpoint string
 	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
 	if endpoint == "" {

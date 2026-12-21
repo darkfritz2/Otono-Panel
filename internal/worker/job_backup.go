@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"otonopanel/v3/internal/security"
 )
 
 // releaseHomeBackups frees account backups whose job ended without updating them (a panel
@@ -76,6 +78,7 @@ func (w *Worker) uploadPanelBackup() error {
 		config, secret map[string]any
 	}
 	var dests []destination
+	var problems []string
 	rows, err := w.Store.DB.Query("SELECT id,type,config,secret FROM backup_destinations WHERE enabled=1")
 	if err != nil {
 		return err
@@ -85,12 +88,14 @@ func (w *Worker) uploadPanelBackup() error {
 		var config, secret []byte
 		if rows.Scan(&d.id, &d.typ, &config, &secret) == nil {
 			_ = json.Unmarshal(config, &d.config)
-			_ = json.Unmarshal(secret, &d.secret)
+			if d.secret, err = security.OpenDestination(secret); err != nil {
+				problems = append(problems, fmt.Sprintf("destination %d: its login does not open: %v", d.id, err))
+				continue
+			}
 			dests = append(dests, d)
 		}
 	}
 	rows.Close()
-	var problems []string
 	packed := ""
 	for _, d := range dests {
 		if newest != "" {
@@ -418,7 +423,7 @@ func (w *Worker) jobBackupRestore(j *job) {
 	}
 	// The domains the account owns now: a snapshot's mail, certificates and zones of other
 	// domains (since moved to another account) are not written back.
-	op, args := "backup.restore", map[string]any{"username": username, "homeDir": home, "path": path, "databases": dbs, "domains": w.accountDomains(accountID)}
+	op, args := "backup.restore", map[string]any{"username": username, "homeDir": home, "path": path, "databases": dbs, "domains": w.accountDomains(accountID), "quota": w.quotaLimits(accountID)}
 	if status == "restoring" {
 		// Started by the account (account_portal.go): files and databases only, as the user.
 		op, args = "backup.account.restore", map[string]any{"username": username, "homeDir": home, "path": path, "databases": dbs, "ioPriority": w.Store.TweakString("system.background_io")}
@@ -574,9 +579,15 @@ func (w *Worker) jobBackupUpload(j *job) {
 	}
 	var endpoint string
 	_ = w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
-	var cfg, sec map[string]any
+	var cfg map[string]any
 	_ = json.Unmarshal(config, &cfg)
-	_ = json.Unmarshal(secret, &sec)
+	sec, err := security.OpenDestination(secret)
+	if err != nil {
+		message := "the destination's login does not open: " + err.Error()
+		_, _ = w.Store.DB.Exec("UPDATE backup_uploads SET status='failed',error=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, j.payload.UploadID)
+		j.fail(message)
+		return
+	}
 	j.log.step("uploading to destination %s (%s)", name, typ)
 	result, err := w.Agent.Call(endpoint, "backup.destination", map[string]any{"action": "upload", "type": typ, "config": cfg, "secret": sec, "path": backupPath, "name": name})
 	if err != nil {
@@ -621,9 +632,13 @@ func (w *Worker) pruneBackupsWith(endpoint string, remove []map[string]any, extr
 				var remote, typ string
 				var config, secret []byte
 				if uploads.Scan(&remote, &typ, &config, &secret) == nil {
-					var cfg, sec map[string]any
+					var cfg map[string]any
 					_ = json.Unmarshal(config, &cfg)
-					_ = json.Unmarshal(secret, &sec)
+					sec, err := security.OpenDestination(secret)
+					if err != nil {
+						log.Printf("retention: a destination's login does not open: %v", err)
+						continue
+					}
 					_, _ = w.Agent.Call(endpoint, "backup.destination", map[string]any{"action": "delete", "type": typ, "config": cfg, "secret": sec, "remotePath": remote})
 				}
 			}

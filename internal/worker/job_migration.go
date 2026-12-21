@@ -210,7 +210,7 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 	}
 	// A restore over an account replaces the databases it owns (agent migration.go).
 	owned, _ := w.accountDatabases(accountID)
-	request := map[string]any{"archivePath": archive, "username": username, "homeDir": home, "domain": domain, "domains": w.accountDomains(accountID), "ownedDatabases": owned}
+	request := map[string]any{"archivePath": archive, "username": username, "homeDir": home, "domain": domain, "domains": w.accountDomains(accountID), "ownedDatabases": owned, "quota": w.quotaLimits(accountID)}
 	if remote != nil {
 		request["remote"] = remote
 	}

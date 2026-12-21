@@ -129,7 +129,7 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 	if !existing {
 		notes = append(notes, w.importCPanelParts(endpoint, accountID, domain, map[string]any{"sites": sites, "mainPhpVersion": panel["mainPhpVersion"]})...)
 	}
-	result, err := w.Agent.Call(endpoint, "backup.restore", map[string]any{"username": username, "homeDir": home, "path": folder, "databases": dbs, "ownedDatabases": owned, "domains": w.accountDomains(accountID), "recreate": true})
+	result, err := w.Agent.Call(endpoint, "backup.restore", map[string]any{"username": username, "homeDir": home, "path": folder, "databases": dbs, "ownedDatabases": owned, "domains": w.accountDomains(accountID), "recreate": true, "quota": w.quotaLimits(accountID)})
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +210,14 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 	return notes, nil
 }
 
+// quotaLimits are the account's disk limits. An administrator's restore sends them: the agent lifts
+// them for its duration (quota_lift.go).
+func (w *Worker) quotaLimits(accountID int64) map[string]any {
+	var disk, bandwidth, inodes int64
+	_ = w.Store.DB.QueryRow("SELECT "+store.AccountLimitsSQL+",p.max_inodes FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?", accountID).Scan(&disk, &bandwidth, &inodes)
+	return map[string]any{"diskMb": disk, "inodes": inodes}
+}
+
 // restoreArchive restores an uploaded archive this panel made (agent backup_adopt.go).
 func (w *Worker) restoreArchive(accountID int64, username, home, archive, endpoint string, existing bool) ([]string, error) {
 	adopted, err := w.Agent.Call(endpoint, "backup.adopt", map[string]any{"username": username, "archivePath": archive})
@@ -260,7 +268,7 @@ func (w *Worker) reapplyAccount(accountID int64, endpoint, username, home string
 			field, value = "password", "Imp!"+security.RandomToken(16)
 			notes = append(notes, "mailbox "+email+" (new password: set one)")
 		}
-		queue("mail.mailbox", "JSON_OBJECT('mailboxId',id,'"+field+"',?) FROM mailboxes WHERE email=?", value, email)
+		queue("mail.mailbox", "JSON_OBJECT('mailboxId',id,'"+field+"',?) FROM mailboxes WHERE email=?", security.SealJobSecret(value), email)
 		var id int64
 		if w.Store.DB.QueryRow("SELECT id FROM mailboxes WHERE email=?", email).Scan(&id) == nil {
 			_ = w.Store.QueueSieve(id) // its filters and autoresponder

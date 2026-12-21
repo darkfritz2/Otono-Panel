@@ -53,6 +53,9 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 	if accountID == 0 && username != "" {
 		_ = s.Store.DB.QueryRow("SELECT id FROM accounts WHERE username=?", username).Scan(&accountID)
 	}
+	if action != "getusage" { // that one only reads, once a day for every account
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "whmcs."+firstRunes(action, 40), "account", security.Itoa(accountID), map[string]any{"domain": firstRunes(domain, 200), "username": firstRunes(username, 40)})
+	}
 	// WHMCS reads the result field: errors are HTTP 200 with result=error.
 	fail := func(message string) { writeJSON(w, 200, map[string]any{"result": "error", "message": message}) }
 	switch action {

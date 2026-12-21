@@ -401,9 +401,9 @@ func dispatch(req request) (map[string]any, error) {
 		return withIOPriority(str(req.Payload, "ioPriority"), func() (map[string]any, error) { return backupAccountRestore(req.Payload) })
 	case "backup.restore":
 		if path := str(req.Payload, "path"); strings.HasPrefix(path, "/var/backups/otono/snapshots/") {
-			return backupSnapshotRestore(req.Payload)
+			return withoutQuota(req.Payload, func() (map[string]any, error) { return backupSnapshotRestore(req.Payload) })
 		}
-		return backupRestore(req.Payload)
+		return withoutQuota(req.Payload, func() (map[string]any, error) { return backupRestore(req.Payload) })
 	case "backup.browse":
 		return backupBrowse(req.Payload)
 	case "backup.adopt":
@@ -477,7 +477,7 @@ func dispatch(req request) (map[string]any, error) {
 	case "migration.upload.chunk":
 		return migrationUploadChunk(req.Payload)
 	case "migration.restore":
-		return migrationRestore(req.Payload)
+		return withoutQuota(req.Payload, func() (map[string]any, error) { return migrationRestore(req.Payload) })
 	case "migration.transfer":
 		return migrationTransfer(req.Payload)
 	case "firewall.status":

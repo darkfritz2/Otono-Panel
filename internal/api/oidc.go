@@ -292,7 +292,7 @@ func (s *Server) identityUser(r *http.Request, identity int64, issuer string) (s
 		reason = "disabled"
 	case user.Role == "admin" && s.onUserPort(r):
 		reason = "admin on the account port"
-	case (user.Role == "account" || user.Role == "subuser") && !s.resettable(user.ID, user.Role, user.Status):
+	case !s.maySignIn(user):
 		reason = "account not active"
 	default:
 		reason = s.loginBlocked(ip, user.Username)

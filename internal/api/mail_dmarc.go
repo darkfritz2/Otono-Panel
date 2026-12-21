@@ -167,7 +167,7 @@ func (s *Server) mailImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", "An import is running already: wait until it has finished")
 		return
 	}
-	raw, _ := json.Marshal(map[string]any{"mailboxId": id, "host": body.Host, "login": body.Username, "password": body.Password})
+	raw, _ := json.Marshal(map[string]any{"mailboxId": id, "host": body.Host, "login": body.Username, "password": security.SealJobSecret(body.Password)})
 	res, err := s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('mail.import','queued',?)`, raw)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())

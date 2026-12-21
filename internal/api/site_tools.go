@@ -106,7 +106,9 @@ func (s *Server) sshKeys(w http.ResponseWriter, r *http.Request) {
 		payload["action"], payload["key"] = "add", body.Key
 	case http.MethodDelete:
 		payload["action"], payload["fingerprint"] = "delete", r.URL.Query().Get("fingerprint")
+		auditNote(r, "fingerprint", firstRunes(r.URL.Query().Get("fingerprint"), 100))
 	}
+	auditNote(r, "account", username)
 	result, err := s.Agent.Call(endpoint, "ssh.keys", payload)
 	if err != nil {
 		writeError(w, 400, "agent_error", err.Error())

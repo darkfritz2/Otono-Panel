@@ -62,6 +62,7 @@ func (s *Server) addCronFor(w http.ResponseWriter, r *http.Request, accountID in
 			return
 		}
 	}
+	auditNote(r, "account", username)
 	if _, err := s.Agent.Call(endpoint, "cron.add", map[string]any{"username": username, "homeDir": home, "line": line}); err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return
@@ -92,6 +93,7 @@ func (s *Server) deleteCronFor(w http.ResponseWriter, r *http.Request, accountID
 		Line string `json:"line"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body) // optional: API clients send none
+	auditNote(r, "account", username)
 	if _, err := s.Agent.Call(endpoint, "cron.delete", map[string]any{"username": username, "homeDir": home, "index": index, "line": body.Line}); err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return

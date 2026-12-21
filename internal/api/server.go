@@ -769,7 +769,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /", s.index)
 	mux.HandleFunc("GET /favicon.svg", s.favicon)
 
-	return apiV1(s.middleware(mux))
+	return apiV1(s.middleware(s.auditRoutes(mux)))
 }
 
 // index serves the single-page UI for every path that is not an API route.
@@ -926,6 +926,24 @@ func (s *Server) sessionFromRequest(r *http.Request) (*session, error) {
 	return s.sessionByHash(r, hash)
 }
 
+// notDisabledReseller leaves out a reseller (user u) an administrator disabled: that sets
+// resellers.status, not the user's own.
+const notDisabledReseller = "NOT EXISTS (SELECT 1 FROM resellers r WHERE r.user_id=u.id AND r.status<>'active' AND u.role='reseller')"
+
+// maySignIn: an account user or an extra user needs an active hosting account, a reseller must not
+// be disabled.
+func (s *Server) maySignIn(user store.User) bool {
+	switch user.Role {
+	case "account", "subuser":
+		return s.resettable(user.ID, user.Role, user.Status)
+	case "reseller":
+		var allowed int
+		err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM users u WHERE u.id=? AND "+notDisabledReseller, user.ID).Scan(&allowed)
+		return err == nil && allowed > 0
+	}
+	return true
+}
+
 // sessionByHash loads the session with this token hash, with the same checks.
 func (s *Server) sessionByHash(r *http.Request, hash string) (*session, error) {
 	var sess session
@@ -935,7 +953,8 @@ func (s *Server) sessionByHash(r *http.Request, hash string) (*session, error) {
 		FROM sessions s JOIN users u ON u.id=s.user_id
 		WHERE s.token_hash=? AND s.expires_at > UTC_TIMESTAMP(3) AND u.status='active'
 		AND (u.role <> 'account' OR EXISTS (SELECT 1 FROM accounts a WHERE a.user_id=u.id AND a.status='active'))
-		AND (u.role <> 'subuser' OR EXISTS (SELECT 1 FROM subuser_accounts sa JOIN accounts a ON a.id=sa.account_id WHERE sa.user_id=u.id AND a.status='active'))`, hash).Scan(
+		AND (u.role <> 'subuser' OR EXISTS (SELECT 1 FROM subuser_accounts sa JOIN accounts a ON a.id=sa.account_id WHERE sa.user_id=u.id AND a.status='active'))
+		AND `+notDisabledReseller, hash).Scan(
 		&sess.TokenHash, &sess.CSRF, &sess.ExpiresAt, &sessionIP, &sess.User.ID, &sess.User.Username, &sess.User.Email,
 		&sess.User.Role, &sess.User.Status, &sess.User.CreatedAt, &lastLogin)
 	if lastLogin.Valid {
@@ -977,7 +996,7 @@ func (s *Server) tokenUser(r *http.Request) (store.User, string, bool) {
 	var lastLogin sql.NullTime
 	err := s.Store.DB.QueryRow(`SELECT u.id,u.username,u.email,u.role,u.status,u.created_at,u.last_login_at,t.scopes,t.ip_allowlist
 		FROM api_tokens t JOIN users u ON u.id=t.user_id
-		WHERE t.token_hash=? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>UTC_TIMESTAMP(3)) AND u.status='active' AND t.account_id IS NULL`,
+		WHERE t.token_hash=? AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>UTC_TIMESTAMP(3)) AND u.status='active' AND t.account_id IS NULL AND `+notDisabledReseller,
 		security.HashToken(strings.TrimPrefix(header, "Bearer "))).Scan(
 		&user.ID, &user.Username, &user.Email, &user.Role, &user.Status, &user.CreatedAt, &lastLogin, &scopes, &ipAllowlist)
 	if err != nil {
@@ -1100,8 +1119,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
 		return
 	}
-	// An account user or an extra user needs an active hosting account.
-	if (user.Role == "account" || user.Role == "subuser") && !s.resettable(user.ID, user.Role, user.Status) {
+	if !s.maySignIn(user) {
 		time.Sleep(250 * time.Millisecond)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
 		return
@@ -1189,6 +1207,7 @@ func decode(w http.ResponseWriter, r *http.Request, target any) bool {
 		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
 		return false
 	}
+	auditBody(r, target)
 	return true
 }
 

@@ -20,7 +20,7 @@ var (
 )
 
 func (s *Server) queueJob(jobType string, payload map[string]any) int64 {
-	raw, _ := json.Marshal(payload)
+	raw, _ := json.Marshal(security.SealJobPayload(payload))
 	res, err := s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES (?,'queued',?)`, jobType, string(raw))
 	if err != nil {
 		return 0

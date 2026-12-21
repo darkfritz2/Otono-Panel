@@ -1074,7 +1074,7 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
-	jobPayload, _ := json.Marshal(map[string]any{"accountId": id, "password": password, "engine": body.Engine, "remoteHosts": body.RemoteHosts, "charset": body.Charset, "serverId": server})
+	jobPayload, _ := json.Marshal(map[string]any{"accountId": id, "password": security.SealJobSecret(password), "engine": body.Engine, "remoteHosts": body.RemoteHosts, "charset": body.Charset, "serverId": server})
 	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('database.create','queued',?)`, jobPayload)
 	writeJSON(w, 201, map[string]any{"id": id, "name": name, "username": name, "password": password, "engine": body.Engine})
 }
@@ -1170,7 +1170,7 @@ func (s *Server) databasePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	password := security.RandomToken(18)
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('database.password','queued',?)`, fmt.Sprintf(`{"databaseId":%d,"password":%q}`, id, password))
+	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('database.password','queued',?)`, fmt.Sprintf(`{"databaseId":%d,"password":%q}`, id, security.SealJobSecret(password)))
 	writeJSON(w, 202, map[string]any{"password": password})
 }
 
@@ -1196,7 +1196,7 @@ func (s *Server) databaseRemote(w http.ResponseWriter, r *http.Request) {
 	raw, _ := json.Marshal(body.RemoteHosts)
 	password := security.RandomToken(18)
 	_, _ = s.Store.DB.Exec("UPDATE account_databases SET remote_hosts=? WHERE id=?", raw, id)
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('database.remote','queued',?)`, fmt.Sprintf(`{"databaseId":%d,"remoteHosts":%s,"password":%q}`, id, raw, password))
+	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('database.remote','queued',?)`, fmt.Sprintf(`{"databaseId":%d,"remoteHosts":%s,"password":%q}`, id, raw, security.SealJobSecret(password)))
 	writeJSON(w, 202, map[string]any{"status": "queued", "password": password})
 }
 

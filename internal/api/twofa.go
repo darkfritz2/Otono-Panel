@@ -58,7 +58,8 @@ func (s *Server) twoFactorStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // twoFactorSetup: POST /api/2fa/setup. Stores a new secret, not yet enabled, and returns
-// it for the authenticator app. A second call replaces the secret.
+// it for the authenticator app. A second call replaces the secret. It asks for the password: whoever
+// finds an open session could otherwise turn 2FA on with an own phone and lock the user out.
 func (s *Server) twoFactorSetup(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	if user == nil {
@@ -70,6 +71,10 @@ func (s *Server) twoFactorSetup(w http.ResponseWriter, r *http.Request) {
 	_ = s.Store.DB.QueryRow("SELECT enabled FROM user_totp WHERE user_id=?", user.ID).Scan(&enabled)
 	if enabled != 0 {
 		writeError(w, 409, "already_enabled", "Two-factor authentication is on; turn it off first")
+		return
+	}
+	var body struct{ Password string }
+	if !decode(w, r, &body) || !s.confirmPassword(w, r, user, body.Password) {
 		return
 	}
 	secret := security.GenerateTOTPSecret()

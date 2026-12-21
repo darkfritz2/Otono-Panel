@@ -10,6 +10,7 @@ import (
 	"log"
 
 	"otonopanel/v3/internal/agent"
+	"otonopanel/v3/internal/security"
 )
 
 // longJobTypesSQL are the job types that take a long-job slot (processOne).
@@ -121,6 +122,10 @@ func (w *Worker) processOne() error {
 		}
 	}()
 	// A payload that does not parse is not an error here: the handler runs with zero values.
+	if j.raw, err = security.OpenJobPayload(j.raw); err != nil {
+		j.fail("the job's password does not open: " + err.Error())
+		return nil
+	}
 	_ = json.Unmarshal(j.raw, &j.payload)
 	handler := jobHandlers[j.kind]
 	if handler == nil {

@@ -14,7 +14,8 @@ sed -e "s#/etc/#$T/etc/#g" -e "s#/var/lib/#$T/var/#g" -e "s#/root/otono-panel#$T
 if grep -E '(^|[ "=])/(etc|var)/' "$T/run.sh" | grep -v '^#' | grep -q .; then echo "panel-restore.sh changed: this test would touch real files"; exit 1; fi
 echo 'echo "$*" >>"'"$T"'/calls"' >"$T/stub/systemctl"
 echo '[ "$2" = "http://127.0.0.1:8443/api/health" ] && [ ! -e "'"$T"'/sick" ] && echo "{\"status\":\"ok\"}"' >"$T/stub/curl"
-for f in sleep restorecon otono; do echo ':' >"$T/stub/$f"; done
+echo 'echo "otono $*" >>"'"$T"'/calls"' >"$T/stub/otono"
+for f in sleep restorecon; do echo ':' >"$T/stub/$f"; done
 for f in "$T"/stub/*; do sed -i '1i #!/usr/bin/env bash' "$f"; done
 chmod 755 "$T"/stub/*
 
@@ -60,7 +61,10 @@ check "with its database password" "$(mysql -u"$N" -pnewpass1 -N -e 'SELECT 1' 2
 
 fresh
 want=$(db "SELECT MD5(CONCAT(name,' (added here)',config,secret)) FROM backup_destinations WHERE id=1")
+echo key-of-the-new-server >"$T/etc/otono/totp.key"
 run "$T/full.tar"; check "the restore" "$?" 0
+key=$(sed -n 's/^otono reseal-destinations //p' "$T/calls")
+check "the new server's destinations are sealed again with its own key" "$(cat "$key")" "key-of-the-new-server"
 check "accounts, cancelled jobs, held backups" "$(db "SELECT (SELECT id FROM accounts),(SELECT GROUP_CONCAT(status ORDER BY id) FROM jobs),(SELECT CONCAT(enabled,system_files) FROM backup_settings)" | tr '\t' ' ') $(cat "$T/var/otono/backup-hold")" "7 failed,completed 00 1 1"
 check "the new server's destination came along, off, once" "$(db "SELECT COUNT(*),SUM(enabled),SUM(MD5(CONCAT(name,config,secret))='$want') FROM backup_destinations" | tr '\t' ' ')" "2 1 1"
 check "the old server's database password" "$(mysql -u"$N" -poldpass1 -N -e 'SELECT 1' 2>/dev/null)" 1

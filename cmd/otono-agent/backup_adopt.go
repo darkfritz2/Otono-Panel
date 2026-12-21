@@ -201,20 +201,27 @@ func cleanCertPair(pair tls.Certificate) (crtPEM, keyPEM []byte, err error) {
 	return crt.Bytes(), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), nil
 }
 
-// keepLiveCert: the certificate the server has for the domain is a CA's and ends later than
-// the backup's. An old backup must not bring an expired one back.
+// keepLiveCert: the certificate the server has for the domain wins over the backup's.
 func keepLiveCert(livePair, backupPair [2]string) bool {
-	load := func(p [2]string) *x509.Certificate {
-		pair, err := tls.LoadX509KeyPair(p[0], p[1])
-		if err != nil {
-			return nil
-		}
-		c, _ := x509.ParseCertificate(pair.Certificate[0])
-		return c
+	return betterCert(loadLeaf(livePair), loadLeaf(backupPair))
+}
+
+// loadLeaf reads the certificate of a pair whose key matches, else nil.
+func loadLeaf(files [2]string) *x509.Certificate {
+	pair, err := tls.LoadX509KeyPair(files[0], files[1])
+	if err != nil {
+		return nil
 	}
-	live, old := load(livePair), load(backupPair)
-	return live != nil && old != nil && !bytes.Equal(live.RawIssuer, live.RawSubject) &&
-		time.Now().Before(live.NotAfter) && live.NotAfter.After(old.NotAfter)
+	leaf, _ := x509.ParseCertificate(pair.Certificate[0])
+	return leaf
+}
+
+// betterCert: live is a CA's and valid, and old is self-signed or ends sooner. An old backup must
+// not bring an expired certificate back, nor one that browsers refuse.
+func betterCert(live, old *x509.Certificate) bool {
+	selfSigned := func(c *x509.Certificate) bool { return bytes.Equal(c.RawIssuer, c.RawSubject) }
+	return live != nil && old != nil && !selfSigned(live) && time.Now().Before(live.NotAfter) &&
+		(selfSigned(old) || live.NotAfter.After(old.NotAfter))
 }
 
 // adoptClean makes the unpacked tree safe for the snapshot restore, which runs as root and

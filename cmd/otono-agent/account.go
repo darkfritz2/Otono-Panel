@@ -52,10 +52,15 @@ func accountProvision(payload map[string]any) (map[string]any, error) {
 	}
 	steps = append(steps, "linux-user", "home", "flat-config")
 
+	// Only a site this call made is removed again. siteApply puts back one that was here before.
+	undoSite := func() {}
+	if !siteOnServer(domain) {
+		undoSite = func() { cleanupSite(domain, username) }
+	}
 	if site != nil && str(site, "domain") != "" {
 		site["account"] = username
 		if _, err := siteApply(site); err != nil {
-			cleanupSite(domain, username)
+			undoSite()
 			if userCreated {
 				cleanupAccount(username, home)
 			}
@@ -67,7 +72,7 @@ func accountProvision(payload map[string]any) (map[string]any, error) {
 		dnsDomain := strings.ToLower(str(dns, "domain"))
 		_, zoneErr := os.Stat(filepath.Join(zoneDir, dnsDomain+".zone"))
 		if _, err := dnsApply(dns); err != nil {
-			cleanupSite(domain, username)
+			undoSite()
 			// Only a zone this call created: an existing one keeps its DNSSEC keys.
 			if os.IsNotExist(zoneErr) {
 				cleanupDNS(dnsDomain)
@@ -80,6 +85,17 @@ func accountProvision(payload map[string]any) (map[string]any, error) {
 		steps = append(steps, "dns-zone")
 	}
 	return map[string]any{"username": username, "domain": domain, "steps": steps, "provisioned": true}, nil
+}
+
+// siteOnServer reports whether a web server configuration or a certificate of the domain is here.
+func siteOnServer(domain string) bool {
+	safe := strings.ReplaceAll(domain, ".", "_")
+	return slices.ContainsFunc([]string{
+		"/etc/nginx/conf.d/otono-" + safe + ".conf",
+		"/etc/httpd/conf.d/otono-" + safe + ".conf",
+		filepath.Join(olsVhosts, "otono-"+safe),
+		filepath.Join("/etc/otono/ssl", domain+".crt"),
+	}, fileExists)
 }
 
 // cleanupSite removes everything the web servers and PHP hold for one site: the NGINX
@@ -359,7 +375,7 @@ func accountLimits(payload map[string]any) (map[string]any, error) {
 	if inodes < 0 {
 		return nil, errors.New("limits cannot be negative")
 	}
-	if warning, err := setQuota(username, home, diskMB, inodes); err != nil {
+	if warning, err := changeQuota(username, home, diskMB, inodes); err != nil {
 		quotaEnforced = false
 		quotaWarning = warning
 	}

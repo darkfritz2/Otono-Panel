@@ -1,0 +1,100 @@
+package main
+
+// An administrator's restore writes the home as the account's user, so the account's own disk limit
+// would stop an archive that is larger. The limit is off while such a restore runs. A file says
+// which limits come back: also after the agent was stopped half way (restoreLiftedQuotas).
+
+import (
+	"encoding/json"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+type quotaLimits struct {
+	Home   string `json:"home"`
+	DiskMB int    `json:"diskMb"`
+	Inodes int    `json:"inodes"`
+}
+
+// Variables for the test.
+var (
+	quotaLiftDir   = "/var/lib/otono-agent/quota-lifted"
+	applyDiskQuota = setQuota
+	quotaLiftMu    sync.Mutex
+)
+
+func quotaLiftPath(username string) string { return filepath.Join(quotaLiftDir, username+".json") }
+
+// withoutQuota runs restore without the account's disk limit when the payload says which one it has
+// (quota: diskMb, inodes). A restore the account started itself sends none and keeps the limit.
+func withoutQuota(payload map[string]any, restore func() (map[string]any, error)) (map[string]any, error) {
+	quota, _ := payload["quota"].(map[string]any)
+	username, home := str(payload, "username"), str(payload, "homeDir")
+	limits := quotaLimits{home, max(0, intValue(quota, "diskMb", 0)), max(0, intValue(quota, "inodes", 0))}
+	if (limits.DiskMB == 0 && limits.Inodes == 0) || panelUserHome(username, home) != nil {
+		return restore()
+	}
+	if err := liftQuota(username, limits); err != nil {
+		return nil, err
+	}
+	defer restoreQuota(username)
+	return restore()
+}
+
+func liftQuota(username string, limits quotaLimits) error {
+	quotaLiftMu.Lock()
+	defer quotaLiftMu.Unlock()
+	if err := os.MkdirAll(quotaLiftDir, 0700); err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(limits)
+	if err := writeFileAtomic(quotaLiftPath(username), raw, 0600); err != nil {
+		return err
+	}
+	// A failure is no reason to stop: a server without quotas has no limit to lift.
+	_, _ = applyDiskQuota(username, limits.Home, 0, 0)
+	return nil
+}
+
+// restoreQuota puts the limits back.
+func restoreQuota(username string) {
+	quotaLiftMu.Lock()
+	defer quotaLiftMu.Unlock()
+	path := quotaLiftPath(username)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return // another restore of the account has put them back
+	}
+	var limits quotaLimits
+	if err := json.Unmarshal(raw, &limits); err != nil {
+		log.Printf("disk limit of %s: %v", username, err)
+		return
+	}
+	if out, err := applyDiskQuota(username, limits.Home, limits.DiskMB, limits.Inodes); err != nil {
+		log.Printf("disk limit of %s not set again (normal on a server without quotas): %s", username, out)
+	}
+	_ = os.Remove(path)
+}
+
+// changeQuota sets new limits. While a restore runs they wait for its end.
+func changeQuota(username, home string, diskMB, inodes int) (string, error) {
+	quotaLiftMu.Lock()
+	defer quotaLiftMu.Unlock()
+	if path := quotaLiftPath(username); fileExists(path) {
+		raw, _ := json.Marshal(quotaLimits{home, diskMB, inodes})
+		err := writeFileAtomic(path, raw, 0600)
+		return "", err
+	}
+	return applyDiskQuota(username, home, diskMB, inodes)
+}
+
+// restoreLiftedQuotas runs when the agent starts: no restore is running then.
+func restoreLiftedQuotas() {
+	paths, _ := filepath.Glob(quotaLiftPath("*"))
+	for _, path := range paths {
+		restoreQuota(strings.TrimSuffix(filepath.Base(path), ".json"))
+	}
+}

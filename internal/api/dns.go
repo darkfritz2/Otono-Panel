@@ -236,10 +236,14 @@ func (s *Server) deleteDNSRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var zoneID int64
-	if err := s.Store.DB.QueryRow("SELECT zone_id FROM dns_records WHERE id=?", id).Scan(&zoneID); err != nil {
+	var name, recordType string
+	if err := s.Store.DB.QueryRow("SELECT zone_id,name,type FROM dns_records WHERE id=?", id).Scan(&zoneID, &name, &recordType); err != nil {
 		writeError(w, 404, "not_found", "Record not found")
 		return
 	}
+	auditNote(r, "zoneId", zoneID)
+	auditNote(r, "name", name)
+	auditNote(r, "type", recordType)
 	_, _ = s.Store.DB.Exec("DELETE FROM dns_records WHERE id=?", id)
 	_, _ = s.Store.DB.Exec("UPDATE dns_zones SET serial=serial+1,status='pending' WHERE id=?", zoneID)
 	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('dns.apply','queued',?)`, fmt.Sprintf(`{"zoneId":%d}`, zoneID))
@@ -384,6 +388,7 @@ func (s *Server) updateDNSRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "Record not found")
 		return
 	}
+	auditNote(r, "zoneId", zoneID)
 	_, err := s.Store.DB.Exec("UPDATE dns_records SET name=?,type=?,content=?,ttl=?,priority=? WHERE id=?", body.Name, body.Type, body.Content, body.TTL, body.Priority, id)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())

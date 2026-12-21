@@ -79,7 +79,7 @@ func (s *Server) createMigrationTransfer(w http.ResponseWriter, r *http.Request)
 	}
 	id, _ := res.LastInsertId()
 	// The password and token stay in the job only until it ends (finish removes them).
-	payload, _ := json.Marshal(map[string]any{"migrationId": id, "host": body.Host, "port": body.Port, "cpanelUser": body.CpanelUser, "password": body.Password, "token": body.Token, "certSha256": body.CertSHA256, "insecure": body.Insecure, "useExisting": fmt.Sprint(body.UseExisting)})
+	payload, _ := json.Marshal(map[string]any{"migrationId": id, "host": body.Host, "port": body.Port, "cpanelUser": body.CpanelUser, "password": security.SealJobSecret(body.Password), "token": security.SealJobSecret(body.Token), "certSha256": body.CertSHA256, "insecure": body.Insecure, "useExisting": fmt.Sprint(body.UseExisting)})
 	_, _ = s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.transfer','queued',?)", payload)
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.transfer", "migration", security.Itoa(id), map[string]any{"host": body.Host, "cpanelUser": body.CpanelUser, "certSha256": body.CertSHA256, "insecure": body.Insecure})
 	writeJSON(w, 202, map[string]any{"id": id})

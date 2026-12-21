@@ -163,6 +163,7 @@ func (s *Server) deleteForwarder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "Forwarder not found")
 		return
 	}
+	auditNote(r, "source", source)
 	// The job first: without it the mail would still be forwarded with no row in the panel.
 	if s.queueJob("mail.forwarder", map[string]any{"source": source, "remove": true}) == 0 {
 		writeError(w, 500, "internal_error", "Could not queue the job")
@@ -320,6 +321,7 @@ func (s *Server) deleteFilter(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "Filter not found")
 		return
 	}
+	auditNote(r, "mailboxId", mailboxID)
 	_, _ = s.Store.DB.Exec("DELETE FROM mail_filters WHERE id=?", id)
 	_ = s.queueSieve(mailboxID)
 	writeJSON(w, 200, map[string]any{"ok": true})

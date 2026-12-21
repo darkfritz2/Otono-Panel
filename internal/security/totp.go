@@ -36,18 +36,26 @@ var totpKey struct {
 // LoadTOTPKey reads TOTPKeyFile (or path). Without a key, secrets stay as they are stored
 // and new ones are stored in plain text, as before.
 func LoadTOTPKey(path string) error {
-	raw, err := os.ReadFile(path)
+	key, err := readTOTPKey(path)
 	if err != nil {
 		return err
-	}
-	key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
-	if err != nil || len(key) != 32 {
-		return errors.New("totp key: want 64 hex characters")
 	}
 	totpKey.Lock()
 	totpKey.key = key
 	totpKey.Unlock()
 	return nil
+}
+
+func readTOTPKey(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(key) != 32 {
+		return nil, errors.New("totp key: want 64 hex characters")
+	}
+	return key, nil
 }
 
 func currentTOTPKey() []byte {
@@ -66,8 +74,15 @@ func totpAAD(userID int64) []byte { return []byte("otono-totp|" + strconv.Format
 // SealTOTP encrypts a user's secret for user_totp (AES-256-GCM); without a key it is
 // returned as is.
 func SealTOTP(userID int64, secret string) (string, error) {
-	key := currentTOTPKey()
-	if key == nil || strings.HasPrefix(secret, totpSealPrefix) {
+	if strings.HasPrefix(secret, totpSealPrefix) {
+		return secret, nil
+	}
+	return seal(currentTOTPKey(), userID, secret)
+}
+
+// seal is SealTOTP for a value known to be plain, whatever it starts with.
+func seal(key []byte, userID int64, secret string) (string, error) {
+	if key == nil {
 		return secret, nil
 	}
 	block, err := aes.NewCipher(key)
@@ -88,10 +103,13 @@ func SealTOTP(userID int64, secret string) (string, error) {
 // OpenTOTP returns the secret of a stored value: sealed values are decrypted, older plain
 // values are returned as they are.
 func OpenTOTP(userID int64, stored string) (string, error) {
+	return open(currentTOTPKey(), userID, stored)
+}
+
+func open(key []byte, userID int64, stored string) (string, error) {
 	if !strings.HasPrefix(stored, totpSealPrefix) {
 		return stored, nil
 	}
-	key := currentTOTPKey()
 	if key == nil {
 		return "", errors.New("totp key missing: " + TOTPKeyFile)
 	}

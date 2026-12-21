@@ -31,9 +31,13 @@ func (s *Server) destinationPayload(w http.ResponseWriter, r *http.Request) (map
 		writeError(w, 404, "not_found", "Destination not found")
 		return nil, "", false
 	}
-	var cfg, sec map[string]any
+	var cfg map[string]any
 	_ = json.Unmarshal(config, &cfg)
-	_ = json.Unmarshal(secret, &sec)
+	sec, err := security.OpenDestination(secret)
+	if err != nil {
+		writeError(w, 500, "internal_error", "The destination's login does not open: "+err.Error())
+		return nil, "", false
+	}
 	return map[string]any{"type": typ, "config": cfg, "secret": sec}, name, true
 }
 

@@ -105,7 +105,7 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 			continue
 		}
 		id, _ := res.LastInsertId()
-		if _, err := w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('ssl.install','queued',JSON_OBJECT('certificateId',?,'certificate',?,'privateKey',?))`, id, str(cert, "certificate"), str(cert, "privateKey")); err != nil {
+		if _, err := w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('ssl.install','queued',JSON_OBJECT('certificateId',?,'certificate',?,'privateKey',?))`, id, str(cert, "certificate"), security.SealJobSecret(str(cert, "privateKey"))); err != nil {
 			// A pending row without its job would keep the domain from ever getting a certificate.
 			_, _ = w.Store.DB.Exec("DELETE FROM certificates WHERE id=?", id)
 			notImported = append(notImported, "certificate "+domain)
@@ -147,10 +147,10 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 		hash := str(box, "passwordHash")
 		if hash == "" {
 			// No usable hash: a random password the owner replaces (named by the agent).
-			_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('mail.mailbox','queued',JSON_OBJECT('mailboxId',?,'password',?))`, boxID, "Imp!"+security.RandomToken(16))
+			_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('mail.mailbox','queued',JSON_OBJECT('mailboxId',?,'password',?))`, boxID, security.SealJobSecret("Imp!"+security.RandomToken(16)))
 			continue
 		}
-		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('mail.mailbox','queued',JSON_OBJECT('mailboxId',?,'passwordHash',?))`, boxID, hash)
+		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('mail.mailbox','queued',JSON_OBJECT('mailboxId',?,'passwordHash',?))`, boxID, security.SealJobSecret(hash))
 	}
 	for _, raw := range anyList(result["forwarders"]) {
 		fwd, _ := raw.(map[string]any)

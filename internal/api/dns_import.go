@@ -254,6 +254,8 @@ func (s *Server) importDNSZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	records, bad := parseZoneFile(domain, body.ZoneFile)
+	auditNote(r, "domain", domain)
+	auditNote(r, "records", len(records))
 	// The import replaces the zone: a record left out would be lost, so nothing is changed.
 	if len(bad) > 0 {
 		writeError(w, 400, "validation_failed", "These lines cannot be imported, so nothing was changed: "+strings.Join(bad, " | "))

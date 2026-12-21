@@ -188,6 +188,10 @@ if [ -d "$WORK/new/etc/letsencrypt/live" ] && [ ! -d /etc/letsencrypt/live ]; th
 	mkdir -p /etc/letsencrypt
 	cp -a "$WORK/new/etc/letsencrypt/." /etc/letsencrypt/
 fi
+# The destinations added on this server are sealed with the key it had until now.
+if [ -f "$KEEP/otono/totp.key" ] && ! otono reseal-destinations "$KEEP/otono/totp.key"; then
+	echo "note: the login of a backup destination could not be taken over (above): add that destination again" >&2
+fi
 # The SELinux module it stands for is not in the backup: the slow log sets itself up again.
 rm -f /etc/otono/php-trace/slowlog.ready
 restorecon -R /etc/otono /etc/opendkim /etc/letsencrypt 2>/dev/null || true

@@ -38,6 +38,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "api" { // `otono api ...` (cli.go)
 		os.Exit(runCLI(os.Args[2:]))
 	}
+	if len(os.Args) == 3 && os.Args[1] == "reseal-destinations" { // destinations.go
+		os.Exit(runResealDestinations(os.Args[2]))
+	}
 	// Anything else must not go on as a second control plane next to the running one. "otono" is the
 	// name for the command line (a link to this program), the service is "otonod".
 	if len(os.Args) > 1 || filepath.Base(os.Args[0]) == "otono" {
@@ -143,6 +146,11 @@ func main() {
 			log.Printf("2FA secrets: %v", err)
 		} else if n > 0 {
 			log.Printf("2FA secrets: %d encrypted", n)
+		}
+		if n, err := sealDestinations(db.DB, security.SealDestination); err != nil {
+			log.Printf("backup destination logins: %v", err)
+		} else if n > 0 {
+			log.Printf("backup destination logins: %d encrypted", n)
 		}
 		if err := db.ConvertACMEAuthority(); err != nil {
 			log.Printf("ACME certificate authority: %v", err)
