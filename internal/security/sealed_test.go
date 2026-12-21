@@ -81,3 +81,23 @@ func TestJobPayloadUnopenable(t *testing.T) {
 		t.Error("the job would run without its password")
 	}
 }
+
+// A payload stored before the key existed is sealed afterwards, once.
+func TestSealStoredJobPayload(t *testing.T) {
+	raw := []byte(`{"mailboxId":7,"password":"plain-pw"}`)
+	if _, changed := SealStoredJobPayload(raw); changed {
+		t.Fatal("sealed without a key")
+	}
+	useTestKey(t, "a")
+	sealed, changed := SealStoredJobPayload(raw)
+	if !changed || strings.Contains(string(sealed), "plain-pw") {
+		t.Fatalf("not sealed: %s", sealed)
+	}
+	if _, again := SealStoredJobPayload(sealed); again {
+		t.Fatal("sealed twice")
+	}
+	opened, err := OpenJobPayload(sealed)
+	if err != nil || !strings.Contains(string(opened), `"plain-pw"`) || !strings.Contains(string(opened), `"mailboxId":7`) {
+		t.Fatalf("opened: %s, %v", opened, err)
+	}
+}

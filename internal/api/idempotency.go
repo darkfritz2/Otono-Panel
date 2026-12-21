@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 )
 
 var idempotencyKeyRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,100}$`)
@@ -64,7 +65,13 @@ func (s *Server) idempotent(w http.ResponseWriter, r *http.Request, key string, 
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	sum := sha256.Sum256(append([]byte(r.Method+" "+r.URL.RequestURI()+"\n"), body...))
+	// The kind of sign-in is part of the request: a kept answer is given out before the handler's
+	// own checks run, so a token must not get the answer of a request that needed a panel session.
+	cred := "session"
+	if sessionFrom(r) == nil {
+		cred = r.Header.Get("Authorization")
+	}
+	sum := sha256.Sum256(append([]byte(cred+"\n"+r.Method+" "+r.URL.RequestURI()+"\n"), body...))
 	hash := hex.EncodeToString(sum[:])
 	_, _ = s.Store.DB.Exec("DELETE FROM idempotency_keys WHERE created_at < UTC_TIMESTAMP(3) - INTERVAL 1 DAY LIMIT 100")
 	if _, err := s.Store.DB.Exec("INSERT INTO idempotency_keys(user_id,idem_key,request_hash,status) VALUES (?,?,?,'pending')", userID, key, hash); err != nil {
@@ -127,7 +134,9 @@ func idempotencyScrub(body []byte) ([]byte, bool) {
 		switch t := x.(type) {
 		case map[string]any:
 			for k, val := range t {
-				if idempotencySecretRE.MatchString(k) {
+				text, _ := val.(string)
+				// A link with a query can carry a one-time sign-in; otpauth:// carries the 2FA secret.
+				if idempotencySecretRE.MatchString(k) || strings.Contains(text, "otpauth://") || (strings.Contains(text, "://") && strings.Contains(text, "?")) {
 					t[k] = "(shown once)"
 				} else {
 					t[k] = walk(val)

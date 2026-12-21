@@ -199,7 +199,7 @@ func (p *person) walkRoutes(area string) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(in) })
 	}
 	real := l.handler
-	l.handler = apiV1(l.s.middleware(mux))
+	l.handler = apiV1(l.s.middleware(l.s.auditRoutes(mux))) // the chain of Handler()
 	defer func() { l.handler = real }()
 	opened := 0
 	for pattern := range routes {

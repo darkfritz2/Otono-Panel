@@ -50,6 +50,26 @@ func SealJobPayload(payload map[string]any) map[string]any {
 	return out
 }
 
+// SealStoredJobPayload seals the secret fields of a stored payload that are still in clear (a
+// job queued before the key file existed). changed is false when there was nothing to do.
+func SealStoredJobPayload(raw []byte) (out []byte, changed bool) {
+	var fields map[string]any
+	if currentTOTPKey() == nil || json.Unmarshal(raw, &fields) != nil {
+		return raw, false
+	}
+	for _, name := range jobSecretFields {
+		if secret, ok := fields[name].(string); ok && secret != "" && !strings.HasPrefix(secret, jobSealPrefix+totpSealPrefix) {
+			fields[name] = SealJobSecret(secret)
+			changed = true
+		}
+	}
+	if !changed {
+		return raw, false
+	}
+	out, err := json.Marshal(fields)
+	return out, err == nil
+}
+
 // OpenJobPayload returns a stored payload with its secrets opened. One without sealed fields comes
 // back byte for byte.
 func OpenJobPayload(raw []byte) ([]byte, error) {
