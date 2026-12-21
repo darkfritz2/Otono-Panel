@@ -937,8 +937,8 @@ func olsStackReady(sites []map[string]any) ([]string, error) {
 			}
 		}
 	}
-	// The sites' lsphp versions first: the LiteSpeed repository may not build one for this OS
-	// (no lsphp74 for el10), and that must stop the switch before LiteSpeed Enterprise is
+	// The sites' lsphp versions first (a version LiteSpeed does not build for this OS stays on
+	// PHP-FPM): one that cannot be installed must stop the switch before LiteSpeed Enterprise is
 	// moved away or OpenLiteSpeed installed. lsphp RPMs live in lsphpNN folders, which
 	// lswsRemove keeps.
 	if !litespeedEnabled() {
@@ -953,6 +953,13 @@ func olsStackReady(sites []map[string]any) ([]string, error) {
 			continue
 		}
 		seen[version] = true
+		if phprt.NoLSPHP(version) {
+			if _, err := phpRuntimeInstalled(version, phprt.FPM); err != nil {
+				return notes, fmt.Errorf("%s: %w", str(site, "domain"), err)
+			}
+			notes = append(notes, "PHP "+version+" stays on PHP-FPM (LiteSpeed has no build of it)")
+			continue
+		}
 		rt, err := phprt.Get(version, phprt.LSPHP)
 		if err != nil {
 			return notes, err

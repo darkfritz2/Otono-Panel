@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"otonopanel/v3/internal/monitorsched"
+	"otonopanel/v3/internal/phprt"
 	"otonopanel/v3/internal/security"
 )
 
@@ -102,7 +103,9 @@ func (s *Server) traceSet(w http.ResponseWriter, r *http.Request) {
 	case "lsws", "litespeed":
 		engine = "lsws"
 	case "openlitespeed":
-		engine = "openlitespeed"
+		if phprt.HandlerFor(site.Engine, site.PHP) == phprt.LSPHP { // else its PHP-FPM pool is traced
+			engine = "openlitespeed"
+		}
 	}
 	until := time.Now().Add(time.Duration(body.Hours) * time.Hour).UTC()
 	if body.Mode == "off" {

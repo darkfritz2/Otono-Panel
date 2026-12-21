@@ -33,16 +33,16 @@ func phpHandlerParam(r *http.Request) string {
 // phpAvailable reports whether a version is installed for the handler an engine uses.
 func (s *Server) phpAvailable(version, engine string) bool {
 	var n int
-	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM php_versions WHERE version=? AND handler=?", version, phprt.HandlerFor(engine)).Scan(&n)
+	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM php_versions WHERE version=? AND handler=?", version, phprt.HandlerFor(engine, version)).Scan(&n)
 	return n > 0
 }
 
 // phpUnavailableMessage tells the user which PHP runtime to install.
 func phpUnavailableMessage(version, engine string) string {
-	if phprt.HandlerFor(engine) == phprt.LSPHP {
+	if phprt.HandlerFor(engine, version) == phprt.LSPHP {
 		return fmt.Sprintf("PHP %s (lsphp) is not installed for LiteSpeed; install it under PHP stacks", version)
 	}
-	return fmt.Sprintf("PHP %s (PHP-FPM) is not installed for Apache/NGINX; install it under PHP stacks", version)
+	return fmt.Sprintf("PHP %s (PHP-FPM) is not installed; install it under PHP stacks", version)
 }
 
 // listPHPVersions lists the installed PHP versions. Accounts see versions and handlers
@@ -64,7 +64,7 @@ func (s *Server) listPHPVersions(w http.ResponseWriter, r *http.Request) {
 			var v, h string
 			var d int
 			if rows.Scan(&v, &h, &d) == nil {
-				items = append(items, map[string]any{"version": v, "handler": h, "default": d != 0})
+				items = append(items, map[string]any{"version": v, "handler": h, "default": d != 0, "openlitespeed": phprt.HandlerFor("openlitespeed", v) == h})
 			}
 		}
 		writeJSON(w, 200, map[string]any{"items": items})
@@ -87,7 +87,7 @@ func (s *Server) listPHPVersions(w http.ResponseWriter, r *http.Request) {
 			var iniMap map[string]any
 			_ = json.Unmarshal(extensions, &ext)
 			_ = json.Unmarshal(ini, &iniMap)
-			items = append(items, map[string]any{"version": version, "handler": handler, "binary": binary, "service": service, "iniPath": iniPath, "extensions": ext, "ini": iniMap, "default": isDefault != 0, "updatedAt": updated})
+			items = append(items, map[string]any{"version": version, "handler": handler, "binary": binary, "service": service, "iniPath": iniPath, "extensions": ext, "ini": iniMap, "default": isDefault != 0, "openlitespeed": phprt.HandlerFor("openlitespeed", version) == handler, "updatedAt": updated})
 		}
 	}
 	writeJSON(w, 200, map[string]any{"items": items})
@@ -285,12 +285,17 @@ func (s *Server) syncPHPRuntimes(status map[string]any) {
 }
 
 func (s *Server) phpSitesUsing(version, handler string) int {
-	engines := "'apache','nginx'"
-	if handler == phprt.LSPHP {
-		engines = "'openlitespeed','litespeed','lsws'"
+	marks, args := "", []any{version}
+	for _, engine := range []string{"apache", "nginx", "openlitespeed", "litespeed", "lsws"} {
+		if phprt.HandlerFor(engine, version) == handler {
+			marks, args = marks+",?", append(args, engine)
+		}
+	}
+	if marks == "" {
+		return 0
 	}
 	var n int
-	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM sites WHERE php_version=? AND engine IN ("+engines+")", version).Scan(&n)
+	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM sites WHERE php_version=? AND engine IN ("+marks[1:]+")", args...).Scan(&n)
 	return n
 }
 

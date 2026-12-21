@@ -79,7 +79,7 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 	// Resolve the PHP runtime for this engine before anything is written.
 	var runtime *phprt.Runtime
 	if phpVersion != "" {
-		rt, err := phpRuntimeInstalled(phpVersion, phprt.HandlerFor(engine))
+		rt, err := phpRuntimeInstalled(phpVersion, phprt.HandlerFor(engine, phpVersion))
 		if err != nil {
 			return nil, err
 		}
@@ -146,7 +146,15 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 		// Per-site extensions: the vhost's own lsphp starts with the site's php.d
 		// (olsVhostConf adds PHP_INI_SCAN_DIR when the folder exists).
 		scanExisted := fileExists(olsScanDir(safe))
-		if runtime != nil {
+		if runtime != nil && runtime.Handler == phprt.FPM {
+			// No lsphp of this version: the site's PHP-FPM pool, as on Apache and NGINX.
+			pool, err := applySiteFPMPool(payload, *runtime, poolKey, siteFolders{username, domain, home, root, tmpDir}, children)
+			if err != nil {
+				return nil, err
+			}
+			undos = append(undos, pool.undo)
+			poolSocket, keepPool = pool.socket, pool.path
+		} else if runtime != nil {
 			_, on, off, err := phpSitePool(payload, *runtime, username, domain, home, root, tmpDir, olsScanDir(safe))
 			if err != nil {
 				return nil, err
@@ -157,7 +165,7 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 		} else {
 			_ = os.RemoveAll(olsScanRoot(safe))
 		}
-		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, Children: children, AppPort: appPort, Cache: cacheLines}, runtime)
+		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, Children: children, AppPort: appPort, Cache: cacheLines, FPMSocket: poolSocket}, runtime)
 		if err != nil {
 			if !scanExisted {
 				_ = os.RemoveAll(olsScanRoot(safe))
@@ -327,6 +335,9 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 	// The site now runs on its new stack: drop pools on other PHP versions and any
 	// OpenLiteSpeed vhost from a previous engine.
 	removeSitePools(poolKey, keepPool)
+	if ols && poolSocket != "" {
+		_ = os.RemoveAll(olsScanRoot(safe)) // the extensions are the pool's now
+	}
 	if !ols {
 		olsRemoveSites(func(site olsSite) bool { return site.Domain == domain })
 	}

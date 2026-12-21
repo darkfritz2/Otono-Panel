@@ -3411,8 +3411,9 @@ async function renderPHP(content) {
 }
 
 // A site's engine decides which PHP stack serves it.
-function phpHandlerFor(engine) {
-  return engine === 'openlitespeed' || engine === 'litespeed' ? 'lsphp' : 'fpm';
+// OpenLiteSpeed runs a version LiteSpeed does not build on PHP-FPM: the server says which (openlitespeed).
+function phpRunsOn(item, engine) {
+  return engine === 'openlitespeed' || engine === 'litespeed' ? item.openlitespeed : item.handler === 'fpm';
 }
 
 // phpHandlerLabel: the name shown for a PHP handler.
@@ -7146,7 +7147,7 @@ async function renderAccountPHP(content) {
     .map((x) => `<option value="${x.id}" ${x.id === site.id ? 'selected' : ''}>${esc(x.domain)}</option>`)
     .join('')}</select></label>
     <label class="small" style="margin-left:12px">PHP version <select id="php-version">${versions.items
-      .filter((v) => v.handler === phpHandlerFor(site.engine))
+      .filter((v) => phpRunsOn(v, site.engine))
       .map((v) => `<option ${v.version === site.phpVersion ? 'selected' : ''}>${esc(v.version)}</option>`)
       .join('')}</select></label> <button class="btn" id="php-set-version">Apply version</button></div>
     <div class="card" style="margin-top:14px"><h2>php.ini overrides</h2>${ini.error ? `<p class="small muted">${esc(ini.error)}</p>` : ''}<div class="grid cols-2">${keys.map((k) => iniField(k, ini.settings?.[k] ?? ini.defaults?.[k] ?? '')).join('')}</div>

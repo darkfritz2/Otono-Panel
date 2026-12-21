@@ -3,13 +3,16 @@
 // Two stacks exist side by side:
 //   - "fpm": PHP-FPM for Apache and NGINX sites. 8.3 is the system (AppStream) PHP;
 //     every other version is a Remi software collection (phpXY-php-fpm).
-//   - "lsphp": LiteSpeed's lsphpXY, run by OpenLiteSpeed through LSAPI.
+//   - "lsphp": LiteSpeed's lsphpXY, run by OpenLiteSpeed through LSAPI. Where LiteSpeed
+//     builds none (NoLSPHP), OpenLiteSpeed sites run on PHP-FPM too.
 package phprt
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 const (
@@ -22,6 +25,7 @@ const (
 
 var (
 	versionRE  = regexp.MustCompile(`^(7\.4|8\.[0-6])$`)
+	releaseRE  = regexp.MustCompile(`(?m)^VERSION_ID="?([0-9.]+)`)
 	remiPkgRE  = regexp.MustCompile(`^php([78][0-9])-php-`)
 	lsphpPkgRE = regexp.MustCompile(`^lsphp([78][0-9])-`)
 	remiDirRE  = regexp.MustCompile(`^/etc/opt/remi/php([0-9]{2})/php-fpm\.d$`)
@@ -47,11 +51,32 @@ func ValidVersion(version string) bool { return versionRE.MatchString(version) }
 // Digits turns "8.4" into "84".
 func Digits(version string) string { return strings.ReplaceAll(version, ".", "") }
 
-// HandlerFor returns the PHP handler a web engine runs.
-func HandlerFor(engine string) string {
-	// lsws: LiteSpeed Enterprise runs PHP through lsphp too (it ignores PHP-FPM handlers).
-	if engine == "openlitespeed" || engine == "litespeed" || engine == "lsws" {
+// elRelease is VERSION_ID of the OS ("10.1"); a variable for the tests.
+// shortcut: of this server, also for a site on another node; ask the node's agent once nodes run
+// different OS releases.
+var elRelease = sync.OnceValue(func() string {
+	raw, _ := os.ReadFile("/etc/os-release")
+	if m := releaseRE.FindStringSubmatch(string(raw)); m != nil {
+		return m[1]
+	}
+	return ""
+})
+
+// NoLSPHP reports whether LiteSpeed builds no lsphp of a version for this OS: 7.4 and 8.0 on EL10.
+func NoLSPHP(version string) bool {
+	return strings.HasPrefix(elRelease(), "10") && (version == "7.4" || version == "8.0")
+}
+
+// HandlerFor returns the PHP handler a web engine runs a version with.
+func HandlerFor(engine, version string) string {
+	switch engine {
+	case "openlitespeed", "litespeed":
+		if NoLSPHP(version) {
+			return FPM // OpenLiteSpeed passes PHP to the site's PHP-FPM pool instead
+		}
 		return LSPHP
+	case "lsws":
+		return LSPHP // LiteSpeed Enterprise ignores PHP-FPM handlers
 	}
 	return FPM
 }

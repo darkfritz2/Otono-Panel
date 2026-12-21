@@ -580,6 +580,7 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 			return nil, fmt.Errorf("userdel %s: %s", username, strings.TrimSpace(string(out)))
 		}
 	}
+	forgetLiftedQuota(username)
 	if account != nil { // a forced userdel: the uid will be used again
 		_ = exec.Command("pkill", "-KILL", "-u", account.Uid).Run()
 		quarantineForget(account.Uid)

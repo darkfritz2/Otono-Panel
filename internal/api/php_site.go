@@ -67,7 +67,7 @@ func (s *Server) phpSiteSettings(w http.ResponseWriter, r *http.Request) {
 	var version, engine, rawSettings, rawExts string
 	_ = s.Store.DB.QueryRow("SELECT php_version,engine FROM sites WHERE id=?", siteID).Scan(&version, &engine)
 	_ = s.Store.DB.QueryRow("SELECT settings,extensions FROM site_php_settings WHERE site_id=?", siteID).Scan(&rawSettings, &rawExts)
-	handler := phprt.HandlerFor(engine)
+	handler := phprt.HandlerFor(engine, version)
 	settings := map[string]string{}
 	_ = json.Unmarshal([]byte(rawSettings), &settings)
 	on, off := store.PHPExtChoices(rawExts)

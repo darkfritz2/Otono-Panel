@@ -574,10 +574,10 @@ func (w *Worker) installedPHPFor(want, engine string) string {
 		return ""
 	}
 	installed := []string{}
-	if rows, err := w.Store.DB.Query("SELECT version FROM php_versions WHERE handler=?", phprt.HandlerFor(engine)); err == nil {
+	if rows, err := w.Store.DB.Query("SELECT version,handler FROM php_versions"); err == nil {
 		for rows.Next() {
-			var v string
-			if rows.Scan(&v) == nil {
+			var v, handler string
+			if rows.Scan(&v, &handler) == nil && handler == phprt.HandlerFor(engine, v) {
 				installed = append(installed, v)
 			}
 		}

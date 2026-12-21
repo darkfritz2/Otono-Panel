@@ -43,6 +43,19 @@ func TestLiftedQuota(t *testing.T) {
 	if left, _ := os.ReadDir(quotaLiftDir); len(left) != 0 {
 		t.Errorf("left behind: %v", left)
 	}
+	// Limits that still wait follow a renamed account and go with a removed one.
+	failure = errors.New("no quotas here")
+	if err := liftQuota("zzone", quotaLimits{"/home/zzone", 500, 9}); err != nil {
+		t.Fatal(err)
+	}
+	restoreQuota("zzone")
+	renameLiftedQuota("zzone", "zztwo", "/home/zztwo")
+	calls = nil
+	restoreLiftedQuotas()
+	want("renamed", "zztwo /home/zztwo 500 9")
+	forgetLiftedQuota("zztwo")
+	restoreLiftedQuotas()
+	want("removed")
 	// A restore the account started sends no limits, and nothing of root's is touched.
 	for _, payload := range []map[string]any{
 		{"username": "zzone", "homeDir": "/home/zzone"},

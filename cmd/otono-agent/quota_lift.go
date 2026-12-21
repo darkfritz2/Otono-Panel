@@ -103,6 +103,33 @@ func changeQuota(username, home string, diskMB, inodes int) (string, error) {
 	return out, err
 }
 
+// forgetLiftedQuota drops the limits of a removed account: a new one with its name must not get them.
+func forgetLiftedQuota(username string) {
+	quotaLiftMu.Lock()
+	defer quotaLiftMu.Unlock()
+	delete(quotaLifted, username)
+	_ = os.Remove(quotaLiftPath(username))
+}
+
+// renameLiftedQuota keeps limits that wait to be set again with an account that gets a new name.
+func renameLiftedQuota(username, newName, newHome string) {
+	quotaLiftMu.Lock()
+	defer quotaLiftMu.Unlock()
+	raw, err := os.ReadFile(quotaLiftPath(username))
+	if err != nil {
+		return
+	}
+	var limits quotaLimits
+	if json.Unmarshal(raw, &limits) == nil {
+		limits.Home = newHome
+		raw, _ = json.Marshal(limits)
+		if err := writeFileAtomic(quotaLiftPath(newName), raw, 0600); err != nil {
+			log.Printf("disk limit of %s: %v", newName, err)
+		}
+	}
+	_ = os.Remove(quotaLiftPath(username))
+}
+
 // restoreLiftedQuotas runs when the agent starts: no restore is running then.
 func restoreLiftedQuotas() {
 	paths, _ := filepath.Glob(quotaLiftPath("*"))

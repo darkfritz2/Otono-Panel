@@ -662,6 +662,8 @@ type olsSite struct {
 	// Access is the .htaccess access blocks (contexts, rewrites), rendered by olsApplySite
 	// before it takes olsMu, as the scan walks the whole document root.
 	Access [2]string
+	// FPMSocket is the site's PHP-FPM socket when LiteSpeed has no lsphp of its PHP version.
+	FPMSocket string
 	// Cache is the site's "module cache" block (lscache.go); empty behind NGINX.
 	Cache string
 }
@@ -1084,12 +1086,20 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	if rt == nil {
 		return b.String()
 	}
-	// /tmp/lshttpd is OpenLiteSpeed's own socket directory, created at start (PrivateTmp=false).
-	fmt.Fprintf(&b, "extprocessor otono-lsphp {\n  type                    lsapi\n  address                 uds://tmp/lshttpd/otono-%s.sock\n", site.Safe)
 	children := site.Children
 	if children < 1 {
 		children = 10
 	}
+	if rt.Handler == phprt.FPM {
+		// The pool sets open_basedir, the temporary folders and the error log (applySiteFPMPool).
+		// More connections than workers: PHP-FPM queues the rest itself.
+		fmt.Fprintf(&b, "extprocessor otono-fpm {\n  type                    fcgi\n  address                 uds:/%s\n  maxConns                %d\n", site.FPMSocket, 2*children)
+		b.WriteString("  initTimeout             60\n  retryTimeout            0\n  persistConn             0\n  respBuffer              0\n  autoStart               0\n}\n\n")
+		b.WriteString("scripthandler  {\n  add                     fcgi:otono-fpm php\n}\n")
+		return b.String()
+	}
+	// /tmp/lshttpd is OpenLiteSpeed's own socket directory, created at start (PrivateTmp=false).
+	fmt.Fprintf(&b, "extprocessor otono-lsphp {\n  type                    lsapi\n  address                 uds://tmp/lshttpd/otono-%s.sock\n", site.Safe)
 	fmt.Fprintf(&b, "  maxConns                %d\n  env                     PHP_LSAPI_CHILDREN=%d\n  env                     LSAPI_AVOID_FORK=200M\n", children, children)
 	if scan := olsScanDir(site.Safe); fileExists(scan) {
 		fmt.Fprintf(&b, "  env                     PHP_INI_SCAN_DIR=%s\n", scan)

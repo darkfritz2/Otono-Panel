@@ -3,8 +3,11 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+
+	"otonopanel/v3/internal/phprt"
 )
 
 func TestParseHtaccessAccess(t *testing.T) {
@@ -29,8 +32,13 @@ func TestParseHtaccessAccess(t *testing.T) {
 			func(r htaccessRules) bool { return r.deny[0] == "198.51.100.9" && len(r.allow) == 0 }},
 		{"files deny", "<Files \"wp-config.php\">\nOrder allow,deny\nDeny from all\n</Files>\n<FilesMatch \"\\.(ini|log)$\">\nRequire all denied\n</FilesMatch>\n",
 			func(r htaccessRules) bool {
-				return len(r.deniedFiles) == 2 && r.deniedFiles[0] == `/wp-config\.php(/|$)` && !r.denyAll && len(r.problems) == 0
+				return len(r.files) == 2 && r.files[0] == fileRule{`/wp-config\.php(/|$)`, false} && !r.denyAll && len(r.problems) == 0
 			}},
+		{"files open", "Deny from all\n<FilesMatch \"^a\\.css$\">\n<IfModule !mod_authz_core.c>\nAllow from all\n</IfModule>\n<IfModule mod_authz_core.c>\nRequire all granted\n</IfModule>\n</FilesMatch>\n",
+			func(r htaccessRules) bool {
+				return r.denyAll && len(r.files) == 1 && r.files[0] == fileRule{`/a\.css(/|$)`, true} && len(r.problems) == 0
+			}},
+		{"files both", "<Files a>\nAllow from all\nDeny from all\n</Files>\n", func(r htaccessRules) bool { return len(r.problems) == 1 && len(r.files) == 0 }},
 		{"host name", "Deny from all\nAllow from example.com\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
 		{"group", "AuthType Basic\nAuthGroupFile /x\nRequire group admins\n", func(r htaccessRules) bool { return len(r.problems) == 2 }},
 		{"satisfy any", "Require valid-user\nSatisfy any\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
@@ -78,6 +86,7 @@ func TestOLSAccessScan(t *testing.T) {
 	write("open/.htaccess", "RewriteEngine On\n")
 	write("vendor/.htaccess", "Deny from all\n")
 	write("bad name/x/.htaccess", "Require all denied\n")
+	write("bad 'name/pw/.htaccess", "Require ip 192.0.2.1\n")
 	folders, problems := olsAccessScan(root, home)
 	if len(problems) != 2 || !strings.Contains(strings.Join(problems, "|"), "Require host") || !strings.Contains(strings.Join(problems, "|"), "folder name") {
 		t.Fatalf("problems = %v", problems)
@@ -94,8 +103,8 @@ func TestOLSAccessScan(t *testing.T) {
 			t.Errorf("contexts lack:\n%s\n--- got:\n%s", want, contexts)
 		}
 	}
-	if !strings.Contains(contexts, "context /vendor/ {") || strings.Contains(contexts, "bad name") || !strings.Contains(contexts, "context / {\n  location                "+root+"/\n  allowBrowse             1\n  accessControl  {\n    deny                  ALL") {
-		t.Errorf("vendor/ or the unsafe folder (closed via its parent, the root):\n%s", contexts)
+	if !strings.Contains(contexts, "context /vendor/ {") || strings.Contains(contexts, "context /bad") || strings.Contains(contexts, "context / {") {
+		t.Errorf("vendor/ or the unsafe folders:\n%s", contexts)
 	}
 	// Behind a proxy, IP rules close the folder.
 	if c, _ := olsAccessBlocks(olsSite{}, []olsFolderAccess{{uri: "/ip/", dir: root + "/ip", rules: htaccessRules{allow: []string{"10.0.0.0/8"}}}}, false); !strings.Contains(c, "deny                  ALL") || strings.Contains(c, "10.0.0.0") {
@@ -111,10 +120,108 @@ func TestOLSAccessScan(t *testing.T) {
 	if !strings.Contains(rewrites, "RewriteCond %{REQUEST_URI} ^/admin/sub/\nRewriteCond %{REQUEST_URI} /secret\\.txt(/|$)\nRewriteRule .* - [F,L]\n") {
 		t.Errorf("rewrites:\n%s", rewrites)
 	}
+	for _, want := range []string{"^/bad[^/]+name/x/", "^/bad[^/]+name/pw/"} {
+		if !strings.Contains(rewrites, "RewriteCond %{REQUEST_URI} "+want+"\nRewriteRule .* - [F,L]\n") {
+			t.Errorf("%s is not closed:\n%s", want, rewrites)
+		}
+	}
 	// Replacing the blocks in a vhost leaves the rest alone.
 	conf := "a\n" + olsFilesBegin + "\nold\n" + olsFilesEnd + "\nb\n" + olsAccessBegin + "\nold\n" + olsAccessEnd + "\nc\n"
 	got := olsWithAccess(conf, olsAccessBegin+"\nNEW\n"+olsAccessEnd+"\n", olsFilesBegin+"\nNEWF\n"+olsFilesEnd+"\n")
 	if got != "a\n"+olsFilesBegin+"\nNEWF\n"+olsFilesEnd+"\nb\n"+olsAccessBegin+"\nNEW\n"+olsAccessEnd+"\nc\n" {
 		t.Errorf("olsWithAccess:\n%s", got)
+	}
+}
+
+// olsDenies reads the generated rewrite rules as OpenLiteSpeed does: every condition of a rule must hold.
+func olsDenies(rewrites, uri string) bool {
+	match := true
+	for _, line := range strings.Split(rewrites, "\n") {
+		if cond, ok := strings.CutPrefix(line, "RewriteCond %{REQUEST_URI} "); ok {
+			re, not := strings.CutPrefix(cond, "!")
+			match = match && regexp.MustCompile(re).MatchString(uri) != not
+		} else if strings.HasPrefix(line, "RewriteRule") {
+			if match {
+				return true
+			}
+			match = true
+		}
+	}
+	return false
+}
+
+// Files that a <Files> block opens in a closed folder (Akismet's own .htaccess) stay open, and nothing else.
+func TestOLSOpenFiles(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "public_html")
+	for rel, text := range map[string]string{
+		".htaccess":                          "<FilesMatch \"\\.(php|png)$\">\nDeny from all\n</FilesMatch>\n<Files index.php>\nAllow from all\n</Files>\n",
+		"p/akismet/.htaccess":                "Require all denied\n<FilesMatch \"^(form\\.js|logo@2x\\.png|.*\\.css)$\">\nRequire all granted\n</FilesMatch>\n",
+		"p/akismet/open/.htaccess":           "Require all granted\n",
+		"p/akismet/pw/.htaccess":             "Require ip 192.0.2.1\n",
+		"p/akismet/pw/files/.htaccess":       "Deny from all\n",
+		"p/akismet/inherit/.htaccess":        "<Files x.js>\nRequire all denied\n</Files>\n",
+		"My App v1 (new)/vendor/.htaccess":   "Deny from all\n",
+		"My App v1 (new)/akismet2/.htaccess": "Deny from all\n<Files a.js>\nAllow from all\n</Files>\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, rel)), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, rel), []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folders, problems := olsAccessScan(root, home)
+	if len(problems) != 0 {
+		t.Fatalf("problems: %q", problems)
+	}
+	contexts, rewrites := olsAccessBlocks(olsSite{Domain: "a.test"}, folders, true)
+	for uri, denied := range map[string]bool{
+		"/index.php": false, "/a.php": true, "/a.php/index.php": true, "/sub/index.php": false, "/a.txt": false,
+		"/p/akismet/": true, "/p/akismet/akismet.php": true, "/p/akismet/readme.txt": true,
+		"/p/akismet/form.js": false, "/p/akismet/_inc/form.js": false, "/p/akismet/_inc/logo@2x.png": false, "/p/akismet/_inc/x.css": false,
+		"/p/akismet/akismet.php/form.js": true, "/p/akismet/akismet.php/x.css": true, "/p/akismet/xform.js": true, "/p/akismet/form.js.php": true,
+		"/p/akismet2/a.txt": false, "/p/form.txt": false, "/p/logo@2x.png": true,
+		"/p/akismet/open/a.txt": false, "/p/akismet/pw/a.txt": false,
+		"/p/akismet/inherit/a.txt": true, "/p/akismet/inherit/form.js": false, "/p/akismet/inherit/x.js": true,
+		"/My App v1 (new)/vendor/a.txt": true, "/My%20App%20v1%20(new)/vendor/a.txt": true, "/My App v1 (new)/a.txt": false,
+		"/My App v1 (new)/akismet2/b.js": true,
+	} {
+		if olsDenies(rewrites, uri) != denied {
+			t.Errorf("%s: denied = %v\n%s", uri, !denied, rewrites)
+		}
+	}
+	// Each deny rewrite has its context (Go's regexp has no lookahead: only the text is compared).
+	if n := strings.Count(rewrites, "[F,L]"); n == 0 || strings.Count(contexts, "context exp:^(?=(?:^/") != n {
+		t.Errorf("%d deny rewrites, contexts:\n%s", n, contexts)
+	}
+	for uri, want := range map[string]bool{"/p/akismet/": false, "/p/akismet/pw/": true, "/": false} {
+		if strings.Contains(contexts, "context "+uri+" {") != want {
+			t.Errorf("context %s: want %v\n%s", uri, want, contexts)
+		}
+	}
+	// In a folder with a password such a block cannot be kept: refused, and the folder is closed.
+	if err := os.WriteFile(filepath.Join(root, "p/akismet/pw/.htaccess"), []byte("Require ip 192.0.2.1\n<Files a>\nRequire all granted\n</Files>\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if folders, problems = olsAccessScan(root, home); len(problems) != 1 {
+		t.Errorf("open file in a restricted folder: %q", problems)
+	}
+	if contexts, _ = olsAccessBlocks(olsSite{Domain: "a.test"}, folders, true); strings.Contains(contexts, "192.0.2.1") {
+		t.Errorf("that folder is not closed:\n%s", contexts)
+	}
+}
+
+// A PHP version without lsphp goes to the site's PHP-FPM pool, and no lsphp is started for it.
+func TestOLSVhostFPM(t *testing.T) {
+	rt, _ := phprt.Get("7.4", phprt.FPM)
+	conf := olsVhostConf(olsSite{Domain: "a.test", User: "nobody", Root: "/home/a/public_html", Safe: "a_test", Children: 5, FPMSocket: "/run/php-fpm/otono-a-a_test-74.sock"}, &rt)
+	for _, want := range []string{"  type                    fcgi\n  address                 uds://run/php-fpm/otono-a-a_test-74.sock\n", "add                     fcgi:otono-fpm php\n"} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("no %q in\n%s", want, conf)
+		}
+	}
+	if strings.Contains(conf, "lsphp") || strings.Contains(conf, "phpIniOverride") {
+		t.Errorf("lsphp settings:\n%s", conf)
 	}
 }

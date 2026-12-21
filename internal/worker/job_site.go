@@ -330,7 +330,7 @@ func (w *Worker) addLSPHPVersions(sites []map[string]any) {
 	for _, site := range sites {
 		version, _ := site["phpVersion"].(string)
 		rt, err := phprt.Get(version, phprt.LSPHP)
-		if version == "" || err != nil {
+		if version == "" || err != nil || phprt.NoLSPHP(version) {
 			continue
 		}
 		res, err := w.Store.DB.Exec(`INSERT IGNORE INTO php_versions(version,handler,fpm_binary,fpm_service,ini_path,extensions,ini,is_default) VALUES (?,?,?,?,?,'[]',?,0)`,

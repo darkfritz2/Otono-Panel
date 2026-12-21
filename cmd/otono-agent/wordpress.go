@@ -316,7 +316,7 @@ func wpSiteOf(payload map[string]any) (wpSite, error) {
 // wpPHP is the PHP of the website itself: a plugin update is picked by the PHP version that asks
 // for it, so another one could install a release the site cannot run.
 func wpPHP(version, engine string) string {
-	for _, handler := range []string{phprt.HandlerFor(engine), phprt.FPM} {
+	for _, handler := range []string{phprt.HandlerFor(engine, version), phprt.FPM} {
 		if rt, err := phprt.Get(version, handler); err == nil && fileExists(rt.CLI) {
 			return rt.CLI
 		}

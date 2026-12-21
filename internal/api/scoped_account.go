@@ -61,7 +61,7 @@ func (s *Server) phpUserINI(w http.ResponseWriter, r *http.Request) {
 	payload := map[string]any{"username": username, "homeDir": home, "documentRoot": strings.TrimPrefix(docroot, home)}
 	var version, engine string
 	_ = s.Store.DB.QueryRow("SELECT php_version,engine FROM sites WHERE id=?", siteID).Scan(&version, &engine)
-	payload["version"], payload["handler"] = version, phprt.HandlerFor(engine)
+	payload["version"], payload["handler"] = version, phprt.HandlerFor(engine, version)
 	if r.Method == http.MethodPatch {
 		var body struct {
 			Settings map[string]string `json:"settings"`

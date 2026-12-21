@@ -213,6 +213,7 @@ func renameFollow(payload map[string]any, oldName, newName, home, newHome string
 			warnings = append(warnings, what+": "+err.Error())
 		}
 	}
+	renameLiftedQuota(oldName, newName, newHome)
 	// The group, when a crash came between usermod and groupmod.
 	if account, err := user.Lookup(newName); err == nil {
 		if group, err := user.LookupGroupId(account.Gid); err == nil && group.Name == oldName {
