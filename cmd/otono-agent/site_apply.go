@@ -678,20 +678,21 @@ func nginxCacheLines(cacheZone string, cacheTTL int) string {
 // nginxApacheSite is the NGINX server in front of a site on Apache (127.0.0.1:8008, plain HTTP).
 //
 // Apache writes "http://" in the redirects it makes itself (a folder without its last slash,
-// RewriteRule [R]), so a visitor on HTTPS would be sent to HTTP. The proxy_redirect lines, of which
-// the first match counts, put the visitor's scheme back for the site's own name. A redirect to the
-// address just asked for is left alone: an application that turns HTTPS into HTTP would loop.
-// shortcut: that match is by prefix, so a request for "/" keeps every http:// redirect; a map on
-// $upstream_http_location can tell them apart if a site needs it.
+// RewriteRule [R]), so a visitor on HTTPS would be sent to HTTP. proxy_redirect puts the visitor's
+// scheme back for the site's own name. A redirect to the address just asked for is left alone: an
+// application that turns HTTPS into HTTP would loop. The map finds it, as proxy_redirect only
+// compares the start; every site file defines the same map, which NGINX allows.
 func nginxApacheSite(listen, domain, cacheLines string) string {
-	return fmt.Sprintf(`server {
+	return fmt.Sprintf(`map "$request_uri $upstream_http_location" $otono_redirect_from {
+    default "http://";
+    "~^(\S+) http://[^/]+\1$" "-";
+}
+server {
     listen %s;
     server_name %s;
     location / {
 %s        proxy_pass http://127.0.0.1:8008;
-        proxy_redirect http://$host$uri/ $scheme://$host$uri/;
-        proxy_redirect http://$host$request_uri http://$host$request_uri;
-        proxy_redirect http://$host/ $scheme://$host/;
+        proxy_redirect $otono_redirect_from$host/ $scheme://$host/;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
@@ -712,8 +713,9 @@ func nginxOwnSite(listen, domain, root, phpBlock string) string {
 	folder := ""
 	for depth := 1; depth <= 3; depth++ {
 		folder += "/[^/]+"
-		// "/-" is what a shallower address tests: never the document root, which comes last.
-		front += fmt.Sprintf("        set $otono_wp%d /-;\n        if ($uri ~ ^(%s)/) { set $otono_wp%d $1; }\n", depth, folder, depth)
+		// "/-/-/-/-" is what a shallower address tests: never the document root, which comes last.
+		// A named capture: "set" would escape $1, and "my folder" would not be found.
+		front += fmt.Sprintf("        set $otono_wp%[1]d /-/-/-/-;\n        if ($uri ~ ^(?<otono_dir%[1]d>%[2]s)/) { set $otono_wp%[1]d $otono_dir%[1]d; }\n", depth, folder)
 	}
 	for depth := 3; depth >= 1; depth-- {
 		front += fmt.Sprintf("        if (-f $document_root$otono_wp%d/wp-load.php) { rewrite ^ $otono_wp%d/index.php last; }\n", depth, depth)
