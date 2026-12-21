@@ -920,7 +920,7 @@ const NAV = {
           'Mail server settings',
           'spamassassin clamav antivirus mailscanner smtp checks greylisting blocklist rbl send limit tls certificate postfix',
         ],
-        ['mailqueue', 'Mail queue', 'postfix queue flush'],
+        ['mailqueue', 'Mail queues', 'postfix queue flush frozen deferred retry delete spam queued'],
         [
           'mailfilter',
           'Mail filtering',
@@ -1564,7 +1564,20 @@ async function renderPage() {
 
 // Pages for features added after the main screens live in pages-extra.js, loaded on first use.
 let extraPages = null;
-const extraUI = () => ({ api, head, field, openModal, toast, esc, badge, renderPage, renderSoon, state, selectSearch });
+const extraUI = () => ({
+  api,
+  head,
+  field,
+  openModal,
+  toast,
+  esc,
+  badge,
+  navigate,
+  renderPage,
+  renderSoon,
+  state,
+  selectSearch,
+});
 
 // renderSoon: draw the page again after a background step on the server, unless the user has gone
 // to another page by then (a redraw there would empty a form they are typing in).
@@ -1604,7 +1617,6 @@ async function renderRoute(route, content) {
   if (route === 'cron') return renderCron(content);
   if (route === 'stats') return renderStats(content);
   if (route === 'dns') return renderDNS(content);
-  if (route === 'mailqueue') return renderMailQueue(content);
   if (route === 'mailtracking') return renderMailTracking(content);
   if (route === 'waf') return renderWAF(content);
   if (route === 'databases') return renderDatabases(content);
@@ -4313,125 +4325,6 @@ async function renderWAF(content) {
     renderPage();
   };
   if (state.user.role === 'admin') await (await import('./waf.js')).wafRules(content, extraUI());
-}
-
-// ---- Admin: mail queue (/mailqueue) --------------------------------------------------------
-async function renderMailQueue(content) {
-  // The filter lives in the page address (/mailqueue?queue=hold&account=3), so a refresh, a
-  // bookmark or Back keeps it. "<>" in the sender box asks for bounces: it sets the bounces flag
-  // and sends no sender text.
-  const p = new URLSearchParams(location.search);
-  const f = {
-    queue: ['active', 'deferred', 'hold', 'incoming'].includes(p.get('queue')) ? p.get('queue') : '',
-    sender: p.get('sender') || '',
-    recipient: p.get('recipient') || '',
-    olderHours: (p.get('olderHours') || '').match(/^\d{1,6}$/)?.[0] || '',
-    account: (p.get('account') || '').match(/^\d{1,10}$/)?.[0] || '',
-  };
-  const filter = {
-    queue: f.queue,
-    sender: f.sender === '<>' ? '' : f.sender,
-    recipient: f.recipient,
-    olderHours: Number(f.olderHours) || 0,
-    bounces: f.sender === '<>',
-    account: Number(f.account) || 0,
-  };
-  const qs = new URLSearchParams({
-    queue: filter.queue,
-    sender: filter.sender,
-    recipient: filter.recipient,
-    olderHours: filter.olderHours,
-    bounces: filter.bounces ? '1' : '',
-    account: filter.account || '',
-  });
-  const [data, accounts] = await Promise.all([api(`/api/mail/queue?${qs}`), api('/api/accounts')]);
-  const entries = data.entries || [];
-  const top = (list) =>
-    (list || []).map((x) => `${esc(x.name)} <span class="muted">${x.count}</span>`).join('<br>') ||
-    '<span class="muted">none</span>';
-  const opt = (v, l) => `<option value="${v}" ${f.queue === v ? 'selected' : ''}>${l}</option>`;
-  content.innerHTML = head(
-    'Mail Queue',
-    'Find queued mail by queue, sender, recipient or age, and act on one message or on all that match.',
-    `<button class="btn" id="queue-flush">Retry all now</button> <button class="btn" id="queue-refresh">Refresh</button>`,
-  );
-  content.innerHTML += `<div class="grid cols-3" style="margin-bottom:14px"><div class="card"><div class="stat-label">Queued</div><div class="small">${
-    Object.entries(data.byQueue || {})
-      .map(([k, n]) => `${esc(k)}: ${n}`)
-      .join('<br>') || 'Queue is empty.'
-  }</div></div><div class="card"><div class="stat-label">Top senders</div><div class="small">${top(data.topSenders)}</div></div><div class="card"><div class="stat-label">Top recipient domains</div><div class="small">${top(data.topDomains)}</div></div></div>
-    <div class="card"><form id="queue-find" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">
-      <div class="field"><label>Queue</label><select name="queue">${opt('', 'All')}${opt('active', 'Active')}${opt('deferred', 'Deferred')}${opt('hold', 'On hold')}${opt('incoming', 'Incoming')}</select></div>
-      <div class="field"><label>Sender contains (&lt;&gt; = bounces)</label><input name="sender" value="${esc(f.sender)}"></div>
-      <div class="field"><label>Recipient contains</label><input name="recipient" value="${esc(f.recipient)}"></div>
-      <div class="field"><label>Older than (hours)</label><input name="olderHours" type="number" min="0" value="${esc(f.olderHours)}" style="width:110px"></div>
-      <div class="field"><label>Account (its domains and mailboxes)</label><input id="queue-account-q" placeholder="Search" style="width:110px"> <select name="account" id="queue-account"><option value="">All</option>${(accounts.items || []).map((a) => `<option value="${a.id}" ${String(a.id) === String(f.account || '') ? 'selected' : ''}>${esc(a.domain)} (${esc(a.username)})</option>`).join('')}</select></div>
-      <button class="btn">Show</button></form>
-      <p class="small" style="margin:10px 0 0"><strong>${data.count || 0}</strong> matching${data.count > entries.length ? ` (first ${entries.length} shown)` : ''}. All matching: <button class="btn sm" data-queue-bulk="requeue">Requeue</button> <button class="btn sm" data-queue-bulk="hold">Hold</button> <button class="btn sm" data-queue-bulk="release">Release from hold</button> <button class="btn sm danger" data-queue-bulk="delete">Delete</button></p>
-      <div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Queue ID</th><th>Queue</th><th>Arrived</th><th>Size</th><th>Sender</th><th>Recipients</th><th>Reason</th><th></th></tr></thead><tbody>${entries.map((q) => `<tr><td class="mono small">${esc(q.id)}</td><td class="small">${esc(q.queue)}</td><td class="small">${esc(new Date(q.arrival).toLocaleString())}</td><td>${esc(q.size)}</td><td class="small">${esc(q.sender)}</td><td class="small">${(q.recipients || []).map(esc).join('<br>')}</td><td class="small muted">${esc(q.reason || '')}</td><td style="white-space:nowrap">${q.queue === 'hold' ? `<button class="btn sm" data-queue-one="release" data-id="${esc(q.id)}">Release</button>` : `<button class="btn sm" data-queue-one="hold" data-id="${esc(q.id)}">Hold</button>`} <button class="btn sm" data-queue-one="requeue" data-id="${esc(q.id)}">Requeue</button> <button class="btn sm danger" data-queue-one="delete" data-id="${esc(q.id)}">Delete</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No queued message matches.</td></tr>'}</tbody></table></div></div>`;
-  document.getElementById('queue-refresh').onclick = () => renderPage();
-  document.getElementById('queue-flush').onclick = async () => {
-    await api('/api/mail/queue', { method: 'POST', body: JSON.stringify({ action: 'flush' }) });
-    toast('Delivery retried');
-    renderPage();
-  };
-  document.getElementById('queue-find').onsubmit = (e) => {
-    e.preventDefault();
-    const v = Object.fromEntries(new FormData(e.target).entries());
-    const next = new URLSearchParams();
-    for (const [k, val] of Object.entries({
-      queue: v.queue,
-      sender: v.sender.trim(),
-      recipient: v.recipient.trim(),
-      olderHours: v.olderHours,
-      account: v.account,
-    }))
-      if (val) next.set(k, val);
-    const qs = next.toString();
-    navigate(`/mailqueue${qs ? `?${qs}` : ''}`);
-  };
-  selectSearch('queue-account-q', 'queue-account', (v) => (document.getElementById('queue-account').value = v));
-  content.querySelectorAll('[data-queue-one]').forEach(
-    (b) =>
-      (b.onclick = async () => {
-        const op = b.dataset.queueOne;
-        if (op === 'delete' && !confirm('Delete this message from the queue? It cannot be recovered.')) return;
-        await api('/api/mail/queue', { method: 'POST', body: JSON.stringify({ action: op, id: b.dataset.id }) });
-        toast(`Message ${op === 'hold' ? 'held' : op + 'd'}`);
-        renderPage();
-      }),
-  );
-  content.querySelectorAll('[data-queue-bulk]').forEach(
-    (b) =>
-      (b.onclick = async () => {
-        const op = b.dataset.queueBulk;
-        // No filter means the whole queue. A delete of the whole queue is flagged outright (all:
-        // true).
-        const all =
-          !filter.queue &&
-          !filter.sender &&
-          !filter.recipient &&
-          !filter.olderHours &&
-          !filter.bounces &&
-          !filter.account;
-        if (!data.count) {
-          toast('No message matches');
-          return;
-        }
-        if (
-          !confirm(
-            `${op[0].toUpperCase() + op.slice(1)} ${all ? 'every message in the queue' : `all ${data.count} matching message(s)`}?${op === 'delete' ? ' Deleted mail cannot be recovered.' : ''}`,
-          )
-        )
-          return;
-        const r = await api('/api/mail/queue', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'bulk', op, ...filter, all: all && op === 'delete' }),
-        });
-        toast(`${r.count} message(s): ${op}`);
-        renderPage();
-      }),
-  );
 }
 
 // ---- Delivery tracking (/mailtracking) -----------------------------------------------------

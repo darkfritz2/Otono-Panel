@@ -165,13 +165,19 @@ func TestQueueFilter(t *testing.T) {
 	for f, want := range map[queueFilter]bool{
 		{}: true, {Queue: "deferred"}: true, {Queue: "hold"}: false, {BouncesOnly: true}: true, {Sender: "x"}: false,
 		{Recipient: "dest.test"}: true, {Recipient: "other"}: false, {OlderHours: 2}: true, {OlderHours: 4}: false,
+		{OlderHours: 2, OlderMins: 59}: true, {OlderMins: 181}: false, {Direction: "outgoing"}: true, {Direction: "incoming"}: false,
+		{Field: "to", Op: "begin", Text: "user@"}: true, {Field: "to", Op: "begin", Text: "user@", Not: true}: false, {Field: "to", Op: "end", Text: "user"}: false,
+		{Field: "id", Op: "equal", Text: "abc123"}: true, {Field: "from", Op: "contain", Text: "x"}: false, {Field: "from", Op: "contain", Text: "x", Not: true}: true,
 	} {
 		if f.match(m) != want {
 			t.Errorf("%+v: want %v", f, want)
 		}
 	}
-	if _, err := queueFilterFrom(map[string]any{"queue": "bogus"}); err == nil {
-		t.Error("bad queue accepted")
+	// A misspelt filter must be refused: it would select every message, also for a delete.
+	for _, bad := range []map[string]any{{"queue": "bogus"}, {"direction": "in"}, {"text": "x"}, {"text": "x", "field": "body"}, {"text": "x", "field": "to", "match": "regex"}, {"olderMinutes": -1}} {
+		if _, err := queueFilterFrom(bad); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
 	}
 	acct, err := queueFilterFrom(map[string]any{"account": true, "senderDomains": []any{"acct.test"}, "senders": []any{"zz@host.test"}})
 	if err != nil || acct.empty() {

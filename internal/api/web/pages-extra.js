@@ -3414,6 +3414,7 @@ export const pages = {
   webdisk: webDisk,
   mailinglists: mailingLists,
   mailfilter: mailFilter,
+  mailqueue: async (content, ui) => (await import('./mail-queue.js')).mailQueue(content, ui),
   emailtools: emailTools,
   sitesettings: siteSettings,
   monitor: async (content, ui) => (await import('./monitor.js')).monitor(content, ui),

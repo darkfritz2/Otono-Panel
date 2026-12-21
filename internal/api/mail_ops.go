@@ -24,7 +24,14 @@ func (s *Server) mailQueue(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		q := r.URL.Query()
-		payload := map[string]any{"action": "list", "queue": q.Get("queue"), "sender": q.Get("sender"), "recipient": q.Get("recipient"), "bounces": q.Get("bounces") == "1"}
+		payload := map[string]any{"action": "list", "queue": q.Get("queue"), "sender": q.Get("sender"), "recipient": q.Get("recipient"), "bounces": q.Get("bounces") == "1",
+			"direction": q.Get("direction"), "field": q.Get("field"), "match": q.Get("match"), "text": q.Get("text"), "not": q.Get("not") == "1", "subjects": q.Get("subjects") == "1"}
+		if id := q.Get("id"); id != "" {
+			payload = map[string]any{"action": "view", "id": id}
+		}
+		if m, err := strconv.Atoi(q.Get("olderMinutes")); err == nil {
+			payload["olderMinutes"] = m
+		}
 		if h, err := strconv.Atoi(q.Get("olderHours")); err == nil {
 			payload["olderHours"] = h
 		}
@@ -38,20 +45,35 @@ func (s *Server) mailQueue(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 502, "agent_error", err.Error())
 			return
 		}
+		if payload["action"] == "view" { // someone's mail was read
+			s.mailFilterAudit(r, "mail.queue.view", q.Get("id"), nil)
+		}
 		writeJSON(w, 200, result)
 		return
 	}
 	var body struct {
 		Action, ID, Op, Queue, Sender, Recipient string
-		OlderHours                               int
+		Direction, Field, Match, Text            string
+		OlderHours, OlderMinutes                 int
 		Account                                  int64
-		Bounces, All                             bool
+		Bounces, All, Not                        bool
+		Selected                                 []struct {
+			ID      string `json:"id"`
+			Arrival string `json:"arrival"`
+		}
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	payload := map[string]any{"action": body.Action, "id": body.ID, "op": body.Op, "queue": body.Queue,
-		"sender": body.Sender, "recipient": body.Recipient, "olderHours": body.OlderHours, "bounces": body.Bounces, "all": body.All}
+		"sender": body.Sender, "recipient": body.Recipient, "olderHours": body.OlderHours, "bounces": body.Bounces, "all": body.All,
+		"olderMinutes": body.OlderMinutes, "direction": body.Direction, "field": body.Field, "match": body.Match, "text": body.Text, "not": body.Not, "selected": body.Selected}
+	ids := []string{}
+	for _, m := range body.Selected {
+		if ids = append(ids, m.ID); len(ids) == 50 {
+			break // enough for the audit log
+		}
+	}
 	if body.Account > 0 && !s.queueAccountFilter(w, body.Account, payload) {
 		return
 	}
@@ -61,11 +83,12 @@ func (s *Server) mailQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := body.ID
-	if body.Action == "bulk" {
+	if body.Action == "bulk" || body.Action == "selected" {
 		target = body.Op
 	}
 	s.mailFilterAudit(r, "mail.queue."+body.Action, target, map[string]any{"queue": body.Queue, "sender": body.Sender, "recipient": body.Recipient,
-		"olderHours": body.OlderHours, "bounces": body.Bounces, "account": body.Account, "count": result["count"]})
+		"olderHours": body.OlderHours, "bounces": body.Bounces, "account": body.Account, "olderMinutes": body.OlderMinutes, "direction": body.Direction,
+		"field": body.Field, "match": body.Match, "text": body.Text, "not": body.Not, "ids": ids, "count": result["count"]})
 	writeJSON(w, 200, result)
 }
 

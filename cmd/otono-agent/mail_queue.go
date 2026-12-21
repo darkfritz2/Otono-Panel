@@ -1,21 +1,32 @@
 package main
 
-// The Postfix queue (mail.queue: list, delete, hold, release, requeue, flush, and the same
-// actions on every message a filter selects); the mail log search (mail.tracking) is in mail_tracking.go. The
-// queue is read with postqueue -j and changed with postsuper.
+// The Postfix queue (mail.queue: list, view, flush, and deliver, delete, hold, release or requeue
+// for one message, the selected ones or every message a filter selects); the mail log search
+// (mail.tracking) is in mail_tracking.go. The queue is read with postqueue -j and postcat, and
+// changed with postsuper and postqueue.
 
 import (
 	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 )
+
+// postfixTested is the newest Postfix this page was tested with.
+const postfixTested = "3.8"
+
+func postfixVersion() string {
+	out, _ := outFor(10*time.Second, "postconf", "-h", "mail_version")
+	return strings.TrimSpace(string(out))
+}
 
 // Queue IDs: short (hex) or long (base 52 plus digits, enable_long_queue_ids).
 var queueIDRE = regexp.MustCompile(`^[0-9A-Za-z]{5,40}$`)
@@ -39,7 +50,13 @@ type queueFilter struct {
 	Sender      string // substring, any case
 	Recipient   string
 	OlderHours  int
+	OlderMins   int  // added to OlderHours
 	BouncesOnly bool // null sender (MAILER-DAEMON)
+	// incoming: a recipient has its mailbox here; outgoing: a recipient has not.
+	Direction string
+	// One text test: Field (id, from, to, subject) Op (contain, begin, end, equal) Text.
+	Field, Op, Text string
+	Not             bool
 	// One account's mail (the API fills it in); nil is any sender.
 	Account *queueAccount
 }
@@ -52,9 +69,30 @@ type queueAccount struct {
 }
 
 func (f queueFilter) empty() bool {
-	return f.Queue == "" && f.Sender == "" && f.Recipient == "" && f.OlderHours == 0 && !f.BouncesOnly && f.Account == nil
+	return f.Queue == "" && f.Sender == "" && f.Recipient == "" && f.OlderHours == 0 && f.OlderMins == 0 && !f.BouncesOnly && f.Account == nil && f.Direction == "" && f.Text == ""
 }
 
+// textIs applies the filter's text test to the values of its field: one match is enough, and Not
+// turns the answer round.
+func (f queueFilter) textIs(values ...string) bool {
+	hit := false
+	for _, v := range values {
+		v = strings.ToLower(v)
+		switch f.Op {
+		case "begin":
+			hit = hit || strings.HasPrefix(v, f.Text)
+		case "end":
+			hit = hit || strings.HasSuffix(v, f.Text)
+		case "equal":
+			hit = hit || v == f.Text
+		default:
+			hit = hit || strings.Contains(v, f.Text)
+		}
+	}
+	return hit != f.Not
+}
+
+// match tests everything postqueue tells; the subject is not in there (see eachMatching).
 func (f queueFilter) match(m queueMessage) bool {
 	if f.Queue != "" && m.Queue != f.Queue {
 		return false
@@ -72,8 +110,23 @@ func (f queueFilter) match(m queueMessage) bool {
 	if f.Sender != "" && !strings.Contains(strings.ToLower(m.Sender), f.Sender) {
 		return false
 	}
-	if f.OlderHours > 0 && time.Since(time.Unix(m.Arrival, 0)) < time.Duration(f.OlderHours)*time.Hour {
+	if age := time.Duration(f.OlderHours)*time.Hour + time.Duration(f.OlderMins)*time.Minute; age > 0 && time.Since(time.Unix(m.Arrival, 0)) < age {
 		return false
+	}
+	to := make([]string, len(m.Recipients))
+	for i, r := range m.Recipients {
+		to[i] = r.Address
+	}
+	if f.Direction != "" && !slices.ContainsFunc(to, func(a string) bool {
+		return hostedLocally(strings.ToLower(a[strings.LastIndex(a, "@")+1:])) == (f.Direction == "incoming")
+	}) {
+		return false
+	}
+	if f.Text != "" {
+		switch {
+		case f.Field == "id" && !f.textIs(m.ID), f.Field == "from" && !f.textIs(m.Sender), f.Field == "to" && !f.textIs(to...):
+			return false
+		}
 	}
 	if f.Recipient != "" {
 		for _, r := range m.Recipients {
@@ -122,22 +175,118 @@ func eachQueued(fn func(queueMessage)) error {
 	return nil
 }
 
-// queueApply runs postsuper flag (-d delete, -h hold, -H release, -r requeue) on every message
-// the filter selects, one queue at a time: a short queue ID may be reused by new mail in
-// another queue between listing and acting.
-func queueApply(flag string, f queueFilter) (int, error) {
-	byQueue := map[string][]string{}
-	n := 0
+// A test of the subject opens every message, so it is limited.
+const (
+	queueSubjectMax  = 2000
+	queueSubjectTime = time.Minute
+	queueDeliverMax  = 1000
+	queueShown       = 500
+)
+
+// eachMatching calls fn for every message the filter selects, and seen (if any) for every message
+// in the queue. It fails, instead of leaving messages out, when the subject test is too much work.
+func eachMatching(f queueFilter, seen, fn func(queueMessage)) error {
+	bySubject := f.Text != "" && f.Field == "subject"
+	open, n := []queueMessage{}, 0
 	err := eachQueued(func(m queueMessage) {
-		if f.match(m) {
-			byQueue[m.Queue] = append(byQueue[m.Queue], m.ID)
-			n++
+		if seen != nil {
+			seen(m)
+		}
+		if !f.match(m) {
+			return
+		}
+		if !bySubject {
+			fn(m)
+			return
+		}
+		if n++; n <= queueSubjectMax {
+			open = append(open, m)
 		}
 	})
 	if err != nil {
+		return err
+	}
+	if n > queueSubjectMax {
+		return fmt.Errorf("a search by subject opens every message, and %d are too many (at most %d): narrow it with a queue, sender or age", n, queueSubjectMax)
+	}
+	until := time.Now().Add(queueSubjectTime)
+	for _, m := range open {
+		if time.Now().After(until) {
+			return errors.New("the search by subject took over a minute: narrow it with a queue, sender or age")
+		}
+		if subject, err := queueSubject(m.ID); err == nil && f.textIs(subject) { // an error: it left the queue
+			fn(m)
+		}
+	}
+	return nil
+}
+
+// queueSubject reads a queued message's subject.
+func queueSubject(id string) (string, error) {
+	raw, err := outFor(10*time.Second, "postcat", "-hq", id)
+	if err != nil {
+		return "", err
+	}
+	headers, _ := scanHeaders(string(raw))
+	return decodeHeader(headers["subject"]), nil
+}
+
+// queueApply runs postsuper flag (-d delete, -h hold, -H release, -r requeue) on every message
+// the filter selects.
+func queueApply(flag string, f queueFilter) (int, error) {
+	byQueue := map[string][]string{}
+	if err := eachMatching(f, nil, func(m queueMessage) { byQueue[m.Queue] = append(byQueue[m.Queue], m.ID) }); err != nil {
 		return 0, err
 	}
+	return queueSuper(flag, byQueue)
+}
+
+// queueSelected finds the messages picked on the page. The arrival time must match too: Postfix
+// may give a short queue ID to a new message once the old one is gone.
+func queueSelected(payload map[string]any) (map[string][]string, error) {
+	list, _ := payload["selected"].([]any)
+	if len(list) == 0 || len(list) > queueShown {
+		return nil, fmt.Errorf("select 1 to %d messages", queueShown)
+	}
+	want := map[string]string{}
+	for _, item := range list {
+		m, _ := item.(map[string]any)
+		id := str(m, "id")
+		if !queueIDRE.MatchString(id) {
+			return nil, errors.New("invalid queue id")
+		}
+		want[id] = str(m, "arrival")
+	}
+	byQueue := map[string][]string{}
+	err := eachQueued(func(m queueMessage) {
+		if at, ok := want[m.ID]; ok && at == queueTime(m) {
+			byQueue[m.Queue] = append(byQueue[m.Queue], m.ID)
+		}
+	})
+	return byQueue, err
+}
+
+func queueTime(m queueMessage) string { return time.Unix(m.Arrival, 0).UTC().Format(time.RFC3339) }
+
+// queueDeliver asks Postfix to try the deferred ones among these messages now.
+func queueDeliver(ids []string) (int, error) {
+	if len(ids) > queueDeliverMax {
+		return 0, fmt.Errorf("%d messages are too many to deliver one by one (at most %d): use Deliver all now", len(ids), queueDeliverMax)
+	}
+	for i, id := range ids {
+		if out, err := runFor(time.Minute, "postqueue", "-i", id); err != nil {
+			return i, errors.New(lastLines(out, 2))
+		}
+	}
+	return len(ids), nil
+}
+
+// queueSuper runs postsuper on messages, one queue at a time: a short queue ID may be reused by
+// new mail in another queue between listing and acting.
+func queueSuper(flag string, byQueue map[string][]string) (int, error) {
+	n := 0
 	for queue, ids := range byQueue {
+		n += len(ids)
 		cmd := exec.Command("postsuper", flag, "-", queue)
 		cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -173,8 +322,62 @@ func queueCountCached() (int, error) {
 
 var queueFlags = map[string]string{"delete": "-d", "hold": "-h", "release": "-H", "requeue": "-r"}
 
-// mailQueue is the mail.queue op. One message by id (delete, requeue, hold, release), the
-// whole queue (flush), every message a filter selects (bulk), or the list with totals.
+// queueView shows one queued message: envelope, headers, text and what the mail log says of it.
+func queueView(id string) (map[string]any, error) {
+	var found *queueMessage
+	if err := eachQueued(func(m queueMessage) {
+		if m.ID == id {
+			found = &m
+		}
+	}); err != nil {
+		return nil, err
+	}
+	gone := errors.New("this message is no longer in the queue")
+	if found == nil {
+		return nil, gone
+	}
+	raw, err := outFor(30*time.Second, "postcat", "-hbq", id) // at most 1 MB
+	if err != nil {
+		return nil, gone
+	}
+	envelope, _ := outFor(30*time.Second, "postcat", "-eq", id)
+	lines := []string{}
+	if log, err := tailFile(mailLogPath, 32<<20); err == nil {
+		for _, line := range strings.Split(string(log), "\n") {
+			if strings.Contains(line, " "+id+": ") {
+				lines = append(lines, truncate(strings.ToValidUTF8(line, "?"), 1000))
+			}
+		}
+	}
+	if len(lines) > 200 {
+		lines = lines[len(lines)-200:]
+	}
+	view := messageView(string(raw))
+	delete(view, "html")
+	return map[string]any{"message": queueEntry(*found), "view": view, "cut": len(raw) == 1<<20,
+		"envelope": truncate(strings.ToValidUTF8(string(envelope), "?"), 16<<10), "log": lines}, nil
+}
+
+// queueEntry is a message as the page gets it.
+func queueEntry(m queueMessage) map[string]any {
+	rcpts, reason := []string{}, ""
+	for _, r := range m.Recipients {
+		rcpts = append(rcpts, r.Address)
+		if reason == "" {
+			reason = r.Reason
+		}
+	}
+	sender := m.Sender
+	if sender == "" {
+		sender = "<>"
+	}
+	return map[string]any{"id": m.ID, "queue": m.Queue, "size": m.Size, "sender": sender, "recipients": rcpts,
+		"reason": truncate(reason, 300), "arrival": queueTime(m)}
+}
+
+// mailQueue is the mail.queue op. One message by id (view, deliver, delete, requeue, hold,
+// release), the whole queue (flush), the messages picked on the page (selected), every message a
+// filter selects (bulk), or the list with totals.
 func mailQueue(payload map[string]any) (map[string]any, error) {
 	action := strings.ToLower(str(payload, "action"))
 	id := strings.TrimSpace(str(payload, "id"))
@@ -182,6 +385,17 @@ func mailQueue(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("invalid queue id")
 	}
 	switch action {
+	case "view", "deliver":
+		if id == "" {
+			return nil, errors.New("queue id required")
+		}
+		if action == "view" {
+			return queueView(id)
+		}
+		if _, err := queueDeliver([]string{id}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "id": id}, nil
 	case "delete", "requeue", "hold", "release":
 		if id == "" {
 			return nil, errors.New("queue id required")
@@ -200,15 +414,31 @@ func mailQueue(payload map[string]any) (map[string]any, error) {
 			return nil, errors.New(lastLines(string(out), 2))
 		}
 		return map[string]any{"ok": true}, nil
-	case "bulk":
-		// Every message the filter selects: delete, hold, release or requeue.
+	case "bulk", "selected":
+		// Every message the filter selects, or those picked on the page.
 		op := str(payload, "op")
 		flag, ok := queueFlags[op]
-		if !ok {
-			return nil, errors.New("op must be delete, hold, release or requeue")
+		if !ok && op != "deliver" {
+			return nil, errors.New("op must be deliver, delete, hold, release or requeue")
 		}
 		if (op == "hold" || op == "release") && msScored() {
 			return nil, errMSHold
+		}
+		if action == "selected" {
+			byQueue, err := queueSelected(payload)
+			if err != nil {
+				return nil, err
+			}
+			n := 0
+			if op == "deliver" {
+				n, err = queueDeliver(byQueue["deferred"])
+			} else {
+				n, err = queueSuper(flag, byQueue)
+			}
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"ok": true, "op": op, "count": n}, nil
 		}
 		f, err := queueFilterFrom(payload)
 		if err != nil {
@@ -217,7 +447,20 @@ func mailQueue(payload map[string]any) (map[string]any, error) {
 		if f.empty() && op == "delete" && payload["all"] != true {
 			return nil, errors.New("deleting the whole queue needs all: true")
 		}
-		n, err := queueApply(flag, f)
+		n := 0
+		if op == "deliver" {
+			ids := []string{}
+			err = eachMatching(f, nil, func(m queueMessage) {
+				if m.Queue == "deferred" {
+					ids = append(ids, m.ID)
+				}
+			})
+			if err == nil {
+				n, err = queueDeliver(ids)
+			}
+		} else {
+			n, err = queueApply(flag, f)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -232,7 +475,7 @@ func mailQueue(payload map[string]any) (map[string]any, error) {
 	}
 	entries := []map[string]any{}
 	total, byQueue, senders, domains := 0, map[string]int{}, map[string]int{}, map[string]int{}
-	err = eachQueued(func(m queueMessage) {
+	err = eachMatching(f, func(m queueMessage) {
 		byQueue[m.Queue]++
 		s := m.Sender
 		if s == "" {
@@ -249,37 +492,45 @@ func mailQueue(payload map[string]any) (map[string]any, error) {
 				}
 			}
 		}
-		if !f.match(m) {
-			return
-		}
+	}, func(m queueMessage) {
 		total++
-		if len(entries) >= 500 {
-			return
+		if len(entries) < queueShown {
+			entries = append(entries, queueEntry(m))
 		}
-		rcpts, reason := []string{}, ""
-		for _, r := range m.Recipients {
-			rcpts = append(rcpts, r.Address)
-			if reason == "" {
-				reason = r.Reason
-			}
-		}
-		entries = append(entries, map[string]any{"id": m.ID, "queue": m.Queue, "size": m.Size, "sender": s, "recipients": rcpts, "reason": truncate(reason, 300),
-			"arrival": time.Unix(m.Arrival, 0).UTC().Format(time.RFC3339)})
 	})
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"entries": entries, "count": total, "byQueue": byQueue, "topSenders": queueTop(senders, 10), "topDomains": queueTop(domains, 10)}, nil
+	if payload["subjects"] == true { // in the time there is; the rest stays without
+		until := time.Now().Add(20 * time.Second)
+		for _, e := range entries {
+			if time.Now().After(until) {
+				break
+			}
+			e["subject"], _ = queueSubject(e["id"].(string))
+		}
+	}
+	return map[string]any{"entries": entries, "count": total, "scanner": msScored(), "software": softwareNote("Postfix", postfixVersion(), postfixTested), "byQueue": byQueue, "topSenders": queueTop(senders, 10), "topDomains": queueTop(domains, 10)}, nil
 }
 
 // queueFilterFrom reads and bounds the filter fields of a request.
 func queueFilterFrom(payload map[string]any) (queueFilter, error) {
 	f := queueFilter{Queue: str(payload, "queue"), Sender: strings.ToLower(strings.TrimSpace(str(payload, "sender"))),
-		Recipient: strings.ToLower(strings.TrimSpace(str(payload, "recipient"))), OlderHours: intValue(payload, "olderHours", 0), BouncesOnly: payload["bounces"] == true}
+		Recipient: strings.ToLower(strings.TrimSpace(str(payload, "recipient"))), OlderHours: intValue(payload, "olderHours", 0),
+		OlderMins: intValue(payload, "olderMinutes", 0), BouncesOnly: payload["bounces"] == true, Direction: str(payload, "direction"),
+		Field: str(payload, "field"), Op: str(payload, "match"), Text: strings.ToLower(strings.TrimSpace(str(payload, "text"))), Not: payload["not"] == true}
 	switch f.Queue {
 	case "", "active", "deferred", "hold", "incoming", "maildrop":
 	default:
 		return f, errors.New("invalid queue")
+	}
+	if !slices.Contains([]string{"", "incoming", "outgoing"}, f.Direction) || !slices.Contains([]string{"", "contain", "begin", "end", "equal"}, f.Op) {
+		return f, errors.New("invalid filter")
+	}
+	if f.Text == "" {
+		f.Field, f.Op, f.Not = "", "", false
+	} else if !slices.Contains([]string{"id", "from", "to", "subject"}, f.Field) { // unknown would match everything
+		return f, errors.New("the text must be looked for in id, from, to or subject")
 	}
 	if payload["account"] == true {
 		f.Account = &queueAccount{Domains: map[string]bool{}, Senders: map[string]bool{}}
@@ -296,7 +547,7 @@ func queueFilterFrom(payload map[string]any) (queueFilter, error) {
 			f.Account.Senders[strings.ToLower(a)] = true
 		}
 	}
-	if len(f.Sender) > 320 || len(f.Recipient) > 320 || f.OlderHours < 0 || f.OlderHours > 100000 {
+	if len(f.Sender) > 320 || len(f.Recipient) > 320 || len(f.Text) > 320 || f.OlderHours < 0 || f.OlderHours > 100000 || f.OlderMins < 0 || f.OlderMins > 6000000 {
 		return f, errors.New("invalid filter")
 	}
 	return f, nil
