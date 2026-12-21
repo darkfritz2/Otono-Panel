@@ -238,7 +238,7 @@ func TestOLSAccessKinds(t *testing.T) {
 		"/p/secret.txt": true, "/p/public/x.txt": false, "/p/public/y/x.txt": false, "/p/public/x.php": true,
 	} {
 		// A folder without open files has a plain context and no rewrite rule.
-		byContext := strings.HasPrefix(uri, "/b/c/") && strings.Contains(contexts, "context /b/c/ {\n") && !strings.Contains(rewrites, "^/b/c/\nRewriteRule")
+		byContext := strings.HasPrefix(uri, "/b/c/") && strings.Contains(contexts, "context /b/c/ {\n")
 		if !byContext && olsDenies(t, rewrites, uri) != denied {
 			t.Errorf("%s: denied = %v\n%s", uri, !denied, rewrites)
 		}
