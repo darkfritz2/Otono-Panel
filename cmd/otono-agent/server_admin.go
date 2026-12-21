@@ -27,23 +27,46 @@ var managedUnits = map[string]bool{
 	"nginx": true, "httpd": true, "mariadb": true, "mysqld": true,
 	"postfix": true, "dovecot": true, "pure-ftpd": true, "named": true,
 	"php-fpm": true, "crond": true, "firewalld": true, "radicale": true,
-	"otonod": true, "otono-agent": true,
+	"otonod": true, "otono-agent": true, "csf": true, "lfd": true, olsUnit: true,
 }
 
-// serviceList reports the active and enabled state of the managed units.
+// serviceList reports the state of the managed units installed here. "used" is false for one that
+// is off because the server does not need it (the web server or firewall not chosen): it must not
+// look like a service that is down.
 func serviceList() (map[string]any, error) {
-	items := []map[string]any{}
+	items, seen, csf := []map[string]any{}, map[string]bool{}, csfActive()
 	for unit := range managedUnits {
-		out, _ := exec.Command("systemctl", "is-active", unit).Output()
-		status := strings.TrimSpace(string(out))
-		if status == "" {
-			status = "inactive"
+		out, err := exec.Command("systemctl", "show", "-p", "Id", "-p", "LoadState", "-p", "ActiveState", "-p", "UnitFileState", unit).Output()
+		if err != nil {
+			return nil, fmt.Errorf("systemctl show %s: %w", unit, err)
 		}
-		enabledOut, _ := exec.Command("systemctl", "is-enabled", unit).Output()
-		items = append(items, map[string]any{"name": unit, "active": status, "enabled": strings.TrimSpace(string(enabledOut))})
+		state := map[string]string{}
+		for _, line := range strings.Split(string(out), "\n") {
+			key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+			state[key] = value
+		}
+		name := strings.TrimSuffix(state["Id"], ".service") // mysqld is another name of mariadb
+		if state["LoadState"] == "not-found" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		items = append(items, map[string]any{"name": name, "active": state["ActiveState"], "enabled": state["UnitFileState"],
+			"used": serviceUsed(name, state["ActiveState"], state["UnitFileState"], csf)})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i]["name"].(string) < items[j]["name"].(string) })
 	return map[string]any{"items": items}, nil
+}
+
+// serviceUsed: a unit that is stopped and also not set to start is off on purpose. The firewalls go
+// by the chosen one instead, so a server whose firewall is off still shows it as inactive.
+func serviceUsed(unit, active, file string, csf bool) bool {
+	switch unit {
+	case "firewalld":
+		return !csf
+	case "csf", "lfd":
+		return csf
+	}
+	return active != "inactive" || file != "disabled" && file != "masked"
 }
 
 // serviceAction starts, stops, restarts or reloads one of the managed units.
@@ -55,6 +78,10 @@ func serviceAction(payload map[string]any) (map[string]any, error) {
 	}
 	if action != "start" && action != "stop" && action != "restart" && action != "reload" {
 		return nil, errors.New("invalid service action")
+	}
+	// Two firewalls at once would lock people out; the Firewall page switches between them.
+	if (action == "start" || action == "restart") && !serviceUsed(unit, "active", "", csfActive()) {
+		return nil, fmt.Errorf("%s is not the firewall of this server: switch on the Firewall page", unit)
 	}
 	if out, err := exec.Command("systemctl", action, unit).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("systemctl %s: %s", action, strings.TrimSpace(string(out)))

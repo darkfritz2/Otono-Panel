@@ -137,6 +137,7 @@ const activity = {
   seen: new Set(), // jobs this page saw queued or running: only those are shown once ended
   open: new Set(), // jobs whose log is unfolded
   hidden: new Set(), // ended jobs the user closed
+  ended: [], // ended jobs on screen, for Close all
   el() {
     let el = document.getElementById('activity');
     if (!el) {
@@ -150,7 +151,8 @@ const activity = {
         const t = e.target.closest('[data-act-toggle],[data-act-close]');
         if (!t) return;
         const id = Number(t.dataset.actToggle || t.dataset.actClose);
-        if (t.dataset.actClose) this.hidden.add(id);
+        if (t.dataset.actClose === 'ended') this.ended.forEach((x) => this.hidden.add(x));
+        else if (t.dataset.actClose) this.hidden.add(id);
         else if (this.open.has(id)) this.open.delete(id);
         else this.open.add(id);
         this.kick();
@@ -171,6 +173,7 @@ const activity = {
     this.seen.clear();
     this.open.clear();
     this.hidden.clear();
+    this.ended = [];
     document.getElementById('activity')?.remove();
   },
   async poll() {
@@ -218,7 +221,12 @@ const activity = {
     el.querySelectorAll('pre[data-act-log]').forEach(
       (p) => (scroll[p.dataset.actLog] = p.scrollTop + p.clientHeight >= p.scrollHeight - 4 ? -1 : p.scrollTop),
     );
-    el.innerHTML = items
+    this.ended = items.filter((j) => j.status === 'completed' || j.status === 'failed').map((j) => j.id);
+    const closeAll =
+      this.ended.length > 1
+        ? `<div class="act-all"><button class="btn sm" data-act-close="ended">Close all finished (${this.ended.length})</button></div>`
+        : '';
+    const rows = items
       .map((j) => {
         const label = activityLabels[j.type] || j.type;
         const ended = j.status === 'completed' || j.status === 'failed';
@@ -250,6 +258,7 @@ const activity = {
         return `<div class="act-item"><div class="act-head"><strong>${esc(label)}</strong> <span class="small muted">#${j.id} · ${esc(time)} · ${shown}</span><span class="act-tools"><button class="btn sm" data-act-toggle="${j.id}">${this.open.has(j.id) ? 'Hide log' : 'Log'}</button>${ended ? `<button class="btn sm" data-act-close="${j.id}" aria-label="Close">×</button>` : ''}</span></div>${j.status === 'failed' ? '' : bar}<div class="small muted act-last">${esc(last)}</div>${log}</div>`;
       })
       .join('');
+    el.innerHTML = closeAll + rows;
     el.querySelectorAll('pre[data-act-log]').forEach((p) => {
       const was = scroll[p.dataset.actLog];
       p.scrollTop = was === undefined || was === -1 ? p.scrollHeight : was;
@@ -956,7 +965,7 @@ const NAV = {
       'software',
       'Software',
       [
-        ['php', 'PHP versions & INI', 'php versions php.ini manager selector'],
+        ['php', 'PHP versions & INI', 'php versions php.ini manager selector multiphp site domain change'],
         ['phpstack', 'PHP stacks', 'remi openlitespeed lsphp install versions'],
         ['software', 'Extensions & modules', 'php extensions apache modules packages'],
         ['apps', 'Applications', 'node python wordpress installer'],
@@ -3357,10 +3366,10 @@ async function renderFiles(content) {
 
 // ---- Admin: PHP versions and php.ini (/php) ------------------------------------------------
 async function renderPHP(content) {
-  const versions = await api('/api/php/versions');
+  const [versions, sites] = await Promise.all([api('/api/php/versions'), api('/api/sites')]);
   content.innerHTML = head(
     'PHP versions & INI',
-    'PHP versions, php.ini settings and extensions. PHP-FPM serves Apache and NGINX sites; lsphp serves OpenLiteSpeed sites. Install more versions under PHP stacks.',
+    'The PHP version of each site, and php.ini settings and extensions per version. PHP-FPM serves Apache and NGINX sites; lsphp serves OpenLiteSpeed sites. Install more versions under PHP stacks.',
   );
   // One version at a time: pick it first, then its settings and extensions.
   const keyOf = (v) => `${v.version}/${v.handler}`;
@@ -3368,7 +3377,18 @@ async function renderPHP(content) {
     versions.items.find((v) => keyOf(v) === state.phpAdminVersion) ||
     versions.items.find((v) => v.default) ||
     versions.items[0];
-  content.innerHTML += `<div class="card" style="margin-bottom:14px"><label class="small">PHP version <select id="php-admin-version">${versions.items.map((v) => `<option value="${esc(keyOf(v))}" ${v === chosen ? 'selected' : ''}>PHP ${esc(v.version)} · ${esc(phpHandlerLabel(v.handler))}${v.default ? ' (default)' : ''}</option>`).join('')}</select></label></div>`;
+  // Redirects and aliases run no PHP of their own; a suspended site is applied again when it comes back.
+  const phpSites = sites.items.filter(
+    (x) => !['redirect', 'alias'].includes(x.type) && !['suspended', 'terminated'].includes(x.status),
+  );
+  const site = phpSites.find((x) => x.id === state.phpAdminSite) || phpSites[0];
+  if (site) {
+    const usable = versions.items.filter((v) => phpRunsOn(v, site.engine)).map((v) => v.version);
+    // A version that is gone stays listed, so the box never shows another one as the site's.
+    if (!usable.includes(site.phpVersion)) usable.unshift(site.phpVersion);
+    content.innerHTML += `<div class="card" style="margin-bottom:14px"><h2>PHP version of a site</h2><div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center"><label class="small">Site <input id="php-admin-site-q" placeholder="Search domain" style="width:180px"> <select id="php-admin-site">${phpSites.map((x) => `<option value="${Number(x.id)}" ${x === site ? 'selected' : ''}>${esc(x.domain)} (PHP ${esc(x.phpVersion)})</option>`).join('')}</select></label><label class="small">PHP version <select id="php-admin-site-version">${usable.map((v) => `<option value="${esc(v)}" ${v === site.phpVersion ? 'selected' : ''}>PHP ${esc(v)}</option>`).join('')}</select></label><button class="btn primary" id="php-admin-site-save">Change version</button></div><p class="small muted">Only versions installed for this site's web server are listed. Install more under PHP stacks.</p></div>`;
+  }
+  content.innerHTML += `<div class="card" style="margin-bottom:14px"><label class="small">Settings of PHP version <select id="php-admin-version">${versions.items.map((v) => `<option value="${esc(keyOf(v))}" ${v === chosen ? 'selected' : ''}>PHP ${esc(v.version)} · ${esc(phpHandlerLabel(v.handler))}${v.default ? ' (default)' : ''}</option>`).join('')}</select></label></div>`;
   for (const version of chosen ? [chosen] : []) {
     const key = `${version.version}/${version.handler}`;
     const ext = await api(
@@ -3376,6 +3396,21 @@ async function renderPHP(content) {
     ).catch(() => ({ modules: [], installed: [] }));
     const fields = ['memory_limit', 'upload_max_filesize', 'post_max_size', 'max_execution_time', 'display_errors'];
     content.innerHTML += `<div class="card" style="margin-bottom:14px"><h2>PHP ${esc(version.version)} <span class="badge">${esc(phpHandlerLabel(version.handler))}</span> ${version.default ? '<span class="badge ok">default</span>' : ''}</h2><div class="small muted mono">${esc(version.binary)} · ${esc(version.iniPath)}</div><div class="grid cols-3" style="margin-top:12px">${fields.map((k) => `<div class="field"><label>${esc(k)}</label><input data-php-key="${esc(k)}" data-php-version="${esc(key)}" value="${esc(version.ini?.[k] ?? '')}"></div>`).join('')}</div><button class="btn primary" data-save-php="${esc(key)}">Save and apply php.ini</button><h2 style="margin-top:18px">Extensions</h2><div class="grid cols-3">${ext.modules.map((m) => `<div class="small" style="display:flex;gap:10px;align-items:center"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-ext="${esc(m.name)}" data-version="${esc(key)}" ${m.enabled ? 'checked' : ''}> ${esc(m.name)}</label></div>`).join('') || '<span class="muted small">No extension ini files found.</span>'}</div><p class="small muted">Loaded modules: ${esc(ext.installed.join(', '))}</p></div>`;
+  }
+  if (site) {
+    const pick = (v) => {
+      state.phpAdminSite = Number(v);
+      renderPage();
+    };
+    document.getElementById('php-admin-site').onchange = (e) => pick(e.target.value);
+    selectSearch('php-admin-site-q', 'php-admin-site', pick);
+    document.getElementById('php-admin-site-save').onclick = async () => {
+      const phpVersion = document.getElementById('php-admin-site-version').value;
+      if (phpVersion === site.phpVersion) return toast(`${site.domain} already runs PHP ${phpVersion}`);
+      await api(`/api/sites/${site.id}`, { method: 'PATCH', body: JSON.stringify({ phpVersion }) });
+      toast(`${site.domain}: change to PHP ${phpVersion} queued`);
+      renderPage();
+    };
   }
   document.getElementById('php-admin-version').onchange = (e) => {
     state.phpAdminVersion = e.target.value;
@@ -3413,6 +3448,7 @@ async function renderPHP(content) {
 // A site's engine decides which PHP stack serves it.
 // OpenLiteSpeed runs a version LiteSpeed does not build on PHP-FPM: the server says which (openlitespeed).
 function phpRunsOn(item, engine) {
+  if (engine === 'lsws') return item.handler === 'lsphp'; // LiteSpeed Enterprise runs no PHP-FPM
   return engine === 'openlitespeed' || engine === 'litespeed' ? item.openlitespeed : item.handler === 'fpm';
 }
 
@@ -5822,8 +5858,20 @@ async function renderServerAdmin(content, section = 'all') {
   if (want('networking'))
     content.innerHTML += `<div class="card" style="margin-bottom:14px"><h2>Hostname</h2><p class="small muted">Current: <span class="mono">${esc(network.fqdn || network.hostname || '')}</span>. Use a fully qualified name that resolves to this server, such as <span class="mono">server.example.com</span>. Mail uses it in HELO and as the sender domain for system mail.</p><div style="display:flex;gap:8px;align-items:end"><label class="small" style="flex:1">New hostname<input id="net-hostname" value="${esc(network.fqdn || network.hostname || '')}"></label><button class="btn primary" id="save-hostname">Change hostname</button></div></div>
     <div class="grid cols-2" style="margin-bottom:14px"><div class="card"><h2>Resolvers</h2><p class="small muted">DNS servers this server uses for lookups.</p><label class="small">Resolvers (comma separated)<input id="net-resolvers" value="${esc((network.resolvers || []).join(', '))}"></label><button class="btn sm" id="save-resolvers">Save resolvers</button></div><div class="card"><h2>Nameservers</h2><p class="small muted">Given to new DNS zones; existing zones keep theirs, and a reseller’s own come first. Leave empty for ns1 and ns2 of each domain.</p><label class="small">Nameservers<input id="net-ns" value="${esc((network.nameservers || []).join(', '))}"></label><button class="btn sm" id="save-ns">Save nameservers</button></div></div>`;
+  const unused = (services.items || []).filter((s) => s.used === false).map((s) => s.name);
+  const unitLabels = { lshttpd: 'LiteSpeed web server', csf: 'CSF firewall', lfd: 'CSF login failure blocking' };
   if (want('services'))
-    content.innerHTML += `<div class="card"><h2>Services</h2><div class="table-wrap"><table><thead><tr><th>Unit</th><th>Active</th><th></th></tr></thead><tbody>${(services.items || []).map((s) => `<tr><td class="mono small">${esc(s.name)}</td><td>${badge(s.active)}</td><td><button class="btn sm" data-service-restart="${esc(s.name)}">Restart</button></td></tr>`).join('')}</tbody></table></div></div>`;
+    content.innerHTML += `<div class="card"><h2>Services</h2><div class="table-wrap"><table><thead><tr><th>Unit</th><th>Active</th><th></th></tr></thead><tbody>${(
+      services.items || []
+    )
+      .filter((s) => s.used !== false)
+      .map(
+        (s) =>
+          `<tr><td class="mono small">${esc(s.name)}${unitLabels[s.name] ? `<div class="muted">${unitLabels[s.name]}</div>` : ''}</td><td>${badge(s.active)}</td><td><button class="btn sm" data-service-restart="${esc(s.name)}">Restart</button></td></tr>`,
+      )
+      .join(
+        '',
+      )}</tbody></table></div>${unused.length ? `<p class="small muted">Installed but not used on this server, so off on purpose: ${esc(unused.join(', '))}.</p>` : ''}</div>`;
   if (want('services'))
     content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Processes</h2><div class="table-wrap"><table><thead><tr><th>PID</th><th>User</th><th>CPU</th><th>Mem</th><th>Command</th><th></th></tr></thead><tbody>${(
       processes.items || []
