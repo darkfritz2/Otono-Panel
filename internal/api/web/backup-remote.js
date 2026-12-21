@@ -130,12 +130,14 @@ function drawBackups(box, ui, id, data, run) {
   };
   const fresh = data.panelAccounts === 0;
   const panelFirst = fresh && data.panel.length > 0;
+  // Ticked: accounts of this panel without files. One the panel does not know was probably deleted on
+  // purpose, unless there is no panel backup to tell.
   const rows = [...byUser]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([username, list]) => {
       const s = state(username);
       const domain = data.known[username]?.domain || '';
-      return `<tr data-br-row="${esc(`${username} ${domain}`)}"><td><input type="checkbox" data-br-pick="${esc(username)}" aria-label="Restore ${esc(username)}" ${s.ok ? '' : 'disabled'} ${s.ok && s.missing && !panelFirst ? 'checked' : ''}></td><td>${esc(username)}<div class="small muted">${esc(domain)}</div></td><td>${s.missing ? `<span class="badge warn">${esc(s.text)}</span>` : esc(s.text)}</td><td><select data-br-file="${esc(username)}" aria-label="Backup of ${esc(username)}">${list.map((a) => `<option value="${esc(a.name)}">${esc(when(a.stamp))} (${mb(a.sizeBytes)})</option>`).join('')}</select></td></tr>`;
+      return `<tr data-br-row="${esc(`${username} ${domain}`)}"><td><input type="checkbox" data-br-pick="${esc(username)}" aria-label="Restore ${esc(username)}" ${s.ok ? '' : 'disabled'} ${s.ok && s.missing && (data.known[username] || (fresh && !panelFirst)) ? 'checked' : ''}></td><td>${esc(username)}<div class="small muted">${esc(domain)}</div></td><td>${s.missing ? `<span class="badge warn">${esc(s.text)}</span>` : esc(s.text)}</td><td><select data-br-file="${esc(username)}" aria-label="Backup of ${esc(username)}">${list.map((a) => `<option value="${esc(a.name)}">${esc(when(a.stamp))} (${mb(a.sizeBytes)})</option>`).join('')}</select></td></tr>`;
     });
   const left = [
     data.cut ? `${data.cut} older account backups are not listed.` : '',
