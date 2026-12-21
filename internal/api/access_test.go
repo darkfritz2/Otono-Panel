@@ -240,6 +240,10 @@ func TestGateRefusesEverythingElse(t *testing.T) {
 	if !s.gateAccess(httptest.NewRecorder(), withGrant(httptest.NewRequest("HEAD", "/api/dns/zones", nil), store.User{ID: 1}, grant), mux) {
 		t.Error("HEAD of an allowed GET is refused")
 	}
+	// Handler() puts the audit wrapper around the mux: the gate must still find the route.
+	if !s.gateAccess(httptest.NewRecorder(), withGrant(httptest.NewRequest("HEAD", "/api/dns/zones", nil), store.User{ID: 1}, grant), s.auditRoutes(mux)) {
+		t.Error("an allowed route is refused behind the audit wrapper")
+	}
 	// A path that is not clean only ever gets a redirect to the clean one, which is checked again.
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/", nil)

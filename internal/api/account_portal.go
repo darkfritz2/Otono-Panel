@@ -460,6 +460,11 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
 		Current, Password string
 		KeepLogins        bool
 	}
+	// A sign-in password is more than any token's scope: only a panel session changes it.
+	if sessionFrom(r) == nil {
+		writeError(w, http.StatusForbidden, "session_required", "Sign in to the panel to change the password")
+		return
+	}
 	if !decode(w, r, &body) {
 		return
 	}

@@ -204,6 +204,27 @@ func (r *statusRecorder) WriteHeader(code int) {
 
 // auditRoutes writes the entry of a route in routeAudit once its handler has answered without an error.
 func (s *Server) auditRoutes(mux *http.ServeMux) http.Handler {
+	return auditedMux{mux: mux, serve: s.auditServe(mux)}
+}
+
+// routed is a handler that can name the route a request matches. gateAccess needs the pattern,
+// and the handler it gets is this wrapper, not the mux: without the pattern it refused every
+// request of an extra user or an account token.
+type routed interface {
+	Handler(*http.Request) (http.Handler, string)
+}
+
+type auditedMux struct {
+	mux   *http.ServeMux
+	serve http.Handler
+}
+
+func (a auditedMux) Handler(r *http.Request) (http.Handler, string) { return a.mux.Handler(r) }
+func (a auditedMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.serve.ServeHTTP(w, r)
+}
+
+func (s *Server) auditServe(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pattern := mux.Handler(r)
 		action := routeAudit[pattern]

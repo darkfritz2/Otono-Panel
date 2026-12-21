@@ -179,7 +179,7 @@ func (s *Server) gateAccess(w http.ResponseWriter, r *http.Request, mux http.Han
 		return true
 	}
 	pattern := ""
-	if routes, ok := mux.(*http.ServeMux); ok {
+	if routes, ok := mux.(routed); ok { // the mux, or the audit wrapper around it
 		_, pattern = routes.Handler(r)
 	}
 	rule, listed := accountRoutes[pattern]

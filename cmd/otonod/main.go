@@ -153,6 +153,27 @@ func main() {
 		} else if n > 0 {
 			log.Printf("2FA secrets: %d encrypted", n)
 		}
+		// Jobs queued before the key existed hold their secrets in clear until they run.
+		if rows, err := db.DB.Query("SELECT id,payload FROM jobs WHERE status='queued'"); err == nil {
+			type job struct {
+				id  int64
+				raw []byte
+			}
+			var jobs []job
+			for rows.Next() {
+				var j job
+				if rows.Scan(&j.id, &j.raw) == nil {
+					jobs = append(jobs, j)
+				}
+			}
+			rows.Close()
+			for _, j := range jobs {
+				if sealed, changed := security.SealStoredJobPayload(j.raw); changed {
+					// Only while it still waits: a job the worker took has opened its payload already.
+					_, _ = db.DB.Exec("UPDATE jobs SET payload=? WHERE id=? AND status='queued'", sealed, j.id)
+				}
+			}
+		}
 		if n, err := sealDestinations(db.DB, security.SealDestination); err != nil {
 			log.Printf("backup destination logins: %v", err)
 		} else if n > 0 {
