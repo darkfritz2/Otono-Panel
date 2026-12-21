@@ -44,6 +44,15 @@ func (s *Server) streamUpload(w http.ResponseWriter, r *http.Request, accountID 
 		writeError(w, 400, "bad_multipart", "A multipart file upload is required")
 		return
 	}
+	// Root writes the file, so the kernel's quota does not stop it: count against the package here.
+	// disk_used_mb can be hours old; shortcut: exact only with a fresh figure, measure in the agent when that matters.
+	budget := int64(-1)
+	if currentUser(r).Role != "admin" {
+		var limitMb, usedMb int64
+		if err := s.Store.DB.QueryRow("SELECT p.disk_mb,a.disk_used_mb FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?", accountID).Scan(&limitMb, &usedMb); err == nil && limitMb > 0 {
+			budget = max((limitMb-usedMb)<<20, 0)
+		}
+	}
 	uploaded := ""
 	for {
 		part, err := reader.NextPart()
@@ -86,6 +95,13 @@ func (s *Server) streamUpload(w http.ResponseWriter, r *http.Request, accountID 
 				// A short last chunk, unless the body was cut off: then the next read fails too.
 				if _, err := part.Read(make([]byte, 1)); err == io.EOF {
 					readErr = io.EOF
+				}
+			}
+			if budget >= 0 {
+				if budget -= int64(n); budget < 0 {
+					part.Close()
+					writeError(w, 413, "quota_exceeded", "This upload does not fit in the account's disk space")
+					return
 				}
 			}
 			if n > 0 {

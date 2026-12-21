@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -35,6 +36,11 @@ import (
 )
 
 func main() {
+	// Password checks allocate 64 MiB each and Go gives freed memory back late: without a limit
+	// a burst of sign-ins left the process at 400-500 MB. GOMEMLIMIT in the environment wins.
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(256 << 20)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "api" { // `otono api ...` (cli.go)
 		os.Exit(runCLI(os.Args[2:]))
 	}

@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"otonopanel/v3/internal/securitysched"
@@ -141,6 +142,12 @@ func settingInt(s *Server, key string, fallback int) int {
 // loginBlocked returns why a sign-in from ip as username is refused, or "". Allowlisted
 // addresses skip every check. The counts cover panel sign-ins only.
 func (s *Server) loginBlocked(ip, username string) string {
+	return s.loginBlockedOver(ip, username, 0)
+}
+
+// loginBlockedOver is loginBlocked for a caller that has already recorded own failures for
+// this try (login counts the try before it checks the password).
+func (s *Server) loginBlockedOver(ip, username string, own int) string {
 	if s.ipAllowed(ip) {
 		return ""
 	}
@@ -157,13 +164,66 @@ func (s *Server) loginBlocked(ip, username string) string {
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM login_failures WHERE ip=? AND service='panel' AND created_at > ?", ip, ipWindow).Scan(&ipFailures)
 	// Names starting with "#" are internal keys (password reset); anyone can send them as a
 	// sign-in name, so a per-name lock on them would lock everyone out.
-	if !strings.HasPrefix(username, "#") && accountFailures >= settingInt(s, "security.account_max_failures", 8) {
+	// The lock on a name does not hold for an address that user has signed in from in the last
+	// 90 days: otherwise anyone could keep "admin" locked out with 8 wrong passwords per window.
+	// The limit per address still applies there.
+	if !strings.HasPrefix(username, "#") && accountFailures-own >= settingInt(s, "security.account_max_failures", 8) && !s.knownAddress(ip, username) {
 		return "account_locked"
 	}
-	if ipFailures >= settingInt(s, "security.ip_max_failures", 25) {
+	if ipFailures-own >= settingInt(s, "security.ip_max_failures", 25) {
 		return "ip_locked"
 	}
 	return ""
+}
+
+// loginSlots counts the sign-ins in progress per address: one address gets 4 at a time, so it
+// cannot fill the queue for password checks alone.
+var loginSlots = struct {
+	sync.Mutex
+	n map[string]int
+}{n: map[string]int{}}
+
+// loginSlot takes a slot for ip; the caller runs release when ok.
+func loginSlot(ip string) (release func(), ok bool) {
+	loginSlots.Lock()
+	defer loginSlots.Unlock()
+	if loginSlots.n[ip] >= 4 {
+		return nil, false
+	}
+	loginSlots.n[ip]++
+	return func() {
+		loginSlots.Lock()
+		defer loginSlots.Unlock()
+		if loginSlots.n[ip]--; loginSlots.n[ip] <= 0 {
+			delete(loginSlots.n, ip)
+		}
+	}, true
+}
+
+// knownAddress reports whether username signed in from ip before (audit log, 90 days).
+func (s *Server) knownAddress(ip, username string) bool {
+	var one int
+	return s.Store.DB.QueryRow(`SELECT 1 FROM audit_logs WHERE actor_name=? AND action='auth.login'
+		AND JSON_VALUE(metadata,'$.ip')=? AND created_at > UTC_TIMESTAMP(3) - INTERVAL 90 DAY LIMIT 1`, username, ip).Scan(&one) == nil
+}
+
+// recordTry stores a sign-in try as a failure before the password is checked and returns its
+// row; forgetTry removes it after a success. Counting first closes the gap in which a burst of
+// parallel tries all passed the limit.
+func (s *Server) recordTry(ip, username string) int64 {
+	res, err := s.Store.DB.Exec("INSERT INTO login_failures(username,ip,service) VALUES (?,?,'panel')", username, ip)
+	if err != nil {
+		log.Printf("login failure not recorded: %v", err)
+		return 0
+	}
+	id, _ := res.LastInsertId()
+	return id
+}
+
+func (s *Server) forgetTry(id int64) {
+	if id != 0 {
+		_, _ = s.Store.DB.Exec("DELETE FROM login_failures WHERE id=?", id)
+	}
 }
 
 // recordFailure stores one failed sign-in. loginBlocked counts these rows.

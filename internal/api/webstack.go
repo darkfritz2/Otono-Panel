@@ -54,6 +54,13 @@ func (s *Server) siteEngine(requested string) (string, bool) {
 	return requested, engineIn(engines, requested)
 }
 
+// defaultEngine is the engine of a new account's first site: the first one of the server's stack.
+// A fixed "apache" made account creation fail on the LiteSpeed stacks.
+func (s *Server) defaultEngine() string {
+	engine, _ := s.siteEngine("")
+	return engine
+}
+
 func (s *Server) engineRefused(w http.ResponseWriter) {
 	writeError(w, 400, "validation_failed", "This server runs the "+stackLabels[s.webStack()]+" web stack; that engine is not available. An administrator can change the stack under Server configuration.")
 }

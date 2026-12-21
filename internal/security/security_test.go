@@ -84,3 +84,14 @@ func TestSealTOTP(t *testing.T) {
 }
 
 func writeTestFile(path, content string) error { return os.WriteFile(path, []byte(content), 0600) }
+
+// A stored hash must not ask for more memory than this build uses itself.
+func TestVerifyPasswordCostLimit(t *testing.T) {
+	hash, err := HashPassword("correct horse")
+	if err != nil || !VerifyPassword("correct horse", hash) || VerifyPassword("wrong", hash) {
+		t.Fatalf("round trip failed: %v", err)
+	}
+	if VerifyPassword("correct horse", strings.Replace(hash, "m=65536", "m=4194304", 1)) {
+		t.Fatal("a hash asking for 4 GiB was computed")
+	}
+}

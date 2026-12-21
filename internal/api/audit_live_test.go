@@ -63,6 +63,26 @@ func TestLiveAuditFixes(t *testing.T) {
 	if n := l.count("SELECT COUNT(*) FROM login_failures WHERE username='zzone'"); n != 1 {
 		t.Errorf("%d failures after a wrong current password, want 1", n)
 	}
+
+	// A sign-in that works leaves no failure behind. Eight wrong passwords from elsewhere lock
+	// the name for a new address, not for the address the user has signed in from.
+	l.exec("DELETE FROM login_failures")
+	if status := l.browser().login("zzone", testPassword); status != 200 {
+		t.Fatalf("sign-in: status %d", status)
+	}
+	if n := l.count("SELECT COUNT(*) FROM login_failures"); n != 0 {
+		t.Errorf("%d failures after a good sign-in, want 0", n)
+	}
+	for range 8 {
+		l.exec("INSERT INTO login_failures(username,ip,service) VALUES ('zzone','203.0.113.9','panel')")
+	}
+	if got := l.s.loginBlocked("198.51.100.7", "zzone"); got != "account_locked" {
+		t.Errorf("new address after 8 failures: %q, want account_locked", got)
+	}
+	if status := l.browser().login("zzone", testPassword); status != 200 {
+		t.Errorf("the user's own address is locked out: status %d", status)
+	}
+	l.exec("DELETE FROM login_failures")
 }
 
 // TestLiveOpenFindings runs what was left open by that audit: a disabled reseller, 2FA without the

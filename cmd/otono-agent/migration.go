@@ -125,6 +125,9 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	if !usernameRE.MatchString(username) || homeErr != nil {
 		return nil, errors.New("invalid account")
 	}
+	if err := panelUserHome(username, home); err != nil {
+		return nil, err
+	}
 	// The account is copied from its cPanel server: the archive holds only its settings.
 	var direct *directSource
 	var sizes directSizes

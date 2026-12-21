@@ -262,7 +262,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		accountID, _ := res.LastInsertId()
-		if _, err := tx.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status) VALUES (?,?,?,'main',?, '8.3','apache','pending')`, accountID, body.NodeID, body.Domain, home+"/public_html"); err != nil {
+		if _, err := tx.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status) VALUES (?,?,?,'main',?, '8.3',?,'pending')`, accountID, body.NodeID, body.Domain, home+"/public_html", s.defaultEngine()); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}

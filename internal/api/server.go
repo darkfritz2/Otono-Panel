@@ -819,7 +819,10 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'") // no form-action: the WordPress sign-in posts to the site from a blank tab, which inherits this policy
+		if r.TLS != nil {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000") // browsers then use HTTPS for this host name on every port
+		}
 		// CSF's frame is sandboxed, so no cookie reaches it: the key in its address signs it in.
 		if strings.HasPrefix(r.URL.Path, csfFramePrefix) {
 			sess := s.csfFrameSession(r)
@@ -1082,8 +1085,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if len(body.Username) > 64 {
 		body.Username = strings.ToValidUTF8(body.Username[:64], "") // never half a character: that insert fails too
 	}
-	if blocked := s.loginBlocked(ip, body.Username); blocked != "" {
+	// Each password check takes 64 MiB and a slot (security.HashBusy): refuse a flood early,
+	// without counting it, so it cannot lock anyone out either.
+	release, free := loginSlot(ip)
+	if !free || (security.HashBusy() && !s.ipAllowed(ip)) {
+		if free {
+			release()
+		}
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusTooManyRequests, "busy", "Too many sign-ins at once. Try again in a few seconds.")
+		return
+	}
+	defer release()
+	try, own := s.recordTry(ip, body.Username), 1
+	if try == 0 {
+		own = 0 // not recorded: nothing of ours to leave out of the count
+	}
+	if blocked := s.loginBlockedOver(ip, body.Username, own); blocked != "" {
 		// Not counted as a failure: retries during the block would extend it without end.
+		s.forgetTry(try)
 		_ = s.Store.Audit(0, body.Username, "auth.blocked", "user", blocked, map[string]any{"ip": ip})
 		time.Sleep(250 * time.Millisecond)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
@@ -1108,17 +1128,17 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	// port cannot be bypassed through the account port. The answer is the same as for a
 	// wrong password, so it does not confirm the password.
 	if err == nil && user.Role == "admin" && s.onUserPort(r) {
-		s.recordFailure(ip, body.Username, "panel")
 		time.Sleep(250 * time.Millisecond)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
 		return
 	}
 	if err != nil || user.Status != "active" || !passwordOK {
-		s.recordFailure(ip, body.Username, "panel")
 		time.Sleep(250 * time.Millisecond)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
 		return
 	}
+	// The password was right: the try is not a failure. A wrong authenticator code records its own.
+	s.forgetTry(try)
 	if !s.maySignIn(user) {
 		time.Sleep(250 * time.Millisecond)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
