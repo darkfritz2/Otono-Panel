@@ -204,7 +204,7 @@ func TestProbeBroken(t *testing.T) {
 		want          bool
 	}{
 		{200, 200, false}, {200, -1, true}, {404, 500, true}, {200, 403, true},
-		{403, 403, false}, {404, 403, false}, {302, 403, false}, {200, 302, false}, {403, 200, false},
+		{403, 403, false}, {404, 403, false}, {302, 403, false}, {302, 404, true}, {200, 404, true}, {403, 404, false}, {200, 302, false}, {403, 200, false},
 	} {
 		if got := probeBroken(c.before, c.after); got != c.want {
 			t.Errorf("%d to %d: broken %v, want %v", c.before, c.after, got, c.want)

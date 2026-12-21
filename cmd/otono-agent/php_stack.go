@@ -1090,16 +1090,20 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	if children < 1 {
 		children = 10
 	}
+	// Unique on the server: OpenLiteSpeed joins FastCGI backends of the same name across sites, and lsphp
+	// backends of the same name and account, so a site would run in another site's PHP. A hash, as a
+	// long domain could be cut short.
+	backend := fmt.Sprintf("otono-php-%x", sha256.Sum256([]byte(site.Safe)))[:26]
 	if rt.Handler == phprt.FPM {
 		// The pool sets open_basedir, the temporary folders and the error log (applySiteFPMPool).
 		// More connections than workers: PHP-FPM queues the rest itself.
-		fmt.Fprintf(&b, "extprocessor otono-fpm {\n  type                    fcgi\n  address                 uds:/%s\n  maxConns                %d\n", site.FPMSocket, 2*children)
+		fmt.Fprintf(&b, "extprocessor %s {\n  type                    fcgi\n  address                 uds:/%s\n  maxConns                %d\n", backend, site.FPMSocket, 2*children)
 		b.WriteString("  initTimeout             60\n  retryTimeout            0\n  persistConn             0\n  respBuffer              0\n  autoStart               0\n}\n\n")
-		b.WriteString("scripthandler  {\n  add                     fcgi:otono-fpm php\n}\n")
+		b.WriteString("scripthandler  {\n  add                     fcgi:" + backend + " php\n}\n")
 		return b.String()
 	}
 	// /tmp/lshttpd is OpenLiteSpeed's own socket directory, created at start (PrivateTmp=false).
-	fmt.Fprintf(&b, "extprocessor otono-lsphp {\n  type                    lsapi\n  address                 uds://tmp/lshttpd/otono-%s.sock\n", site.Safe)
+	fmt.Fprintf(&b, "extprocessor %s {\n  type                    lsapi\n  address                 uds://tmp/lshttpd/otono-%s.sock\n", backend, site.Safe)
 	fmt.Fprintf(&b, "  maxConns                %d\n  env                     PHP_LSAPI_CHILDREN=%d\n  env                     LSAPI_AVOID_FORK=200M\n", children, children)
 	if scan := olsScanDir(site.Safe); fileExists(scan) {
 		fmt.Fprintf(&b, "  env                     PHP_INI_SCAN_DIR=%s\n", scan)
@@ -1109,7 +1113,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	b.WriteString("  backlog                 100\n  instances               1\n")
 	fmt.Fprintf(&b, "  extUser                 %s\n  extGroup                %s\n", site.User, site.User)
 	b.WriteString("  runOnStartUp            0\n  memSoftLimit            2047M\n  memHardLimit            2047M\n  procSoftLimit           400\n  procHardLimit           500\n}\n\n")
-	b.WriteString("scripthandler  {\n  add                     lsapi:otono-lsphp php\n}\n\n")
+	b.WriteString("scripthandler  {\n  add                     lsapi:" + backend + " php\n}\n\n")
 	b.WriteString("phpIniOverride  {\n")
 	// The account's ~/tmp, not the shared /tmp (see siteApply).
 	tmp := "/nonexistent"

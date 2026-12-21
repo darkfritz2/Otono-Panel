@@ -339,10 +339,22 @@ func TestOLSOpenFiles(t *testing.T) {
 func TestOLSVhostFPM(t *testing.T) {
 	rt, _ := phprt.Get("7.4", phprt.FPM)
 	conf := olsVhostConf(olsSite{Domain: "a.test", User: "nobody", Root: "/home/a/public_html", Safe: "a_test", Children: 5, FPMSocket: "/run/php-fpm/otono-a-a_test-74.sock"}, &rt)
-	for _, want := range []string{"  type                    fcgi\n  address                 uds://run/php-fpm/otono-a-a_test-74.sock\n", "add                     fcgi:otono-fpm php\n"} {
+	for _, want := range []string{"  type                    fcgi\n  address                 uds://run/php-fpm/otono-a-a_test-74.sock\n", "add                     fcgi:otono-php-"} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("no %q in\n%s", want, conf)
 		}
+	}
+	// Each site its own backend name: OpenLiteSpeed joins equal ones.
+	ls, _ := phprt.Get("8.3", phprt.LSPHP)
+	names := map[string]bool{}
+	for _, c := range []string{conf, olsVhostConf(olsSite{Domain: "b.test", User: "nobody", Root: "/home/a/b", Safe: "b_test", FPMSocket: "/run/php-fpm/b.sock"}, &rt),
+		olsVhostConf(olsSite{Domain: "c.test", User: "nobody", Root: "/home/a/c", Safe: "c_test"}, &ls), olsVhostConf(olsSite{Domain: "d.test", User: "nobody", Root: "/home/a/d", Safe: "d_test"}, &ls)} {
+		m := regexp.MustCompile(`extprocessor (\S+) \{`).FindStringSubmatch(c)
+		if m == nil || names[m[1]] || !strings.Contains(c, ":"+m[1]+" php\n") {
+			t.Errorf("backend name %q", m)
+			continue
+		}
+		names[m[1]] = true
 	}
 	if strings.Contains(conf, "lsphp") || strings.Contains(conf, "phpIniOverride") {
 		t.Errorf("lsphp settings:\n%s", conf)

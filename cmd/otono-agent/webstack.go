@@ -830,9 +830,10 @@ func (p stackProbe) status() int {
 }
 
 // probeBroken tells whether an address that worked before a switch is broken after it: no
-// answer, a 5xx, or a page (200) that is now refused (403: the new server cannot read the files).
+// answer, a 5xx, a page (200) that is now refused (403: the new server cannot read the files), or a
+// front page that is gone (404).
 func probeBroken(before, after int) bool {
-	return after < 0 || after >= 500 || before == 200 && after == 403
+	return after < 0 || after >= 500 || before == 200 && after == 403 || before < 400 && after == 404
 }
 
 // primaryIPv4 is the first global address of the server, for the server-wide pages.
