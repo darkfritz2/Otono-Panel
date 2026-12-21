@@ -2,7 +2,7 @@ package detectsched
 
 // Official WordPress checksums: core from api.wordpress.org, plugins from
 // downloads.wordpress.org. TLS is verified, redirects may only stay on the same host, an
-// answer is at most 16 MB, and results (also "not found") are cached for a day.
+// answer is at most 16 MB, and results (also "not found") are cached for a day; errSoon for an hour.
 
 import (
 	"encoding/json"
@@ -61,7 +61,7 @@ func fetchJSON(address string, out any) error {
 		return errNoSums
 	}
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("%s answered %d", req.URL.Host, resp.StatusCode)
+		return statusError{req.URL.Host, resp.StatusCode, ""}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
@@ -70,7 +70,23 @@ func fetchJSON(address string, out any) error {
 	return json.Unmarshal(raw, out)
 }
 
-// cached returns a day-old answer or fetches a new one.
+// statusError is an answer other than 200 (and 404, where that means "none").
+type statusError struct {
+	host string
+	code int
+	what string
+}
+
+func (e statusError) Error() string { return fmt.Sprintf("%s answered %d%s", e.host, e.code, e.what) }
+
+// passing: wordpress.org may answer otherwise soon: no connection, or a fault of its own.
+func passing(err error) bool {
+	var u *url.Error
+	var s statusError
+	return errors.As(err, &u) || errors.As(err, &s) && (s.code >= 500 || s.code == 429)
+}
+
+// cached returns an answer of up to a day (errSoon: an hour) or fetches a new one.
 func cached(key string, fetch func() (map[string]any, error)) (map[string]any, error) {
 	sumsMu.Lock()
 	if c, ok := sumsCache[key]; ok && time.Since(c.at) < 24*time.Hour {
