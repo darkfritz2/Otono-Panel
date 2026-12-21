@@ -92,6 +92,18 @@ func TestMSLint(t *testing.T) {
 	if !msLintFailed("Can't locate Sys/Hostname/Long.pm in @INC") {
 		t.Fatal("missing module not caught")
 	}
+	for _, line := range []string{
+		"Value of queuescaninterval cannot be a ruleset, only a simple value at /usr/share/MailScanner/perl/MailScanner/Config.pm line 3298.",
+		"Cannot open ruleset file /etc/MailScanner/rules/zz-nope.rules, No such file or directory at /usr/share/MailScanner/perl/MailScanner/Config.pm line 2633.",
+		`Syntax error in line 2874, value "maybe" for logspeed is not one of allowed values "yes","no" at /usr/share/MailScanner/perl/MailScanner/Config.pm line 2960.`,
+	} {
+		if !msLintFailed("Checking version numbers...\n" + line + "\nUsing locktype = posix") {
+			t.Errorf("not caught: %s", line)
+		}
+	}
+	if msLintFailed("Configuration: Failed to find any configuration files like /etc/MailScanner/conf.d/*, skipping them. at /usr/share/MailScanner/perl/MailScanner/Config.pm line 2036.") {
+		t.Error("an empty conf.d flagged")
+	}
 	if msLintFailed("Read 1000 hostnames\nMailScanner.conf says \"Virus Scanners = clamd\"\nSpamAssassin temporary working directory is /var/spool/MailScanner/incoming/SpamAssassin.cache.db") {
 		t.Fatal("clean lint flagged")
 	}
@@ -288,6 +300,28 @@ func TestMSFixedKeys(t *testing.T) {
 	for value, free := range map[string]bool{"%rules-dir%/a.rules": true, "%etc-dir%/filename.rules.conf": false, "X-%org-name%-MailScanner-ID:": true, "/usr/bin/tnef": false, "": true} {
 		if (msFixed(msOption{Key: "Information Header", Value: value}, nil, nil) == "") != free {
 			t.Errorf("%q", value)
+		}
+	}
+}
+
+// Tries values MailScanner cannot use on the installed one; its configuration must come back. Run it
+// as root with OTONO_MS_LIVE=1 on a test server where MailScanner is on.
+func TestMSChangeLive(t *testing.T) {
+	if os.Getenv("OTONO_MS_LIVE") == "" {
+		t.Skip("OTONO_MS_LIVE is not set")
+	}
+	before, err := os.ReadFile(msConf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for option, value := range map[string]string{"Queue Scan Interval": "abc", "Maximum Message Size": "%rules-dir%/zz-nope.rules"} {
+		err := msChangeOptions(map[string]any{option: value})
+		if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+			t.Errorf("%s = %s: %v", option, value, err)
+		}
+		t.Log(err)
+		if after, _ := os.ReadFile(msConf); string(after) != string(before) || !unitActive(msUnit) {
+			t.Fatalf("%s = %s: the old configuration is not back, or MailScanner is not running", option, value)
 		}
 	}
 }

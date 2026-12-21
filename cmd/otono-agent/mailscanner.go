@@ -613,7 +613,7 @@ func msLint() error {
 	msTask.lint = truncate(out, 16<<10)
 	msTask.Unlock()
 	if bad := msLintBad.FindString(out); bad != "" {
-		return fmt.Errorf("MailScanner --lint: %s", strings.TrimSpace(bad))
+		return fmt.Errorf("MailScanner --lint: %s", msLintAt.ReplaceAllString(strings.TrimSpace(bad), ""))
 	}
 	if err != nil {
 		return fmt.Errorf("MailScanner --lint failed: %s", lastLines(out, 4))
@@ -622,7 +622,10 @@ func msLint() error {
 }
 
 var (
-	msLintBad    = regexp.MustCompile(`(?mi)^.*(can't locate |compilation failed|^error|syntax error|could not read|cannot find).*$`)
+	// The last part is what Config.pm says about a value it cannot use (a ruleset that does not exist, a word
+	// where a number belongs). An empty conf.d also gives a Config.pm line, which is no fault.
+	msLintBad    = regexp.MustCompile(`(?mi)^.*(can't locate |compilation failed|^error|syntax error|could not read|cannot find|(cannot|could not|error|invalid|does not exist|should be).* at \S*MailScanner/Config\.pm line \d).*$`)
+	msLintAt     = regexp.MustCompile(` at \S+\.pm line \d+\.?$`) // where in its Perl code: no help to an administrator
 	msRequeueRE  = regexp.MustCompile(`^Requeue: ([0-9A-Za-z]+)\.[0-9A-Za-z]+ to ([0-9A-Za-z]+)\s*$`)
 	msSAHeaderRE = regexp.MustCompile(`(?m)^(envelope_sender_header|bayes_ignore_header)[ \t]+X-[A-Za-z0-9.-]+?-MailScanner`)
 )
