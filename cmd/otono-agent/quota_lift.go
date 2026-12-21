@@ -73,7 +73,11 @@ func restoreQuota(username string) {
 		log.Printf("disk limit of %s: %v", username, err)
 		return
 	}
-	if out, err := applyDiskQuota(username, limits.Home, limits.DiskMB, limits.Inodes); err != nil {
+	out, err := applyDiskQuota(username, limits.Home, limits.DiskMB, limits.Inodes)
+	if err != nil { // once more: the limit would stay off
+		out, err = applyDiskQuota(username, limits.Home, limits.DiskMB, limits.Inodes)
+	}
+	if err != nil {
 		log.Printf("disk limit of %s not set again (normal on a server without quotas): %s", username, out)
 	}
 	_ = os.Remove(path)

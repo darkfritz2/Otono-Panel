@@ -88,7 +88,21 @@ func TestLiveOpenFindings(t *testing.T) {
 	if status := admin.login("admin", testPassword); status != 200 {
 		t.Fatalf("admin sign-in: %d", status)
 	}
+	l.exec("INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,parent_hash) SELECT REPEAT('a',64),1,'x',expires_at,token_hash FROM sessions WHERE user_id=?", reseller)
+	// What the pages read: a list of addresses, also an empty one, and no date where there is none.
+	for _, out := range []any{seller.want(200, "GET", "/api/reseller/overview", nil), admin.want(200, "GET", "/api/resellers", nil)} {
+		if !strings.Contains(toText(out), `"ips":[]`) {
+			t.Errorf("a reseller without addresses: %v", out)
+		}
+	}
+	l.exec("INSERT INTO api_tokens(user_id,name,token_hash) VALUES (1,'zztoken',REPEAT('b',64))")
+	if out := toText(admin.want(200, "GET", "/api/tokens", nil)); !strings.Contains(out, `"revokedAt":null`) || !strings.Contains(out, `"expiresAt":null`) {
+		t.Errorf("a token in use: %s", out)
+	}
 	admin.want(200, "PATCH", "/api/resellers/"+security.Itoa(row), map[string]any{"status": "disabled"})
+	if n := l.count("SELECT COUNT(*) FROM sessions WHERE user_id=? OR token_hash=REPEAT('a',64)", reseller); n != 0 {
+		t.Errorf("%d sessions of the disabled reseller are left", n)
+	}
 	seller.want(401, "GET", "/api/me", nil)
 	if status := l.browser().login("zzseller", testPassword); status != 401 {
 		t.Errorf("a disabled reseller signed in: %d", status)

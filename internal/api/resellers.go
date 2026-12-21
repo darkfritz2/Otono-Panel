@@ -26,7 +26,7 @@ func defaultPrivileges() []string { return []string{"create_accounts", "suspend_
 // resellerByUser loads the reseller profile of a user with its current usage: the number
 // of accounts, the disk and bandwidth of their packages, and the delegated IPs.
 func (s *Server) resellerByUser(userID int64) (store.Reseller, error) {
-	var r store.Reseller
+	r := store.Reseller{IPs: []string{}} // the pages read a list, also an empty one
 	var raw []byte
 	err := s.Store.DB.QueryRow(`SELECT r.id,r.user_id,u.username,u.email,r.company,r.status,r.max_accounts,r.max_disk_mb,r.max_bandwidth_mb,r.nameserver1,r.nameserver2,r.privileges
 		FROM resellers r JOIN users u ON u.id=r.user_id WHERE r.user_id=?`, userID).Scan(
@@ -385,7 +385,7 @@ func (s *Server) listResellers(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	items := []store.Reseller{}
 	for rows.Next() {
-		var r store.Reseller
+		r := store.Reseller{IPs: []string{}}
 		var raw []byte
 		if rows.Scan(&r.ID, &r.UserID, &r.Username, &r.Email, &r.Company, &r.Status, &r.MaxAccounts, &r.MaxDiskMB, &r.MaxBandwidthMB, &r.Nameserver1, &r.Nameserver2, &raw) == nil {
 			_ = json.Unmarshal(raw, &r.Privileges)
@@ -544,6 +544,11 @@ func (s *Server) updateReseller(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Status != "" {
 		_, _ = s.Store.DB.Exec("UPDATE resellers SET status=? WHERE id=?", body.Status, id)
+	}
+	if body.Status == "disabled" {
+		// With the customers' panels it opened, as a sign-out does.
+		_, _ = s.Store.DB.Exec(`DELETE FROM sessions WHERE user_id=(SELECT user_id FROM resellers WHERE id=?)
+			OR parent_hash IN (SELECT token_hash FROM (SELECT s.token_hash FROM sessions s JOIN resellers r ON r.user_id=s.user_id WHERE r.id=?) own)`, id, id)
 	}
 	if body.Company != "" {
 		_, _ = s.Store.DB.Exec("UPDATE resellers SET company=? WHERE id=?", body.Company, id)

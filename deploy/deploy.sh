@@ -119,10 +119,11 @@ mkdir -m 0700 "$backup"
 for name in "${names[@]}"; do
 	if [ -f "$BIN_DIR/$name" ]; then cp -a "$BIN_DIR/$name" "$backup/"; fi
 done
-# The 2FA secrets as they are now: a new otonod encrypts plain ones at start, which an older
-# binary cannot read. A rollback puts this copy back (restore it by hand too when you go
-# back to a build older than the 2FA encryption later: mysql otono_v3 < <backup>/user_totp.sql).
-mysqldump --single-transaction "$db" user_totp >"$backup/user_totp.sql" 2>/dev/null || rm -f "$backup/user_totp.sql"
+# The 2FA secrets and the logins of the backup destinations as they are now: a new otonod encrypts
+# plain ones at start, which an older binary cannot read. A rollback puts this copy back (restore it
+# by hand too when you go back to a build older than that encryption later, once no job waits:
+# mysql otono_v3 < <backup>/secrets.sql).
+mysqldump --single-transaction "$db" user_totp backup_destinations >"$backup/secrets.sql" 2>/dev/null || rm -f "$backup/secrets.sql"
 # The whole database, for a new otonod that migrates it. Without it there is no way back: stop.
 if [ -n "${seen[otonod]:-}" ] && [ -n "$migrated_before" ]; then
 	mysqldump --single-transaction "$db" | gzip >"$backup/otono_v3.sql.gz" ||
@@ -148,7 +149,7 @@ rollback() {
 	done
 	drop_policy_socket || true
 	# Only a new otonod changes them.
-	if [ -n "${seen[otonod]:-}" ] && [ -s "$backup/user_totp.sql" ]; then mysql "$db" <"$backup/user_totp.sql" || echo "user_totp not restored" >&2; fi
+	if [ -n "${seen[otonod]:-}" ] && [ -s "$backup/secrets.sql" ]; then mysql "$db" <"$backup/secrets.sql" || echo "secrets.sql not restored" >&2; fi
 	for s in $(services); do
 		systemctl restart "$s" || true
 	done

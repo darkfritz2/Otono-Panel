@@ -31,7 +31,7 @@ func TestLiftedQuota(t *testing.T) {
 	_, _ = changeQuota("zzone", "/home/zzone", 800, 0)
 	want("change while lifted")
 	restoreLiftedQuotas() // as after a crash
-	want("put back", "zzone /home/zzone 800 0")
+	want("put back, tried twice", "zzone /home/zzone 800 0", "zzone /home/zzone 800 0")
 	restoreQuota("zzone")
 	want("only once")
 	if left, _ := os.ReadDir(quotaLiftDir); len(left) != 0 {

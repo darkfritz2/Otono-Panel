@@ -52,9 +52,22 @@ func TestWritingRoutesAreAudited(t *testing.T) {
 					calls[fn.Name.Name] = append(calls[fn.Name.Name], f.Sel.Name)
 					if f.Sel.Name == "HandleFunc" && len(call.Args) == 2 {
 						pattern, isText := call.Args[0].(*ast.BasicLit)
-						if handler, ok := call.Args[1].(*ast.SelectorExpr); ok && isText {
-							handlers[strings.Trim(pattern.Value, `"`)] = handler.Sel.Name
+						if !isText {
+							return true
 						}
+						route := strings.Trim(pattern.Value, `"`)
+						handlers[route] = route // a function literal: what it calls itself
+						if handler, ok := call.Args[1].(*ast.SelectorExpr); ok {
+							handlers[route] = handler.Sel.Name
+						}
+						ast.Inspect(call.Args[1], func(n ast.Node) bool {
+							if inner, ok := n.(*ast.CallExpr); ok {
+								if f, ok := inner.Fun.(*ast.SelectorExpr); ok {
+									calls[route] = append(calls[route], f.Sel.Name)
+								}
+							}
+							return true
+						})
 					}
 				}
 				return true

@@ -90,7 +90,7 @@ func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
 		var created time.Time
 		var lastUsed, expires, revoked sql.NullTime
 		if rows.Scan(&id, &name, &scopes, &ipAllow, &created, &lastUsed, &expires, &revoked, &account) == nil {
-			items = append(items, map[string]any{"id": id, "name": name, "scopes": scopes, "ipAllowlist": ipAllow, "createdAt": created, "lastUsedAt": lastUsed.Time, "expiresAt": expires.Time, "revokedAt": revoked.Time, "account": account})
+			items = append(items, map[string]any{"id": id, "name": name, "scopes": scopes, "ipAllowlist": ipAllow, "createdAt": created, "lastUsedAt": timeOrNil(lastUsed), "expiresAt": timeOrNil(expires), "revokedAt": timeOrNil(revoked), "account": account})
 		}
 	}
 	writeJSON(w, 200, map[string]any{"items": items})

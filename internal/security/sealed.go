@@ -25,8 +25,8 @@ const jobSealPrefix = "job:"
 // ends (worker/job.go).
 var jobSecretFields = []string{"password", "passwordHash", "privateKey", "key", "token", "adminPassword"}
 
-// SealJobSecret seals one secret for a job's payload. When that fails it returns "", so the job
-// fails instead of the database holding clear text. Without a key file the value stays as it is.
+// SealJobSecret seals one secret for a job's payload. When that fails it returns a value
+// that cannot be opened, so the job fails instead of running without it. Without a key file the value stays as it is.
 func SealJobSecret(secret string) string {
 	key := currentTOTPKey()
 	if secret == "" || key == nil {
@@ -34,7 +34,7 @@ func SealJobSecret(secret string) string {
 	}
 	sealed, err := seal(key, jobSecretID, secret)
 	if err != nil {
-		return ""
+		return jobSealPrefix + totpSealPrefix
 	}
 	return jobSealPrefix + sealed
 }

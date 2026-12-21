@@ -74,3 +74,10 @@ func TestDestinationSecrets(t *testing.T) {
 		t.Errorf("moved %v: %v", secret, err)
 	}
 }
+
+// TestJobPayloadUnopenable: what SealJobSecret returns when sealing fails must stop the job.
+func TestJobPayloadUnopenable(t *testing.T) {
+	if _, err := OpenJobPayload([]byte(`{"password":"` + jobSealPrefix + totpSealPrefix + `"}`)); err == nil {
+		t.Error("the job would run without its password")
+	}
+}
