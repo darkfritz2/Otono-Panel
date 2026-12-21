@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -32,13 +33,21 @@ func TestParseHtaccessAccess(t *testing.T) {
 			func(r htaccessRules) bool { return r.deny[0] == "198.51.100.9" && len(r.allow) == 0 }},
 		{"files deny", "<Files \"wp-config.php\">\nOrder allow,deny\nDeny from all\n</Files>\n<FilesMatch \"\\.(ini|log)$\">\nRequire all denied\n</FilesMatch>\n",
 			func(r htaccessRules) bool {
-				return len(r.files) == 2 && r.files[0] == fileRule{`/wp-config\.php(/|$)`, false} && !r.denyAll && len(r.problems) == 0
+				return len(r.files) == 2 && r.files[0] == fileRule{`(?:(?<=/)wp-config\.php(?=/|$))`, false, byAllow} && !r.denyAll && len(r.problems) == 0
 			}},
 		{"files open", "Deny from all\n<FilesMatch \"^a\\.css$\">\n<IfModule !mod_authz_core.c>\nAllow from all\n</IfModule>\n<IfModule mod_authz_core.c>\nRequire all granted\n</IfModule>\n</FilesMatch>\n",
 			func(r htaccessRules) bool {
-				return r.denyAll && len(r.files) == 1 && r.files[0] == fileRule{`/a\.css(/|$)`, true} && len(r.problems) == 0
+				return r.denyAll && len(r.files) == 1 && r.files[0] == fileRule{`(?:(?<=/)a\.css(?=/|$))`, true, byRequire} && len(r.problems) == 0
 			}},
 		{"files both", "<Files a>\nAllow from all\nDeny from all\n</Files>\n", func(r htaccessRules) bool { return len(r.problems) == 1 && len(r.files) == 0 }},
+		{"files order only", "<Files a>\nOrder allow,deny\n</Files>\n", func(r htaccessRules) bool { return len(r.files) == 1 && !r.files[0].open }},
+		{"files unloaded allow", "<Files a>\n<IfModule !mod_authz_core.c>\nAllow from all\n</IfModule>\n</Files>\n", func(r htaccessRules) bool { return len(r.files) == 0 }},
+		{"files old deny", "<Files a>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n</Files>\n", func(r htaccessRules) bool { return len(r.files) == 1 && !r.files[0].open }},
+		{"order only", "Order allow,deny\n", func(r htaccessRules) bool { return r.denyAll }},
+		{"order only, open", "Order deny,allow\n", func(r htaccessRules) bool { return r.hasAuthz && !r.denyAll }},
+		{"order and require", "Order allow,deny\nRequire all granted\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
+		{"skipped grant", "<IfVersion < 2.4>\nAllow from all\n</IfVersion>\n<IfVersion >= 2.4>\nRequire all granted\n</IfVersion>\n",
+			func(r htaccessRules) bool { return !r.hasAuthz }},
 		{"host name", "Deny from all\nAllow from example.com\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
 		{"group", "AuthType Basic\nAuthGroupFile /x\nRequire group admins\n", func(r htaccessRules) bool { return len(r.problems) == 2 }},
 		{"satisfy any", "Require valid-user\nSatisfy any\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
@@ -117,7 +126,7 @@ func TestOLSAccessScan(t *testing.T) {
 	if !strings.Contains(sub[:strings.Index(sub, "}\n\n")], "required                valid-user") {
 		t.Errorf("sub-folder lost the password:\n%s", sub)
 	}
-	if !strings.Contains(rewrites, "RewriteCond %{REQUEST_URI} ^/admin/sub/\nRewriteCond %{REQUEST_URI} /secret\\.txt(/|$)\nRewriteRule .* - [F,L]\n") {
+	if !strings.Contains(rewrites, "RewriteCond %{REQUEST_URI} ^/admin/sub/\nRewriteCond %{REQUEST_URI} (?:(?<=/)secret\\.txt(?=/|$))\nRewriteRule .* - [F,L]\n") {
 		t.Errorf("rewrites:\n%s", rewrites)
 	}
 	for _, want := range []string{"^/bad[^/]+name/x/", "^/bad[^/]+name/pw/"} {
@@ -134,12 +143,13 @@ func TestOLSAccessScan(t *testing.T) {
 }
 
 // olsDenies reads the generated rewrite rules as OpenLiteSpeed does: every condition of a rule must hold.
-func olsDenies(rewrites, uri string) bool {
+// grep -P is PCRE, which Go's regexp is not.
+func olsDenies(t *testing.T, rewrites, uri string) bool {
 	match := true
 	for _, line := range strings.Split(rewrites, "\n") {
 		if cond, ok := strings.CutPrefix(line, "RewriteCond %{REQUEST_URI} "); ok {
 			re, not := strings.CutPrefix(cond, "!")
-			match = match && regexp.MustCompile(re).MatchString(uri) != not
+			match = match && pcre(t, re, uri) != not
 		} else if strings.HasPrefix(line, "RewriteRule") {
 			if match {
 				return true
@@ -150,12 +160,101 @@ func olsDenies(rewrites, uri string) bool {
 	return false
 }
 
+func pcre(t *testing.T, re, uri string) bool {
+	cmd := exec.Command("grep", "-qP", "-e", re)
+	cmd.Stdin = strings.NewReader(uri + "\n")
+	err := cmd.Run()
+	if err != nil && cmd.ProcessState.ExitCode() != 1 {
+		t.Fatalf("grep -P %q: %v", re, err)
+	}
+	return err == nil
+}
+
+// Patterns name the same files as Apache's search in the file's name.
+func TestFilesRegexp(t *testing.T) {
+	for _, c := range []struct {
+		kind, arg, uri string
+		want           bool
+	}{
+		{"filesmatch", `\.(inc|module)$|^(\..*|composer\.json)$`, "/composer.json", true},
+		{"filesmatch", `\.(inc|module)$|^(\..*|composer\.json)$`, "/a/x.inc", true},
+		{"filesmatch", `\.(inc|module)$|^(\..*|composer\.json)$`, "/a/xcomposer.json", false},
+		{"filesmatch", `(?i)^wp-config\.php$`, "/WP-config.php/x", true},
+		{"filesmatch", `(^#.*#|\.(bak|sw[op]))$`, "/a.bak", true},
+		{"filesmatch", `^logo.*\.png$`, "/logos/secret.png", false},
+		{"filesmatch", `^[^.]+\.png$`, "/a/b.png", true},
+		{"files", "*.p?p", "/a/x.php", true}, {"files", "*.p?p", "/a.php5", false}, {"files", "a.b", "/axb", false},
+		{"files", `~ "^\.ht`, "/x/.htpasswd", true},
+	} {
+		re := filesRegexp(c.kind, c.arg)
+		if re == "" || pcre(t, re, c.uri) != c.want {
+			t.Errorf("%s %s = %q on %s, want %v", c.kind, c.arg, re, c.uri, c.want)
+		}
+	}
+	for _, arg := range []string{`\Qa`, `\Aa`, `a\z`, `(a`, `(a)\1`, `[[:alpha:]]`, `a/b`, `\S+`, `(?!a)b`, "a b"} {
+		if re := filesRegexp("filesmatch", arg); re != "" {
+			t.Errorf("%s = %q, want a refusal", arg, re)
+		}
+	}
+	if re := filesRegexp("files", "[!a].php"); re != "" {
+		t.Errorf("a class in a name: %q", re)
+	}
+}
+
+// One module's "everyone" does not lift the other's denial, in a file or in a folder above; a huge
+// .htaccess closes the site instead of filling the memory.
+func TestOLSAccessKinds(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "public_html")
+	big := strings.Repeat("<Files a>\nDeny from all\n</Files>\n", 5000) + strings.Repeat("<Files b>\nAllow from all\n</Files>\n", 5000)
+	for rel, text := range map[string]string{
+		"site/a/.htaccess":        "Require all denied\n<Files readme.txt>\nAllow from all\n</Files>\n<Files ok.txt>\nRequire all granted\n</Files>\n",
+		"site/a/sub/.htaccess":    "Allow from all\n",
+		"site/a/open/.htaccess":   "Require all granted\n",
+		"site/p/.htaccess":        "Require all denied\n",
+		"site/p/public/.htaccess": "<FilesMatch \"^.*\\.jpg$|^.*\\.txt$\">\nRequire all granted\n</FilesMatch>\n",
+		"big/.htaccess":           big,
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, rel)), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, rel), []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folders, problems := olsAccessScan(filepath.Join(root, "site"), home)
+	if len(problems) != 0 {
+		t.Fatalf("problems: %q", problems)
+	}
+	contexts, rewrites := olsAccessBlocks(olsSite{Domain: "a.test"}, folders, true)
+	for uri, denied := range map[string]bool{
+		"/a/readme.txt": true, "/a/ok.txt": false, "/a/sub/x.txt": true, "/a/open/x.txt": false,
+		"/p/secret.txt": true, "/p/public/x.txt": false, "/p/public/y/x.txt": false, "/p/public/x.php": true,
+	} {
+		if olsDenies(t, rewrites, uri) != denied {
+			t.Errorf("%s: denied = %v\n%s", uri, !denied, rewrites)
+		}
+		byContext := false
+		for _, m := range regexp.MustCompile(`(?m)^context exp:(.*) \{$`).FindAllStringSubmatch(contexts, -1) {
+			byContext = byContext || pcre(t, m[1], uri)
+		}
+		if byContext != denied {
+			t.Errorf("%s: denied by a context = %v\n%s", uri, byContext, contexts)
+		}
+	}
+	folders, _ = olsAccessScan(filepath.Join(root, "big"), home)
+	contexts, rewrites = olsAccessBlocks(olsSite{Domain: "a.test", Root: root}, folders, true)
+	if len(contexts)+len(rewrites) > 1000 || !strings.Contains(contexts, "context / {") {
+		t.Errorf("a huge .htaccess: %d bytes", len(contexts)+len(rewrites))
+	}
+}
+
 // Files that a <Files> block opens in a closed folder (Akismet's own .htaccess) stay open, and nothing else.
 func TestOLSOpenFiles(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, "public_html")
 	for rel, text := range map[string]string{
-		".htaccess":                          "<FilesMatch \"\\.(php|png)$\">\nDeny from all\n</FilesMatch>\n<Files index.php>\nAllow from all\n</Files>\n",
+		".htaccess":                          "<FilesMatch \"\\.(php|png)$\">\nRequire all denied\n</FilesMatch>\n<Files index.php>\nRequire all granted\n</Files>\n",
 		"p/akismet/.htaccess":                "Require all denied\n<FilesMatch \"^(form\\.js|logo@2x\\.png|.*\\.css)$\">\nRequire all granted\n</FilesMatch>\n",
 		"p/akismet/open/.htaccess":           "Require all granted\n",
 		"p/akismet/pw/.htaccess":             "Require ip 192.0.2.1\n",
@@ -187,11 +286,11 @@ func TestOLSOpenFiles(t *testing.T) {
 		"/My App v1 (new)/vendor/a.txt": true, "/My%20App%20v1%20(new)/vendor/a.txt": true, "/My App v1 (new)/a.txt": false,
 		"/My App v1 (new)/akismet2/b.js": true,
 	} {
-		if olsDenies(rewrites, uri) != denied {
+		if olsDenies(t, rewrites, uri) != denied {
 			t.Errorf("%s: denied = %v\n%s", uri, !denied, rewrites)
 		}
 	}
-	// Each deny rewrite has its context (Go's regexp has no lookahead: only the text is compared).
+	// Each deny rewrite has its context.
 	if n := strings.Count(rewrites, "[F,L]"); n == 0 || strings.Count(contexts, "context exp:^(?=(?:^/") != n {
 		t.Errorf("%d deny rewrites, contexts:\n%s", n, contexts)
 	}

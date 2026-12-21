@@ -50,22 +50,33 @@ type htaccessRules struct {
 	denyAll                      bool
 	allow, deny                  []string // client addresses (OLS accessControl lists)
 	files                        []fileRule
+	kind                         int // which Apache module's rules these are (byRequire, byAllow)
 	problems                     []string
 }
 
 // fileRule is a <Files> or <FilesMatch> block that denies everyone, or lets everyone in.
 type fileRule struct {
-	re   string // regexp on the end of the request path
+	re   string // regexp on a part of the request path (filesRegexp)
 	open bool
+	kind int
 }
 
+// Apache asks two modules, and both must let a client in: mod_authz_core (Require) and
+// mod_access_compat (Order, Allow, Deny). A rule of one never lifts a denial by the other.
+const (
+	byRequire = 1
+	byAllow   = 2
+)
+
 var (
-	htLineRE      = regexp.MustCompile(`^\s*(\S+)\s*(.*?)\s*$`)
-	htSectionRE   = regexp.MustCompile(`(?i)^<\s*(/?)\s*([a-z]+)\s*(.*?)\s*>$`)
-	htSafeNameRE  = regexp.MustCompile(`^[A-Za-z0-9 ._,:()'-]{1,80}$`)
-	htUserRE      = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
-	htURIPathRE   = regexp.MustCompile(`^[A-Za-z0-9._~/-]*$`) // a path OLS config can hold as is
-	htUnsafeRE    = regexp.MustCompile(`[^A-Za-z0-9._~/-]+`)
+	htLineRE     = regexp.MustCompile(`^\s*(\S+)\s*(.*?)\s*$`)
+	htSectionRE  = regexp.MustCompile(`(?i)^<\s*(/?)\s*([a-z]+)\s*(.*?)\s*>$`)
+	htSafeNameRE = regexp.MustCompile(`^[A-Za-z0-9 ._,:()'-]{1,80}$`)
+	htUserRE     = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
+	htURIPathRE  = regexp.MustCompile(`^[A-Za-z0-9._~/-]*$`) // a path OLS config can hold as is
+	htUnsafeRE   = regexp.MustCompile(`[^A-Za-z0-9._~/-]+`)
+	// Modules that this Apache has: only inside these does an <IfModule> block let anyone in.
+	htModuleRE    = regexp.MustCompile(`^(mod_(authz_core|authz_host|access_compat|rewrite|headers|setenvif|mime|dir)\.c|(authz_core|authz_host|access_compat|rewrite|headers|setenvif|mime|dir)_module)$`)
 	htRegexSafeRE = regexp.MustCompile(`^[^\s"'{}<>]{1,200}$`)
 	// Any line that may be about access (wider than htaccessAccessRE): a "Require local"
 	// left out here would leave its folder open on OLS.
@@ -79,9 +90,10 @@ func parseHtaccessAccess(text string) htaccessRules {
 	var r htaccessRules
 	type section struct{ name, arg string }
 	var stack []section
-	order := ""
+	order, orderDenies := "", false // orderDenies: "Order allow,deny", whose default is to refuse
 	var allowFrom, denyFrom []string
-	filesDeny, filesOpen := false, false
+	filesDeny, filesOpen, filesMaybe := 0, 0, 0 // byRequire | byAllow; maybe: a denial Apache may skip
+	filesOrder := false                         // "Order allow,deny" in this <Files>
 	requires := 0
 	plainCompat := false // Allow/Deny outside an <IfModule !mod_authz_core.c> (Apache 2.2 only) block
 	problem := func(s string) { r.problems = append(r.problems, s) }
@@ -92,6 +104,15 @@ func parseHtaccessAccess(text string) htaccessRules {
 			}
 		}
 		return false
+	}
+	// sure: Apache does read this line. An <IfVersion>, or an <IfModule> of another module, may be skipped.
+	sure := func() bool {
+		for _, sec := range stack {
+			if sec.name != "files" && sec.name != "filesmatch" && (sec.name != "ifmodule" || !htModuleRE.MatchString(sec.arg)) {
+				return false
+			}
+		}
+		return true
 	}
 	inFiles := func() *section {
 		for i := len(stack) - 1; i >= 0; i-- {
@@ -113,16 +134,25 @@ func parseHtaccessAccess(text string) htaccessRules {
 					top := stack[len(stack)-1]
 					stack = stack[:len(stack)-1]
 					if top.name == "files" || top.name == "filesmatch" {
-						if filesDeny && filesOpen {
+						if filesOrder && filesDeny&byAllow == 0 && filesOpen&byAllow == 0 {
+							filesDeny |= byAllow // "Order allow,deny" alone lets nobody in
+						}
+						if filesDeny == 0 && filesOpen == 0 {
+							filesDeny = filesMaybe
+						}
+						if filesDeny&filesOpen != 0 {
 							problem("<" + top.name + " " + top.arg + "> denies and allows everyone")
-						} else if filesDeny || filesOpen {
-							if re := filesRegexp(top.name, top.arg); re != "" {
-								r.files = append(r.files, fileRule{re, filesOpen})
-							} else {
+						} else if filesDeny|filesOpen != 0 {
+							re := filesRegexp(top.name, top.arg)
+							if re == "" {
 								problem("<" + top.name + " " + top.arg + "> (pattern not supported)")
+							} else if filesDeny != 0 {
+								r.files = append(r.files, fileRule{re, false, filesDeny}) // the other module's "everyone" does not help
+							} else {
+								r.files = append(r.files, fileRule{re, true, filesOpen})
 							}
 						}
-						filesDeny, filesOpen = false, false
+						filesDeny, filesOpen, filesMaybe, filesOrder = 0, 0, 0, false
 					}
 				}
 				continue
@@ -133,7 +163,7 @@ func parseHtaccessAccess(text string) htaccessRules {
 				if inFiles() != nil {
 					problem("nested <" + m[2] + ">")
 				}
-				filesDeny, filesOpen = false, false
+				filesDeny, filesOpen, filesMaybe, filesOrder = 0, 0, 0, false
 			case isAccessSection(name):
 				problem("<" + m[2] + " " + m[3] + ">")
 			}
@@ -149,15 +179,28 @@ func parseHtaccessAccess(text string) htaccessRules {
 		if f := inFiles(); f != nil {
 			// Inside <Files>: only "deny everyone" and "let everyone in" are translated; other
 			// access rules there cannot be expressed per file.
-			switch {
-			case key == "require" && strings.Join(words, " ") == "all denied",
-				key == "deny" && strings.Join(words, " ") == "from all":
-				filesDeny = true
-			case key == "require" && strings.Join(words, " ") == "all granted",
-				key == "allow" && strings.Join(words, " ") == "from all":
-				filesOpen = true
-			case key == "order" || key == "satisfy":
-				// "Order allow,deny" before "Deny from all": no effect on its own
+			kind := byAllow
+			if key == "require" {
+				kind = byRequire
+			}
+			switch all := strings.Join(words, " "); {
+			case key == "require" && all == "all denied", key == "deny" && all == "from all":
+				if sure() {
+					filesDeny |= kind
+				} else {
+					filesMaybe |= kind
+				}
+			case key == "require" && all == "all granted", key == "allow" && all == "from all":
+				if sure() {
+					filesOpen |= kind
+				}
+			case key == "order":
+				if strings.Join(words, "") == "allow,deny" {
+					filesOrder = filesOrder || sure()
+				} else if strings.Join(words, "") != "deny,allow" {
+					problem("<" + f.name + " " + f.arg + "> " + m[1] + " " + m[2])
+				}
+			case key == "satisfy" && all == "all":
 			case isAccessDirective(key):
 				problem("<" + f.name + " " + f.arg + "> " + m[1] + " " + m[2])
 			}
@@ -180,6 +223,9 @@ func parseHtaccessAccess(text string) htaccessRules {
 				problem("Satisfy " + m[2])
 			}
 		case "require":
+			if strings.Join(words, " ") == "all granted" && !sure() {
+				continue // Apache may skip it: the parent folder's rules stay
+			}
 			r.hasAuthz = true
 			requires++
 			switch {
@@ -208,13 +254,17 @@ func parseHtaccessAccess(text string) htaccessRules {
 				problem("Require " + m[2])
 			}
 		case "order":
-			r.hasAuthz = true
 			order = strings.Join(words, "")
 			if order != "deny,allow" && order != "allow,deny" {
 				problem("Order " + m[2])
 			}
+			if sure() {
+				r.hasAuthz = true
+				orderDenies = order == "allow,deny"
+				plainCompat = plainCompat || orderDenies
+			}
 		case "allow", "deny":
-			r.hasAuthz = true
+			r.hasAuthz = r.hasAuthz || key == "deny" || sure()
 			if !inCompat() {
 				plainCompat = true
 			}
@@ -240,6 +290,7 @@ func parseHtaccessAccess(text string) htaccessRules {
 	// Require (Apache 2.4) decides when present; Order/Allow/Deny is then the fallback for
 	// Apache 2.2 inside <IfModule !mod_authz_core.c>.
 	if requires > 0 {
+		r.kind = byRequire
 		if plainCompat {
 			// Apache 2.4 merges both kinds in ways that differ by module order: not guessed.
 			problem("Require together with Allow/Deny lines")
@@ -252,7 +303,11 @@ func parseHtaccessAccess(text string) htaccessRules {
 		}
 		return r
 	}
+	if r.hasAuthz {
+		r.kind = byAllow
+	}
 	if len(allowFrom) == 0 && len(denyFrom) == 0 {
+		r.denyAll = orderDenies
 		return r
 	}
 	allowAll, denyAllFrom := contains(allowFrom, "ALL"), contains(denyFrom, "ALL")
@@ -302,7 +357,7 @@ func isAccessSection(name string) bool {
 
 func isAccessDirective(key string) bool {
 	switch key {
-	case "require", "allow", "deny", "authtype", "authname", "authuserfile", "authgroupfile":
+	case "require", "allow", "deny", "satisfy", "authtype", "authname", "authuserfile", "authgroupfile":
 		return true
 	}
 	return false
@@ -332,38 +387,68 @@ func apacheAddress(a string) string {
 	return strings.Join(octets, ".") + fmt.Sprintf("/%d", 8*len(parts))
 }
 
-// filesRegexp turns a <Files name> or <FilesMatch regexp> into a regexp on the request
-// path's last part (the file name), anchored to a "/" before it, or "" when it cannot.
+// filesRegexp turns a <Files name> or <FilesMatch regexp> into a regexp (PCRE) that finds the name in
+// a request path, or "" when it cannot. Any part of the path may be the file: what follows is its
+// PATH_INFO (/wp-config.php/x), as for Apache.
 func filesRegexp(kind, arg string) string {
-	if arg == "" || !htRegexSafeRE.MatchString(arg) {
+	if re, ok := strings.CutPrefix(arg, "~"); ok && kind == "files" { // <Files ~ "regexp">
+		kind, arg = "filesmatch", strings.Trim(strings.TrimSpace(re), `"'`)
+	}
+	if arg == "" || !htRegexSafeRE.MatchString(arg) || strings.Contains(arg, "/") {
 		return ""
 	}
 	if kind == "files" {
-		re := regexp.QuoteMeta(arg)
-		// Apache wildcards in a name: * and ?, and [...] classes.
-		re = strings.NewReplacer(`\*`, `[^/]*`, `\?`, `[^/]`, `\[`, `[`, `\]`, `]`).Replace(re)
-		return filesEnd("/" + re + "$")
+		if strings.ContainsAny(arg, `[]\`) {
+			return "" // shortcut: character classes in a name are refused; write a <FilesMatch>
+		}
+		arg = "^" + strings.NewReplacer(`\*`, `[^/]*`, `\?`, `.`).Replace(regexp.QuoteMeta(arg)) + "$"
 	}
-	if strings.Contains(arg, "/") {
+	if _, err := regexp.Compile(arg); err != nil {
 		return ""
 	}
-	re := "/[^/]*" + arg // unanchored at the start: the name may begin anywhere
-	if strings.HasPrefix(arg, "^") {
-		re = "/" + strings.TrimPrefix(arg, "^") // the name starts after a "/"
+	// The name starts and ends at a "/" of the path, and "." must not cross one.
+	var b strings.Builder
+	class := false
+	for i := 0; i < len(arg); i++ {
+		c := arg[i]
+		switch {
+		case c == '\\':
+			// Only escapes that mean the same in Go and PCRE and do not anchor (\A) or quote (\Q).
+			if i++; i == len(arg) || (isAlnum(arg[i]) && !strings.ContainsRune("dwsb", rune(arg[i]))) {
+				return ""
+			}
+			b.WriteString(arg[i-1 : i+1])
+		case class:
+			if c == '[' {
+				return "" // [[:alpha:]] and the like
+			}
+			class = c != ']'
+			b.WriteByte(c)
+		case c == '[':
+			class = true
+			b.WriteByte(c)
+			if i+1 < len(arg) && arg[i+1] == '^' {
+				i++
+				b.WriteString("^/")
+			}
+			if i+1 < len(arg) && arg[i+1] == ']' {
+				return ""
+			}
+		case c == '^':
+			b.WriteString("(?<=/)")
+		case c == '$':
+			b.WriteString("(?=/|$)")
+		case c == '.':
+			b.WriteString("[^/]")
+		default:
+			b.WriteByte(c)
+		}
 	}
-	return filesEnd(re)
+	return "(?:" + b.String() + ")"
 }
 
-// filesEnd lets a name anchored at its end also match with PATH_INFO after it
-// (/wp-config.php/x), as Apache's <Files> does; the result must compile.
-func filesEnd(re string) string {
-	if strings.HasSuffix(re, "$") && !strings.HasSuffix(re, `\$`) {
-		re = strings.TrimSuffix(re, "$") + "(/|$)"
-	}
-	if _, err := regexp.Compile(re); err != nil {
-		return ""
-	}
-	return re
+func isAlnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // olsFolderAccess is one folder's merged rules, ready for OLS.
@@ -438,7 +523,18 @@ func olsAccessScan(root, home string) (folders []olsFolderAccess, problems []str
 			if eff.userFile == "" {
 				eff.userFile = p.userFile
 			}
+			restricts := p.denyAll || p.validUser || len(p.users)+len(p.allow)+len(p.deny) > 0
+			if own.hasAuthz && restricts && p.kind != own.kind {
+				// The parent's rules are the other module's: they still count.
+				if own.validUser || len(own.users)+len(own.allow)+len(own.deny) > 0 {
+					problem := "Require together with Allow/Deny lines (one of them in a folder above)"
+					problems = append(problems, filepath.Join(dir, ".htaccess")+": "+problem)
+					own.problems = append(own.problems, problem)
+				}
+				own.hasAuthz = own.denyAll
+			}
 			if !own.hasAuthz {
+				eff.kind = p.kind
 				eff.hasAuthz, eff.validUser, eff.users, eff.denyAll, eff.allow, eff.deny = p.hasAuthz, p.validUser, p.users, p.denyAll, p.allow, p.deny
 			}
 			eff.problems = append(append([]string{}, p.problems...), own.problems...)
@@ -490,6 +586,10 @@ func olsAccessScan(root, home string) (folders []olsFolderAccess, problems []str
 // olsAccessMaxWalk caps the access scan of one document root. A site past it is denied to
 // everyone on OLS, and the switch refuses it.
 const olsAccessMaxWalk = 1000000
+
+// olsAccessMaxSize caps the config made from one site's .htaccess files: every denied file repeats the
+// files opened after it. A site past it is denied to everyone.
+const olsAccessMaxSize = 4 << 20
 
 // unsafeName says that the config cannot hold the folder's name in a context (a space, a quote,
 // non-ASCII). Such a folder is closed with a rewrite rule, which matches the name by olsURIRegexp.
@@ -566,12 +666,18 @@ func olsAccessBlocks(site olsSite, folders []olsFolderAccess, front bool) (conte
 	}
 	written := map[string]bool{}
 	for _, f := range folders {
+		if c.Len()+w.Len() > olsAccessMaxSize {
+			return olsAccessBlocks(site, []olsFolderAccess{{uri: "/", dir: site.Root, closedWhy: "too many .htaccess rules"}}, front)
+		}
 		r := f.rules
 		for i, rule := range r.files {
+			if c.Len()+w.Len() > olsAccessMaxSize {
+				break
+			}
 			if !rule.open {
 				// Apache applies the blocks from the top folder down, each file from its first line:
 				// the last one that names the file counts.
-				olsDenyRule(&c, &w, f, rule.re, append(olsOpenFiles(f, r.files[i+1:]), olsOpenBelow(f, folders)...), nil)
+				olsDenyRule(&c, &w, f, rule.re, append(olsOpenFiles(f, r.files[i+1:], rule.kind), olsOpenBelow(f, folders, rule.kind)...), nil)
 			}
 		}
 		needsAuth := r.validUser || len(r.users) > 0
@@ -588,8 +694,8 @@ func olsAccessBlocks(site olsSite, folders []olsFolderAccess, front bool) (conte
 			// .htaccess opens. Then, or with a name a context cannot hold, a rewrite rule closes it.
 			var open []string
 			if f.closedWhy == "" {
-				open = append(olsOpenAbove(f, folders), olsOpenBelow(f, folders)...)
-				open = append(open, olsOpenFiles(f, r.files)...)
+				open = append(olsOpenAbove(f, folders, r.kind), olsOpenBelow(f, folders, r.kind)...)
+				open = append(open, olsOpenFiles(f, r.files, r.kind)...)
 			}
 			if len(open) > 0 || f.unsafeName() {
 				if f.closedWhy != "" {
@@ -635,38 +741,42 @@ func olsAccessBlocks(site olsSite, folders []olsFolderAccess, front bool) (conte
 		// .htaccess rewrites keep applying in the folder.
 		c.WriteString("  addDefaultCharset       off\n}\n\n")
 	}
+	if c.Len()+w.Len() > olsAccessMaxSize {
+		return olsAccessBlocks(site, []olsFolderAccess{{uri: "/", dir: site.Root, closedWhy: "too many .htaccess rules"}}, front)
+	}
 	c.WriteString(olsAccessEnd + "\n")
 	w.WriteString(olsFilesEnd + "\n")
 	return c.String(), w.String()
 }
 
 // olsOpenFiles returns the files that rules of f open, as regexps on the whole request path. A folder
-// with an unsafe name gives none (its files stay closed): its regexp could match another folder.
-func olsOpenFiles(f olsFolderAccess, rules []fileRule) []string {
+// with an unsafe name gives none (its files stay closed): its regexp could match another folder. Only
+// rules of the module that denied count (denied: byRequire, byAllow).
+func olsOpenFiles(f olsFolderAccess, rules []fileRule, denied int) []string {
 	var open []string
 	for _, rule := range rules {
-		if rule.open && !f.unsafeName() {
-			open = append(open, strings.TrimSuffix(olsURIRegexp(f.uri), "/")+"(/.*)?"+rule.re)
+		if rule.open && rule.kind&denied == denied && !f.unsafeName() {
+			open = append(open, olsURIRegexp(f.uri)+"(.*/)?(?=[^/]*$)[^/]*"+rule.re) // the last part only
 		}
 	}
 	return open
 }
 
-func olsOpenBelow(f olsFolderAccess, folders []olsFolderAccess) []string {
+func olsOpenBelow(f olsFolderAccess, folders []olsFolderAccess, denied int) []string {
 	var open []string
 	for _, g := range folders {
 		if g.uri != f.uri && strings.HasPrefix(g.uri, f.uri) {
-			open = append(open, olsOpenFiles(g, g.rules.files)...)
+			open = append(open, olsOpenFiles(g, g.rules.files, denied)...)
 		}
 	}
 	return open
 }
 
-func olsOpenAbove(f olsFolderAccess, folders []olsFolderAccess) []string {
+func olsOpenAbove(f olsFolderAccess, folders []olsFolderAccess, denied int) []string {
 	var open []string
 	for _, g := range folders {
 		if g.uri != f.uri && strings.HasPrefix(f.uri, g.uri) {
-			open = append(open, olsOpenFiles(g, g.rules.files)...)
+			open = append(open, olsOpenFiles(g, g.rules.files, denied)...)
 		}
 	}
 	return open

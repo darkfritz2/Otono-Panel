@@ -111,6 +111,13 @@ func forgetLiftedQuota(username string) {
 	_ = os.Remove(quotaLiftPath(username))
 }
 
+// quotaIsLifted says that a restore of the account runs: it would not find the limits under a new name.
+func quotaIsLifted(username string) bool {
+	quotaLiftMu.Lock()
+	defer quotaLiftMu.Unlock()
+	return quotaLifted[username]
+}
+
 // renameLiftedQuota keeps limits that wait to be set again with an account that gets a new name.
 func renameLiftedQuota(username, newName, newHome string) {
 	quotaLiftMu.Lock()
@@ -125,6 +132,7 @@ func renameLiftedQuota(username, newName, newHome string) {
 		raw, _ = json.Marshal(limits)
 		if err := writeFileAtomic(quotaLiftPath(newName), raw, 0600); err != nil {
 			log.Printf("disk limit of %s: %v", newName, err)
+			return
 		}
 	}
 	_ = os.Remove(quotaLiftPath(username))

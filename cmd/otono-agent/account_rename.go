@@ -86,6 +86,9 @@ func renameStart(oldName, newName, home, newHome, notePath string) (renameNote, 
 	if moveInProgress(oldName) {
 		return note, errors.New("the account is being moved; wait for the move to finish")
 	}
+	if quotaIsLifted(oldName) {
+		return note, errors.New("a restore of the account is running; wait for it to finish")
+	}
 	if err := panelUserHome(oldName, home); err != nil {
 		return note, err
 	}
