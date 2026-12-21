@@ -79,13 +79,17 @@ func cached(key string, fetch func() (map[string]any, error)) (map[string]any, e
 	}
 	sumsMu.Unlock()
 	sums, err := fetch()
-	// A network failure is not remembered: the next run tries again.
-	if err == nil || err == errNoSums {
+	// A network failure is not remembered: the next run tries again. errSoon is, for an hour.
+	at := time.Now()
+	if err == errSoon {
+		at = at.Add(-23 * time.Hour)
+	}
+	if err == nil || err == errNoSums || err == errSoon {
 		sumsMu.Lock()
 		if len(sumsCache) > 2000 {
 			sumsCache = map[string]cachedSums{}
 		}
-		sumsCache[key] = cachedSums{sums, err, time.Now()}
+		sumsCache[key] = cachedSums{sums, err, at}
 		sumsMu.Unlock()
 	}
 	return sums, err
