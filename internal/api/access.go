@@ -59,7 +59,7 @@ var areaFeatures = map[string]string{
 	"backups":   "backup_manager",
 	"cron":      "cron_jobs",
 	"terminal":  "browser_terminal ssh_access",
-	"apps":      "nodejs_apps python_apps wordpress_installer app_manager app_catalog containers perl_modules pear_packages",
+	"apps":      "nodejs_apps python_apps wordpress_installer app_manager app_catalog containers perl_modules pear_packages redis",
 	"databases": "databases",
 	"dns":       "advanced_zone_editor zone_editor network_tools",
 	"mail": "mail_accounts spamassassin boxtrapper email_archiving email_routing forwarders greylisting default_address " +

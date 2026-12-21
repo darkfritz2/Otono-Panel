@@ -47,7 +47,10 @@ func redisServer() string {
 	return ""
 }
 
-func redisUnit(username string) string   { return "otono-redis-" + username }
+func redisUnit(username string) string { return "otono-redis-" + username }
+func redisUnitPath(username string) string {
+	return "/etc/systemd/system/" + redisUnit(username) + ".service"
+}
 func redisSocket(username string) string { return filepath.Join(redisRunDir, username, "redis.sock") }
 
 // redisConfig is the server's config. Nothing in it comes from the account but its name and
@@ -107,7 +110,7 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	unit, conf := redisUnit(username), filepath.Join(redisConfDir, username+".conf")
-	unitPath := "/etc/systemd/system/" + unit + ".service"
+	unitPath := redisUnitPath(username)
 	switch str(payload, "action") {
 	case "status":
 	case "enable":
@@ -188,8 +191,7 @@ func removeAccountRedis(username string) {
 	if !usernameRE.MatchString(username) {
 		return
 	}
-	unit := redisUnit(username)
-	unitPath := "/etc/systemd/system/" + unit + ".service"
+	unit, unitPath := redisUnit(username), redisUnitPath(username)
 	if _, err := os.Stat(unitPath); err == nil {
 		_, _ = runFor(60*time.Second, "systemctl", "disable", "--now", unit)
 		_ = os.Remove(unitPath)
@@ -199,7 +201,8 @@ func removeAccountRedis(username string) {
 	_ = os.RemoveAll(filepath.Join(redisRunDir, username))
 }
 
-// redisUnits lists the units of the accounts that have Redis, for the watchdog.
+// redisUnits lists the units of the accounts that have Redis, for the watchdog (which skips
+// the disabled one of a suspended account).
 func redisUnits() []string {
 	paths, _ := filepath.Glob("/etc/systemd/system/otono-redis-*.service")
 	units := []string{}
@@ -209,11 +212,17 @@ func redisUnits() []string {
 	return units
 }
 
-// redisServerOp is the "redis.server" operation of the administrator: {"action": "status"}
-// or {"action": "install"}.
+// redisServerOp is the "redis.server" operation of the administrator: {"action": "status"},
+// {"action": "install"} or {"action": "disable", "username"} (an account whose feature list
+// lost Redis keeps its server until someone turns it off).
 func redisServerOp(payload map[string]any) (map[string]any, error) {
 	switch str(payload, "action") {
 	case "status":
+	case "disable":
+		if _, _, err := panelUser(str(payload, "username")); err != nil {
+			return nil, err
+		}
+		removeAccountRedis(str(payload, "username"))
 	case "install":
 		if redisServer() == "" {
 			// The first name the distribution has: valkey on EL10, redis before.
@@ -244,5 +253,9 @@ func redisServerOp(payload map[string]any) (map[string]any, error) {
 			version = cleanText(strings.TrimSpace(out), 120)
 		}
 	}
-	return map[string]any{"installed": server != "", "server": strings.TrimPrefix(server, "/usr/bin/"), "version": version, "accounts": len(redisUnits())}, nil
+	users := []string{}
+	for _, unit := range redisUnits() {
+		users = append(users, strings.TrimPrefix(unit, "otono-redis-"))
+	}
+	return map[string]any{"installed": server != "", "server": strings.TrimPrefix(server, "/usr/bin/"), "version": version, "users": users}, nil
 }

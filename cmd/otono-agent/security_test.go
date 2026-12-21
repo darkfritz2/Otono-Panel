@@ -598,3 +598,33 @@ func TestRadicaleDropCollections(t *testing.T) {
 		t.Fatal("removed through a symlinked root")
 	}
 }
+
+// TestRedisAccountFiles: an account's Redis has no network port, a socket only its user opens,
+// no data on disk and a memory limit in both the config and the unit.
+func TestRedisAccountFiles(t *testing.T) {
+	conf := redisConfig("zzuser", 64)
+	for _, want := range []string{"port 0\n", "unixsocket /run/otono-redis/zzuser/redis.sock\n", "unixsocketperm 600\n", "maxmemory 64mb\n", "save \"\"\n", "appendonly no\n"} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("config lacks %q", want)
+		}
+	}
+	unit := redisUnitText("zzuser", "zzuser", "1234", "/usr/bin/valkey-server", 64)
+	for _, want := range []string{"User=zzuser\n", "Group=zzuser\n", "Slice=user-1234.slice\n", "MemoryMax=112M\n", "ProtectHome=yes\n", "NoNewPrivileges=yes\n",
+		"ExecStartPre=+/usr/bin/install -d -m 0700 -o zzuser -g zzuser /run/otono-redis/zzuser\n", "ExecStart=/usr/bin/valkey-server /etc/otono/redis/zzuser.conf\n"} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("unit lacks %q", want)
+		}
+	}
+	for _, payload := range []map[string]any{
+		{"action": "enable", "username": "root", "memoryMb": 64},
+		{"action": "enable", "username": "a b", "memoryMb": 64},
+		{"action": "status", "username": "../x"},
+	} {
+		if _, err := redisAccount(payload); err == nil {
+			t.Errorf("redisAccount(%v) was accepted", payload)
+		}
+	}
+	if _, err := redisServerOp(map[string]any{"action": "remove"}); err == nil {
+		t.Error("unknown server action accepted")
+	}
+}

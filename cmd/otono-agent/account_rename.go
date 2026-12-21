@@ -176,6 +176,8 @@ func renameUser(oldName, newName, home, newHome string) error {
 	if err := removeWebdisk(oldName); err != nil {
 		return err
 	}
+	// Its unit, config and socket folder carry the old name: the account turns Redis on again.
+	removeAccountRedis(oldName)
 	removeAccountPools(oldName) // a pool of a user that is gone stops a shared PHP-FPM from starting
 	if !fileExists(newHome) {   // there already: a crash after this step
 		if err := os.Rename(home, newHome); err != nil {

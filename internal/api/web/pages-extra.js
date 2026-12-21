@@ -644,12 +644,12 @@ async function serverConfigPage(content, ui, section) {
   if (watch) {
     // One PHP-FPM master per account and version: only the ones that need a look are listed.
     const all = watch.items || [];
-    const isFPM = (x) => x.service.startsWith('otono-php');
+    const isFPM = (x) => x.service.startsWith('otono-php') || x.service.startsWith('otono-redis-');
     const fpm = all.filter(isFPM);
     const shown = all.filter((x) => !isFPM(x) || x.state !== 'active' || !x.monitored || x.attempts);
     content.innerHTML += card(
       'Service watchdog',
-      `<p class="small muted">Every minute a crashed service is restarted (back-off 1 to 32 minutes, 6 tries). A service stopped on purpose is left alone.${fpm.length ? ` ${fpm.length} account PHP-FPM master(s) are watched too; only those that are down, restarted or not watched are listed.` : ''}</p>${rows(
+      `<p class="small muted">Every minute a crashed service is restarted (back-off 1 to 32 minutes, 6 tries). A service stopped on purpose is left alone.${fpm.length ? ` ${fpm.length} account service(s) (PHP-FPM masters, Redis) are watched too; only those that are down, restarted or not watched are listed.` : ''}</p>${rows(
         ui,
         shown,
         ['Service', 'State', 'Restarts', 'Watched'],
@@ -3456,6 +3456,7 @@ export const pages = {
   monitor: async (content, ui) => (await import('./monitor.js')).monitor(content, ui),
   wordpress: async (content, ui) => (await import('./wordpress.js')).wordpress(content, ui),
   lscache: async (content, ui) => (await import('./lscache.js')).lscache(content, ui),
+  redis: async (content, ui) => (await import('./redis.js')).redis(content, ui),
   ipaddresses: async (content, ui) => (await import('./ip-addresses.js')).ipAddresses(content, ui),
   containers: async (content, ui) => (await import('./containers.js')).containers(content, ui),
   restoreremote: async (content, ui) => (await import('./backup-remote.js')).backupRemote(content, ui),

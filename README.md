@@ -189,6 +189,7 @@ docs/GIT_DEPLOY.md          Git deployment
 docs/WEB_PROTECTION.md      directory privacy and IP blocker
 docs/NGINX_CACHE.md         per-account NGINX cache
 docs/LITESPEED.md           LiteSpeed Enterprise web stack
+docs/REDIS.md               Redis per account: own process, socket, memory limit
 docs/STATS.md               website statistics
 docs/EMAIL_TOOLS.md         domain forwarding, CSV import, archive
 docs/MAIL_TOOLS.md          mail, file and log tools

@@ -131,6 +131,8 @@ var routeTable = map[string]string{
 		POST /api/account/wordpress/sites/{id}/extensions
 		POST /api/account/wordpress/sites/{id}/clone
 		POST /api/account/lscache/plugin
+		GET /api/account/redis
+		POST /api/account/redis
 		GET /api/account/software/{kind}
 		POST /api/account/software/{kind}`,
 	"databases": `

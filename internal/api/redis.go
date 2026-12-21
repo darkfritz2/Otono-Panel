@@ -53,8 +53,10 @@ func (s *Server) accountRedis(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, res)
 }
 
-// serverRedis: GET /api/server/redis says whether the Redis server is installed and how many
-// accounts use it; POST /api/server/redis/install installs it (valkey on EL10).
+// serverRedis: GET /api/server/redis says whether the Redis server is installed and which
+// accounts use it; POST /api/server/redis/install installs it (valkey on EL10); POST
+// /api/server/redis/disable {"username"} turns one account's Redis off.
+// shortcut: this server's accounts only, add a node choice when accounts on other nodes use Redis.
 func (s *Server) serverRedis(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -64,18 +66,29 @@ func (s *Server) serverRedis(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", "This server's node could not be read")
 		return
 	}
-	action := "status"
+	payload := map[string]any{"action": "status"}
 	if r.Method == http.MethodPost {
-		action = "install"
+		payload["action"] = r.PathValue("action")
+		var body struct {
+			Username string `json:"username"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		payload["username"] = body.Username
 	}
-	res, err := s.Agent.Call(endpoint, "redis.server", map[string]any{"action": action})
+	action := payload["action"].(string)
+	res, err := s.Agent.Call(endpoint, "redis.server", payload)
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return
 	}
-	if action == "install" {
-		server, _ := res["server"].(string)
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "redis.install", "server", server, nil)
+	if action != "status" {
+		target, _ := res["server"].(string)
+		if action == "disable" {
+			target = payload["username"].(string)
+		}
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "redis."+action, "server", target, nil)
 	}
 	res["limitMb"] = s.Store.TweakInt("redis.memory_mb")
 	writeJSON(w, 200, res)

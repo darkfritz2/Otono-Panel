@@ -135,8 +135,11 @@ var UnavailableFeatures = map[string]bool{
 func FeatureAvailable(key string) bool { return !UnavailableFeatures[key] }
 
 // FeatureDefault is what a feature list starts with, and what counts while a list has no row for the
-// feature. Containers start off: an administrator turns them on per list (docs/CONTAINERS.md).
-func FeatureDefault(key string) bool { return FeatureAvailable(key) && key != "containers" }
+// feature. Containers and Redis start off: an administrator turns them on per list
+// (docs/CONTAINERS.md, docs/REDIS.md), because each one costs the server memory.
+func FeatureDefault(key string) bool {
+	return FeatureAvailable(key) && key != "containers" && key != "redis"
+}
 
 // FeatureCatalogView is the catalog as the Feature Manager shows it, with the available flag.
 func FeatureCatalogView() []map[string]any {
@@ -189,6 +192,7 @@ var FeatureCatalog = []Feature{
 	{"php_selectors", "PHP version selector", "Software"},
 	{"nginx_cache", "NGINX Caching", "Software"},
 	{"lscache", "LiteSpeed Cache", "Software"},
+	{"redis", "Redis (own object cache)", "Software"},
 	{"api_shell", "API Shell", "Software"},
 	{"api_tokens", "API Tokens", "Software"},
 	{"subusers", "Extra users of an account", "Security"},

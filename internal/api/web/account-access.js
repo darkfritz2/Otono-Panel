@@ -24,6 +24,7 @@ const navArea = {
   php: 'websites',
   cache: 'websites',
   lscache: 'websites',
+  redis: 'apps',
   ipblocker: 'websites',
   waf: 'websites',
   malware: 'websites',
