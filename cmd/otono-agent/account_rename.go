@@ -176,8 +176,11 @@ func renameUser(oldName, newName, home, newHome string) error {
 	if err := removeWebdisk(oldName); err != nil {
 		return err
 	}
-	// Its unit, config and socket folder carry the old name: the account turns Redis on again.
-	removeAccountRedis(oldName)
+	// Its Redis would come back after the kill below and make usermod refuse: stopped here,
+	// started again when the rename fails, removed when it worked (its unit and socket
+	// folder carry the old name; the account turns Redis on again).
+	hadRedis := exec.Command("systemctl", "is-active", "--quiet", redisUnit(oldName)).Run() == nil
+	_, _ = runFor(60*time.Second, "systemctl", "stop", redisUnit(oldName))
 	removeAccountPools(oldName) // a pool of a user that is gone stops a shared PHP-FPM from starting
 	if !fileExists(newHome) {   // there already: a crash after this step
 		if err := os.Rename(home, newHome); err != nil {
@@ -194,11 +197,15 @@ func renameUser(oldName, newName, home, newHome string) error {
 		}
 	}
 	if err != nil {
+		if hadRedis {
+			_, _ = runFor(60*time.Second, "systemctl", "start", redisUnit(oldName))
+		}
 		if back := os.Rename(newHome, home); back != nil {
 			return fmt.Errorf("usermod: %s; and the home is now %s: %v", lastLines(out, 2), newHome, back)
 		}
 		return fmt.Errorf("usermod: %s", lastLines(out, 2))
 	}
+	removeAccountRedis(oldName)
 	if group, err := user.LookupGroupId(account.Gid); err == nil && group.Name == oldName {
 		if out, err := runFor(60*time.Second, "groupmod", "-n", newName, oldName); err != nil {
 			_, _ = runFor(60*time.Second, "usermod", "-l", oldName, "-d", home, newName)

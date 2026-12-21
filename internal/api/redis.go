@@ -42,12 +42,13 @@ func (s *Server) accountRedis(w http.ResponseWriter, r *http.Request) {
 	}
 	// The limit is the administrator's, never the request's.
 	res, err := s.Agent.Call(endpoint, "redis.account", map[string]any{"action": action, "username": username, "memoryMb": limit})
+	if action != "status" {
+		// Also a failed try: the agent may have written the unit before the start failed.
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "redis."+action, "account", username, map[string]any{"memoryMb": limit, "failed": err != nil})
+	}
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return
-	}
-	if action != "status" {
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "redis."+action, "account", username, map[string]any{"memoryMb": limit})
 	}
 	res["limitMb"] = limit
 	writeJSON(w, 200, res)
@@ -69,6 +70,10 @@ func (s *Server) serverRedis(w http.ResponseWriter, r *http.Request) {
 	payload := map[string]any{"action": "status"}
 	if r.Method == http.MethodPost {
 		payload["action"] = r.PathValue("action")
+		if payload["action"] != "install" && payload["action"] != "disable" {
+			writeError(w, 404, "not_found", "Unknown action")
+			return
+		}
 		var body struct {
 			Username string `json:"username"`
 		}

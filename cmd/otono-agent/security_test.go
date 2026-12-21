@@ -612,7 +612,7 @@ func TestRedisAccountFiles(t *testing.T) {
 		t.Errorf("the limit is not read back: %v", m)
 	}
 	unit := redisUnitText("zzuser", "zzuser", "1234", "/usr/bin/valkey-server", 64)
-	for _, want := range []string{"User=zzuser\n", "Group=zzuser\n", "Slice=user-1234.slice\n", "MemoryMax=112M\n", "ProtectHome=yes\n", "NoNewPrivileges=yes\n",
+	for _, want := range []string{"User=zzuser\n", "Group=zzuser\n", "Slice=user-1234.slice\n", "MemoryMax=112M\n", "ProtectHome=yes\n", "NoNewPrivileges=yes\n", "PrivateNetwork=yes\n", "RestrictAddressFamilies=AF_UNIX\n",
 		"RequiresMountsFor=/run/otono-redis/zzuser\n", "ReadWritePaths=/run/otono-redis/zzuser\n", "ExecStart=/usr/bin/valkey-server --port 0 --unixsocket /run/otono-redis/zzuser/redis.sock "} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit lacks %q", want)

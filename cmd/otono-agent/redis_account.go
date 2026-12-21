@@ -60,7 +60,7 @@ func redisSocket(username string) string { return filepath.Join(redisRunDir, use
 // Nothing in them comes from the account but its name and the limit, both checked by the caller.
 func redisArgs(username string, memoryMB int) string {
 	dir := filepath.Join(redisRunDir, username)
-	return fmt.Sprintf(`--port 0 --unixsocket %s --unixsocketperm 600 --daemonize no --dir %s --maxmemory %dmb --maxmemory-policy allkeys-lru --save "" --appendonly no`,
+	return fmt.Sprintf(`--port 0 --unixsocket %s --unixsocketperm 600 --daemonize no --dir %s --maxmemory %dmb --maxmemory-policy allkeys-lru --save "" --appendonly no --enable-protected-configs no --enable-debug-command no --enable-module-command no`,
 		filepath.Join(dir, "redis.sock"), dir, memoryMB)
 }
 
@@ -85,7 +85,9 @@ Options=size=256k,nr_inodes=32,mode=0700,uid=%s,gid=%s,nosuid,nodev,noexec,rootc
 `, username, filepath.Join(redisRunDir, username), uid, gid)
 }
 
-// redisUnitText is the systemd unit of the server.
+// redisUnitText is the systemd unit of the server. No network at all: "port 0" is only a
+// setting, which the account could change with CONFIG SET to open a port without a password
+// or to copy data to another server.
 func redisUnitText(username, group, uid, server string, memoryMB int) string {
 	dir := filepath.Join(redisRunDir, username)
 	return fmt.Sprintf(`[Unit]
@@ -100,6 +102,8 @@ ExecStart=%s %s
 MemoryMax=%dM
 MemorySwapMax=0
 NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
 PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
@@ -152,7 +156,9 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 		if out, err := runFor(60*time.Second, "systemctl", "restart", unit); err != nil {
 			return nil, fmt.Errorf("Redis did not start: %s", strings.TrimSpace(out))
 		}
-		redisWait(username)
+		if err := redisWait(username); err != nil {
+			return nil, err
+		}
 	case "disable":
 		removeAccountRedis(username)
 	case "flush":
@@ -163,7 +169,9 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 		if out, err := runFor(60*time.Second, "systemctl", "restart", unit); err != nil {
 			return nil, fmt.Errorf("restart: %s", strings.TrimSpace(out))
 		}
-		redisWait(username)
+		if err := redisWait(username); err != nil {
+			return nil, err
+		}
 	default:
 		return nil, errors.New("unknown action")
 	}
@@ -172,10 +180,14 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 
 // redisWait gives a started server up to five seconds to open its socket: systemd reports
 // the start as soon as the process exists, and an app told "on" would find no socket yet.
-func redisWait(username string) {
-	for i := 0; i < 50 && !fileExists(redisSocket(username)); i++ {
+func redisWait(username string) error {
+	for i := 0; i < 50; i++ {
+		if fileExists(redisSocket(username)) && exec.Command("systemctl", "is-active", "--quiet", redisUnit(username)).Run() == nil {
+			return nil
+		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	return errors.New("Redis did not start: its socket did not appear")
 }
 
 // redisStatus describes the account's Redis.
@@ -205,7 +217,7 @@ func removeAccountRedis(username string) {
 		return
 	}
 	unit, unitPath := redisUnit(username), redisUnitPath(username)
-	if _, err := os.Stat(unitPath); err == nil {
+	if fileExists(unitPath) || fileExists("/etc/systemd/system/"+redisMountUnit(username)) {
 		_, _ = runFor(60*time.Second, "systemctl", "disable", "--now", unit)
 		_, _ = runFor(30*time.Second, "systemctl", "stop", redisMountUnit(username))
 		_ = os.Remove(unitPath)
@@ -233,8 +245,9 @@ func redisServerOp(payload map[string]any) (map[string]any, error) {
 	switch str(payload, "action") {
 	case "status":
 	case "disable":
-		if _, _, err := panelUser(str(payload, "username")); err != nil {
-			return nil, err
+		// Only the form of the name: the unit of a user that is gone must go too.
+		if !usernameRE.MatchString(str(payload, "username")) {
+			return nil, errors.New("invalid username")
 		}
 		removeAccountRedis(str(payload, "username"))
 	case "install":
@@ -242,7 +255,7 @@ func redisServerOp(payload map[string]any) (map[string]any, error) {
 			// The first name the distribution has: valkey on EL10, redis before.
 			var last error
 			for _, s := range redisServers {
-				out, err := dnfChange(5*time.Minute, "-y", "install", s[1])
+				out, err := dnfChange(4*time.Minute, "-y", "install", s[1]) // two tries stay under the agent call's 10 minutes
 				if err == nil && redisServer() != "" {
 					last = nil
 					break
@@ -252,11 +265,11 @@ func redisServerOp(payload map[string]any) (map[string]any, error) {
 			if last != nil {
 				return nil, last
 			}
-			// Only the accounts' own servers run: the package's shared one on 127.0.0.1:6379
-			// would be open to every account.
-			for _, shared := range []string{"valkey", "redis"} {
-				_, _ = runFor(30*time.Second, "systemctl", "disable", "--now", shared)
-			}
+		}
+		// Only the accounts' own servers run: the package's shared one on 127.0.0.1:6379
+		// would be open to every account. Also for a package someone installed by hand.
+		for _, shared := range []string{"valkey", "redis"} {
+			_, _ = runFor(30*time.Second, "systemctl", "disable", "--now", shared)
 		}
 	default:
 		return nil, errors.New("unknown action")

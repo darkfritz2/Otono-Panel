@@ -63,7 +63,8 @@ export async function redis(content, ui) {
     return;
   }
 
-  if (!data.installed) {
+  // An account that still has a Redis sees it, also when the program was removed since.
+  if (!data.installed && !data.enabled) {
     content.innerHTML = `${title}<div class="card"><p>Redis is not installed on this server yet. Ask your hosting provider to install it.</p></div>`;
     return;
   }

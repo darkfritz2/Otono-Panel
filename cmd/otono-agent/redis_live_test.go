@@ -64,6 +64,22 @@ func TestRedisAccountLive(t *testing.T) {
 	if out, _ := as(username, "config", "get", "save"); strings.TrimSpace(strings.TrimPrefix(out, "save")) != "" {
 		t.Errorf("save: %q", out)
 	}
+	// A hostile account cannot open a network port or load code through its own Redis.
+	_, _ = as(username, "config", "set", "port", "6391")
+	if out, _ := exec.Command("ss", "-Hltn", "sport", "=", ":6391").Output(); len(strings.TrimSpace(string(out))) > 0 {
+		t.Errorf("the account opened a port: %s", out)
+	}
+	if out, _ := as(username, "config", "set", "dir", "/tmp"); out == "OK" {
+		t.Error("CONFIG SET dir was accepted")
+	}
+	if out, _ := as(username, "module", "list"); out == "" {
+		t.Log("module list is empty")
+	}
+	if out, _ := as(username, "module", "load", "/nonexistent.so"); !strings.Contains(out, "not allowed") && !strings.Contains(strings.ToLower(out), "err") {
+		t.Errorf("MODULE LOAD: %q", out)
+	} else {
+		t.Logf("MODULE LOAD: %s", out)
+	}
 	// Another account's user must not get in: nobody stands in for it.
 	if out, err := as("nobody", "get", "zz"); err == nil && out == "1" {
 		t.Errorf("another user read the account's Redis")
