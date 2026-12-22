@@ -5,10 +5,12 @@ package api
 // read it works on the panel's own server.
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 
+	"otonopanel/v3/internal/store"
 	"otonopanel/v3/internal/worker"
 )
 
@@ -58,7 +60,7 @@ func (s *Server) chosenServer(w http.ResponseWriter, r *http.Request) (chosenSer
 
 // chosenCall is serverCall on the server of ?node=.
 func (s *Server) chosenCall(w http.ResponseWriter, r *http.Request, op string, payload map[string]any) (map[string]any, bool) {
-	c, ok := s.chosenServer(w, r)
+	c, ok := s.serverFor(w, r, op, payload)
 	if !ok {
 		return nil, false
 	}
@@ -68,6 +70,28 @@ func (s *Server) chosenCall(w http.ResponseWriter, r *http.Request, op string, p
 		return nil, false
 	}
 	return result, true
+}
+
+// serverFor is chosenServer for one operation: without ?node=, a service that a panel's server
+// installed for the panel only lacks is the one of the first other server, as in serverCall.
+func (s *Server) serverFor(w http.ResponseWriter, r *http.Request, op string, payload map[string]any) (chosenServer, bool) {
+	c, ok := s.chosenServer(w, r)
+	if !ok || r.URL.Query().Get("node") != "" || !store.NeedsHosting(op, payload) || !s.Store.PanelOnly() {
+		return c, ok
+	}
+	err := s.Store.SettingEndpoint(op, payload, &c.endpoint)
+	if errors.Is(err, store.ErrNoHosting) {
+		writeError(w, 409, "no_server", err.Error())
+		return c, false
+	}
+	if err == nil {
+		err = s.Store.DB.QueryRow("SELECT id,name,hostname,is_local FROM nodes WHERE endpoint=? AND is_local=0", c.endpoint).Scan(&c.id, &c.name, &c.hostname, &c.local)
+	}
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return c, false
+	}
+	return c, true
 }
 
 // onNode adds the chosen server to the details of an audit entry.

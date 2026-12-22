@@ -128,6 +128,63 @@ func TestLiveNodeRouting(t *testing.T) {
 	mailNamesLive(t, l, admin, own, other, second, accountID)
 	newAccountsLive(t, l, admin, second)
 	importsLive(t, l, admin, own, other, second)
+	panelOnlyLive(t, l, admin, own, other, second)
+}
+
+// panelOnlyLive: a panel's server without mailboxes, DNS and FTP takes no accounts, and settings
+// of those services are read from and saved to the first other server, once.
+func panelOnlyLive(t *testing.T, l *liveTest, admin *person, own, other *limitsAgent, second int64) {
+	local, _ := l.s.Store.ControlNodeID()
+	l.exec("UPDATE nodes SET role='panel',new_accounts=0 WHERE id=?", local)
+	if code, out := admin.call("PUT", "/api/nodes/"+security.Itoa(local)+"/new-accounts", map[string]any{"enabled": true}); code != 409 || errorCode(out) != "no_hosting" {
+		t.Errorf("accounts on a server for the panel only: %d %v", code, out)
+	}
+	country := map[string]any{"refuse": []string{}, "junk": []string{}, "allow": []string{}}
+	once := func(op string, ownCalls, otherCalls int) {
+		t.Helper()
+		if a, b := own.took(op, ""), other.took(op, ""); a != ownCalls || b != otherCalls {
+			t.Errorf("%s: %d calls on the panel's server, %d on the other, want %d and %d", op, a, b, ownCalls, otherCalls)
+		}
+	}
+	own.took("", "") // forget earlier calls
+	other.took("", "")
+	admin.want(200, "GET", "/api/mail/country-filter", nil)
+	once("mail.country", 0, 1)
+	admin.want(200, "PUT", "/api/mail/country-filter", country)
+	once("mail.country", 0, 1)
+	// A card and its button are about the same server.
+	other.results = map[string]map[string]any{"mail.tls": {"hostname": "two.example", "hostnamePublic": true, "main": map[string]any{"automatic": true, "coversHostname": true}}}
+	if out := admin.want(200, "GET", "/api/mail/tls", nil); out["hostname"] != "two.example" {
+		t.Errorf("mail TLS shows %v", out)
+	}
+	if out := admin.want(200, "POST", "/api/mail/tls/hostname", nil); out["queued"] != false || out["hostname"] != "two.example" {
+		t.Errorf("the certificate button: %v", out)
+	}
+	own.took("", "")
+	other.took("", "")
+	admin.want(200, "GET", "/api/mail/mailscanner", nil)
+	once("mail.mailscanner", 0, 1)
+	// The role stays, and the server that serves the reverse zones too.
+	var name, endpoint string
+	if err := l.s.Store.DB.QueryRow("SELECT name,endpoint FROM nodes WHERE id=?", local).Scan(&name, &endpoint); err != nil {
+		t.Fatal(err)
+	}
+	admin.want(200, "PATCH", "/api/nodes/"+security.Itoa(local), map[string]any{"name": name, "role": "edge", "endpoint": endpoint})
+	if !l.s.Store.PanelOnly() {
+		t.Error("an edit made the panel's server one that hosts accounts")
+	}
+	zone := l.exec("INSERT INTO reverse_zones(network,zone,primary_ns,admin_email) VALUES ('192.0.2.0/24','2.0.192.in-addr.arpa','ns1.two.example','a@two.example')")
+	first := l.count("SELECT MIN(id) FROM nodes WHERE is_local=0 AND status<>'joining'")
+	if code, out := admin.call("DELETE", "/api/nodes/"+security.Itoa(int64(first)), nil); code != 409 || !strings.Contains(toText(out), "reverse DNS") {
+		t.Errorf("the server of the reverse zones is removed: %d %v", code, out)
+	}
+	l.exec("DELETE FROM reverse_zones WHERE id=?", zone)
+	l.exec("UPDATE nodes SET status='joining' WHERE id=?", second)
+	if code, out := admin.call("PUT", "/api/mail/country-filter", country); code != 409 || errorCode(out) != "no_server" {
+		t.Errorf("mail settings without any mail server: %d %v", code, out)
+	}
+	l.exec("UPDATE nodes SET status='online' WHERE id=?", second)
+	l.exec("UPDATE nodes SET role='edge',new_accounts=1 WHERE id=?", local)
 }
 
 // newAccountsLive: a server that is switched off takes no new account by any way.

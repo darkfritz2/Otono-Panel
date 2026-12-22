@@ -4,6 +4,11 @@
 # passwords in them stay; what is missing is added.
 set -euo pipefail
 
+if grep -qs '^OTONO_PANEL_ONLY=1' /etc/otono/v3.env; then
+  echo "this server is for the panel only and has no mailboxes: run this on a server that has accounts" >&2
+  exit 1
+fi
+
 # Only what is missing: "dnf install" of a package that is there updates it.
 for pkg in roundcubemail python3-pip; do
   rpm -q "$pkg" >/dev/null 2>&1 || dnf install -y "$pkg"

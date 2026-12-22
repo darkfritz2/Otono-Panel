@@ -22,7 +22,12 @@ import (
 // serverCall runs an agent operation on the panel's own node. On failure it writes the
 // error response and returns false.
 func (s *Server) serverCall(w http.ResponseWriter, op string, payload map[string]any) (map[string]any, bool) {
-	endpoint, err := s.localEndpoint()
+	var endpoint string
+	err := s.Store.SettingEndpoint(op, payload, &endpoint)
+	if errors.Is(err, store.ErrNoHosting) {
+		writeError(w, 409, "no_server", err.Error())
+		return nil, false
+	}
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return nil, false
@@ -303,13 +308,17 @@ func (s *Server) adminDNSClusters(w http.ResponseWriter, r *http.Request) {
 		rows.Close()
 		// Without the agent the list still opens; setup holds the key, so only administrators see it.
 		var info map[string]any
-		if endpoint, err := s.localEndpoint(); err == nil {
+		var endpoint string
+		if s.Store.SettingEndpoint("dns.cluster.info", nil, &endpoint) == nil {
 			info, _ = s.Agent.Call(endpoint, "dns.cluster.info", map[string]any{})
 		}
 		// Each further server sends its own zones, with a key of its own: a peer needs the
 		// lines of every server.
 		servers := []map[string]any{}
 		for _, n := range s.otherNodes() {
+			if info != nil && n.endpoint == endpoint { // it answered above, for a panel without DNS of its own
+				continue
+			}
 			var other map[string]any
 			err := errors.New("offline")
 			if n.online {
@@ -458,7 +467,7 @@ func (s *Server) nodeDNS(endpoint string) {
 		return
 	}
 	var own string
-	if s.Store.ControlEndpoint(&own) != nil {
+	if s.Store.SettingEndpoint("dns.cluster.info", nil, &own) != nil {
 		return
 	}
 	if info, err := s.Agent.Call(own, "dns.cluster.info", map[string]any{}); err == nil && info["public"] == true {

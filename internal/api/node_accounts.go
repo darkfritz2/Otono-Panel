@@ -10,7 +10,7 @@ import (
 	"otonopanel/v3/internal/worker"
 )
 
-const noServerOpen = "No server takes new accounts now: allow them on the Servers page"
+const noServerOpen = "No server takes new accounts now: add one, or allow them on the Servers page"
 
 func nodeClosed(name string) string {
 	return "The server " + name + " takes no new accounts (Servers page): choose another one"
@@ -152,8 +152,13 @@ func (s *Server) setNodeAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var name string
-	if err := s.Store.DB.QueryRow("SELECT name FROM nodes WHERE id=?", id).Scan(&name); err != nil {
+	var local bool
+	if err := s.Store.DB.QueryRow("SELECT name,is_local FROM nodes WHERE id=?", id).Scan(&name, &local); err != nil {
 		writeError(w, 404, "not_found", "Node not found")
+		return
+	}
+	if *body.Enabled && local && s.Store.PanelOnly() {
+		writeError(w, 409, "no_hosting", "This server was installed for the panel only: it has no mailboxes, DNS or FTP for accounts")
 		return
 	}
 	if _, err := s.Store.DB.Exec("UPDATE nodes SET new_accounts=? WHERE id=?", *body.Enabled, id); err != nil {

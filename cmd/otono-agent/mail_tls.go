@@ -141,6 +141,9 @@ func mailTLSSync() error {
 	if _, err := exec.LookPath("postconf"); err != nil {
 		return nil
 	} // no mail on this server
+	if _, err := exec.LookPath("doveconf"); err != nil {
+		return nil
+	} // no mailboxes: a server for the panel only sends its notices, nobody signs in
 	host := mailHostname()
 	if host == "" {
 		return fmt.Errorf("postconf: no myhostname")

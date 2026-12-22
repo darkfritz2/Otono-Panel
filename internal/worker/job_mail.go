@@ -149,7 +149,7 @@ func (w *Worker) jobMailSieve(j *job) {
 // jobMailScanners turns the spam and virus scanners on or off for the server.
 func (w *Worker) jobMailScanners(j *job) {
 	var endpoint string
-	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
+	if err := w.Store.SettingEndpoint("mail.scanners", nil, &endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
@@ -329,7 +329,7 @@ func (w *Worker) jobMailMailboxQuota(j *job) {
 // jobMailTLS installs the certificate of the mail services.
 func (w *Worker) jobMailTLS(j *job) {
 	var endpoint string
-	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
+	if err := w.Store.SettingEndpoint("mail.tls", nil, &endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}

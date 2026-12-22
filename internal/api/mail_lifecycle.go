@@ -138,7 +138,7 @@ func (s *Server) issueMailHostnameCert(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	c, ok := s.chosenServer(w, r)
+	c, ok := s.serverFor(w, r, "mail.tls", nil)
 	if !ok {
 		return
 	}

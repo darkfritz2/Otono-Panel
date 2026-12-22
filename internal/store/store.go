@@ -508,8 +508,11 @@ func (s *Store) Seed(cfg config.Config) error {
 		return err
 	}
 	if nodeCount == 0 {
-		hostname := "localhost"
-		_, err := s.DB.Exec(`INSERT INTO nodes(name,hostname,role,endpoint,status,is_local) VALUES ('control-1',?,'edge','unix:///run/otono/agent.sock','unknown',1)`, hostname)
+		role := "edge"
+		if cfg.PanelOnly {
+			role = panelRole
+		}
+		_, err := s.DB.Exec(`INSERT INTO nodes(name,hostname,role,endpoint,status,is_local,new_accounts) VALUES ('control-1','localhost',?,'unix:///run/otono/agent.sock','unknown',1,?)`, role, !cfg.PanelOnly)
 		if err != nil {
 			return err
 		}
@@ -545,6 +548,40 @@ func (s *Store) ControlEndpoint(dst *string) error {
 		return fmt.Errorf("the panel's own node: %w", err)
 	}
 	return nil
+}
+
+// panelRole is nodes.role of the panel's own server when it was installed for the panel only.
+const panelRole = "panel"
+
+// ErrNoHosting: a setting of a service that neither the panel's server nor any other has.
+var ErrNoHosting = errors.New("the panel's server has no mailboxes, DNS or FTP of its own: add a server first (Servers page)")
+
+// PanelOnly reports whether the panel's own server was installed for the panel only
+// (install.sh --panel-only): Apache, PHP, MariaDB and Postfix, but no Dovecot, BIND, Pure-FTPd.
+func (s *Store) PanelOnly() bool {
+	var role string
+	return s.DB.QueryRow("SELECT role "+controlNode).Scan(&role) == nil && role == panelRole
+}
+
+// NeedsHosting reports whether an agent operation is about a service that a server for the
+// panel only does not have. The mail relay is Postfix alone, which it has.
+func NeedsHosting(op string, payload map[string]any) bool {
+	return op == "config.file" && payload["target"] == "dovecot" ||
+		op != "mail.relay" && (strings.HasPrefix(op, "mail.") || strings.HasPrefix(op, "dns.") || strings.HasPrefix(op, "ftp.") || strings.HasPrefix(op, "calendar."))
+}
+
+// SettingEndpoint is ControlEndpoint for a server-wide setting. When the panel's server lacks the
+// service, the first server that joined shows the setting and takes a change first; it is not
+// swapped for another one while it is offline, or two servers would hold different settings.
+func (s *Store) SettingEndpoint(op string, payload map[string]any, dst *string) error {
+	if !NeedsHosting(op, payload) || !s.PanelOnly() {
+		return s.ControlEndpoint(dst)
+	}
+	err := s.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=0 AND status<>'joining' ORDER BY id LIMIT 1").Scan(dst)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNoHosting
+	}
+	return err
 }
 
 // NodeEndpoints lists the agents of every server that has joined, the panel's own first: for

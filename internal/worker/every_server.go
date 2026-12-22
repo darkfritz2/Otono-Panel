@@ -106,8 +106,10 @@ func SendToOthers(st *store.Store, a agent.Client, op string, payload map[string
 	}
 	answers := make(chan answer, len(nodes))
 	waiting := map[string]bool{}
+	var first string // the server that has just taken it: not the panel's own when that lacks the service
+	_ = st.SettingEndpoint(op, payload, &first)
 	for _, n := range nodes {
-		if !n.takes(op, payload) {
+		if n.endpoint == first || !n.takes(op, payload) {
 			continue
 		}
 		waiting[n.name] = true
@@ -186,8 +188,9 @@ func seedSettings(st *store.Store, a agent.Client) (notes []string) {
 	if err := st.ControlEndpoint(&endpoint); err != nil {
 		return []string{err.Error()}
 	}
+	panelOnly := st.PanelOnly()
 	read := func(op, action string, fields ...string) map[string]any {
-		if kept(op) {
+		if kept(op) || panelOnly && store.NeedsHosting(op, nil) {
 			return nil
 		}
 		now, err := a.Call(endpoint, op, map[string]any{"action": action})

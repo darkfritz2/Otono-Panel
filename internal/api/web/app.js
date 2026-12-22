@@ -134,7 +134,12 @@ async function serverStrip(route) {
       modalClose();
       renderPage();
     };
-  } else strip.textContent = everyServer[route] || 'This page is about the panel’s own server.';
+  } else {
+    strip.textContent = everyServer[route] || 'This page is about the panel’s own server.';
+    // Its mail cards then show the first other server (store.SettingEndpoint).
+    if (route === 'mailserver' && list.some((n) => n.isLocal && n.role === 'panel'))
+      strip.textContent = `These settings apply to every server and are shown as ${list.find((n) => !n.isLocal).name} has them; Postfix and the mail relay as the panel’s server has them. MailScanner and mail TLS are about ${list.find((n) => !n.isLocal).name}.`;
+  }
   document.getElementById('content')?.before(strip);
 }
 
@@ -1774,7 +1779,7 @@ async function renderAccounts(content) {
     const [packages, nodes] = await Promise.all([api('/api/packages'), api('/api/nodes?ready=1')]);
     nodes.items = nodes.items.filter((n) => n.newAccounts);
     if (!nodes.items.length) {
-      toast('No server takes new accounts: allow them on the Servers page');
+      toast('No server takes new accounts: add one, or allow them on the Servers page');
       return;
     }
     openModal(

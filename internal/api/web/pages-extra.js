@@ -801,8 +801,12 @@ async function serverConfigPage(content, ui, section) {
     )
       return;
     try {
-      await ui.api('/api/mail/tls/hostname', { method: 'POST' });
-      ui.toast('Queued: the result shows under Jobs, and here a few minutes after it succeeds');
+      const got = await ui.api('/api/mail/tls/hostname', { method: 'POST' });
+      ui.toast(
+        got.queued
+          ? 'Queued: the result shows under Jobs, and here a few minutes after it succeeds'
+          : `${got.hostname} has a valid certificate; it is renewed by itself`,
+      );
     } catch (e) {
       ui.toast(e.message);
     }

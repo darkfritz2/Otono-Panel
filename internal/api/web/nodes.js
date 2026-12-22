@@ -29,7 +29,10 @@ export async function nodes(content, ui) {
           : `<button class="btn sm" data-test="${n.id}">Test</button> <button class="btn sm" data-cert="${n.id}" title="The certificate for the server's own name, which mail programs need. The panel also gets it by itself.">Mail certificate</button> `) +
         `<button class="btn sm danger" data-remove="${n.id}" data-name="${esc(n.name)}">Remove</button>`;
     // Off keeps the accounts that are there: the panel's own server can then only run the panel.
-    const placing = `<p class="small" style="margin-top:10px"><label><input type="checkbox" data-placing="${n.id}" ${n.newAccounts ? 'checked' : ''}> New accounts can be created on this server</label></p>`;
+    const placing =
+      n.isLocal && n.role === 'panel'
+        ? '<p class="small" style="margin-top:10px">For the panel only: accounts go to the other servers.</p>'
+        : `<p class="small" style="margin-top:10px"><label><input type="checkbox" data-placing="${n.id}" ${n.newAccounts ? 'checked' : ''}> New accounts can be created on this server</label></p>`;
     return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><h2>${esc(n.name)} ${n.isLocal ? '<span class="badge">panel</span>' : ''}</h2>${ui.badge(n.status)}</div>${line}${placing}<div style="margin-top:10px">${buttons}</div></div>`;
   };
   content.innerHTML =

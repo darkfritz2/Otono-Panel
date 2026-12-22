@@ -9,6 +9,11 @@
 # the agent restarts Radicale when the certificate is renewed (hostCertInstall).
 set -euo pipefail
 
+if grep -qs '^OTONO_PANEL_ONLY=1' /etc/otono/v3.env; then
+  echo "this server is for the panel only and has no mailboxes: run this on a server that has accounts" >&2
+  exit 1
+fi
+
 CRT=/etc/otono/ssl/_hostname.crt
 KEY=/etc/otono/ssl/_hostname.key
 if [ ! -s "$CRT" ] || [ ! -s "$KEY" ]; then

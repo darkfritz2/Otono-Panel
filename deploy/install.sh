@@ -5,6 +5,8 @@ set -euo pipefail
 # Usage:
 #   ./deploy/install.sh                 # full install
 #   ./deploy/install.sh --check         # preflight only
+#   ./deploy/install.sh --panel-only    # the panel without mailboxes, DNS and FTP: accounts go to
+#                                         # other servers (Servers > Add server). First install only
 #   OTONO_INSTALL_PACKAGES=0 ./deploy/install.sh
 #   OTONO_RELEASE_URL=https://updates.example.com/otono ./deploy/install.sh
 #                                         # signed release binaries instead of a Go build
@@ -21,8 +23,13 @@ set -euo pipefail
 # administrator or database password is embedded in this script.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CHECK_ONLY=0
-[[ "${1:-}" == "--check" ]] && CHECK_ONLY=1
+CHECK_ONLY=0 PANEL_ONLY=0
+case "${1:-}" in
+  "") ;;
+  --check) CHECK_ONLY=1 ;;
+  --panel-only) PANEL_ONLY=1 ;;
+  *) echo "usage: install.sh [--check | --panel-only]" >&2; exit 1 ;;
+esac
 
 log() { printf '\033[1;36m[otono]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[otono] error:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -37,6 +44,7 @@ NODE="${OTONO_NODE:-0}"
 [[ "$NODE" == 1 || "$(cat /etc/otono/role 2>/dev/null)" != node ]] ||
   die "this server is a node of a panel on another machine: a panel cannot be installed over it"
 if [[ "$NODE" == 1 ]]; then
+  [[ $PANEL_ONLY -eq 0 ]] || die "a server that joins a panel hosts accounts: leave out --panel-only"
   [[ ! -f /etc/otono/v3.env ]] || die "this server runs a panel of its own: it cannot join another one"
   [[ -f "${ROOT}/bin/otono-agent" ]] || die "the agent program is missing in ${ROOT}/bin: start again with the command from the panel"
 fi
@@ -47,7 +55,9 @@ USE_RELEASE=0
 [[ -n "$RELEASE_URL" || -n "$RELEASE_DIR" ]] && USE_RELEASE=1
 
 if [[ $CHECK_ONLY -eq 1 ]]; then
-  for cmd in go mysql httpd php-fpm postfix dovecot named rclone openssl rsync tar; do
+  hosting="dovecot named"
+  if grep -qs '^OTONO_PANEL_ONLY=1' /etc/otono/v3.env; then hosting=""; fi
+  for cmd in go mysql httpd php-fpm postfix $hosting rclone openssl rsync tar; do
     if command -v "$cmd" >/dev/null 2>&1; then log "ok: $cmd"; else log "missing: $cmd"; fi
   done
   exit 0
@@ -61,6 +71,11 @@ random() { openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | cut -c "1-$1"; }
 # The settings of an earlier run, so that the database keeps the password the panel knows.
 env_value() { [[ ! -f "$ENV_FILE" ]] || sed -n "s/^$1=//p" "$ENV_FILE" | head -n 1 | sed "s/^[\"']//; s/[\"']\$//"; }
 DSN="$(env_value OTONO_DB_DSN)"
+# Kept in v3.env: a later run without the option must not bring the other services in.
+ASKED_PANEL_ONLY=$PANEL_ONLY
+# The marker holds it until v3.env is written, for a run that stops while it installs packages.
+PANEL_ONLY_MARK=/etc/otono/panel-only
+if [[ "$(env_value OTONO_PANEL_ONLY)" == 1 || ("$NODE" != 1 && -z "$DSN" && -e "$PANEL_ONLY_MARK") ]]; then PANEL_ONLY=1; fi
 if [[ -n "$DSN" ]]; then
   [[ "$DSN" =~ ^([A-Za-z0-9_]+):(.+)@tcp\((127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?\)/([A-Za-z0-9_]+)(\?.*)?$ ]] ||
     die "cannot read OTONO_DB_DSN in $ENV_FILE, or its database is on another server: this script installs a panel with a local one"
@@ -92,10 +107,16 @@ PACKAGES=(
   curl jq tar rsync openssl ca-certificates policycoreutils policycoreutils-python-utils
   mariadb-server
   httpd mod_ssl nginx-filesystem php php-fpm php-cli php-mysqlnd php-mbstring php-gd php-xml php-zip php-json php-opcache php-intl php-bcmath
-  postfix dovecot dovecot-pigeonhole
-  bind bind-utils pure-ftpd rclone certbot
+  postfix
+  bind-utils rclone certbot
   firewalld
 )
+# PHP stays on a server for the panel only: its versions and settings are the list the other servers follow.
+HOSTING_SERVICES=()
+if [[ $PANEL_ONLY -eq 0 ]]; then
+  PACKAGES+=(dovecot dovecot-pigeonhole bind pure-ftpd)
+  HOSTING_SERVICES=(named dovecot pure-ftpd)
+fi
 [[ $USE_RELEASE -eq 1 || "$NODE" == 1 ]] || PACKAGES+=(go)
 
 FW_RUNNING=0
@@ -130,6 +151,16 @@ open_ssh_ports() {
   [[ -n "$ports" ]] || log "warning: no SSH server found, so no SSH port was opened in the firewall"
 }
 
+# Before any package: a panel that works keeps the services it has.
+if [[ $ASKED_PANEL_ONLY -eq 1 && -n "$DSN" && "$(env_value OTONO_PANEL_ONLY)" != 1 ]]; then
+  die "this server was installed with all services: --panel-only is for a new server. To keep accounts off this one, use the switch on the Servers page"
+fi
+if [[ $PANEL_ONLY -eq 1 && -z "$DSN" ]]; then
+  log "installing a server for the panel only; to have all services instead, remove $PANEL_ONLY_MARK and start again"
+  install -d -m 0750 /etc/otono
+  touch "$PANEL_ONLY_MARK"
+fi
+
 if [[ "${OTONO_INSTALL_PACKAGES:-1}" == "1" ]]; then
   log "enabling EPEL/CRB and installing packages"
   # Only what is missing: "dnf install" of a package that is there updates it (MariaDB, PHP, ...).
@@ -145,7 +176,7 @@ if [[ "${OTONO_INSTALL_PACKAGES:-1}" == "1" ]]; then
   install_missing "${PACKAGES[@]}"
   # At once: the package turns firewalld on at the next boot, also when this run stops before that.
   [[ $FW_NEW -eq 0 ]] || open_ssh_ports
-  install_missing opendkim opendkim-tools phpMyAdmin 2>/dev/null || \
+  [[ $PANEL_ONLY -eq 1 ]] || install_missing opendkim opendkim-tools phpMyAdmin 2>/dev/null || \
     log "warning: opendkim/phpMyAdmin not installed; mail DKIM or phpMyAdmin will be unavailable"
 fi
 
@@ -207,6 +238,7 @@ OTONO_TLS=1
 OTONO_ADMIN_EMAIL=${ADMIN_EMAIL}
 OTONO_COMPANY=Otono Hosting
 OTONO_GEOIP_DB=/var/lib/otono/geoip/dbip-country-lite.mmdb
+OTONO_PANEL_ONLY=${PANEL_ONLY}
 EOF
     )
   else
@@ -218,6 +250,7 @@ EOF
   chown root:otono "${ENV_FILE}.new"
   chmod 0640 "${ENV_FILE}.new"
   mv -f "${ENV_FILE}.new" "$ENV_FILE"
+  rm -f "$PANEL_ONLY_MARK"
 
   log "creating database"
   mysql -uroot <<SQL
@@ -272,7 +305,7 @@ if [[ $INSTALLED -eq 0 ]]; then
   fi
 
   log "initializing services"
-  systemctl enable --now firewalld httpd php-fpm named postfix dovecot pure-ftpd
+  systemctl enable --now firewalld httpd php-fpm postfix "${HOSTING_SERVICES[@]}"
 elif [[ -n "${OTONO_ADMIN_ALLOW:-}" ]]; then
   if [[ $FW_RUNNING -eq 1 ]]; then open_admin_ports; else log "warning: firewalld does not run; OTONO_ADMIN_ALLOW was not applied"; fi
 fi
@@ -409,6 +442,9 @@ echo "Password:       ${ADMIN_PASS}   (shown once; not stored on the server)"
 echo "Certificate:    self-signed; set OTONO_TLS_CERT/OTONO_TLS_KEY in /etc/otono/v3.env for your own"
 echo
 echo "Post-install:"
+if [[ $PANEL_ONLY -eq 1 ]]; then
+  echo "  This server is for the panel only. Before the first account: Servers > Add server"
+fi
 echo "  1. configure mail/DNS/FTP modules from the panel or module docs"
 echo "  2. run deploy/install.sh --check on the node at any time"
 echo "  3. keep /etc/otono/backup.key and /etc/otono/agent-tls safe"

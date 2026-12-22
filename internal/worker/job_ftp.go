@@ -25,7 +25,7 @@ func (w *Worker) jobFTPDelete(j *job) {
 // jobFTPSettings writes the FTP server's limits and banner.
 func (w *Worker) jobFTPSettings(j *job) {
 	var endpoint string
-	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
+	if err := w.Store.SettingEndpoint("ftp.settings", nil, &endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}

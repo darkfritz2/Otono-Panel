@@ -181,11 +181,34 @@ rm -rf /etc/otono /opt/otono-v3 /usr/local/bin/otono* /var/lib/otono /var/backup
 rm -f $S/df
 mv /state/curl.panel $S/curl
 
-run() { out=$(bash /src/deploy/install.sh 2>&1); code=$?; }
+run() { out=$(bash /src/deploy/install.sh "$@" 2>&1); code=$?; }
 val() { sed -n "s/^$1=//p" /etc/otono/v3.env; }
 dbpass() { val OTONO_DB_DSN | sed 's/^otono://; s/@tcp.*//'; }
 signs_in() { /usr/bin/mysql -h127.0.0.1 -uotono -p"$(dbpass)" otono_v3 -e 'SELECT 1'; }
 admin() { /usr/bin/mysql -N otono_v3 -e 'SELECT p FROM users'; }
+
+echo "== a server for the panel only (--panel-only)"
+cp $S/rpm /state/rpm; printf '#!/bin/bash\nexit 1\n' >$S/rpm # nothing is installed yet
+run --panel; ok "an option it does not know is refused" test $code -ne 0 -a ! -e /etc/otono
+OTONO_NODE=1 run --panel-only; ok "not for a server that joins a panel" test $code -ne 0 -a ! -e /etc/otono
+mv $S/dnf /state/dnf.ok; printf '#!/bin/bash\n[ "$1" != install ]\n' >$S/dnf; chmod 755 $S/dnf
+run --panel-only; ok "a run that stops at the packages" test $code -ne 0 -a ! -e /etc/otono/v3.env
+mv /state/dnf.ok $S/dnf
+touch /state/panel-broken; run; ok "the next one, without the option, stops half way" test $code -ne 0; rm /state/panel-broken
+ok "the choice is in v3.env by then" test "$(val OTONO_PANEL_ONLY)" = 1 -a ! -e /etc/otono/panel-only
+run; ok "goes on without the option" test $code -eq 0; show
+hosting() { grep -qE '(^| )(dovecot|bind|named|pure-ftpd|opendkim|phpMyAdmin)( |$)' "$1"; }
+ok "no mailbox, DNS, FTP or phpMyAdmin package" no hosting /state/dnf
+ok "and none of those services" no hosting /state/calls
+ok "the web server, PHP and Postfix are there" bash -c 'grep -qE "httpd.*php.*postfix" /state/dnf && grep -qx "enable --now firewalld httpd php-fpm postfix" /state/calls'
+ok "it is written down" test "$(val OTONO_PANEL_ONLY)" = 1
+ok "the next step is said" grep -q 'Add server' <<<"$out"
+: >/state/dnf; run; ok "an update brings nothing else in" bash -c 'exit $0' $code
+ok "no hosting package after the update" no hosting /state/dnf
+ok "webmail and calendars are refused there" no bash /src/deploy/email-suite.sh
+/usr/bin/mysql -e "DROP DATABASE otono_v3; DROP USER otono@localhost"
+rm -rf /etc/otono /opt/otono-v3 /usr/local/bin/otono* /var/lib/otono /var/backups/otono /etc/firewalld/zones/* /root/otono-* /state/calls /state/fwcalls /state/dnf /state/fw /state/up
+mv /state/rpm $S/rpm
 
 echo "== a first run that stops half way (the database goes away)"
 touch /state/mysql-broken; run; ok "it stops" test $code -ne 0
@@ -233,6 +256,7 @@ ok "deploy/ is root's" test "$(stat -c %U /opt/otono-v3/deploy/install.sh)" = ro
 echo "== other cases"
 out=$(bash /opt/otono-v3/deploy/install.sh 2>&1); code=$?
 ok "started from /opt/otono-v3 it fails only at the unsigned release" no grep -q 'same file' <<<"$out"
+run --panel-only; ok "a panel with all services does not become one for the panel only" bash -c '[ $0 -ne 0 ] && ! grep -q OTONO_PANEL_ONLY=1 /etc/otono/v3.env' $code
 OTONO_DB_PASSWORD=somethingelse123 run; ok "another database password is refused" test $code -ne 0
 ok "and changes nothing" signs_in
 OTONO_ADMIN_ALLOW=203.0.113.7 run; ok "OTONO_ADMIN_ALLOW on an update" test $code -eq 0; show

@@ -25,6 +25,7 @@ type Config struct {
 	SessionDuration time.Duration
 	AdminPassword   string
 	AdminEmail      string
+	PanelOnly       bool // install.sh --panel-only: no mailboxes, DNS or FTP on this server
 	Company         string
 	GeoIPPath       string
 }
@@ -64,6 +65,7 @@ func Load() Config {
 		SessionDuration: time.Duration(hours) * time.Hour,
 		AdminPassword:   env("OTONO_ADMIN_PASSWORD", ""),
 		AdminEmail:      env("OTONO_ADMIN_EMAIL", "admin@localhost"),
+		PanelOnly:       env("OTONO_PANEL_ONLY", "0") == "1",
 		Company:         env("OTONO_COMPANY", "Otono Hosting"),
 		GeoIPPath:       env("OTONO_GEOIP_DB", "/var/lib/otono/geoip/dbip-country-lite.mmdb"),
 	}

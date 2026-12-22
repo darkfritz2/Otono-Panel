@@ -141,6 +141,10 @@ stack_of() { tr -d '[:space:]' <"$1/etc/otono/web-stack" 2>/dev/null || echo apa
 OLD_STACK=$(stack_of "$WORK/new")
 [ "$(stack_of "")" = "$OLD_STACK" ] || die "the old server ran the web stack $OLD_STACK, this one $(stack_of ""): switch this one first (Server configuration > Web server), then run this again"
 
+# Accounts of a panel that also hosts cannot come back on a server without mail, DNS and FTP.
+only() { grep -qs '^OTONO_PANEL_ONLY=1' "$1/etc/otono/v3.env"; }
+! only "" || only "$WORK/new" || die "this server was installed for the panel only, the old one with all services: install the panel here without --panel-only (on a new system), then run this again"
+
 KEEP=/root/otono-panel-before-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir "$KEEP"
 cp -a /etc/otono "$KEEP/"

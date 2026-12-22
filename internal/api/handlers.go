@@ -759,7 +759,7 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]any{"id": id})
 }
 
-// updateNode: PATCH /api/nodes/{id}.
+// updateNode: PATCH /api/nodes/{id}. The panel's own server keeps its role: the installer sets it.
 func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -773,7 +773,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &n) {
 		return
 	}
-	_, err := s.Store.DB.Exec(`UPDATE nodes SET name=?,hostname=?,role=?,endpoint=?,fingerprint=? WHERE id=?`, n.Name, n.Hostname, n.Role, n.Endpoint, n.Fingerprint, id)
+	_, err := s.Store.DB.Exec(`UPDATE nodes SET name=?,hostname=?,role=IF(is_local=1,role,?),endpoint=?,fingerprint=? WHERE id=?`, n.Name, n.Hostname, n.Role, n.Endpoint, n.Fingerprint, id)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -796,6 +796,18 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 	if local {
 		writeError(w, 409, "conflict", "The local node cannot be removed")
 		return
+	}
+	// The panel's reverse zones are not tied to a server: without one of its own for DNS, the first
+	// other server serves them (store.SettingEndpoint).
+	var endpoint, first string
+	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=?", id).Scan(&endpoint)
+	if s.Store.PanelOnly() && s.Store.SettingEndpoint("dns.apply", nil, &first) == nil && first == endpoint {
+		var zones int
+		_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM reverse_zones").Scan(&zones)
+		if zones > 0 {
+			writeError(w, 409, "conflict", fmt.Sprintf("This server serves %d reverse DNS zones: remove them first, then add them again without it", zones))
+			return
+		}
 	}
 	// Its accounts' files, mail and databases are on that server: they are moved or removed first.
 	var accounts int
