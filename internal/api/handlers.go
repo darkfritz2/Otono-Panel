@@ -137,8 +137,22 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		writeError(w, 400, "validation_failed", message)
 		return 0, false
 	}
+	var pkg store.Package
+	var node store.Node
+	// Before the address: an account on another server gets that server's address, not the
+	// panel's, or its DNS records would point at the wrong machine.
+	if err := s.Store.DB.QueryRow("SELECT id,name,status,address FROM nodes WHERE id=?", body.NodeID).Scan(&node.ID, &node.Name, &node.Status, &node.Address); err != nil {
+		writeError(w, 400, "invalid_node", "Select a valid node")
+		return 0, false
+	}
+	if node.Status == "joining" {
+		writeError(w, 409, "node_joining", "The server "+node.Name+" has not finished joining the panel yet")
+		return 0, false
+	}
 	if body.IPAddress == "" {
-		body.IPAddress = s.serverIP()
+		if body.IPAddress = node.Address; body.IPAddress == "" {
+			body.IPAddress = s.serverIP()
+		}
 	}
 	parsedIP, err := netip.ParseAddr(body.IPAddress)
 	if err != nil {
@@ -154,14 +168,8 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		writeError(w, 400, "weak_password", passwordPolicyMessage())
 		return 0, false
 	}
-	var pkg store.Package
-	var node store.Node
 	if err := s.Store.DB.QueryRow("SELECT id,name,disk_mb,bandwidth_mb FROM packages WHERE id=?", body.PackageID).Scan(&pkg.ID, &pkg.Name, &pkg.DiskMB, &pkg.BandwidthMB); err != nil {
 		writeError(w, 400, "invalid_package", "Select a valid package")
-		return 0, false
-	}
-	if err := s.Store.DB.QueryRow("SELECT id,name FROM nodes WHERE id=?", body.NodeID).Scan(&node.ID, &node.Name); err != nil {
-		writeError(w, 400, "invalid_node", "Select a valid node")
 		return 0, false
 	}
 	if s.reservedAccountName(w, body.Username) {
@@ -670,7 +678,13 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query(`SELECT id,name,hostname,role,endpoint,fingerprint,status,is_local,last_seen_at FROM nodes ORDER BY is_local DESC,name`)
+	// ?ready=1: the servers an account can be placed on (not one that is still joining).
+	ready := ""
+	if r.URL.Query().Get("ready") == "1" {
+		ready = " WHERE n.status<>'joining'"
+	}
+	rows, err := s.Store.DB.Query(`SELECT n.id,n.name,n.hostname,n.role,n.endpoint,n.fingerprint,n.status,n.is_local,n.last_seen_at,n.address,n.join_step,
+		(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id) FROM nodes n` + ready + ` ORDER BY n.is_local DESC,n.id`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -681,8 +695,11 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 		var n store.Node
 		var local int
 		var lastSeen sql.NullTime
-		if rows.Scan(&n.ID, &n.Name, &n.Hostname, &n.Role, &n.Endpoint, &n.Fingerprint, &n.Status, &local, &lastSeen) == nil {
+		if rows.Scan(&n.ID, &n.Name, &n.Hostname, &n.Role, &n.Endpoint, &n.Fingerprint, &n.Status, &local, &lastSeen, &n.Address, &n.JoinStep, &n.Accounts) == nil {
 			n.IsLocal = local != 0
+			if n.Status != "joining" {
+				n.JoinStep = ""
+			}
 			if lastSeen.Valid {
 				n.LastSeenAt = &lastSeen.Time
 			}
@@ -757,7 +774,17 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", "The local node cannot be removed")
 		return
 	}
-	_, _ = s.Store.DB.Exec("DELETE FROM nodes WHERE id=?", id)
+	// Its accounts' files, mail and databases are on that server: they are moved or removed first.
+	var accounts int
+	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM accounts WHERE node_id=?", id).Scan(&accounts)
+	if accounts > 0 {
+		writeError(w, 409, "conflict", fmt.Sprintf("This server holds %d accounts: move or remove them first", accounts))
+		return
+	}
+	if _, err := s.Store.DB.Exec("DELETE FROM nodes WHERE id=?", id); err != nil {
+		writeError(w, 409, "conflict", "This server is still in use (sites, DNS zones or history point to it): "+err.Error())
+		return
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

@@ -193,6 +193,9 @@ func main() {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return agent.Credentials{}, err
 		}
+		if key, err = security.OpenNodeKey(key); err != nil {
+			return agent.Credentials{}, fmt.Errorf("the key for this node cannot be opened: %w", err)
+		}
 		return agent.Credentials{CACert: ca, ClientCert: cert, ClientKey: key, Fingerprint: fingerprint}, nil
 	})
 
@@ -207,6 +210,7 @@ func main() {
 	monitorsched.Start(ctx, db.DB)
 	updatesched.Start(ctx, db.DB)
 	webhooks.Start(ctx, db.DB)
+	go watchNodes(ctx, db.DB)
 
 	apiServer := api.New(db, cfg)
 	queue.RestoreNew = apiServer.RestoreTransferred

@@ -13,6 +13,7 @@ import (
 var notAudited = map[string]bool{
 	"PUT /api/me/language": true, "PUT /api/me/design": true, "POST /api/me/identities": true, // the link itself is audited (oidc.go)
 	"POST /api/2fa/setup":       true, // enable is audited
+	"POST /join/progress":       true, // a joining server's status line; the join itself is audited
 	"POST /api/nodes/{id}/test": true, "POST /api/server/dns-clusters/{id}/test": true, "POST /api/backup-destinations/{id}/test": true,
 	"POST /api/webhooks/{id}/test": true, "POST /api/server/database-servers/{id}/test": true, "POST /api/notifications/test": true,
 	"POST /api/monitoring/test-alert": true, "POST /api/tools/dns": true, "POST /api/tools/traceroute": true,

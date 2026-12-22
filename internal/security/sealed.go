@@ -15,7 +15,30 @@ import (
 const (
 	jobSecretID         = -(1 << 60)
 	destinationSecretID = -(1 << 61)
+	nodeSecretID        = -(1 << 59)
 )
+
+// SealNodeKey seals the private key otonod presents to a remote node's agent: whoever holds it
+// is root on that node, so a copy of the database must not be enough. Without a key file the
+// key stays as it is, as it was stored before.
+func SealNodeKey(key string) string {
+	if key == "" || currentTOTPKey() == nil {
+		return key
+	}
+	sealed, err := SealTOTP(nodeSecretID, key)
+	if err != nil {
+		return key
+	}
+	return sealed
+}
+
+// OpenNodeKey returns a node's client key as PEM; one stored before sealing comes back as it is.
+func OpenNodeKey(stored string) (string, error) {
+	if !strings.HasPrefix(stored, totpSealPrefix) {
+		return stored, nil
+	}
+	return OpenTOTP(nodeSecretID, stored)
+}
 
 // jobSealPrefix marks a value sealed for a job. A value without it is one the job's handler opens
 // itself (a list of cPanel transfers binds the login to its migration).

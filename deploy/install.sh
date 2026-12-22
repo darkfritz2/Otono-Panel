@@ -31,6 +31,17 @@ die() { printf '\033[1;31m[otono] error:\033[0m %s\n' "$*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run as root"
 [[ -f /etc/almalinux-release ]] || log "warning: this installer targets AlmaLinux 10"
 
+# OTONO_NODE=1: a server that joins a panel on another machine (join.sh sets it). It gets the
+# same packages and services and the agent, but no panel and no panel database; the agent
+# program comes from the panel, next to this script in ../bin.
+NODE="${OTONO_NODE:-0}"
+[[ "$NODE" == 1 || "$(cat /etc/otono/role 2>/dev/null)" != node ]] ||
+  die "this server is a node of a panel on another machine: a panel cannot be installed over it"
+if [[ "$NODE" == 1 ]]; then
+  [[ ! -f /etc/otono/v3.env ]] || die "this server runs a panel of its own: it cannot join another one"
+  [[ -f "${ROOT}/bin/otono-agent" ]] || die "the agent program is missing in ${ROOT}/bin: start again with the command from the panel"
+fi
+
 RELEASE_URL="${OTONO_RELEASE_URL:-}"
 RELEASE_DIR="${OTONO_RELEASE_DIR:-}"
 USE_RELEASE=0
@@ -89,7 +100,7 @@ PACKAGES=(
 # PostgreSQL is only for customer databases (the panel uses MariaDB), so it is opt-in.
 POSTGRES="${OTONO_POSTGRES:-0}"
 [[ "$POSTGRES" == "1" ]] && PACKAGES+=(postgresql-server)
-[[ $USE_RELEASE -eq 1 ]] || PACKAGES+=(go)
+[[ $USE_RELEASE -eq 1 || "$NODE" == 1 ]] || PACKAGES+=(go)
 
 FW_RUNNING=0
 systemctl is-active --quiet firewalld && FW_RUNNING=1
@@ -142,7 +153,7 @@ if [[ "${OTONO_INSTALL_PACKAGES:-1}" == "1" ]]; then
     log "warning: opendkim/phpMyAdmin not installed; mail DKIM or phpMyAdmin will be unavailable"
 fi
 
-if [[ $USE_RELEASE -eq 0 ]]; then
+if [[ $USE_RELEASE -eq 0 && "$NODE" != 1 ]]; then
   # Checked after the package step, which installs Go on a fresh host.
   GO_BIN="$(command -v go || true)"
   [[ -n "$GO_BIN" ]] || die "Go is required (>= 1.27); install it or set PATH"
@@ -157,6 +168,7 @@ if [[ "$(mysql -uroot -N -B -e "SELECT COUNT(*) FROM information_schema.tables W
   USERS="$(mysql -uroot -N -B -e "SELECT COUNT(*) FROM \`${DB_NAME}\`.users")"
 fi
 INSTALLED=0
+[[ "$NODE" != 1 || "$USERS" == 0 ]] || die "the database ${DB_NAME} on this server holds a panel: it cannot join another one"
 if [[ "$USERS" != 0 ]]; then
   [[ -n "$DSN" ]] || die "the database ${DB_NAME} holds a panel, but $ENV_FILE is gone: put /etc/otono back from a panel backup first (docs/BACKUPS.md)"
   INSTALLED=1
@@ -182,7 +194,9 @@ if [[ $INSTALLED -eq 0 ]]; then
   install -d -o root -g otono -m 0750 /var/backups/otono/encrypted /var/backups/otono/archives /var/backups/otono/partials
   install -m 0644 "${ROOT}/deploy/otono-tmpfiles.conf" /etc/tmpfiles.d/otono.conf
   systemd-tmpfiles --create /etc/tmpfiles.d/otono.conf
+fi
 
+if [[ $INSTALLED -eq 0 && "$NODE" != 1 ]]; then
   # Before the database gets the password: a run that stops after this line goes on with it.
   if [[ -z "$DSN" ]]; then
     (
@@ -247,10 +261,14 @@ if [[ $INSTALLED -eq 0 ]]; then
   open_ssh_ports
   # The account panel (2083) is for customers anywhere. The administrator panel (2087) and the
   # LiteSpeed WebAdmin gate (2089) are opened only to OTONO_ADMIN_ALLOW when it is set.
-  fw --add-port=2083/tcp
   fw --add-service=http
   fw --add-service=https
-  open_admin_ports
+  # The panels are on the panel's server; a node's agent port is opened by join.sh, to the
+  # panel's address only.
+  if [[ "$NODE" != 1 ]]; then
+    fw --add-port=2083/tcp
+    open_admin_ports
+  fi
 
   log "initializing services"
   systemctl enable --now firewalld httpd php-fpm named postfix dovecot pure-ftpd
@@ -276,14 +294,20 @@ own=(find /opt/otono-v3 "(" -path /opt/otono-v3/state -o -path /opt/otono-v3/pan
 "${own[@]}" -exec chown -h root:otono {} +
 "${own[@]}" ! -type l -exec chmod g-w,o-w {} +
 chmod 0750 /opt/otono-v3
-for dir in state panel-tls lsadmin-gate; do
-  install -d -o otono -g otono -m 0700 "/opt/otono-v3/${dir}"
-  chown -R -h otono:otono "/opt/otono-v3/${dir}"
-done
+if [[ "$NODE" != 1 ]]; then
+  for dir in state panel-tls lsadmin-gate; do
+    install -d -o otono -g otono -m 0700 "/opt/otono-v3/${dir}"
+    chown -R -h otono:otono "/opt/otono-v3/${dir}"
+  done
+fi
 STAGE=""
 UNITS="$(mktemp -d /root/otono-units.XXXXXX)"
 trap 'rm -rf "$UNITS"; [[ -z "$STAGE" ]] || { chmod -R u+w "$STAGE"; rm -rf "$STAGE"; }' EXIT # the Go module cache is read-only
-if [[ $USE_RELEASE -eq 1 ]]; then
+if [[ "$NODE" == 1 ]]; then
+  # From the panel, over the pinned connection join.sh made: the same version as the panel.
+  STAGE=$(mktemp -d /root/otono-install.XXXXXX)
+  cp "${ROOT}/bin/"otono-* "$STAGE/"
+elif [[ $USE_RELEASE -eq 1 ]]; then
   log "checking signed release binaries"
   # A new root-only folder, never a fixed name in /tmp: on a second run a local user could
   # have made that folder first and put a binary of their own in it.
@@ -300,12 +324,15 @@ else
   done
 fi
 BINS=()
-for bin in otonod otono-agent otono-mailfilter; do
+PROGRAMS=(otonod otono-agent otono-mailfilter)
+SERVICES=(otonod otono-agent)
+[[ "$NODE" != 1 ]] || { PROGRAMS=(otono-agent otono-mailfilter); SERVICES=(otono-agent); }
+for bin in "${PROGRAMS[@]}"; do
   [[ ! -f "${STAGE}/${bin}" ]] || BINS+=("$bin") # otono-mailfilter is optional in a bundle
 done
 
 # `otono api ...`: the command line is otonod itself (cmd/otonod/cli.go).
-ln -sfn /usr/local/bin/otonod /usr/local/bin/otono
+[[ "$NODE" == 1 ]] || ln -sfn /usr/local/bin/otonod /usr/local/bin/otono
 
 # Again on an update when one of the two certificates (825 days) ends within 90 days, or does not
 # belong to its key (a renewal that stopped half way).
@@ -317,13 +344,16 @@ tls_renew() {
   done
   return 1
 }
-if [[ $INSTALLED -eq 0 ]] || tls_renew; then
+# A node gets its certificate from the panel (join.sh).
+if [[ "$NODE" == 1 ]]; then
+  :
+elif [[ $INSTALLED -eq 0 ]] || tls_renew; then
   log "agent TLS"
   bash "${ROOT}/deploy/agent-tls-init.sh"
 fi
 
 [[ ! -e /var/lib/otono/webstack/in-progress ]] || die "a web stack switch was started meanwhile: run this again when it has ended"
-for unit in otonod otono-agent; do
+for unit in "${SERVICES[@]}"; do
   [[ ! -f "/etc/systemd/system/${unit}.service" ]] || cp -p "/etc/systemd/system/${unit}.service" "${UNITS}/${unit}.old"
   cp "${ROOT}/deploy/${unit}.service" "/etc/systemd/system/${unit}.service"
 done
@@ -341,9 +371,15 @@ if [[ $INSTALLED -eq 1 ]]; then
   fi
 else
   for bin in "${BINS[@]}"; do install -m 0755 "${STAGE}/${bin}" "/usr/local/bin/${bin}"; done
-  systemctl enable otono-agent otonod
+  systemctl enable "${SERVICES[@]}"
   # Restart, not start: an earlier run may have left them running with older files.
-  systemctl restart otono-agent otonod
+  systemctl restart "${SERVICES[@]}"
+fi
+
+if [[ "$NODE" == 1 ]]; then
+  echo node > /etc/otono/role
+  log "this server is ready to join its panel"
+  exit 0
 fi
 
 # The administrator password is needed only to create the first administrator. Once the

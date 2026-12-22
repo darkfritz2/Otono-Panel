@@ -121,7 +121,7 @@ func (s *Server) resellerNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "forbidden", "Reseller profile required")
 		return
 	}
-	rows, err := s.Store.DB.Query("SELECT id,name FROM nodes ORDER BY id")
+	rows, err := s.Store.DB.Query("SELECT id,name FROM nodes WHERE status<>'joining' ORDER BY is_local DESC,id")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

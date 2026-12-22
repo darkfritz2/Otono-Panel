@@ -129,6 +129,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/nodes/{id}/test", s.testNode)
 	mux.HandleFunc("POST /api/nodes/{id}/enroll", s.enrollNode)
 	mux.HandleFunc("POST /api/nodes/{id}/rotate", s.enrollNode)
+	mux.HandleFunc("POST /api/nodes/join-command", s.nodeJoinCommand)
+	// A joining server has no panel user: its token is the guard (node_join.go).
+	mux.HandleFunc("GET /join/join.sh", s.joinScriptFile)
+	mux.HandleFunc("GET /join/bundle", s.joinBundle)
+	mux.HandleFunc("POST /join/progress", s.joinProgress)
+	mux.HandleFunc("POST /join/csr", s.joinCSR)
+	mux.HandleFunc("GET /join/status", s.joinStatus)
 
 	mux.HandleFunc("POST /api/files/upload", s.adminFileUpload)
 	mux.HandleFunc("GET /api/files/download", s.adminFileDownload)

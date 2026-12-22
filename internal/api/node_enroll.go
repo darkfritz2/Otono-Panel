@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"otonopanel/v3/internal/security"
 )
 
 // enrollNode creates a per-node CA, server certificate and client certificate.
@@ -49,7 +51,7 @@ func (s *Server) enrollNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "enroll_failed", "Agent returned incomplete enrollment material")
 		return
 	}
-	_, err = s.Store.DB.Exec("UPDATE nodes SET agent_ca=?,agent_client_cert=?,agent_client_key=?,cert_fingerprint=?,cert_expires_at=? WHERE id=?", ca, clientCert, clientKey, fingerprint, expires, id)
+	_, err = s.Store.DB.Exec("UPDATE nodes SET agent_ca=?,agent_client_cert=?,agent_client_key=?,cert_fingerprint=?,cert_expires_at=? WHERE id=?", ca, clientCert, security.SealNodeKey(clientKey), fingerprint, expires, id)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

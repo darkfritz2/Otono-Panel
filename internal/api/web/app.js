@@ -350,7 +350,7 @@ async function restoreUploadedArchive(archivePath) {
   const [info, packages, nodes] = await Promise.all([
     api('/api/migrations/inspect', { method: 'POST', body: JSON.stringify({ archivePath }) }),
     api('/api/packages'),
-    api('/api/nodes'),
+    api('/api/nodes?ready=1'),
   ]);
   const ex = info.existingAccount;
   const otono = info.format === 'otono';
@@ -1622,7 +1622,7 @@ async function renderRoute(route, content) {
   if (route === 'accounts') return renderAccounts(content);
   if (route === 'resellers') return renderResellers(content);
   if (route === 'packages') return renderPackages(content);
-  if (route === 'nodes') return renderNodes(content);
+  if (route === 'nodes') return (await import('./nodes.js')).nodes(content, extraUI());
   if (route === 'metrics') return renderMetrics(content);
   if (route === 'migrations') return renderMigrations(content);
   if (route === 'firewall') return renderFirewall(content);
@@ -1694,7 +1694,7 @@ async function renderAccounts(content) {
     ${data.items.map((a) => `<tr><td><strong>${esc(a.domain)}</strong><div class="mono small muted">${esc(a.homeDir)}</div></td><td>${esc(a.username)}</td><td>${esc(a.package)}</td><td>${esc(a.node)}</td><td>${badge(a.status)}</td><td class="row-actions"><button class="btn sm primary" data-login="${a.id}" ${a.status === 'active' ? '' : 'disabled'} title="Open this account's panel">Log in</button> <select class="sm" data-account="${a.id}" aria-label="Actions for ${esc(a.domain)}"><option value="">Actions…</option>${ACCOUNT_ACTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No accounts.</td></tr>'}</tbody></table></div>`;
   bulkAccounts(content, data.items, extraUI());
   document.getElementById('add-account').onclick = async () => {
-    const [packages, nodes] = await Promise.all([api('/api/packages'), api('/api/nodes')]);
+    const [packages, nodes] = await Promise.all([api('/api/packages'), api('/api/nodes?ready=1')]);
     openModal(
       'Create account',
       'Creates the panel user, account and primary site record.',
@@ -2160,7 +2160,7 @@ async function rootTerminalCard(content) {
 // forAccount: the account owner's own shell (normal or jailed, chosen by the administrator).
 async function renderAdminTerminal(content, forAccount = false) {
   closeAdminTerminal();
-  const nodes = forAccount ? [] : (await api('/api/nodes')).items || [];
+  const nodes = forAccount ? [] : (await api('/api/nodes?ready=1')).items || [];
   content.innerHTML = forAccount
     ? head('Terminal', 'An interactive shell in your account, starting in your home directory.')
     : head(
@@ -2586,74 +2586,6 @@ async function renderPackages(content) {
           if (!confirm('Delete this package?')) return;
           await api(`/api/packages/${b.dataset.deletePackage}`, { method: 'DELETE' });
           toast('Deleted');
-          renderPage();
-        } catch (e) {
-          toast(e.message);
-        }
-      }),
-  );
-}
-
-// ---- Admin: servers (/nodes) ---------------------------------------------------------------
-async function renderNodes(content) {
-  const data = await api('/api/nodes');
-  content.innerHTML = head(
-    'Servers',
-    'Control and data-plane nodes.',
-    `<button class="btn primary" id="add-node">Add server</button>`,
-  );
-  content.innerHTML += `<div class="grid cols-2">${data.items.map((n) => `<div class="card"><div style="display:flex;justify-content:space-between"><h2>${esc(n.name)} ${n.isLocal ? '<span class="badge">local</span>' : ''}</h2>${badge(n.status)}</div><div class="mono small muted">${esc(n.endpoint)}</div><div class="small" style="margin-top:6px">${esc(n.role)} · ${esc(n.hostname)}</div><div style="margin-top:10px"><button class="btn sm" data-test-node="${n.id}">Test</button> <button class="btn sm" data-enroll-node="${n.id}">Enroll / rotate</button> <button class="btn sm danger" data-delete-node="${n.id}">Remove</button></div></div>`).join('')}</div>`;
-  document.getElementById('add-node').onclick = () =>
-    openModal(
-      'Add server',
-      'Register an agent endpoint.',
-      field('name', 'Name') +
-        field('hostname', 'Hostname', '', 'text', false) +
-        field('role', 'Role', 'edge', 'text', true, [
-          { value: 'edge', label: 'Edge' },
-          { value: 'db', label: 'Database' },
-          { value: 'control', label: 'Control' },
-        ]) +
-        field('endpoint', 'Endpoint', 'unix:///run/otono/agent.sock') +
-        field('fingerprint', 'TLS SHA-256 fingerprint', '', 'text', false),
-      async (v) => {
-        await api('/api/nodes', { method: 'POST', body: JSON.stringify(v) });
-        toast('Server added');
-        renderPage();
-      },
-    );
-  content.querySelectorAll('[data-test-node]').forEach(
-    (b) =>
-      (b.onclick = async () => {
-        try {
-          await api(`/api/nodes/${b.dataset.testNode}/test`, { method: 'POST' });
-          toast('Agent reachable');
-          renderPage();
-        } catch (e) {
-          toast(e.message);
-        }
-      }),
-  );
-  content.querySelectorAll('[data-enroll-node]').forEach(
-    (b) =>
-      (b.onclick = async () => {
-        const r = await api(`/api/nodes/${b.dataset.enrollNode}/enroll`, { method: 'POST' });
-        openModal(
-          `Node enrollment: ${r.name}`,
-          'Copy the server certificate, key and CA to the remote agent. The client certificate is stored on the control plane.',
-          `<p class="small">Fingerprint: <span class="mono">${esc(r.fingerprint)}</span><br>Expires: ${esc(r.expiresAt)}</p><div class="field"><label>CA certificate</label><textarea rows="5" class="mono">${esc(r.caCert)}</textarea></div><div class="field"><label>Server certificate</label><textarea rows="5" class="mono">${esc(r.serverCert)}</textarea></div><div class="field"><label>Server private key (one-time display)</label><textarea rows="5" class="mono">${esc(r.serverKey)}</textarea></div>`,
-          async () => {},
-        );
-        renderPage();
-      }),
-  );
-  content.querySelectorAll('[data-delete-node]').forEach(
-    (b) =>
-      (b.onclick = async () => {
-        try {
-          if (!confirm('Remove this server from the panel?')) return;
-          await api(`/api/nodes/${b.dataset.deleteNode}`, { method: 'DELETE' });
-          toast('Removed');
           renderPage();
         } catch (e) {
           toast(e.message);
@@ -3715,7 +3647,7 @@ async function renderMigrations(content) {
     api('/api/migrations'),
     api('/api/accounts'),
     api('/api/packages'),
-    api('/api/nodes'),
+    api('/api/nodes?ready=1'),
   ]);
   content.innerHTML = head(
     'Migration',

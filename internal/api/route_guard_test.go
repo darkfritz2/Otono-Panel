@@ -16,7 +16,9 @@ import (
 )
 
 // roleGuards are the functions that reject a user by role, account or reseller ownership.
-var roleGuards = map[string]bool{"requireAdmin": true, "accountScope": true, "requireAccountFeature": true, "currentAccount": true, "resellerByUser": true, "authorizeAccountAction": true}
+var roleGuards = map[string]bool{"requireAdmin": true, "accountScope": true, "requireAccountFeature": true, "currentAccount": true, "resellerByUser": true, "authorizeAccountAction": true,
+	// joiningNode guards the /join/ routes of a server that is being added: its token, not a user.
+	"joiningNode": true}
 
 // publicRoutes need no signed-in user: the middleware lets them through unauthenticated
 // (mail client autoconfig lives outside /api/, which the middleware does not guard).
@@ -26,6 +28,7 @@ var publicRoutes = map[string]bool{
 	"GET /api/branding": true, "GET /api/i18n": true, "GET /api/i18n/{code}": true, "GET /": true, "GET /favicon.svg": true,
 	"GET /api/auth/oidc/start": true, "GET /api/auth/oidc/callback": true, "POST /api/auth/oidc/finish": true,
 	"GET /mail/config-v1.1.xml": true, "POST /autodiscover/autodiscover.xml": true,
+	"GET /join/join.sh": true, // the script a new server runs; it holds no secret
 }
 
 // selfRoutes serve any signed-in role but only touch the caller's own user row or session.

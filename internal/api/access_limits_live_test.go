@@ -20,6 +20,7 @@ type limitsAgent struct {
 	mu      sync.Mutex
 	calls   []string
 	folders map[string][]map[string]any // what file.list answers, by path
+	results map[string]map[string]any   // what another op answers
 	broken  bool                        // every call fails
 	during  func(op string)             // runs while a call is being answered
 }
@@ -70,6 +71,8 @@ func (a *limitsAgent) answer(conn net.Conn) {
 		} else {
 			out = map[string]any{"ok": false, "error": "no such folder"}
 		}
+	} else if result, ok := a.results[req.Op]; ok {
+		out["result"] = result
 	}
 	_ = json.NewEncoder(conn).Encode(out)
 }

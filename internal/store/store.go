@@ -70,6 +70,10 @@ type Node struct {
 	Status      string     `json:"status"`
 	IsLocal     bool       `json:"isLocal"`
 	LastSeenAt  *time.Time `json:"lastSeenAt,omitempty"`
+	Address     string     `json:"address"`
+	// JoinStep is what a joining server last reported; Accounts is how many accounts live on it.
+	JoinStep string `json:"joinStep,omitempty"`
+	Accounts int    `json:"accounts"`
 }
 
 type Account struct {

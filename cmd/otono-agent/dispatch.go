@@ -31,6 +31,8 @@ func dispatch(req request) (map[string]any, error) {
 	switch req.Op {
 	case "node.enroll":
 		return nodeEnroll(req.Payload)
+	case "node.sign":
+		return nodeSign(req.Payload)
 	case "auth.events":
 		return authEvents(req.Payload)
 	case "directory.privacy":
