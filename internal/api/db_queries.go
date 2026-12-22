@@ -74,7 +74,7 @@ func (s *Server) databaseQueryScope(w http.ResponseWriter, r *http.Request) (pay
 		add func(*dbThreadAccount, string)
 	}{
 		{"SELECT a.id,a.domain FROM accounts a WHERE ", func(a *dbThreadAccount, v string) { domains[a.ID] = v }},
-		{"SELECT a.id,d.name FROM account_databases d JOIN accounts a ON a.id=d.account_id WHERE d.status='active' AND ", database},
+		{"SELECT a.id,d.name FROM account_databases d JOIN accounts a ON a.id=d.account_id WHERE d.status='active' AND d.engine<>'postgres' AND ", database},
 		{"SELECT a.id,d.username FROM account_databases d JOIN accounts a ON a.id=d.account_id WHERE d.status='active' AND d.engine<>'postgres' AND ", user},
 		{"SELECT a.id,p.db_name FROM app_services p JOIN accounts a ON a.id=p.account_id WHERE p.db_name<>'' AND ", database},
 		{"SELECT a.id,p.db_user FROM app_services p JOIN accounts a ON a.id=p.account_id WHERE p.db_name<>'' AND p.db_user<>'' AND ", user},

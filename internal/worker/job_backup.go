@@ -704,8 +704,9 @@ func (w *Worker) backupDomains(query string, accountID int64) ([]any, error) {
 }
 
 // databasesWithUsers lists the databases backup.create saves, and every database user of the account.
+// Never a PostgreSQL row from before: a MariaDB database of that name is not this account's.
 func (w *Worker) databasesWithUsers(accountID int64) (names, users []any, err error) {
-	rows, err := w.Store.DB.Query("SELECT name,username FROM account_databases WHERE account_id=? AND status='active' UNION SELECT db_name,db_user FROM app_services WHERE account_id=? AND db_name<>''", accountID, accountID)
+	rows, err := w.Store.DB.Query("SELECT name,username FROM account_databases WHERE account_id=? AND status='active' AND engine<>'postgres' UNION SELECT db_name,db_user FROM app_services WHERE account_id=? AND db_name<>''", accountID, accountID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -740,7 +741,7 @@ func (w *Worker) databasesWithUsers(accountID int64) (names, users []any, err er
 
 // accountDatabases lists an account's databases, app databases included (as backup.create).
 func (w *Worker) accountDatabases(accountID int64) ([]any, error) {
-	rows, err := w.Store.DB.Query("SELECT name FROM account_databases WHERE account_id=? AND status='active' UNION SELECT db_name FROM app_services WHERE account_id=? AND db_name<>''", accountID, accountID)
+	rows, err := w.Store.DB.Query("SELECT name FROM account_databases WHERE account_id=? AND status='active' AND engine<>'postgres' UNION SELECT db_name FROM app_services WHERE account_id=? AND db_name<>''", accountID, accountID)
 	if err != nil {
 		return nil, err
 	}
