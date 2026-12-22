@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -180,6 +182,28 @@ func (s *Store) TweakValue(key string) any {
 func (s *Store) TweakBool(key string) bool     { b, _ := s.TweakValue(key).(bool); return b }
 func (s *Store) TweakString(key string) string { v, _ := s.TweakValue(key).(string); return v }
 func (s *Store) TweakInt(key string) int       { n, _ := s.TweakValue(key).(int); return n }
+
+// TweakIntChecked is TweakInt for work that must not act on the default after a failed read.
+func (s *Store) TweakIntChecked(key string) (int, error) {
+	t, ok := TweakByKey(key)
+	if !ok {
+		return 0, errors.New("unknown setting " + key)
+	}
+	value := t.Default
+	var raw []byte
+	err := s.DB.QueryRow("SELECT setting_value FROM settings WHERE setting_key=?", t.storageKey()).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	var stored any
+	if err == nil && json.Unmarshal(raw, &stored) == nil {
+		if valid, err := ValidateTweak(key, stored); err == nil {
+			value = valid
+		}
+	}
+	n, _ := value.(int)
+	return n, nil
+}
 
 // SetTweak validates and stores a value; it returns the stored form.
 func (s *Store) SetTweak(key string, value any) (any, error) {

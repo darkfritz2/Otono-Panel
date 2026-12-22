@@ -355,6 +355,13 @@ func parseHtaccessAccess(text string) htaccessRules {
 			}
 		}
 	}
+	// Rules of these sections are read at the closing tag: without it they would be lost and the
+	// folder open. Apache answers 500 for such a file.
+	for _, sec := range stack {
+		if sec.name == "requireall" || sec.name == "files" || sec.name == "filesmatch" {
+			problem("<" + sec.name + "> is not closed")
+		}
+	}
 	if maybe.order && !maybe.allowAll && len(denyFrom) == 0 {
 		problem("Order allow,deny in a section that Apache may skip")
 	}

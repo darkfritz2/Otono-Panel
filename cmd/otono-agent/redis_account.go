@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"otonopanel/v3/internal/phprt"
@@ -130,6 +131,8 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 	switch str(payload, "action") {
 	case "status":
 	case "enable":
+		redisUnitMu.Lock()
+		defer redisUnitMu.Unlock()
 		server := redisServer()
 		if server == "" {
 			return nil, errors.New("Redis is not installed on this server: the administrator installs it under Server configuration")
@@ -170,6 +173,9 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 	return redisStatus(username), nil
 }
 
+// redisUnitMu: a new limit must not write the units again that a removal just took away.
+var redisUnitMu sync.Mutex
+
 // redisWriteUnits writes the account's mount unit and service with this memory limit.
 func redisWriteUnits(username string, account *user.User, server string, memory int) error {
 	// The group's name goes into the unit: the same strict form as the user's.
@@ -205,6 +211,8 @@ func redisUnitMemory(username string) int {
 // redisSetLimit gives an account's existing Redis a new limit. A running one restarts, which
 // empties it; that of a suspended account stays stopped (try-restart).
 func redisSetLimit(username string, memory int) error {
+	redisUnitMu.Lock()
+	defer redisUnitMu.Unlock()
 	account, _, err := panelUser(username)
 	if err != nil {
 		return err
@@ -304,6 +312,8 @@ func redisStatus(username string) map[string]any {
 
 // removeAccountRedis stops and removes the account's Redis; nothing happens when it has none.
 func removeAccountRedis(username string) {
+	redisUnitMu.Lock()
+	defer redisUnitMu.Unlock()
 	if !usernameRE.MatchString(username) {
 		return
 	}

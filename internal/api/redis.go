@@ -51,7 +51,7 @@ func (s *Server) RedisSweep() {
 		}
 	}
 	rows.Close()
-	limit := s.Store.TweakInt("redis.memory_mb")
+	limit, limitErr := s.Store.TweakIntChecked("redis.memory_mb") // a new limit empties every Redis
 	for _, n := range nodes {
 		res, err := s.Agent.Call(n.endpoint, "redis.server", map[string]any{"action": "status"})
 		if err != nil {
@@ -69,7 +69,7 @@ func (s *Server) RedisSweep() {
 				continue
 			}
 			if features["redis"] {
-				if now, ok := memory[username].(float64); ok && int(now) != limit {
+				if now, ok := memory[username].(float64); ok && limitErr == nil && int(now) != limit {
 					if _, err := s.Agent.Call(n.endpoint, "redis.server", map[string]any{"action": "limit", "username": username, "memoryMb": limit}); err != nil {
 						log.Printf("redis of %s (new limit): %v", username, err)
 					}
@@ -186,16 +186,16 @@ func (s *Server) serverRedis(w http.ResponseWriter, r *http.Request) {
 		op = "redis.php"
 	}
 	res, err := s.Agent.Call(endpoint, op, payload)
-	if err != nil {
-		writeError(w, 502, "agent_error", err.Error())
-		return
-	}
 	if action != "status" {
 		target, _ := res["server"].(string)
 		if action == "disable" {
 			target = payload["username"].(string)
 		}
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "redis."+action, "server", target, nil)
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "redis."+action, "server", target, map[string]any{"failed": err != nil})
+	}
+	if err != nil {
+		writeError(w, 502, "agent_error", err.Error())
+		return
 	}
 	res["limitMb"] = s.Store.TweakInt("redis.memory_mb")
 	writeJSON(w, 200, res)

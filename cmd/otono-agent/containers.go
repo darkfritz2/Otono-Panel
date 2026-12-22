@@ -192,6 +192,18 @@ var subIDMu sync.Mutex
 // ensureSubIDs gives the user the 65536 user and group numbers its containers use. useradd does it
 // for a new user; an older or imported one may have none.
 func ensureSubIDs(username string) error {
+	missing := false
+	for _, path := range []string{"/etc/subuid", "/etc/subgid"} {
+		raw, _ := os.ReadFile(path)
+		has, _ := subIDs(string(raw), username)
+		missing = missing || !has
+	}
+	if !missing {
+		return nil // without waiting for the locks
+	}
+	// useradd (account.provision, under serverToolMu) picks a range too. Same order as a rename.
+	serverToolMu.Lock()
+	defer serverToolMu.Unlock()
 	subIDMu.Lock()
 	defer subIDMu.Unlock()
 	for _, f := range [][2]string{{"/etc/subuid", "--add-subuids"}, {"/etc/subgid", "--add-subgids"}} {

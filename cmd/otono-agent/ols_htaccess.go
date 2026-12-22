@@ -29,7 +29,7 @@ import (
 const (
 	olsHtaccessEvery     = 10 * time.Second
 	olsHtaccessMinReload = 30 * time.Second
-	olsHtaccessFullWalk  = 5 * time.Minute
+	olsHtaccessFullWalk  = time.Minute // for changes without an event: a swapped symlink above a root, a hard link
 	// An account may cause this many reloads in a row, and then one more every olsHtaccessRefill.
 	olsHtaccessBurst   = 20
 	olsHtaccessRefill  = 3 * time.Minute
@@ -246,6 +246,7 @@ func olsHtaccessWatch() {
 			if len(now) != len(last) {
 				keep(now) // a site went away
 			}
+			olsHtaccessFailure.Store(nil) // the change that failed is gone, or was taken back
 			continue
 		}
 		if !olsRunning() || time.Since(reloaded) < olsHtaccessMinReload || !budget.take(changed, time.Now()) {
