@@ -305,14 +305,5 @@ func phpINIExtension(path string) string {
 	if err != nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		for _, prefix := range []string{"extension=", "zend_extension="} {
-			if strings.HasPrefix(line, prefix) {
-				name := strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, prefix)), "\"")
-				return strings.TrimSuffix(filepath.Base(name), ".so")
-			}
-		}
-	}
-	return ""
+	return phprt.INIExtension(string(raw))
 }

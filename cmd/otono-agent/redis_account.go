@@ -20,9 +20,12 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"otonopanel/v3/internal/phprt"
 )
 
 const (
@@ -123,7 +126,7 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	unit, unitPath := redisUnit(username), redisUnitPath(username)
+	unit := redisUnit(username)
 	switch str(payload, "action") {
 	case "status":
 	case "enable":
@@ -135,22 +138,8 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 		if memory < redisMinMemory || memory > redisMaxMemory {
 			return nil, fmt.Errorf("the memory limit must be %d to %d MB", redisMinMemory, redisMaxMemory)
 		}
-		// The group's name goes into the unit: the same strict form as the user's.
-		group, err := user.LookupGroupId(account.Gid)
-		if err != nil || !usernameRE.MatchString(group.Name) {
-			return nil, errors.New("the account's group could not be read")
-		}
-		if err := redisParentDir(); err != nil {
+		if err := redisWriteUnits(username, account, server, memory); err != nil {
 			return nil, err
-		}
-		if err := writeFileAtomic("/etc/systemd/system/"+redisMountUnit(username), []byte(redisMountText(username, account.Uid, account.Gid)), 0644); err != nil {
-			return nil, err
-		}
-		if err := writeFileAtomic(unitPath, []byte(redisUnitText(username, group.Name, account.Uid, server, memory)), 0644); err != nil {
-			return nil, err
-		}
-		if out, err := runFor(30*time.Second, "systemctl", "daemon-reload"); err != nil {
-			return nil, fmt.Errorf("daemon-reload: %s", strings.TrimSpace(out))
 		}
 		if out, err := runFor(30*time.Second, "systemctl", "enable", unit); err != nil {
 			return nil, fmt.Errorf("enable: %s", strings.TrimSpace(out))
@@ -179,6 +168,95 @@ func redisAccount(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("unknown action")
 	}
 	return redisStatus(username), nil
+}
+
+// redisWriteUnits writes the account's mount unit and service with this memory limit.
+func redisWriteUnits(username string, account *user.User, server string, memory int) error {
+	// The group's name goes into the unit: the same strict form as the user's.
+	group, err := user.LookupGroupId(account.Gid)
+	if err != nil || !usernameRE.MatchString(group.Name) {
+		return errors.New("the account's group could not be read")
+	}
+	if err := redisParentDir(); err != nil {
+		return err
+	}
+	if err := writeFileAtomic("/etc/systemd/system/"+redisMountUnit(username), []byte(redisMountText(username, account.Uid, account.Gid)), 0644); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(redisUnitPath(username), []byte(redisUnitText(username, group.Name, account.Uid, server, memory)), 0644); err != nil {
+		return err
+	}
+	if out, err := runFor(30*time.Second, "systemctl", "daemon-reload"); err != nil {
+		return fmt.Errorf("daemon-reload: %s", strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// redisUnitMemory is the limit (MB) the account's unit was written with, 0 without one.
+func redisUnitMemory(username string) int {
+	raw, _ := os.ReadFile(redisUnitPath(username))
+	if m := redisMemoryRE.FindSubmatch(raw); m != nil {
+		n, _ := strconv.Atoi(string(m[1]))
+		return n
+	}
+	return 0
+}
+
+// redisSetLimit gives an account's existing Redis a new limit. A running one restarts, which
+// empties it; that of a suspended account stays stopped (try-restart).
+func redisSetLimit(username string, memory int) error {
+	account, _, err := panelUser(username)
+	if err != nil {
+		return err
+	}
+	server := redisServer()
+	if server == "" || !fileExists(redisUnitPath(username)) {
+		return errors.New("the account has no Redis")
+	}
+	if memory < redisMinMemory || memory > redisMaxMemory {
+		return fmt.Errorf("the memory limit must be %d to %d MB", redisMinMemory, redisMaxMemory)
+	}
+	if err := redisWriteUnits(username, account, server, memory); err != nil {
+		return err
+	}
+	if out, err := runFor(60*time.Second, "systemctl", "try-restart", redisUnit(username)); err != nil {
+		return fmt.Errorf("restart: %s", strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// redisPHPWithout lists the installed PHP runtimes that do not load the redis extension,
+// as "8.3/lsphp". Apps reach Redis only through it.
+func redisPHPWithout() []string {
+	out := []string{}
+	for _, rt := range installedRuntimes() {
+		files, _ := filepath.Glob(filepath.Join(rt.INIDir, "*.ini"))
+		if !slices.ContainsFunc(files, func(p string) bool { return phpINIExtension(p) == "redis" }) {
+			out = append(out, rt.Version+"/"+rt.Handler)
+		}
+	}
+	return out
+}
+
+// redisPHP is the "redis.php" operation: it installs the redis extension for every installed
+// PHP runtime without it, from the runtime's own repository, and restarts those runtimes.
+func redisPHP(map[string]any) (map[string]any, error) {
+	notes := []string{}
+	for _, name := range redisPHPWithout() {
+		version, handler, _ := strings.Cut(name, "/")
+		rt, err := phprt.Get(version, handler)
+		if err != nil {
+			return nil, err
+		}
+		note := installExtensions(rt, func(pkg string) bool { return strings.Contains(pkg, "pecl-redis") })
+		if note == "" {
+			note = "no package in the repository, or it is installed and switched off"
+		} else if err := phpRestart(rt); err != nil {
+			note += "; " + err.Error()
+		}
+		notes = append(notes, "PHP "+name+": "+note)
+	}
+	return map[string]any{"notes": notes, "phpWithout": redisPHPWithout()}, nil
 }
 
 // redisParentDir makes /run/otono-redis with mode 0711, now and at every boot (tmpfiles.d):
@@ -210,14 +288,11 @@ func redisWait(username string) error {
 func redisStatus(username string) map[string]any {
 	unit := redisUnit(username)
 	out := map[string]any{"installed": redisServer() != "", "enabled": false, "active": false, "socket": redisSocket(username), "memoryMb": 0, "usedMb": 0}
-	raw, err := os.ReadFile(redisUnitPath(username))
-	if err != nil || exec.Command("systemctl", "is-enabled", "--quiet", unit).Run() != nil {
+	out["phpWithout"] = redisPHPWithout()
+	if !fileExists(redisUnitPath(username)) || exec.Command("systemctl", "is-enabled", "--quiet", unit).Run() != nil {
 		return out
 	}
-	out["enabled"] = true
-	if m := redisMemoryRE.FindSubmatch(raw); m != nil {
-		out["memoryMb"], _ = strconv.Atoi(string(m[1]))
-	}
+	out["enabled"], out["memoryMb"] = true, redisUnitMemory(username)
 	out["active"] = exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil
 	if used, err := exec.Command("systemctl", "show", "-p", "MemoryCurrent", "--value", unit).Output(); err == nil {
 		if n, err := strconv.ParseInt(strings.TrimSpace(string(used)), 10, 64); err == nil {
@@ -255,8 +330,9 @@ func redisUnits() []string {
 }
 
 // redisServerOp is the "redis.server" operation of the administrator: {"action": "status"},
-// {"action": "install"} or {"action": "disable", "username"} (the administrator's page, and
-// the panel itself when an account's feature list loses Redis).
+// {"action": "install"}, {"action": "disable", "username"} (the administrator's page, and
+// the panel itself when an account's feature list loses Redis) or {"action": "limit",
+// "username", "memoryMb"} (the panel, after the tweak changed).
 func redisServerOp(payload map[string]any) (map[string]any, error) {
 	switch str(payload, "action") {
 	case "status":
@@ -266,6 +342,10 @@ func redisServerOp(payload map[string]any) (map[string]any, error) {
 			return nil, errors.New("invalid username")
 		}
 		removeAccountRedis(str(payload, "username"))
+	case "limit":
+		if err := redisSetLimit(str(payload, "username"), intValue(payload, "memoryMb", 0)); err != nil {
+			return nil, err
+		}
 	case "install":
 		if redisServer() == "" {
 			// The first name the distribution has: valkey on EL10, redis before.
@@ -296,9 +376,10 @@ func redisServerOp(payload map[string]any) (map[string]any, error) {
 			version = cleanText(strings.TrimSpace(out), 120)
 		}
 	}
-	users := []string{}
+	users, memory := []string{}, map[string]int{}
 	for _, unit := range redisUnits() {
-		users = append(users, strings.TrimPrefix(unit, "otono-redis-"))
+		username := strings.TrimPrefix(unit, "otono-redis-")
+		users, memory[username] = append(users, username), redisUnitMemory(username)
 	}
-	return map[string]any{"installed": server != "", "server": strings.TrimPrefix(server, "/usr/bin/"), "version": version, "users": users}, nil
+	return map[string]any{"memory": memory, "phpWithout": redisPHPWithout(), "installed": server != "", "server": strings.TrimPrefix(server, "/usr/bin/"), "version": version, "users": users}, nil
 }

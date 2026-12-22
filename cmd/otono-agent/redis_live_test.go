@@ -97,10 +97,51 @@ func TestRedisAccountLive(t *testing.T) {
 	if !strings.Contains(strings.Join(watchdogServices(), " "), redisUnit(username)) {
 		t.Error("the watchdog does not watch the unit")
 	}
+	// A new limit: a running server gets it, the stopped one of a suspended account stays stopped.
+	if _, err := redisServerOp(map[string]any{"action": "limit", "username": username, "memoryMb": 8}); err == nil {
+		t.Error("a limit under the minimum was accepted")
+	}
+	res, err = redisServerOp(map[string]any{"action": "limit", "username": username, "memoryMb": 40})
+	if err != nil || res["memory"].(map[string]int)[username] != 40 {
+		t.Fatalf("limit: %v %v", res, err)
+	}
+	if err := redisWait(username); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := as(username, "config", "get", "maxmemory"); !strings.Contains(out, "41943040") {
+		t.Errorf("maxmemory after the new limit: %s", out)
+	}
+	_ = exec.Command("systemctl", "disable", "--now", redisUnit(username)).Run()
+	if _, err := redisServerOp(map[string]any{"action": "limit", "username": username, "memoryMb": 32}); err != nil {
+		t.Error(err)
+	}
+	if exec.Command("systemctl", "is-active", "--quiet", redisUnit(username)).Run() == nil || redisUnitMemory(username) != 32 {
+		t.Error("a new limit started a stopped server, or was not written")
+	}
+	if out, err := exec.Command("systemctl", "enable", "--now", redisUnit(username)).CombinedOutput(); err != nil {
+		t.Fatalf("%s", out)
+	}
+	if err := redisWait(username); err != nil {
+		t.Fatal(err)
+	}
 	if res, err = redisAccount(map[string]any{"action": "flush", "username": username}); err != nil || res["active"] != true {
 		t.Fatalf("flush: %v %v", res, err)
 	}
 	if out, _ := as(username, "get", "zz"); out != "" {
 		t.Errorf("the key survived the flush: %q", out)
+	}
+}
+
+// TestRedisPHPLive installs PHP's redis extension for every runtime without it. Runs only
+// with OTONO_REDIS_PHP_LIVE=1: it installs packages and restarts PHP.
+func TestRedisPHPLive(t *testing.T) {
+	t.Logf("without: %v", redisPHPWithout())
+	if os.Getenv("OTONO_REDIS_PHP_LIVE") != "1" {
+		t.Skip("OTONO_REDIS_PHP_LIVE is not set")
+	}
+	res, err := redisPHP(nil)
+	t.Logf("%v %v", res, err)
+	if left := redisPHPWithout(); err != nil || len(left) > 0 {
+		t.Errorf("still without: %v", left)
 	}
 }

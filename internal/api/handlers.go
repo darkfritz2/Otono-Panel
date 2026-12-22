@@ -448,7 +448,7 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = s.Store.DB.Exec("UPDATE accounts SET feature_list_id=? WHERE id=?", body.FeatureListID, id)
 		s.Store.QueuePHPSiteApply(id)
-		redisSweepSoon() // a Redis the new list does not allow goes
+		RedisSweepSoon() // a Redis the new list does not allow goes
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "account.features.change", "account", security.Itoa(id), map[string]any{"featureListId": body.FeatureListID})
 		writeJSON(w, 200, map[string]any{"status": "updated", "featureListId": body.FeatureListID})
 		return
@@ -636,7 +636,7 @@ func (s *Server) bindPackageFeatures(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = s.Store.DB.Exec("UPDATE packages SET feature_list_id=? WHERE id=?", body.FeatureListID, id)
 	s.Store.QueuePHPSiteApply(0)
-	redisSweepSoon()
+	RedisSweepSoon()
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "package.features", "package", security.Itoa(id), map[string]any{"featureListId": body.FeatureListID})
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -1773,7 +1773,7 @@ func (s *Server) updateFeatureList(w http.ResponseWriter, r *http.Request) {
 		s.Store.QueuePHPSiteApply(0)
 	}
 	if _, ok := body.Items["redis"]; ok {
-		redisSweepSoon()
+		RedisSweepSoon()
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -1911,6 +1911,9 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	if len(changes) > 0 {
 		_ = s.Store.Audit(u.ID, u.Username, "settings.update", "settings", "tweaks", map[string]any{"changes": changes, "ip": clientIP(r)})
+	}
+	if _, ok := changes["redis.memory_mb"]; ok {
+		RedisSweepSoon() // gives every running Redis the new limit
 	}
 	if _, ok := changes["mail.send_from_account_ip"]; ok {
 		worker.QueueSenderIPs(s.Store.DB, true) // on: write the maps; off: remove them

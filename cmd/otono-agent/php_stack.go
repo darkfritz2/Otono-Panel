@@ -372,10 +372,17 @@ func phpExtraPackages(rt phprt.Runtime, available map[string]bool) []string {
 // would do more than install; the runtime stays either way. When PHP does not start cleanly
 // with them, they are removed again. It returns a note for the transaction list.
 func installExtraExtensions(rt phprt.Runtime) string {
+	return installExtensions(rt, func(string) bool { return true })
+}
+
+// installExtensions is installExtraExtensions for the packages wanted accepts.
+func installExtensions(rt phprt.Runtime, wanted func(pkg string) bool) string {
 	// Only the runtime's own repository: a same-named package elsewhere is not taken.
 	repo := remiRepo.id
 	if rt.Handler == phprt.LSPHP {
 		repo = litespeedRepo.id
+	} else if rt.System {
+		repo = "appstream"
 	}
 	out, err := runFor(180*time.Second, "dnf", "-q", "repoquery", "--repo="+repo, "--qf", "%{name}\n", rt.PkgPrefix+"*")
 	if err != nil {
@@ -387,7 +394,7 @@ func installExtraExtensions(rt phprt.Runtime) string {
 	}
 	extras := []string{}
 	for _, name := range phpExtraPackages(rt, available) {
-		if !rpmInstalled(name) {
+		if wanted(name) && !rpmInstalled(name) {
 			extras = append(extras, name)
 		}
 	}

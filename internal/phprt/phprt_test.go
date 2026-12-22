@@ -19,3 +19,16 @@ func TestHandlerFor(t *testing.T) {
 		t.Errorf("release: %v", m)
 	}
 }
+
+func TestINIExtension(t *testing.T) {
+	for text, want := range map[string]string{
+		"; Enable redis extension module\nextension = redis.so\n": "redis",
+		"extension=redis\n": "redis",
+		"zend_extension=\"/usr/lib64/php/modules/opcache.so\"\n": "opcache",
+		";extension=ldap\nmemory_limit=1M\n":                    "",
+	} {
+		if got := INIExtension(text); got != want {
+			t.Errorf("INIExtension(%q) = %q, want %q", text, got, want)
+		}
+	}
+}

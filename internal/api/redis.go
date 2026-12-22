@@ -7,6 +7,10 @@ package api
 import (
 	"log"
 	"net/http"
+	"slices"
+	"time"
+
+	"otonopanel/v3/internal/phprt"
 )
 
 // redisSweepAsked holds at most one waiting request for a sweep: a change made while a
@@ -16,8 +20,8 @@ var redisSweepAsked = make(chan struct{}, 1)
 // RedisSweepAsked is read by the one loop that runs the sweeps (cmd/otonod).
 func RedisSweepAsked() <-chan struct{} { return redisSweepAsked }
 
-// redisSweepSoon asks for a sweep after a change to what an account may use.
-func redisSweepSoon() {
+// RedisSweepSoon asks for a sweep after a change to what an account may use, or to the limit.
+func RedisSweepSoon() {
 	select {
 	case redisSweepAsked <- struct{}{}:
 	default:
@@ -25,34 +29,59 @@ func redisSweepSoon() {
 }
 
 // RedisSweep turns off the Redis of every account whose feature list no longer has the
-// feature. A feature goes in many ways (the list is edited, the account or its package gets
-// another list, the package changes in a job or through WHMCS), so this one check runs after
-// the changes made on the panel's pages (redisSweepSoon) and once an hour for the rest.
+// feature, and gives the others the limit of the tweak. A feature goes in many ways (the list
+// is edited, the account or its package gets another list, the package changes), so this one
+// check runs after each of them (RedisSweepSoon), at start, and once an hour as a net.
 // A unit whose user is no account of the panel is left for the administrator's page.
-// shortcut: this server's accounts only, like the administrator's page.
 func (s *Server) RedisSweep() {
-	var endpoint string
-	if s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint) != nil {
-		return
+	type node struct {
+		id       int64
+		endpoint string
 	}
-	res, err := s.Agent.Call(endpoint, "redis.server", map[string]any{"action": "status"})
+	nodes := []node{}
+	// The panel's own server first: one that does not answer must not hold it up.
+	rows, err := s.Store.DB.Query("SELECT id,endpoint FROM nodes WHERE endpoint<>'' ORDER BY is_local DESC,id")
 	if err != nil {
 		return
 	}
-	for _, username := range anyStrings(res["users"]) {
-		var id int64
-		if s.Store.DB.QueryRow("SELECT id FROM accounts WHERE username=? AND status IN ('active','suspended') AND node_id IN (SELECT id FROM nodes WHERE is_local=1)", username).Scan(&id) != nil {
+	for rows.Next() {
+		var n node
+		if rows.Scan(&n.id, &n.endpoint) == nil {
+			nodes = append(nodes, n)
+		}
+	}
+	rows.Close()
+	limit := s.Store.TweakInt("redis.memory_mb")
+	for _, n := range nodes {
+		res, err := s.Agent.Call(n.endpoint, "redis.server", map[string]any{"action": "status"})
+		if err != nil {
 			continue
 		}
-		// A failed read keeps the Redis: only a clear "off" removes it.
-		if features, err := s.effectiveFeatures(id); err != nil || features["redis"] {
-			continue
+		memory, _ := res["memory"].(map[string]any)
+		for _, username := range anyStrings(res["users"]) {
+			var id int64
+			if s.Store.DB.QueryRow("SELECT id FROM accounts WHERE username=? AND status IN ('active','suspended') AND node_id=?", username, n.id).Scan(&id) != nil {
+				continue
+			}
+			// A failed read keeps the Redis: only a clear "off" removes it.
+			features, err := s.effectiveFeatures(id)
+			if err != nil {
+				continue
+			}
+			if features["redis"] {
+				if now, ok := memory[username].(float64); ok && int(now) != limit {
+					if _, err := s.Agent.Call(n.endpoint, "redis.server", map[string]any{"action": "limit", "username": username, "memoryMb": limit}); err != nil {
+						log.Printf("redis of %s (new limit): %v", username, err)
+					}
+				}
+				continue
+			}
+			if _, err := s.Agent.Call(n.endpoint, "redis.server", map[string]any{"action": "disable", "username": username}); err != nil {
+				log.Printf("redis of %s (feature removed): %v", username, err)
+				continue
+			}
+			_ = s.Store.Audit(0, "system", "redis.disable", "account", username, map[string]any{"reason": "the feature list no longer has Redis"})
 		}
-		if _, err := s.Agent.Call(endpoint, "redis.server", map[string]any{"action": "disable", "username": username}); err != nil {
-			log.Printf("redis of %s (feature removed): %v", username, err)
-			continue
-		}
-		_ = s.Store.Audit(0, "system", "redis.disable", "account", username, map[string]any{"reason": "the feature list no longer has Redis"})
 	}
 }
 
@@ -99,11 +128,31 @@ func (s *Server) accountRedis(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res["limitMb"] = limit
+	res["phpWithout"] = s.redisPHPWithout(accountID, res["phpWithout"])
 	writeJSON(w, 200, res)
+}
+
+// redisPHPWithout keeps the PHP versions the account's sites run on from the agent's list of
+// runtimes that lack the redis extension ("8.3/lsphp").
+func (s *Server) redisPHPWithout(accountID int64, missing any) []string {
+	out := []string{}
+	rows, err := s.Store.DB.Query("SELECT DISTINCT php_version,engine FROM sites WHERE account_id=? AND php_version<>'' ORDER BY php_version", accountID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var version, engine string
+		if rows.Scan(&version, &engine) == nil && slices.Contains(anyStrings(missing), version+"/"+phprt.HandlerFor(engine, version)) {
+			out = append(out, version)
+		}
+	}
+	return out
 }
 
 // serverRedis: GET /api/server/redis says whether the Redis server is installed and which
 // accounts use it; POST /api/server/redis/install installs it (valkey on EL10); POST
+// /api/server/redis/php installs PHP's redis extension where it is missing; POST
 // /api/server/redis/disable {"username"} turns one account's Redis off.
 // shortcut: this server's accounts only, add a node choice when accounts on other nodes use Redis.
 func (s *Server) serverRedis(w http.ResponseWriter, r *http.Request) {
@@ -117,8 +166,9 @@ func (s *Server) serverRedis(w http.ResponseWriter, r *http.Request) {
 	}
 	payload := map[string]any{"action": "status"}
 	if r.Method == http.MethodPost {
+		extendWriteDeadline(w, 12*time.Minute) // installs packages
 		payload["action"] = r.PathValue("action")
-		if payload["action"] != "install" && payload["action"] != "disable" {
+		if payload["action"] != "install" && payload["action"] != "disable" && payload["action"] != "php" {
 			writeError(w, 404, "not_found", "Unknown action")
 			return
 		}
@@ -131,7 +181,11 @@ func (s *Server) serverRedis(w http.ResponseWriter, r *http.Request) {
 		payload["username"] = body.Username
 	}
 	action := payload["action"].(string)
-	res, err := s.Agent.Call(endpoint, "redis.server", payload)
+	op := "redis.server"
+	if action == "php" {
+		op = "redis.php"
+	}
+	res, err := s.Agent.Call(endpoint, op, payload)
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return

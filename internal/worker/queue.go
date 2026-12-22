@@ -112,7 +112,7 @@ func (w *Worker) processOne() error {
 	j.log.step("started")
 	// From here the agent calls of this job carry its id, and their progress lines land in
 	// its log (agent jobs.go).
-	w = &Worker{Store: w.Store, RestoreNew: w.RestoreNew, Agent: agent.Client{Job: j.id, Progress: j.log.agentLines}}
+	w = &Worker{Store: w.Store, RestoreNew: w.RestoreNew, FeaturesChanged: w.FeaturesChanged, Agent: agent.Client{Job: j.id, Progress: j.log.agentLines}}
 	j.worker = w
 	// A panic in a handler fails this job instead of stopping otonod.
 	defer func() {

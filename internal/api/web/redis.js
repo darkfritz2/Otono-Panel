@@ -17,8 +17,8 @@ export async function redis(content, ui) {
     const buttons = [...content.querySelectorAll('button')];
     buttons.forEach((b) => (b.disabled = true));
     try {
-      await ui.api(path, send(body));
-      ui.toast(done);
+      const res = await ui.api(path, send(body));
+      ui.toast(typeof done === 'function' ? done(res) : done);
       ui.renderSoon(300);
     } catch (error) {
       if (!error.shown) ui.toast(error.message);
@@ -39,12 +39,23 @@ export async function redis(content, ui) {
         ${users.length} ${users.length === 1 ? 'account uses' : 'accounts use'} it now.</p>
       <p class="small muted">Redis is off for every package until you turn on “Redis (own object cache)” in a feature list.
         On AlmaLinux 10 the program is Valkey, the open continuation of Redis; apps use it the same way.</p>
+      ${
+        (data.phpWithout || []).length
+          ? `<p class="small">PHP without the “redis” extension: ${data.phpWithout.map((v) => esc(v.replace('/', ' '))).join(', ')}.
+        Sites on these versions cannot use Redis until it is installed.</p>`
+          : ''
+      }
       <div ${row}>${data.installed ? '' : '<button type="button" class="btn primary" id="rd-install">Install Redis</button>'}
+        ${
+          (data.phpWithout || []).length
+            ? '<button type="button" class="btn" id="rd-php">Install the PHP extension</button>'
+            : ''
+        }
         <a class="btn" href="/features">Feature lists</a><a class="btn" href="/settings">Memory limit (Tweak settings, System)</a></div></div>
       ${
         users.length
           ? `<div class="card" style="margin-top:14px"><h3>Accounts with Redis</h3>
-        <p class="small muted">An account keeps its Redis when its feature list loses the feature. Turn it off here.</p>
+        <p class="small muted">The panel turns an account’s Redis off when its feature list loses the feature. You can also turn it off here.</p>
         <div ${row}><input id="rd-user-q" placeholder="Search account" aria-label="Search account" style="max-width:180px">
           <select id="rd-user" aria-label="Account">${users.map((u) => `<option value="${esc(u)}">${esc(u)}</option>`).join('')}</select>
           <button type="button" class="btn danger" id="rd-user-off">Turn off</button></div></div>`
@@ -59,6 +70,12 @@ export async function redis(content, ui) {
     document.getElementById('rd-install')?.addEventListener('click', () => {
       if (confirm('Install the Redis server program from the distribution’s packages? No shared Redis is started.'))
         run('/api/server/redis/install', {}, 'Redis is installed');
+    });
+    document.getElementById('rd-php')?.addEventListener('click', () => {
+      if (
+        confirm('Install PHP’s redis extension for the versions listed? PHP restarts for a moment on all their sites.')
+      )
+        run('/api/server/redis/php', {}, (res) => (res.notes || []).join('; ') || 'Nothing to install');
     });
     return;
   }
@@ -92,8 +109,12 @@ export async function redis(content, ui) {
       <pre class="small" style="overflow:auto">define('WP_REDIS_SCHEME', 'unix');
 define('WP_REDIS_PATH', '${sock}');</pre>
       <p class="small"><strong>PHP sessions or your own code:</strong> <code>unix://${sock}</code> (phpredis: <code>$redis->connect('${sock}');</code>).</p>
-      <p class="small muted">PHP needs its “redis” extension for this. If a plugin reports that the extension is missing, it is not
-        installed for your site's PHP version: ask your hosting provider.</p>
+      ${
+        (data.phpWithout || []).length
+          ? `<p class="small">${pill('danger', 'missing')} PHP ${data.phpWithout.map(esc).join(', ')}, which your sites use, has no “redis” extension.
+        Those sites cannot use Redis: ask your hosting provider to install it, or choose another PHP version.</p>`
+          : ''
+      }
       <p class="small muted">The content is a cache: it is empty again after a restart of Redis or of the server, and it is not in backups.</p></div>`
         : ''
     }`;

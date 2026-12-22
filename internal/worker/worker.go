@@ -23,6 +23,8 @@ type Worker struct {
 	// RestoreNew makes an account from a downloaded archive, as the administrator who asked for it
 	// (api restoreTransferred, set in cmd/otonod).
 	RestoreNew func(adminID int64, archive string, packageID int64, remote map[string]any) (migrationID int64, err error)
+	// FeaturesChanged runs after a job changed what an account may use (api RedisSweepSoon).
+	FeaturesChanged func()
 }
 
 // longJobSlots bounds the customer jobs that run beside the queue (module installs,

@@ -278,6 +278,9 @@ func (w *Worker) jobAccountPackage(j *job) {
 	note, _ := result["quotaWarning"].(string)
 	_, _ = w.Store.DB.Exec("UPDATE accounts SET package_id=?, quota_override_mb=NULL, quota_enforced=?, quota_note=? WHERE id=?", j.payload.PackageID, enforced, note, j.payload.AccountID)
 	w.Store.QueuePHPSiteApply(j.payload.AccountID)
+	if w.FeaturesChanged != nil { // the new package may have another feature list
+		w.FeaturesChanged()
+	}
 	// The package change is already saved; a limits failure is reported, not a failed change.
 	if err := w.applyResources(j.payload.AccountID, true); err != nil {
 		_ = w.Store.Audit(0, "system", "account.resources.failed", "account", strconv.FormatInt(j.payload.AccountID, 10), map[string]any{"error": err.Error()})

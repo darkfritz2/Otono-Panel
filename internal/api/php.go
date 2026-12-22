@@ -178,18 +178,7 @@ func (s *Server) listPHPExtensions(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		raw, _ := os.ReadFile(filepath.Join(rt.INIDir, name))
-		extName := ""
-		for _, line := range strings.Split(string(raw), "\n") {
-			line = strings.TrimSpace(line)
-			for _, prefix := range []string{"extension=", "zend_extension="} {
-				if strings.HasPrefix(line, prefix) {
-					extName = strings.TrimSuffix(filepath.Base(strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, prefix)), "\"")), ".so")
-				}
-			}
-			if extName != "" {
-				break
-			}
-		}
+		extName := phprt.INIExtension(string(raw))
 		if extName == "" {
 			continue
 		}

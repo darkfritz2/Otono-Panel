@@ -210,20 +210,24 @@ func main() {
 
 	apiServer := api.New(db, cfg)
 	queue.RestoreNew = apiServer.RestoreTransferred
+	queue.FeaturesChanged = api.RedisSweepSoon
 	queue.Start(ctx)
 	current.Store(box{rec.Wrap(apiServer.Handler())})
 	rec.SetDown(nil)
 	go rec.Probe(ctx, cfg.DSN)
 	// An account's Redis goes when its feature list loses the feature (docs/REDIS.md): the
-	// panel's pages ask for this check after a change, the hourly one covers jobs and WHMCS.
+	// panel's pages and the package job ask for this check after a change; the one after the
+	// start and the hourly ones are a net for a change that was missed.
 	go func() {
+		wait := time.Minute
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(time.Hour):
+			case <-time.After(wait):
 			case <-api.RedisSweepAsked():
 			}
+			wait = time.Hour
 			apiServer.RedisSweep()
 		}
 	}()

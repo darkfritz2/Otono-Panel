@@ -607,6 +607,10 @@ func dispatch(req request) (map[string]any, error) {
 		return lscacheOp(req.Payload)
 	case "redis.account": // redis_account.go, docs/REDIS.md
 		return redisAccount(req.Payload)
+	case "redis.php": // redis_account.go
+		serverToolMu.Lock()
+		defer serverToolMu.Unlock() // installs packages, as php.stack does
+		return redisPHP(req.Payload)
 	case "redis.server":
 		return redisServerOp(req.Payload)
 	case "csf":

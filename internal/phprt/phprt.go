@@ -10,6 +10,7 @@ package phprt
 import (
 	"fmt"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 	"sync"
@@ -155,4 +156,16 @@ func ServiceForPoolDir(dir string) string {
 		return "php" + m[1] + "-php-fpm"
 	}
 	return ""
+}
+
+var iniExtensionRE = regexp.MustCompile(`(?m)^[ \t]*(?:zend_)?extension[ \t]*=[ \t]*"?([^";\s]+)`)
+
+// INIExtension is the extension a php.d file loads, "" for none. LiteSpeed's packages write
+// spaces around the "=".
+func INIExtension(text string) string {
+	m := iniExtensionRE.FindStringSubmatch(text)
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSuffix(path.Base(m[1]), ".so")
 }
