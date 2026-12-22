@@ -264,6 +264,11 @@ if [[ $INSTALLED -eq 0 ]]; then
   if [[ "$NODE" != 1 ]]; then
     fw --add-port=2083/tcp
     open_admin_ports
+  else
+    # Nobody opens a node's ports by hand: mail and FTP of its accounts must work. Only the
+    # encrypted mailbox ports (993, 995); FTP takes TLS only. Postfix answers other machines
+    # from the first mail domain on. 30000-30100: PassivePortRange (cmd/otono-agent/ftp.go).
+    for port in 25 465 587 993 995 21 30000-30100; do fw --add-port="${port}/tcp"; done
   fi
 
   log "initializing services"

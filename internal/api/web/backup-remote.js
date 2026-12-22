@@ -107,8 +107,8 @@ function finishCard(run) {
 async function showKey(ui) {
   const box = document.getElementById('br-key-box');
   try {
-    const { publicKey } = await ui.api('/api/backup-destinations/ssh-key', { method: 'POST', body: '{}' });
-    box.innerHTML = `<p class="small" style="margin-top:10px">Add this line to <span class="mono">~/.ssh/authorized_keys</span> of the backup login on the backup server:</p><pre class="small" style="white-space:pre-wrap;word-break:break-all">${ui.esc(`restrict ${publicKey}`)}</pre>`;
+    const { publicKey, missing } = await ui.api('/api/backup-destinations/ssh-key', { method: 'POST', body: '{}' });
+    box.innerHTML = `<p class="small" style="margin-top:10px">Add ${publicKey.includes('\n') ? 'these lines (one per server: each uploads its own backups)' : 'this line'} to <span class="mono">~/.ssh/authorized_keys</span> of the backup login on the backup server:</p><pre class="small" style="white-space:pre-wrap;word-break:break-all">${ui.esc(publicKey.replace(/^/gm, 'restrict '))}</pre>${missing?.length ? `<p class="small">Did not answer, its key is missing here: ${ui.esc(missing.join(', '))}</p>` : ''}`;
   } catch (e) {
     ui.toast(e.message);
   }

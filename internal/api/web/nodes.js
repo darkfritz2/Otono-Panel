@@ -48,14 +48,17 @@ export async function nodes(content, ui) {
       `<div class="field"><label for="join-command">Command</label><textarea id="join-command" rows="5" class="mono" readonly>${esc(join.command)}</textarea></div>
        <p><button type="button" class="btn" id="join-copy">Copy the command</button></p>
        <p class="small" id="join-state" role="status">Waiting for the command to run on the new server</p>
-       <p class="small muted">The new server must be an empty AlmaLinux machine. It installs web, PHP, mail, DNS and MariaDB, then connects to this panel by itself. It must be able to reach this panel's address and port. You can close this window: the Servers page shows the progress too.</p>`,
+       <p class="small muted">The new server must be an empty AlmaLinux machine. Give it its host name first, for example <code>hostnamectl set-hostname server2.example.com</code>: other mail servers often refuse mail from a server without one. It installs web, PHP, mail, DNS and MariaDB, then connects to this panel by itself. It must be able to reach this panel's address and port. You can close this window: the Servers page shows the progress too.</p>`,
       async () => ui.renderSoon(0),
       'Close',
     );
     document.getElementById('join-copy').onclick = () =>
       navigator.clipboard.writeText(join.command).then(
         () => toast('Copied'),
-        () => document.getElementById('join-command').select(),
+        () => {
+          document.getElementById('join-command').select();
+          toast('Your browser did not allow copying. The command is selected: press Ctrl+C');
+        },
       );
     // Until the window is closed or the server is in.
     const watch = setInterval(async () => {
