@@ -319,6 +319,14 @@ func ReplaySettings(st *store.Store, a agent.Client, nodeID int64) (problems []s
 			problems = append(problems, "Not taken by this server: "+name+": "+err.Error())
 		}
 	}
+	// The backup engine is installed when it is chosen, which was before this server came.
+	var engine string
+	if st.DB.QueryRow("SELECT engine FROM backup_settings WHERE id=1").Scan(&engine) == nil && engine == "restic" {
+		if _, err := a.Call(nodes[0].endpoint, "backup.engine", map[string]any{"engine": engine}); err != nil {
+			log.Printf("backup engine on the server %s: %v", nodes[0].name, err)
+			problems = append(problems, "Backups of this server's accounts fail until restic is installed: "+err.Error())
+		}
+	}
 	return problems
 }
 

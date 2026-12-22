@@ -141,9 +141,19 @@ func serverPagesLive(t *testing.T, l *liveTest, admin *person, own, other *limit
 		t.Error("the SMTP checks are not kept")
 	}
 	forget()
+	l.exec("UPDATE backup_settings SET engine='restic' WHERE id=1")
 	worker.ReplaySettings(l.s.Store, l.s.Agent, second)
 	if other.took("mail.smtpchecks", `"srs":true`) != 1 {
 		t.Error("a value left out of the last save is lost for a server that comes back")
+	}
+	worker.ReplaySettings(l.s.Store, l.s.Agent, second)
+	if other.took("backup.engine", "restic") != 1 {
+		t.Error("a server that joined was not given the backup engine")
+	}
+	forget()
+	admin.want(200, "POST", "/api/backup-destinations/ssh-key", map[string]any{})
+	if other.took("backup.sshkey", "") != 1 || own.took("backup.sshkey", "") != 1 {
+		t.Error("the page does not show the SSH key of every server")
 	}
 	// A server without NGINX or that PHP version is left out.
 	l.exec("UPDATE nodes SET web_stack='apache', php_runtimes='8.4/fpm' WHERE id=?", second)

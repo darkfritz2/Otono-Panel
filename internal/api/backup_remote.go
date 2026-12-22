@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"otonopanel/v3/internal/security"
@@ -238,13 +239,34 @@ func (s *Server) panelRestore(w http.ResponseWriter, r *http.Request) {
 	s.adminAgent(w, r, "panel.restore", map[string]any{"action": "finish"}, true)
 }
 
-// backupSSHKey: POST /api/backup-destinations/ssh-key. This server's public key, for the
-// authorized_keys file of an SSH destination (POST: a new server has none until it is asked for).
+// backupSSHKey: POST /api/backup-destinations/ssh-key. The public keys, one line per server, for
+// the authorized_keys file of an SSH destination (POST: a new server has none until it is asked
+// for). Each server uploads its own accounts' backups, with its own key.
 func (s *Server) backupSSHKey(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	s.adminAgent(w, r, "backup.sshkey", map[string]any{}, true)
+	result, ok := s.serverCall(w, "backup.sshkey", map[string]any{})
+	if !ok {
+		return
+	}
+	own, _ := result["publicKey"].(string)
+	keys, missing := []string{own}, []string{}
+	for _, n := range s.otherNodes() {
+		var key string
+		if n.online {
+			if other, err := s.Agent.Call(n.endpoint, "backup.sshkey", map[string]any{}); err == nil {
+				key, _ = other["publicKey"].(string)
+			}
+		}
+		if key == "" {
+			missing = append(missing, n.name)
+			continue
+		}
+		keys = append(keys, key)
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "backup.sshkey", "server", "", map[string]any{})
+	writeJSON(w, 200, map[string]any{"publicKey": strings.Join(keys, "\n"), "missing": missing})
 }
 
 // switchBackupDestination: PATCH /api/backup-destinations/{id} {enabled}. Off: no uploads and no

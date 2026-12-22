@@ -151,6 +151,10 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		writeError(w, 409, "node_joining", "The server "+node.Name+" has not finished joining the panel yet")
 		return 0, false
 	}
+	if node.Status == "offline" && !node.IsLocal { // the account would only end as "failed"
+		writeError(w, 503, "server_offline", node.Name+" does not answer. The panel tries it again every minute.")
+		return 0, false
+	}
 	if body.IPAddress == "" {
 		body.IPAddress = s.serverIP()
 		if !node.IsLocal {

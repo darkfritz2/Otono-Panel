@@ -243,6 +243,9 @@ func TestLiveNodeJoin(t *testing.T) {
 	// A new account on another server gets that server's address; an internal one is asked for.
 	l.exec("UPDATE nodes SET status='online', address='198.51.100.7' WHERE id=?", id)
 	form := map[string]any{"domain": "zzonnode.test", "email": "a@outside.example", "password": testPassword + "-Xy9", "packageId": l.count("SELECT MIN(id) FROM packages"), "nodeId": id}
+	l.exec("UPDATE nodes SET status='offline' WHERE id=?", id)
+	admin.want(503, "POST", "/api/accounts", form) // it would only end as "failed"
+	l.exec("UPDATE nodes SET status='online' WHERE id=?", id)
 	created := admin.want(201, "POST", "/api/accounts", form)
 	if l.count("SELECT COUNT(*) FROM accounts WHERE id=? AND node_id=? AND ip_address='198.51.100.7'", int64(created["id"].(float64)), id) != 1 {
 		t.Error("the account did not get its server's address")
