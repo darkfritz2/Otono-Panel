@@ -706,7 +706,9 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 		var lastSeen sql.NullTime
 		if rows.Scan(&n.ID, &n.Name, &n.Hostname, &n.Role, &n.Endpoint, &n.Fingerprint, &n.Status, &local, &lastSeen, &n.Address, &n.JoinStep, &n.Accounts) == nil {
 			n.IsLocal = local != 0
-			if n.Status != "joining" {
+			// Kept until the server answers: "the panel cannot reach port 7443" is the
+			// likeliest way a join ends, and it ends after the certificate.
+			if n.Status == "online" || n.IsLocal {
 				n.JoinStep = ""
 			}
 			if lastSeen.Valid {
@@ -831,7 +833,7 @@ func (s *Server) testNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 502, "agent_unreachable", err.Error())
 		return
 	}
-	_, _ = s.Store.DB.Exec("UPDATE nodes SET status='online', last_seen_at=UTC_TIMESTAMP(3) WHERE id=?", id)
+	s.nodeOnline(id, endpoint)
 	writeJSON(w, 200, map[string]any{"ok": true, "status": "online"})
 }
 

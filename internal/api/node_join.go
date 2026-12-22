@@ -354,7 +354,15 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	// The old entry goes only now, when the new certificate exists: a refused request must
 	// leave it as it was.
 	if oldID != 0 {
-		if _, err := s.Store.DB.Exec("DELETE FROM nodes WHERE id=? AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.node_id=nodes.id)", oldID); err != nil {
+		// Nothing deleted: an account was placed on it meanwhile, and two entries must not
+		// share one address.
+		res, err := s.Store.DB.Exec("DELETE FROM nodes WHERE id=? AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.node_id=nodes.id)", oldID)
+		if err == nil {
+			if gone, _ := res.RowsAffected(); gone == 0 {
+				err = errors.New("in use")
+			}
+		}
+		if err != nil {
 			fail(409, "conflict", fmt.Sprintf("This machine (%s) is the server %s in the panel already: remove that server on the Servers page first", address, oldName))
 			return
 		}
@@ -426,7 +434,7 @@ func (s *Server) joinStatus(w http.ResponseWriter, r *http.Request) {
 			problem = err.Error()
 		} else {
 			status = "online"
-			_, _ = s.Store.DB.Exec("UPDATE nodes SET status='online', last_seen_at=UTC_TIMESTAMP(3), join_step='' WHERE id=?", node.id)
+			s.nodeOnline(node.id, endpoint)
 		}
 	}
 	// certificate: this command's request was signed, so a second run of it on that server
@@ -451,6 +459,18 @@ func osMajor() string {
 		}
 	}
 	return ""
+}
+
+// nodeOnline records that a server answered. The first time after it was away, or new, it
+// gets what every server of the panel has: the DNS peers.
+func (s *Server) nodeOnline(id int64, endpoint string) {
+	res, err := s.Store.DB.Exec("UPDATE nodes SET status='online', join_step='' WHERE id=? AND status NOT IN ('online','joining') OR id=? AND status='joining' AND joined_at IS NOT NULL", id, id)
+	_, _ = s.Store.DB.Exec("UPDATE nodes SET last_seen_at=UTC_TIMESTAMP(3) WHERE id=? AND status='online'", id)
+	if err == nil {
+		if back, _ := res.RowsAffected(); back > 0 {
+			s.nodeDNS(endpoint)
+		}
+	}
 }
 
 // WatchNodes asks every other server's agent each minute whether it answers and keeps
@@ -515,7 +535,7 @@ func (s *Server) checkNodes(misses map[int64]int) {
 	for id, answered := range answers {
 		if answered {
 			delete(misses, id)
-			_, _ = s.Store.DB.Exec("UPDATE nodes SET status='online', last_seen_at=UTC_TIMESTAMP(3) WHERE id=? AND status<>'joining'", id)
+			s.nodeOnline(id, endpoints[id])
 		} else if misses[id]++; misses[id] >= nodeMisses {
 			_, _ = s.Store.DB.Exec("UPDATE nodes SET status='offline' WHERE id=? AND status<>'joining'", id)
 		}

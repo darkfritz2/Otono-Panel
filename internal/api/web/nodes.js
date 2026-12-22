@@ -13,7 +13,7 @@ export async function nodes(content, ui) {
     const where = n.isLocal ? 'This server: the panel runs here' : n.hostname || n.address || '';
     const line = joining
       ? `<div class="small" style="margin-top:6px">${esc(n.joinStep || 'Waiting for the command to run on the new server')}</div>`
-      : `<div class="small" style="margin-top:6px">${esc(where)}${n.address && n.address !== where ? ' · ' + esc(n.address) : ''}</div><div class="small muted">${Number(n.accounts)} accounts</div>`;
+      : `<div class="small" style="margin-top:6px">${esc(where)}${n.address && n.address !== where ? ' · ' + esc(n.address) : ''}</div><div class="small muted">${Number(n.accounts)} accounts</div>${n.joinStep ? `<div class="small" style="margin-top:6px">${esc(n.joinStep)}</div>` : ''}`;
     const buttons = n.isLocal
       ? ''
       : (joining
@@ -71,7 +71,7 @@ export async function nodes(content, ui) {
           state.textContent = `Done: ${now.name} (${now.hostname}) is connected. New accounts can be placed on it.`;
           clearInterval(watch);
         } else if (now.status === 'joining') state.textContent = now.joinStep || state.textContent;
-        else state.textContent = 'Certificate issued; waiting for the server to answer';
+        else state.textContent = now.joinStep || 'Certificate issued; waiting for the server to answer';
       } catch {
         /* the next round tries again */
       }
@@ -90,7 +90,8 @@ export async function nodes(content, ui) {
           ) && joinDialog(b.dataset.join)),
     );
   // What a joining server reports shows up by itself.
-  if (items.some((n) => n.status === 'joining') && !document.getElementById('join-state')) ui.renderSoon(5000);
+  if (items.some((n) => n.status === 'joining' || n.status === 'unknown') && !document.getElementById('join-state'))
+    ui.renderSoon(5000);
   content.querySelectorAll('[data-test]').forEach(
     (b) =>
       (b.onclick = async () => {
