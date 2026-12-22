@@ -16,7 +16,10 @@ import (
 func backupRead(payload map[string]any) (map[string]any, error) {
 	path := filepath.Clean(str(payload, "path"))
 	if !strings.HasPrefix(path, "/var/backups/otono/") || strings.Contains(path, "..") {
-		return nil, errors.New("invalid backup path")
+		// Or an archive a restore on another server needs.
+		if _, err := migrationArchivePath(path); err != nil {
+			return nil, errors.New("invalid backup path")
+		}
 	}
 	info, err := os.Lstat(path)
 	if err != nil {

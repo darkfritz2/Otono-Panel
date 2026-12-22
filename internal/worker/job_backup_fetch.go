@@ -54,7 +54,7 @@ func (w *Worker) jobBackupFetch(j *job) {
 	var accountID int64
 	var domain string
 	if w.Store.DB.QueryRow("SELECT id,domain FROM accounts WHERE username=? AND status<>'terminated'", username).Scan(&accountID, &domain) != nil {
-		restore, err := w.RestoreNew(j.payload.RestoreAs, archive, 0, nil)
+		restore, err := w.RestoreNew(j.payload.RestoreAs, archive, 0, 0, j.payload.NodeID, nil)
 		if err != nil {
 			w.dropFetched(endpoint, archive)
 			fail("fetched, but not restored: " + err.Error())
@@ -65,10 +65,11 @@ func (w *Worker) jobBackupFetch(j *job) {
 		return
 	}
 	// The account has its panel records, as after a panel restore: the same restore as of an uploaded
-	// archive over an account (api createMigrationRestore). The agent checks whose archive it is.
+	// archive over an account (api createMigrationRestore), which copies it to the account's server. The
+	// agent checks whose archive it is.
 	_, err = w.Store.DB.Exec("UPDATE migrations SET status='queued',progress=20,message='fetched; waiting for the restore',archive_path=?,account_id=?,domain=? WHERE id=?", archive, accountID, domain, id)
 	if err == nil {
-		_, err = w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)", fmt.Sprintf(`{"migrationId":%d,"existing":true}`, id))
+		_, err = w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)", fmt.Sprintf(`{"migrationId":%d,"accountId":%d,"existing":true}`, id, accountID))
 	}
 	if err != nil {
 		w.dropFetched(endpoint, archive)

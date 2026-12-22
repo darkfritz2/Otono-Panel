@@ -21,8 +21,8 @@ type Worker struct {
 	Store *store.Store
 	Agent agent.Client
 	// RestoreNew makes an account from a downloaded archive, as the administrator who asked for it
-	// (api restoreTransferred, set in cmd/otonod).
-	RestoreNew func(adminID int64, archive string, packageID int64, remote map[string]any) (migrationID int64, err error)
+	// (api RestoreTransferred, set in cmd/otonod). archiveNode 0 is the panel's own server, nodeID 0 the least used.
+	RestoreNew func(adminID int64, archive string, archiveNode, packageID, nodeID int64, remote map[string]any) (migrationID int64, err error)
 	// FeaturesChanged runs after a job changed what an account may use (api RedisSweepSoon).
 	FeaturesChanged func()
 	// RestoreSettings and RestoreZone put a backup's settings and a DNS zone on an account, through the

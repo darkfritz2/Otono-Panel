@@ -25,7 +25,9 @@ func (s *Server) listMigrations(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query("SELECT id,kind,source_host,source_account,domain,username,status,progress,message,archive_path,account_id,created_at,finished_at FROM migrations ORDER BY id DESC LIMIT 100")
+	// The server the account is on, or will be: a restore's archive can still be on another one.
+	rows, err := s.Store.DB.Query(`SELECT m.id,m.kind,m.source_host,m.source_account,m.domain,m.username,m.status,m.progress,m.message,m.archive_path,m.account_id,m.created_at,m.finished_at,COALESCE(n.name,'')
+		FROM migrations m LEFT JOIN accounts a ON a.id=m.account_id LEFT JOIN nodes n ON n.id=COALESCE(a.node_id,IF(m.kind='transfer',m.node_id,NULL)) ORDER BY m.id DESC LIMIT 100`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -34,13 +36,13 @@ func (s *Server) listMigrations(w http.ResponseWriter, r *http.Request) {
 	items := []map[string]any{}
 	for rows.Next() {
 		var id int64
-		var kind, host, source, domain, username, status, message, archive string
+		var kind, host, source, domain, username, status, message, archive, server string
 		var progress int
 		var accountID sql.NullInt64
 		var created time.Time
 		var finished sql.NullTime
-		if rows.Scan(&id, &kind, &host, &source, &domain, &username, &status, &progress, &message, &archive, &accountID, &created, &finished) == nil {
-			items = append(items, map[string]any{"id": id, "kind": kind, "sourceHost": host, "sourceAccount": source, "domain": domain, "username": username, "status": status, "progress": progress, "message": message, "archivePath": archive, "accountId": accountID.Int64, "createdAt": created, "finishedAt": finished.Time})
+		if rows.Scan(&id, &kind, &host, &source, &domain, &username, &status, &progress, &message, &archive, &accountID, &created, &finished, &server) == nil {
+			items = append(items, map[string]any{"id": id, "kind": kind, "sourceHost": host, "sourceAccount": source, "domain": domain, "username": username, "status": status, "progress": progress, "message": message, "archivePath": archive, "accountId": accountID.Int64, "createdAt": created, "finishedAt": finished.Time, "server": server})
 		}
 	}
 	writeJSON(w, 200, map[string]any{"items": items})
@@ -56,6 +58,7 @@ func (s *Server) createMigrationTransfer(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		Host, Port, CpanelUser, Password, Token, CertSHA256 string
 		UseExisting, Insecure                               bool
+		NodeID                                              int64 // the server the archive is downloaded to; 0: the least used
 	}
 	if !decode(w, r, &body) {
 		return
@@ -72,7 +75,11 @@ func (s *Server) createMigrationTransfer(w http.ResponseWriter, r *http.Request)
 		writeError(w, 400, "validation_failed", "The certificate fingerprint must be a SHA-256 fingerprint (64 hex digits)")
 		return
 	}
-	res, err := s.Store.DB.Exec("INSERT INTO migrations(kind,source_host,source_account,status,progress,message) VALUES ('transfer',?,?,'queued',0,'')", body.Host, body.CpanelUser)
+	target, ok := s.spreadImports(w, body.NodeID, 1)
+	if !ok {
+		return
+	}
+	res, err := s.Store.DB.Exec("INSERT INTO migrations(kind,source_host,source_account,status,progress,message,node_id) VALUES ('transfer',?,?,'queued',0,'',?)", body.Host, body.CpanelUser, target[0].id)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -81,36 +88,76 @@ func (s *Server) createMigrationTransfer(w http.ResponseWriter, r *http.Request)
 	// The password and token stay in the job only until it ends (finish removes them).
 	payload, _ := json.Marshal(map[string]any{"migrationId": id, "host": body.Host, "port": body.Port, "cpanelUser": body.CpanelUser, "password": security.SealJobSecret(body.Password), "token": security.SealJobSecret(body.Token), "certSha256": body.CertSHA256, "insecure": body.Insecure, "useExisting": fmt.Sprint(body.UseExisting)})
 	_, _ = s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.transfer','queued',?)", payload)
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.transfer", "migration", security.Itoa(id), map[string]any{"host": body.Host, "cpanelUser": body.CpanelUser, "certSha256": body.CertSHA256, "insecure": body.Insecure})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.transfer", "migration", security.Itoa(id), map[string]any{"host": body.Host, "cpanelUser": body.CpanelUser, "certSha256": body.CertSHA256, "insecure": body.Insecure, "nodeId": target[0].id})
 	writeJSON(w, 202, map[string]any{"id": id})
 }
 
-// listMigrationArchives: GET /api/migrations/archives. The archives the agent finds in
-// /home/backups and /var/backups/otono/migrations, with the account name of each one it
-// recognizes.
+// listMigrationArchives: GET /api/migrations/archives. The archives every server has in
+// /home/backups and /var/backups/otono/migrations, with the account name of each one its agent
+// recognizes. Only a failure of the panel's own server is an error.
 func (s *Server) listMigrationArchives(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	var endpoint string
-	_ = s.Store.ControlEndpoint(&endpoint)
-	result, err := s.Agent.Call(endpoint, "migration.archives", map[string]any{})
+	rows, err := s.Store.DB.Query("SELECT id,name,endpoint,is_local FROM nodes WHERE is_local=1 OR status='online' ORDER BY is_local DESC,id")
 	if err != nil {
-		writeError(w, 502, "agent_error", err.Error())
+		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	writeJSON(w, 200, result)
+	defer rows.Close()
+	servers := []chosenServer{}
+	for rows.Next() {
+		var c chosenServer
+		if err := rows.Scan(&c.id, &c.name, &c.endpoint, &c.local); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		servers = append(servers, c)
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	items, problems, folders := []any{}, []any{}, any(nil)
+	for _, c := range servers {
+		result, err := s.Agent.Call(c.endpoint, "migration.archives", map[string]any{})
+		if err != nil && c.local {
+			writeError(w, 502, "agent_error", err.Error())
+			return
+		}
+		if err != nil {
+			problems = append(problems, c.name+": "+err.Error())
+			continue
+		}
+		found, _ := result["items"].([]any)
+		for _, raw := range found {
+			if item, ok := raw.(map[string]any); ok {
+				item["nodeId"], item["server"] = c.id, c.name
+				items = append(items, item)
+			}
+		}
+		bad, _ := result["problems"].([]any)
+		for _, p := range bad {
+			problems = append(problems, c.name+": "+fmt.Sprint(p))
+		}
+		if c.local {
+			folders = result["folders"]
+		}
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "problems": problems, "folders": folders})
 }
 
 // createMigrationRestore restores an archive into an existing account or creates
-// the target account (user, site, DNS zone and provisioning job) first.
+// the target account (user, site, DNS zone and provisioning job) first. The archive may be on
+// another server than the account: the job copies it (worker copyArchive).
 func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
 	var body struct {
 		ArchivePath, Domain, Email, Username, Password string
-		AccountID, PackageID, NodeID, FeatureListID    int64
+		AccountID, PackageID, NodeID, FeatureListID    int64 // nodeId 0: the least used server
+		ArchiveNodeID                                  int64 // the server the archive is on; 0: the panel's own
 	}
 	if !decode(w, r, &body) {
 		return
@@ -122,10 +169,12 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		writeError(w, 400, "validation_failed", "Archive must be in /home/backups or /var/backups/otono/migrations")
 		return
 	}
+	if body.ArchiveNodeID == 0 {
+		body.ArchiveNodeID, _ = s.Store.ControlNodeID()
+	}
 	var endpoint string
-	_ = s.Store.ControlEndpoint(&endpoint)
-	if endpoint == "" {
-		writeError(w, 400, "no_node", "No node is configured")
+	if s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=? AND status<>'joining'", body.ArchiveNodeID).Scan(&endpoint) != nil {
+		writeError(w, 400, "invalid_node", "The server that holds the archive is not in the panel")
 		return
 	}
 	result, err := s.Agent.Call(endpoint, "migration.inspect", map[string]any{"archivePath": body.ArchivePath})
@@ -149,10 +198,14 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if body.AccountID == 0 {
-		if !s.localTakesAccounts() {
-			writeError(w, 409, "node_closed", importsHere)
+		if body.NodeID == 0 { // already on another server that takes accounts: no copy across
+			_ = s.Store.DB.QueryRow("SELECT id FROM nodes WHERE id=? AND is_local=0 AND new_accounts=1 AND status='online'", body.ArchiveNodeID).Scan(&body.NodeID)
+		}
+		target, ok := s.spreadImports(w, body.NodeID, 1)
+		if !ok {
 			return
 		}
+		body.NodeID = target[0].id
 		if body.Username == "" {
 			body.Username = fmt.Sprint(result["username"])
 		}
@@ -204,19 +257,6 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			writeError(w, 400, "invalid_package", "No package is available")
 			return
 		}
-		if body.NodeID == 0 {
-			body.NodeID, _ = s.Store.ControlNodeID()
-		}
-		if body.NodeID == 0 {
-			writeError(w, 400, "invalid_node", "No node is available")
-			return
-		}
-		// The archive is on the panel's own server, and a restore reads it from there.
-		var local bool
-		if s.Store.DB.QueryRow("SELECT is_local FROM nodes WHERE id=?", body.NodeID).Scan(&local) != nil || !local {
-			writeError(w, 409, "not_available", "An archive can be restored only on the panel's own server so far")
-			return
-		}
 		var pkgName string
 		if err := s.Store.DB.QueryRow("SELECT name FROM packages WHERE id=?", body.PackageID).Scan(&pkgName); err != nil {
 			writeError(w, 400, "invalid_package", "Package not found")
@@ -228,10 +268,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		if body.FeatureListID == 0 {
 			_ = s.Store.DB.QueryRow("SELECT id FROM feature_lists WHERE name='default'").Scan(&body.FeatureListID)
 		}
-		ip := "127.0.0.1"
-		if value, ok := s.Store.Setting("server.ip", "127.0.0.1").(string); ok && value != "" {
-			ip = value
-		}
+		ip := target[0].address
 		if s.reservedAccountName(w, body.Username) {
 			return
 		}
@@ -296,13 +333,13 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
-		migRes, err := tx.Exec(`INSERT INTO migrations(kind,domain,username,status,progress,message,archive_path,account_id) VALUES ('restore',?,?,'queued',0,'',?,?)`, body.Domain, body.Username, body.ArchivePath, accountID)
+		migRes, err := tx.Exec(`INSERT INTO migrations(kind,domain,username,status,progress,message,archive_path,account_id,node_id) VALUES ('restore',?,?,'queued',0,'',?,?,?)`, body.Domain, body.Username, body.ArchivePath, accountID, body.ArchiveNodeID)
 		if err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
 		migrationID, _ := migRes.LastInsertId()
-		job := map[string]any{"migrationId": migrationID}
+		job := map[string]any{"migrationId": migrationID, "accountId": accountID} // the account's other jobs wait for a copy (worker JobAccountSQL)
 		if remote, _ := r.Context().Value(remoteSourceKey{}).(map[string]any); remote != nil {
 			sealed, err := security.SealTOTP(migrationID, fmt.Sprint(remote["password"]))
 			if err != nil {
@@ -311,7 +348,6 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			}
 			// Beside remote, not in it: where the end of a job removes it (worker finish).
 			job["password"] = sealed
-			job["accountId"] = accountID // the account's other jobs wait for the copy (worker JobAccountSQL)
 			job["remote"] = map[string]any{"host": remote["host"], "sshPort": remote["sshPort"], "cpanelUser": remote["cpanelUser"], "insecure": remote["insecure"]}
 		}
 		payload, _ := json.Marshal(job)
@@ -323,7 +359,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.account.create", "account", security.Itoa(accountID), map[string]any{"domain": body.Domain, "package": pkgName})
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.account.create", "account", security.Itoa(accountID), map[string]any{"domain": body.Domain, "package": pkgName, "nodeId": body.NodeID})
 		response := map[string]any{"id": migrationID, "accountId": accountID, "username": body.Username, "status": "queued"}
 		if generated {
 			response["password"] = body.Password
@@ -331,24 +367,23 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 202, response)
 		return
 	}
-	var domain, username, home string
-	var local bool
-	if err := s.Store.DB.QueryRow("SELECT a.domain,a.username,a.home_dir,n.is_local FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=? AND a.status<>'terminated'", body.AccountID).Scan(&domain, &username, &home, &local); err != nil {
+	var domain, username, server, status string
+	if err := s.Store.DB.QueryRow("SELECT a.domain,a.username,n.name,n.status FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=? AND a.status<>'terminated'", body.AccountID).Scan(&domain, &username, &server, &status); err != nil {
 		writeError(w, 404, "account_not_found", "Target account not found")
 		return
 	}
-	if !local {
-		writeError(w, 409, "not_available", "The account "+username+" is on another server: an archive can be restored only on the panel's own server so far")
+	if status == "offline" {
+		writeError(w, 503, "server_offline", server+" does not answer. The panel tries it again every minute.")
 		return
 	}
-	res, err := s.Store.DB.Exec("INSERT INTO migrations(kind,domain,username,status,progress,message,archive_path,account_id) VALUES ('restore',?,?,'queued',0,'',?,?)", domain, username, body.ArchivePath, body.AccountID)
+	res, err := s.Store.DB.Exec("INSERT INTO migrations(kind,domain,username,status,progress,message,archive_path,account_id,node_id) VALUES ('restore',?,?,'queued',0,'',?,?,?)", domain, username, body.ArchivePath, body.AccountID, body.ArchiveNodeID)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	id, _ := res.LastInsertId()
 	// existing: the account has its panel records already (worker restoreArchive).
-	payload, _ := json.Marshal(map[string]any{"migrationId": id, "existing": true})
+	payload, _ := json.Marshal(map[string]any{"migrationId": id, "accountId": body.AccountID, "existing": true})
 	_, _ = s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)", payload)
 	writeJSON(w, 202, map[string]any{"id": id, "accountId": body.AccountID, "status": "queued"})
 }

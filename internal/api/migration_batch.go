@@ -90,6 +90,7 @@ func (s *Server) createMigrationBatch(w http.ResponseWriter, r *http.Request) {
 		whmLogin
 		Accounts    []string
 		PackageID   int64
+		NodeID      int64 // the server for all of them; 0: each goes to the least used
 		UseExisting bool
 	}
 	if !decode(w, r, &body) {
@@ -101,10 +102,6 @@ func (s *Server) createMigrationBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(body.Accounts) == 0 || len(body.Accounts) > 500 {
 		writeError(w, 400, "validation_failed", "Choose 1 to 500 accounts")
-		return
-	}
-	if !s.localTakesAccounts() { // said before hours of copying
-		writeError(w, 409, "node_closed", importsHere)
 		return
 	}
 	seen := map[string]bool{}
@@ -128,14 +125,19 @@ func (s *Server) createMigrationBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", "Transfers from this server are still waiting or running")
 		return
 	}
+	targets, ok := s.spreadImports(w, body.NodeID, len(body.Accounts))
+	if !ok {
+		return
+	}
 	tx, err := s.Store.DB.Begin()
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	defer tx.Rollback()
-	for _, user := range body.Accounts {
-		res, err := tx.Exec("INSERT INTO migrations(kind,source_host,source_account,status,progress,message) VALUES ('transfer',?,?,'queued',0,'')", body.Host, user)
+	for i, user := range body.Accounts {
+		// The account's server copies it itself (worker jobMigrationTransfer): nothing passes through the panel's.
+		res, err := tx.Exec("INSERT INTO migrations(kind,source_host,source_account,status,progress,message,node_id) VALUES ('transfer',?,?,'queued',0,'',?)", body.Host, user, targets[i].id)
 		if err == nil {
 			id, _ := res.LastInsertId()
 			use := "false"
@@ -163,7 +165,7 @@ func (s *Server) createMigrationBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.batch", "migration", body.Host, map[string]any{"accounts": body.Accounts, "packageId": body.PackageID, "insecure": body.Insecure, "ip": clientIP(r)})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.batch", "migration", body.Host, map[string]any{"accounts": body.Accounts, "packageId": body.PackageID, "nodeId": body.NodeID, "insecure": body.Insecure, "ip": clientIP(r)})
 	writeJSON(w, 202, map[string]any{"queued": len(body.Accounts)})
 }
 
@@ -203,13 +205,14 @@ func (a *answer) Write(b []byte) (int, error) { return a.body.Write(b) }
 
 // RestoreTransferred makes a new account from a downloaded archive, by the same handler and with
 // the same checks as Restore archive, in the name of the administrator who chose the accounts.
+// The archive is on the server archiveNode (0: the panel's own); nodeID 0 is the least used one.
 // remote is the cPanel server's SSH login when the archive holds the settings only.
-func (s *Server) RestoreTransferred(adminID int64, archive string, packageID int64, remote map[string]any) (int64, error) {
+func (s *Server) RestoreTransferred(adminID int64, archive string, archiveNode, packageID, nodeID int64, remote map[string]any) (int64, error) {
 	user := store.User{ID: adminID}
 	if err := s.Store.DB.QueryRow("SELECT username,role,status FROM users WHERE id=? AND role='admin' AND status='active'", adminID).Scan(&user.Username, &user.Role, &user.Status); err != nil {
 		return 0, errors.New("the administrator who started the transfer is gone")
 	}
-	raw, _ := json.Marshal(map[string]any{"archivePath": archive, "packageId": packageID})
+	raw, _ := json.Marshal(map[string]any{"archivePath": archive, "archiveNodeId": archiveNode, "packageId": packageID, "nodeId": nodeID})
 	r, err := http.NewRequestWithContext(context.WithValue(context.WithValue(context.Background(), userKey, user), remoteSourceKey{}, remote), "POST", "/api/migrations/restore", bytes.NewReader(raw))
 	if err != nil {
 		return 0, err

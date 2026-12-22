@@ -59,7 +59,7 @@ func (s *Server) remoteBackups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	known := map[string]any{}
-	rows, err := s.Store.DB.Query("SELECT a.id,a.username,a.domain,a.status,n.is_local FROM accounts a JOIN nodes n ON n.id=a.node_id")
+	rows, err := s.Store.DB.Query("SELECT a.id,a.username,a.domain,a.status,n.is_local,n.name FROM accounts a JOIN nodes n ON n.id=a.node_id")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -68,13 +68,13 @@ func (s *Server) remoteBackups(w http.ResponseWriter, r *http.Request) {
 	total := 0
 	for rows.Next() {
 		var id int64
-		var username, domain, status string
+		var username, domain, status, server string
 		var local bool
-		if err := rows.Scan(&id, &username, &domain, &status, &local); err != nil {
+		if err := rows.Scan(&id, &username, &domain, &status, &local, &server); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
-		known[username] = map[string]any{"id": id, "domain": domain, "status": status, "local": local}
+		known[username] = map[string]any{"id": id, "domain": domain, "status": status, "local": local, "server": server}
 		total++
 	}
 	if err := rows.Err(); err != nil {
@@ -85,7 +85,7 @@ func (s *Server) remoteBackups(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
-// restoreRemoteAccounts: POST /api/backup-destinations/{id}/restore-accounts {names}. One job per
+// restoreRemoteAccounts: POST /api/backup-destinations/{id}/restore-accounts {names, nodeId}. One job per
 // archive: it fetches the archive, then restores it as an uploaded one (worker backup.fetch).
 func (s *Server) restoreRemoteAccounts(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
@@ -96,7 +96,10 @@ func (s *Server) restoreRemoteAccounts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_id", "Invalid destination")
 		return
 	}
-	var body struct{ Names []string }
+	var body struct {
+		Names  []string
+		NodeID int64 // the server for accounts that are not here; 0: each goes to the least used
+	}
 	if !decode(w, r, &body) {
 		return
 	}
@@ -109,7 +112,7 @@ func (s *Server) restoreRemoteAccounts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "Destination not found")
 		return
 	}
-	seen := map[string]bool{}
+	seen, checked := map[string]bool{}, false
 	for _, name := range body.Names {
 		m := remoteArchiveRE.FindStringSubmatch(name)
 		if m == nil {
@@ -122,19 +125,15 @@ func (s *Server) restoreRemoteAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[m[1]] = true
 		var status string
-		var local bool
-		if s.Store.DB.QueryRow("SELECT a.status,n.is_local FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.username=?", m[1]).Scan(&status, &local) == nil {
+		if s.Store.DB.QueryRow("SELECT status FROM accounts WHERE username=?", m[1]).Scan(&status) == nil {
 			if status != "active" {
 				writeError(w, 409, "account_inactive", "The account "+m[1]+" is "+status+": only an active account can be restored")
 				return
 			}
-			if !local {
-				writeError(w, 409, "not_available", "The account "+m[1]+" is on another server: restore it there")
+		} else if !checked { // a server must take new accounts: said before the archive is fetched
+			if _, checked = s.spreadImports(w, body.NodeID, 1); !checked {
 				return
 			}
-		} else if !s.localTakesAccounts() { // said before the archive is fetched
-			writeError(w, 409, "node_closed", importsHere)
-			return
 		}
 		var busy int
 		if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM migrations WHERE username=? AND status IN ('queued','running')", m[1]).Scan(&busy); err != nil {
@@ -157,7 +156,7 @@ func (s *Server) restoreRemoteAccounts(w http.ResponseWriter, r *http.Request) {
 		res, err := tx.Exec("INSERT INTO migrations(kind,source_host,username,status,progress,message,archive_path) VALUES ('restore',?,?,'queued',0,'waiting to be fetched',?)", destination, username, name)
 		if err == nil {
 			migrationID, _ := res.LastInsertId()
-			_, err = tx.Exec("INSERT INTO jobs(type,status,payload) VALUES ('backup.fetch','queued',?)", fmt.Sprintf(`{"migrationId":%d,"destinationId":%d,"restoreAs":%d}`, migrationID, id, currentUser(r).ID))
+			_, err = tx.Exec("INSERT INTO jobs(type,status,payload) VALUES ('backup.fetch','queued',?)", fmt.Sprintf(`{"migrationId":%d,"destinationId":%d,"restoreAs":%d,"nodeId":%d}`, migrationID, id, currentUser(r).ID, body.NodeID))
 		}
 		if err != nil {
 			writeError(w, 500, "internal_error", err.Error())
@@ -168,7 +167,7 @@ func (s *Server) restoreRemoteAccounts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "backup.remote.restore", "backup_destination", security.Itoa(id), map[string]any{"names": body.Names, "ip": clientIP(r)})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "backup.remote.restore", "backup_destination", security.Itoa(id), map[string]any{"names": body.Names, "nodeId": body.NodeID, "ip": clientIP(r)})
 	writeJSON(w, 202, map[string]any{"queued": len(body.Names)})
 }
 

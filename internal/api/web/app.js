@@ -419,6 +419,17 @@ async function uploadBackupFile(file) {
   await xhrUpload('/api/account/files/upload?path=backups', file);
 }
 
+// importServer is the choice of a server for imported accounts; nothing to choose with the panel's own only.
+const importServer = (nodes, label = 'Server for new accounts') => {
+  const open = nodes.items.filter((n) => n.newAccounts);
+  return nodes.items.length < 2
+    ? ''
+    : field('nodeId', label, '', 'text', false, [
+        { value: '', label: 'Automatic: the server with the fewest accounts' },
+        ...open.map((n) => ({ value: n.id, label: n.name })),
+      ]);
+};
+
 // restoreUploadedArchive asks where an uploaded account archive goes: over the account of
 // the same name (after a confirmation), or into a new account the restore creates.
 async function restoreUploadedArchive(archivePath) {
@@ -437,7 +448,7 @@ async function restoreUploadedArchive(archivePath) {
     : [{ value: '', label: 'Create the account' }];
   openModal(
     'Restore uploaded backup',
-    `Backup of the account ${info.username} (${otono ? 'Otono Panel' : 'cPanel'} format).${ex ? ' An account of that name exists on this server.' : ' No account of that name exists yet: it is created.'}`,
+    `Backup of the account ${info.username} (${otono ? 'Otono Panel' : 'cPanel'} format).${ex ? ' An account of that name exists in the panel.' : ' No account of that name exists yet: it is created.'}`,
     field('target', 'Restore into', ex ? ex.id : '', 'text', true, targets) +
       (ex && otono
         ? ''
@@ -453,16 +464,7 @@ async function restoreUploadedArchive(archivePath) {
             false,
             packages.items.map((p) => ({ value: p.id, label: p.name })),
           ) +
-          (nodes.items.length > 1
-            ? field(
-                'nodeId',
-                'Server',
-                nodes.items[0]?.id,
-                'text',
-                false,
-                nodes.items.map((n) => ({ value: n.id, label: n.name })),
-              )
-            : '')),
+          importServer(nodes)),
     async (v) => {
       if (
         v.target &&
@@ -3667,7 +3669,7 @@ async function renderPHPStack(content) {
 }
 
 // chooseMigrationAccounts: the second step of a cPanel transfer through port 2087.
-function chooseMigrationAccounts(login, accounts, packages) {
+function chooseMigrationAccounts(login, accounts, packages, nodes) {
   openModal(
     `Accounts on ${login.host}`,
     (login.whmUser === 'root' && login.password && !login.token
@@ -3691,6 +3693,7 @@ function chooseMigrationAccounts(login, accounts, packages) {
         true,
         packages.map((p) => ({ value: p.id, label: p.name })),
       ) +
+      importServer(nodes) +
       '<label class="small"><input type="checkbox" name="useExisting"> Use the newest backup already in each home instead of making a new one</label>',
     async (v) => {
       const chosen = [...document.querySelectorAll('.mig-pick:checked')].map((x) => x.value);
@@ -3701,6 +3704,7 @@ function chooseMigrationAccounts(login, accounts, packages) {
           ...login,
           accounts: chosen,
           packageId: Number(v.packageId),
+          nodeId: Number(v.nodeId || 0),
           useExisting: Boolean(v.useExisting),
         }),
       });
@@ -3724,9 +3728,9 @@ const migrationRows = (items) =>
   items
     .map(
       (j) =>
-        `<tr><td>${esc(j.kind)}</td><td class="small">${esc(j.sourceHost || '—')} ${esc(j.sourceAccount || '')}</td><td>${esc(j.domain || j.username)}</td><td>${badge(j.status)}</td><td>${j.progress}%</td><td class="small">${esc(j.message)}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td></tr>`,
+        `<tr><td>${esc(j.kind)}</td><td class="small">${esc(j.sourceHost || '—')} ${esc(j.sourceAccount || '')}</td><td>${esc(j.domain || j.username)}</td><td class="small">${esc(j.server || '—')}</td><td>${badge(j.status)}</td><td>${j.progress}%</td><td class="small">${esc(j.message)}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td></tr>`,
     )
-    .join('') || '<tr><td colspan="7" class="muted">No migrations.</td></tr>';
+    .join('') || '<tr><td colspan="8" class="muted">No migrations.</td></tr>';
 
 // ---- Admin: transfers and migration (/migrations) ------------------------------------------
 async function renderMigrations(content) {
@@ -3741,7 +3745,7 @@ async function renderMigrations(content) {
     'Move an account from a cPanel server, or restore an account archive copied to /home/backups.',
     `<button class="btn primary" id="mig-transfer">cPanel transfer</button> ${jobs.items.some((j) => j.kind === 'transfer' && j.status === 'queued') ? '<button class="btn" id="mig-cancel">Cancel waiting transfers</button>' : ''} <button class="btn" id="mig-restore">Restore archive</button>`,
   );
-  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Kind</th><th>Source</th><th>Account</th><th>Status</th><th>Progress</th><th>Message</th><th>Created</th></tr></thead><tbody id="mig-rows">${migrationRows(jobs.items)}</tbody></table></div>`;
+  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Kind</th><th>Source</th><th>Account</th><th>Server</th><th>Status</th><th>Progress</th><th>Message</th><th>Created</th></tr></thead><tbody id="mig-rows">${migrationRows(jobs.items)}</tbody></table></div>`;
   // Live while something runs, until the page is left.
   const follow = async (items) => {
     const body = document.getElementById('mig-rows');
@@ -3778,7 +3782,9 @@ async function renderMigrations(content) {
         `<div data-port="2087">${field('sshPort', 'SSH port (root with the password: files and databases are copied directly)', '22', 'number', false)}</div>` +
         '<label class="small"><input type="checkbox" name="insecure"> Accept an untrusted certificate (self-signed, expired or for another name). Someone between the two servers could then read the password.</label>' +
         field('certSha256', 'Or only this certificate: its SHA-256 fingerprint', '', 'text', false) +
-        '<div data-port="2083"><label class="small"><input type="checkbox" name="useExisting"> Use the newest backup already in the account\'s home instead of making a new one</label></div>',
+        '<div data-port="2083"><label class="small"><input type="checkbox" name="useExisting"> Use the newest backup already in the account\'s home instead of making a new one</label>' +
+        importServer(nodes, 'Server for the account') +
+        '</div>',
       async (v) => {
         const login = {
           host: v.host,
@@ -3790,12 +3796,18 @@ async function renderMigrations(content) {
         if (v.port === '2087') {
           Object.assign(login, { whmUser: v.user, sshPort: v.sshPort });
           const found = await api('/api/migrations/accounts', { method: 'POST', body: JSON.stringify(login) });
-          setTimeout(() => chooseMigrationAccounts(login, found.items || [], packages.items), 0);
+          setTimeout(() => chooseMigrationAccounts(login, found.items || [], packages.items, nodes), 0);
           return;
         }
         await api('/api/migrations/transfer', {
           method: 'POST',
-          body: JSON.stringify({ ...login, port: v.port, cpanelUser: v.user, useExisting: Boolean(v.useExisting) }),
+          body: JSON.stringify({
+            ...login,
+            port: v.port,
+            cpanelUser: v.user,
+            nodeId: Number(v.nodeId || 0),
+            useExisting: Boolean(v.useExisting),
+          }),
         });
         toast('Transfer queued');
         renderPage();
@@ -3828,12 +3840,15 @@ async function renderMigrations(content) {
         ? field(
             'archivePath',
             'Archive',
-            archives.find((x) => x.recognized)?.path || archives[0].path,
+            Math.max(
+              0,
+              archives.findIndex((x) => x.recognized),
+            ),
             'text',
             true,
-            archives.map((x) => ({
-              value: x.path,
-              label: `${x.name} · ${x.recognized ? 'account ' + x.username : 'not recognized'} · ${Number(x.sizeMb).toFixed(1)} MB`,
+            archives.map((x, i) => ({
+              value: i, // two servers can hold the same path
+              label: `${x.name} · ${nodes.items.length > 1 ? `on ${x.server} · ` : ''}${x.recognized ? 'account ' + x.username : 'not recognized'} · ${Number(x.sizeMb).toFixed(1)} MB`,
             })),
           )
         : '<p class="small">No archive found in /home/backups or /var/backups/otono/migrations.</p>') +
@@ -3854,19 +3869,13 @@ async function renderMigrations(content) {
           false,
           packages.items.map((p) => ({ value: p.id, label: p.name })),
         ) +
-        field(
-          'nodeId',
-          'Node',
-          nodes.items[0]?.id,
-          'text',
-          false,
-          nodes.items.map((n) => ({ value: n.id, label: n.name })),
-        ),
+        importServer(nodes),
       async (v) => {
         const r = await api('/api/migrations/restore', {
           method: 'POST',
           body: JSON.stringify({
-            archivePath: v.archivePath,
+            archivePath: archives[Number(v.archivePath)]?.path || '',
+            archiveNodeId: archives[Number(v.archivePath)]?.nodeId || 0,
             accountId: v.accountId ? Number(v.accountId) : 0,
             domain: v.domain,
             email: v.email,

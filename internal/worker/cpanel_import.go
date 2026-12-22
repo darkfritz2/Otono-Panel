@@ -51,7 +51,7 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 	// a site that runs another version than it had is named.
 	oldPHP := map[string][]string{}
 	phpFor := func(domain, want string) string {
-		got := w.installedPHPFor(want, engine)
+		got := w.installedPHPFor(nodeID, want, engine)
 		if want != "" && got != want {
 			oldPHP[want] = append(oldPHP[want], domain+" (runs "+got+")")
 		}
@@ -602,15 +602,24 @@ func txtPolicy(content string) string {
 }
 
 // installedPHPFor returns the PHP version a restored or imported site gets: the one it had
-// when the server has it for the engine's handler (php_versions), else the lowest installed
+// when its server has it for the engine's handler (php_versions, or nodes.php_runtimes of a
+// server besides the panel's own), else the lowest installed
 // version above it (7.4 on a server with 8.1 and 8.3 runs 8.1), else the highest installed
 // one. An empty want returns "": the caller keeps its default.
-func (w *Worker) installedPHPFor(want, engine string) string {
+func (w *Worker) installedPHPFor(nodeID int64, want, engine string) string {
 	if want == "" {
 		return ""
 	}
 	installed := []string{}
-	if rows, err := w.Store.DB.Query("SELECT version,handler FROM php_versions"); err == nil {
+	var runtimes string
+	_ = w.Store.DB.QueryRow("SELECT php_runtimes FROM nodes WHERE id=? AND is_local=0", nodeID).Scan(&runtimes)
+	if runtimes != "" {
+		for _, runtime := range strings.Split(runtimes, ",") {
+			if v, handler, _ := strings.Cut(runtime, "/"); handler == phprt.HandlerFor(engine, v) {
+				installed = append(installed, v)
+			}
+		}
+	} else if rows, err := w.Store.DB.Query("SELECT version,handler FROM php_versions"); err == nil {
 		for rows.Next() {
 			var v, handler string
 			if rows.Scan(&v, &handler) == nil && handler == phprt.HandlerFor(engine, v) {

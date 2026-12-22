@@ -5,11 +5,12 @@ package api
 import (
 	"errors"
 	"net/http"
+	"slices"
 
 	"otonopanel/v3/internal/worker"
 )
 
-const importsHere = "Imported accounts can only be made on the panel's own server so far, and it takes no new accounts: allow them on the Servers page while you import"
+const noServerOpen = "No server takes new accounts now: allow them on the Servers page"
 
 func nodeClosed(name string) string {
 	return "The server " + name + " takes no new accounts (Servers page): choose another one"
@@ -40,14 +41,96 @@ func (s *Server) defaultAccountNode() (id int64, address string, err error) {
 	if err := rows.Err(); err != nil {
 		return 0, "", err
 	}
-	return 0, "", errors.New("No server takes new accounts now: allow them on the Servers page")
+	return 0, "", errors.New(noServerOpen)
 }
 
-// localTakesAccounts: imports work on the panel's own server only.
-func (s *Server) localTakesAccounts() bool {
-	id, err := s.Store.ControlNodeID()
-	var open bool
-	return err == nil && s.Store.DB.QueryRow("SELECT new_accounts FROM nodes WHERE id=?", id).Scan(&open) == nil && open
+// importTarget is a server an imported account can go to. used: its accounts, with the
+// transfers on their way to it.
+type importTarget struct {
+	id      int64
+	address string // for the account's DNS records
+	used    int
+}
+
+// importTargets are the servers that take imported accounts, the least used first.
+func (s *Server) importTargets() ([]importTarget, error) {
+	rows, err := s.Store.DB.Query(`SELECT n.id,n.address,n.is_local,
+			(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id AND a.status<>'terminated')
+			+(SELECT COUNT(*) FROM migrations m WHERE m.node_id=n.id AND m.kind='transfer' AND m.status IN ('queued','running')) AS used
+		FROM nodes n WHERE n.new_accounts=1 AND (n.is_local=1 OR n.status='online')
+		ORDER BY used,n.is_local DESC,n.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []importTarget{}
+	for rows.Next() {
+		var t importTarget
+		var local bool
+		if err := rows.Scan(&t.id, &t.address, &local, &t.used); err != nil {
+			return nil, err
+		}
+		if t.address = worker.PublicAddress(t.address); local {
+			t.address = s.serverIP()
+		}
+		if t.address != "" {
+			list = append(list, t)
+		}
+	}
+	return list, rows.Err()
+}
+
+// spreadImports gives count imported accounts a server each: the chosen one, or, without a
+// choice, the least used, counting the ones it has just given away. It writes the refusal.
+func (s *Server) spreadImports(w http.ResponseWriter, chosen int64, count int) ([]importTarget, bool) {
+	targets, err := s.importTargets()
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return nil, false
+	}
+	if chosen != 0 {
+		targets = slices.DeleteFunc(targets, func(t importTarget) bool { return t.id != chosen })
+	}
+	if len(targets) == 0 {
+		s.refuseImport(w, chosen)
+		return nil, false
+	}
+	out := make([]importTarget, count)
+	for i := range out {
+		least := 0
+		for k := range targets {
+			if targets[k].used < targets[least].used {
+				least = k
+			}
+		}
+		targets[least].used++
+		out[i] = targets[least]
+	}
+	return out, true
+}
+
+// refuseImport says why the chosen server, or every server, takes no imported account.
+func (s *Server) refuseImport(w http.ResponseWriter, chosen int64) {
+	if chosen == 0 {
+		writeError(w, 409, "node_closed", noServerOpen)
+		return
+	}
+	var name, status string
+	var local, open bool
+	if s.Store.DB.QueryRow("SELECT name,status,is_local,new_accounts FROM nodes WHERE id=?", chosen).Scan(&name, &status, &local, &open) != nil {
+		writeError(w, 400, "invalid_node", "Select a valid server")
+		return
+	}
+	switch {
+	case status == "joining":
+		writeError(w, 409, "node_joining", "The server "+name+" has not finished joining the panel yet")
+	case !open:
+		writeError(w, 409, "node_closed", nodeClosed(name))
+	case !local && status != "online":
+		writeError(w, 503, "server_offline", name+" does not answer. The panel tries it again every minute.")
+	default:
+		writeError(w, 409, "not_available", "The panel does not know a public address of the server "+name+": create the account there with its public IP address first, then restore into it")
+	}
 }
 
 // setNodeAccounts: PUT /api/nodes/{id}/new-accounts {enabled}.

@@ -65,8 +65,11 @@ export async function backupRemote(content, ui) {
     const id = chosen;
     box.innerHTML = card('Backups', '<p class="muted">Reading the destination…</p>');
     try {
-      const data = await ui.api(`/api/backup-destinations/${id}/backups`);
-      if (id === chosen && box.isConnected) drawBackups(box, ui, id, data, run);
+      const [data, nodes] = await Promise.all([
+        ui.api(`/api/backup-destinations/${id}/backups`),
+        ui.api('/api/nodes?ready=1'),
+      ]);
+      if (id === chosen && box.isConnected) drawBackups(box, ui, id, data, run, nodes.items);
     } catch (e) {
       if (id === chosen && box.isConnected)
         box.innerHTML = card(
@@ -114,16 +117,16 @@ async function showKey(ui) {
   }
 }
 
-function drawBackups(box, ui, id, data, run) {
+function drawBackups(box, ui, id, data, run, nodes) {
   const { esc } = ui;
   const byUser = new Map();
   for (const a of data.accounts) byUser.set(a.username, [...(byUser.get(a.username) || []), a]); // newest first
-  // An account can be restored here when it is new, or active on this server.
+  // An account can be restored when it is new, or active.
   const state = (username) => {
     const k = data.known[username];
     if (!k) return { text: 'Not in the panel: a new account is made', ok: true, missing: true };
     if (k.status !== 'active') return { text: `${k.status}: cannot be restored`, ok: false };
-    if (!k.local) return { text: 'On another server: restore it there', ok: false };
+    if (!k.local) return { text: `On ${k.server}: files and databases are overwritten`, ok: true };
     return byUser.get(username)[0].userExists
       ? { text: 'On this server: files and databases are overwritten', ok: true }
       : { text: 'In the panel, files missing', ok: true, missing: true };
@@ -156,7 +159,14 @@ function drawBackups(box, ui, id, data, run) {
     card(
       '3. Accounts',
       rows.length
-        ? `${!panelFirst && data.accounts.some((a) => a.encrypted) ? '<p class="small muted">Encrypted backups open with the backup key of the server that made them. On a new server the panel restore brings it back.</p>' : ''}${panelFirst ? '<p role="note"><strong>Restore the panel first.</strong> Accounts restored before it are made new, with the default package.</p>' : ''}<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><input id="br-q" type="search" placeholder="Search accounts" aria-label="Search accounts" style="max-width:220px"><button class="btn sm" id="br-all">Select all shown</button><button class="btn sm" id="br-none">Select none</button><button class="btn primary" id="br-go">Restore selected</button><span class="small muted" id="br-count"></span></div><div class="table-wrap" style="max-height:480px;overflow:auto"><table><thead><tr><th></th><th>Account</th><th>Here</th><th>Backup</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+        ? `${!panelFirst && data.accounts.some((a) => a.encrypted) ? '<p class="small muted">Encrypted backups open with the backup key of the server that made them. On a new server the panel restore brings it back.</p>' : ''}${panelFirst ? '<p role="note"><strong>Restore the panel first.</strong> Accounts restored before it are made new, with the default package.</p>' : ''}<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><input id="br-q" type="search" placeholder="Search accounts" aria-label="Search accounts" style="max-width:220px"><button class="btn sm" id="br-all">Select all shown</button><button class="btn sm" id="br-none">Select none</button>${
+            nodes.length > 1
+              ? `<select id="br-node" aria-label="Server for new accounts"><option value="">New accounts: the server with the fewest</option>${nodes
+                  .filter((n) => n.newAccounts)
+                  .map((n) => `<option value="${esc(String(n.id))}">New accounts on ${esc(n.name)}</option>`)
+                  .join('')}</select>`
+              : ''
+          }<button class="btn primary" id="br-go">Restore selected</button><span class="small muted" id="br-count"></span></div><div class="table-wrap" style="max-height:480px;overflow:auto"><table><thead><tr><th></th><th>Account</th><th>Here</th><th>Backup</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
         : '<p class="muted">No account backup of this panel here.</p>',
     ) +
     (left.length ? `<p class="small muted">${left.map(esc).join(' ')}</p>` : '');
@@ -196,7 +206,7 @@ function drawBackups(box, ui, id, data, run) {
       .filter((s) => users.includes(s.dataset.brFile))
       .map((s) => s.value);
     const warn = over.length
-      ? `\n\nThese are on this server now, and their files, databases, cron jobs and certificates are overwritten: ${over.slice(0, 20).join(', ')}${over.length > 20 ? ` and ${over.length - 20} more` : ''}. This cannot be undone.`
+      ? `\n\nThese are in the panel now, and their files, databases, cron jobs and certificates are overwritten: ${over.slice(0, 20).join(', ')}${over.length > 20 ? ` and ${over.length - 20} more` : ''}. This cannot be undone.`
       : '';
     if (!confirm(`Restore ${users.length} account(s)? They are fetched and restored one after the other.${warn}`))
       return;
@@ -204,7 +214,7 @@ function drawBackups(box, ui, id, data, run) {
     try {
       await ui.api(`/api/backup-destinations/${id}/restore-accounts`, {
         method: 'POST',
-        body: JSON.stringify({ names }),
+        body: JSON.stringify({ names, nodeId: Number(document.getElementById('br-node')?.value || 0) }),
       });
       ui.toast('Restores queued: their progress is under Transfers & migration');
       ui.navigate('/migrations');

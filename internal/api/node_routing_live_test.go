@@ -127,6 +127,7 @@ func TestLiveNodeRouting(t *testing.T) {
 	serverPagesLive(t, l, admin, own, other, second, accountID)
 	mailNamesLive(t, l, admin, own, other, second, accountID)
 	newAccountsLive(t, l, admin, second)
+	importsLive(t, l, admin, own, other, second)
 }
 
 // newAccountsLive: a server that is switched off takes no new account by any way.
@@ -167,14 +168,27 @@ func newAccountsLive(t *testing.T, l *liveTest, admin *person, second int64) {
 	placed("zzopen", second, "198.51.100.7")
 	whmcs("zzwhmtwo")
 	placed("zzwhmtwo", second, "198.51.100.7")
-	if code, out := admin.call("POST", "/api/migrations/batch", map[string]any{"host": "source.example", "whmUser": "root", "password": "x", "accounts": []string{"zzmoved"}, "packageId": pkg}); code != 409 || errorCode(out) != "node_closed" {
-		t.Errorf("a transfer to a panel server that takes no accounts: %d %v", code, out)
-	}
 	destination := l.exec("INSERT INTO backup_destinations(name,type,config,secret,enabled) VALUES ('zz-off','local','{}','{}',0)")
-	if code, out := admin.call("POST", "/api/backup-destinations/"+security.Itoa(destination)+"/restore-accounts", map[string]any{"names": []string{"cpmove-zzgone-20261220T024100Z.tar"}}); code != 409 || errorCode(out) != "node_closed" {
-		t.Errorf("an account from a backup destination: %d %v", code, out)
+	imports := map[string]map[string]any{
+		"/api/migrations/batch":    {"host": "source.example", "whmUser": "root", "password": "x", "accounts": []string{"zzmoved"}, "packageId": pkg},
+		"/api/migrations/transfer": {"host": "source.example", "cpanelUser": "zzmoved", "password": "x"},
+		"/api/backup-destinations/" + security.Itoa(destination) + "/restore-accounts": {"names": []string{"cpmove-zzgone-20261220T024100Z.tar"}},
 	}
+	refused := func(what string, node int64) {
+		t.Helper()
+		for path, body := range imports {
+			body["nodeId"] = node
+			if code, out := admin.call("POST", path, body); code != 409 || errorCode(out) != "node_closed" {
+				t.Errorf("%s, %s: %d %v", path, what, code, out)
+			}
+		}
+	}
+	refused("the chosen server takes no accounts", local)
 	set(second, false)
+	refused("no server takes accounts", 0)
+	if l.count("SELECT COUNT(*) FROM migrations WHERE status='queued'") != 0 {
+		t.Error("a refused import left a row")
+	}
 	if out := whmcs("zzwhmthree"); out["result"] == "success" {
 		t.Error("WHMCS made an account while no server takes any")
 	}
@@ -186,6 +200,74 @@ func newAccountsLive(t *testing.T, l *liveTest, admin *person, second int64) {
 	if l.count("SELECT COUNT(*) FROM audit_logs WHERE action='node.new_accounts'") != 4 {
 		t.Error("the switch is not in the audit log")
 	}
+}
+
+// importsLive: imported accounts go to the least used server or the chosen one, wherever their
+// archive is, and get that server's address.
+func importsLive(t *testing.T, l *liveTest, admin *person, own, other *limitsAgent, second int64) {
+	local, _ := l.s.Store.ControlNodeID()
+	pkg := l.count("SELECT MIN(id) FROM packages")
+	accounts := func(node int64) int {
+		return l.count("SELECT COUNT(*) FROM accounts WHERE node_id=? AND status<>'terminated'", node)
+	}
+	on := func(node int64) int {
+		return l.count("SELECT COUNT(*) FROM migrations WHERE kind='transfer' AND status='queued' AND node_id=?", node)
+	}
+	users := []string{}
+	for i := 0; i < 20; i++ {
+		users = append(users, "zzmany"+strconv.Itoa(i))
+	}
+	batch := map[string]any{"host": "source.example", "whmUser": "root", "password": "x", "accounts": users, "packageId": pkg}
+	admin.want(202, "POST", "/api/migrations/batch", batch)
+	if a, b := accounts(local)+on(local), accounts(second)+on(second); a-b > 1 || b-a > 1 || on(local)+on(second) != 20 {
+		t.Errorf("20 transfers are not spread: %d and %d accounts", a, b)
+	}
+	admin.want(200, "POST", "/api/migrations/cancel", map[string]any{})
+	batch["nodeId"] = second
+	admin.want(202, "POST", "/api/migrations/batch", batch)
+	if on(second) != 20 {
+		t.Errorf("%d of 20 transfers are on the chosen server", on(second))
+	}
+	admin.want(200, "POST", "/api/migrations/cancel", map[string]any{})
+
+	// An archive on the panel's server, for an account on the other one; and the other way round.
+	archive := func(user string) map[string]map[string]any {
+		return map[string]map[string]any{"migration.inspect": {"username": user, "format": "cpanel", "domain": user + ".test"},
+			"migration.archives": {"items": []any{map[string]any{"path": "/home/backups/" + user + ".tar.gz"}}, "problems": []any{}}}
+	}
+	placed := func(user string, node, archiveNode int64, address string) {
+		t.Helper()
+		if l.count("SELECT COUNT(*) FROM accounts a JOIN migrations m ON m.account_id=a.id JOIN sites s ON s.account_id=a.id JOIN dns_zones z ON z.account_id=a.id JOIN dns_records r ON r.zone_id=z.id AND r.type='A' AND r.name='@' WHERE a.username=? AND a.node_id=? AND s.node_id=? AND z.node_id=? AND m.node_id=? AND a.ip_address=? AND r.content=?", user, node, node, node, archiveNode, address, address) != 1 {
+			t.Errorf("%s is not on server %d with its archive on %d and the address %s", user, node, archiveNode, address)
+		}
+	}
+	own.results, other.results = archive("zzarcone"), archive("zzarctwo")
+	list := admin.want(200, "GET", "/api/migrations/archives", nil)["items"].([]any)
+	if len(list) != 2 || list[1].(map[string]any)["server"] != "zz-two" {
+		t.Errorf("the archives of both servers: %v", list)
+	}
+	admin.want(202, "POST", "/api/migrations/restore", map[string]any{"archivePath": "/home/backups/zzarcone.tar.gz", "nodeId": second})
+	placed("zzarcone", second, local, "198.51.100.7")
+	admin.want(202, "POST", "/api/migrations/restore", map[string]any{"archivePath": "/home/backups/zzarctwo.tar.gz", "archiveNodeId": second, "nodeId": local})
+	placed("zzarctwo", local, second, l.s.serverIP())
+	// Without a choice an archive stays on its server.
+	other.results = archive("zzarcstay")
+	admin.want(202, "POST", "/api/migrations/restore", map[string]any{"archivePath": "/home/backups/zzarcstay.tar.gz", "archiveNodeId": second})
+	placed("zzarcstay", second, second, "198.51.100.7")
+	// Over an account on the other server.
+	id := l.count("SELECT id FROM accounts WHERE username='zzarcone'")
+	own.results = archive("zzarcone")
+	admin.want(202, "POST", "/api/migrations/restore", map[string]any{"archivePath": "/home/backups/zzarcone.tar.gz", "accountId": id})
+	if l.count("SELECT COUNT(*) FROM jobs j JOIN migrations m ON m.id=JSON_VALUE(j.payload,'$.migrationId') WHERE j.type='migration.restore' AND JSON_VALUE(j.payload,'$.accountId')=? AND m.node_id=?", id, local) != 2 {
+		t.Error("want two restores of the account, both from the panel's server")
+	}
+	// The worker's call after a transfer.
+	other.results = archive("zzarcbatch")
+	admins := l.count("SELECT MIN(id) FROM users WHERE role='admin'")
+	if _, err := l.s.RestoreTransferred(int64(admins), "/var/backups/otono/migrations/zzarcbatch.tar.gz", second, int64(pkg), second, nil); err != nil {
+		t.Error(err)
+	}
+	placed("zzarcbatch", second, second, "198.51.100.7")
 }
 
 // mailNamesLive: mail programs are told the name of the server the domain is on, and the

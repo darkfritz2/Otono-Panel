@@ -322,4 +322,66 @@ func TestNodeRoutingLive(t *testing.T) {
 	if own, other := took("ssl.hostname", ""); own != 1 || other != 0 {
 		t.Errorf("the panel's own certificate: %d calls on its server, %d on the other, want 1 and 0", own, other)
 	}
+
+	importedArchives(t, w, exec, took, func(server, op string, answer map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		results[server+" "+op] = answer
+	}, accountID, second)
+}
+
+// importedArchives: a transfer runs on the server it was given, and a restore first copies its
+// archive to the account's server.
+func importedArchives(t *testing.T, w *Worker, exec func(string, ...any) int64, took func(string, string) (int, int), answer func(server, op string, result map[string]any), accountID, second int64) {
+	exec("UPDATE nodes SET php_runtimes='8.1/fpm,8.3/fpm' WHERE id=?", second)
+	exec("DELETE FROM php_versions")
+	exec("INSERT INTO php_versions(version,handler,fpm_binary,fpm_service,ini_path,extensions,ini) VALUES ('7.4','fpm','','','','[]','{}')")
+	if v := w.installedPHPFor(second, "7.4", "apache"); v != "8.1" {
+		t.Errorf("PHP 7.4 on a server with 8.1 and 8.3 becomes %q", v)
+	}
+	if v := w.installedPHPFor(0, "7.4", "apache"); v != "7.4" {
+		t.Errorf("PHP 7.4 on the panel's own server becomes %q", v)
+	}
+
+	migration := exec("INSERT INTO migrations(kind,username,status,archive_path,account_id) VALUES ('restore','zzroute','queued','/var/backups/otono/migrations/fetched-cpmove-zzroute-20261220T024100Z.tar',?)", accountID)
+	answer("own", "backup.read", map[string]any{"data": "eA==", "read": 1, "size": 1})
+	answer("other", "migration.upload.chunk", map[string]any{"archivePath": "/var/backups/otono/migrations/fetched-copy.tar"})
+	answer("other", "migration.inspect", map[string]any{"userExists": true})
+	answer("other", "migration.restore", map[string]any{})
+	took("", "")
+	id := exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)",
+		`{"migrationId":`+security.Itoa(migration)+`,"accountId":`+security.Itoa(accountID)+`,"existing":true}`)
+	if err := w.processOne(); err != nil {
+		t.Fatal(err)
+	}
+	var status, note, path string
+	for i := 0; i < 100 && status != "completed" && status != "failed"; i++ { // it runs beside the queue
+		time.Sleep(50 * time.Millisecond)
+		_ = w.Store.DB.QueryRow("SELECT status,COALESCE(error,'') FROM jobs WHERE id=?", id).Scan(&status, &note)
+	}
+	if status != "completed" {
+		t.Fatalf("restore of an archive on the panel's server: %s %s", status, note)
+	}
+	var node int64
+	_ = w.Store.DB.QueryRow("SELECT archive_path,node_id FROM migrations WHERE id=?", migration).Scan(&path, &node)
+	if path != "/var/backups/otono/migrations/fetched-copy.tar" || node != second {
+		t.Errorf("the restore's archive is %s on server %d", path, node)
+	}
+	if own, other := took("migration.restore", "fetched-copy.tar"); own != 0 || other != 1 {
+		t.Errorf("restore of the copy: %d calls on the panel's server, %d on the account's, want 0 and 1", own, other)
+	}
+
+	// A server that is gone: the panel's own does not take the transfer over.
+	exec("UPDATE jobs SET status='completed' WHERE status='queued'") // what the restore queued
+	transfer := exec("INSERT INTO migrations(kind,source_host,source_account,status,node_id) VALUES ('transfer','source.example','zzmoved','queued',999999)")
+	exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.transfer','queued',?)", `{"migrationId":`+security.Itoa(transfer)+`}`)
+	if err := w.processOne(); err != nil {
+		t.Fatal(err)
+	}
+	if _ = w.Store.DB.QueryRow("SELECT status,message FROM migrations WHERE id=?", transfer).Scan(&status, &note); status != "failed" {
+		t.Errorf("a transfer to a server that is gone: %s %s", status, note)
+	}
+	if own, other := took("migration.transfer", ""); own != 0 || other != 0 {
+		t.Error("a transfer to a server that is gone was started elsewhere")
+	}
 }

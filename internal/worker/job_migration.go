@@ -11,13 +11,17 @@ import (
 	"strings"
 	"time"
 
+	"otonopanel/v3/internal/agent"
 	"otonopanel/v3/internal/security"
 )
 
 // jobMigrationTransfer makes a backup on the old cPanel server and downloads it; the agent works in the background and this job polls it.
 func (w *Worker) jobMigrationTransfer(j *job) {
-	var host, account, endpoint string
-	if err := w.Store.DB.QueryRow(`SELECT source_host,source_account,(SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1) FROM migrations WHERE id=?`, j.payload.MigrationID).Scan(&host, &account, &endpoint); err != nil {
+	// On the server the account goes to, so that nothing passes through the panel's.
+	var endpoint string
+	var node int64
+	if err := w.Store.DB.QueryRow(`SELECT n.id,n.endpoint FROM migrations m JOIN nodes n ON n.id=COALESCE(m.node_id,(SELECT id FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1)) WHERE m.id=?`, j.payload.MigrationID).Scan(&node, &endpoint); err != nil {
+		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message='its server is no longer in the panel',finished_at=UTC_TIMESTAMP(3) WHERE id=?", j.payload.MigrationID)
 		j.fail(err.Error())
 		return
 	}
@@ -71,7 +75,7 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 					if direct, _ := state["direct"].(bool); direct {
 						remote = raw
 					}
-					restore, err := w.RestoreNew(j.payload.RestoreAs, archive, j.payload.PackageID, remote)
+					restore, err := w.RestoreNew(j.payload.RestoreAs, archive, node, j.payload.PackageID, node, remote)
 					if err != nil && remote != nil {
 						fail(err.Error())
 						return
@@ -115,8 +119,61 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 	})
 }
 
+// copyArchive copies an archive from one server to another through the panel, which is the only
+// one that reaches both. The copy has a fetched archive's name: dropFetched removes it after the
+// restore. An unfinished one is removed by the agent (migration.upload.chunk, migration.archives).
+func (w *Worker) copyArchive(j *job, from, to, archive, username string) (string, error) {
+	ext := ".tar.gz"
+	if strings.HasSuffix(archive, ".tar") {
+		ext = ".tar"
+	}
+	name := fetchedPrefix + "cpmove-" + username + "-" + time.Now().UTC().Format("20060102T150405Z") + ext
+	var client agent.Client // not w.Agent: that asks for the job's log lines beside every call
+	send := func(chunk map[string]any) (map[string]any, error) {
+		chunk["name"] = name
+		return client.Call(to, "migration.upload.chunk", chunk)
+	}
+	size, shown := int64(-1), -1
+	for offset := int64(0); offset != size; {
+		part, err := client.Call(from, "backup.read", map[string]any{"path": archive, "offset": offset, "limit": 1 << 20})
+		read, _ := part["read"].(float64)
+		total, _ := part["size"].(float64)
+		if err == nil && (read <= 0 || size >= 0 && int64(total) != size) {
+			err = errors.New("the archive changed while it was copied")
+		}
+		if err == nil {
+			_, err = send(map[string]any{"data": part["data"], "offset": offset})
+		}
+		if err != nil {
+			_, _ = send(map[string]any{"abort": true})
+			return "", fmt.Errorf("copy the archive to the account's server: %w", err)
+		}
+		offset, size = offset+int64(read), int64(total)
+		if percent := int(offset * 20 / size); percent != shown {
+			shown = percent
+			step := fmt.Sprintf("copying the archive to the account's server: %d of %d MB", offset>>20, size>>20)
+			j.log.agentLines([]string{time.Now().Format("15:04:05") + " " + step}, percent)
+			_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=?,message=? WHERE id=?", percent, step, j.payload.MigrationID)
+		}
+	}
+	done, err := send(map[string]any{"done": true})
+	if err != nil {
+		return "", fmt.Errorf("copy the archive to the account's server: %w", err)
+	}
+	path, _ := done["archivePath"].(string)
+	return path, nil
+}
+
+// archiveAway reports whether the archive of a restore is on another server than its account.
+func (w *Worker) archiveAway(migrationID int64) (away bool) {
+	_ = w.Store.DB.QueryRow(`SELECT a.node_id<>COALESCE(m.node_id,(SELECT id FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1))
+		FROM migrations m JOIN accounts a ON a.id=m.account_id WHERE m.id=?`, migrationID).Scan(&away)
+	return away
+}
+
 // jobMigrationRestore brings an archive (cPanel's or our own) into an account. A direct copy from
-// the cPanel server can take hours, so it runs beside the queue.
+// the cPanel server, or of the archive from another server, can take hours, so it runs beside the
+// queue.
 func (w *Worker) jobMigrationRestore(j *job) {
 	var raw struct {
 		Password string
@@ -124,7 +181,11 @@ func (w *Worker) jobMigrationRestore(j *job) {
 	}
 	_ = json.Unmarshal(j.raw, &raw)
 	if raw.Remote == nil {
-		w.migrationRestore(j, nil)
+		if w.archiveAway(j.payload.MigrationID) {
+			w.background(j.finish, func() { w.migrationRestore(j, nil) })
+		} else {
+			w.migrationRestore(j, nil)
+		}
 		return
 	}
 	w.background(j.finish, func() {
@@ -149,9 +210,12 @@ func (w *Worker) jobMigrationRestore(j *job) {
 }
 
 func (w *Worker) migrationRestore(j *job, remote map[string]any) {
-	var archive, username, home, domain, endpoint, accountStatus string
-	var accountID int64
-	if err := w.Store.DB.QueryRow(`SELECT m.archive_path,a.username,a.home_dir,a.domain,n.endpoint,a.status,a.id FROM migrations m JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id WHERE m.id=?`, j.payload.MigrationID).Scan(&archive, &username, &home, &domain, &endpoint, &accountStatus, &accountID); err != nil {
+	var archive, username, home, domain, endpoint, archiveEndpoint, accountStatus string
+	var accountID, nodeID, archiveNode int64
+	if err := w.Store.DB.QueryRow(`SELECT m.archive_path,a.username,a.home_dir,a.domain,n.endpoint,a.status,a.id,n.id,f.id,f.endpoint
+		FROM migrations m JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id
+		JOIN nodes f ON f.id=COALESCE(m.node_id,(SELECT id FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1))
+		WHERE m.id=?`, j.payload.MigrationID).Scan(&archive, &username, &home, &domain, &endpoint, &accountStatus, &accountID, &nodeID, &archiveNode, &archiveEndpoint); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message='target account no longer exists',finished_at=UTC_TIMESTAMP(3) WHERE id=? AND status IN ('queued','running')", j.payload.MigrationID)
 		}
@@ -164,11 +228,26 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 		j.fail(message)
 		return
 	}
-	_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=25,message='extracting archive' WHERE id=?", j.payload.MigrationID)
 	failMigration := func(message string) {
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, j.payload.MigrationID)
 		j.fail(message)
 	}
+	if archiveNode != nodeID {
+		copied, err := w.copyArchive(j, archiveEndpoint, endpoint, archive, username)
+		if err != nil {
+			failMigration(err.Error())
+			return
+		}
+		// Noted at once: a rebuild runs this job again, and the copy is there then.
+		if _, err := w.Store.DB.Exec("UPDATE migrations SET archive_path=?,node_id=? WHERE id=?", copied, nodeID, j.payload.MigrationID); err != nil {
+			w.dropFetched(endpoint, copied)
+			failMigration(err.Error())
+			return
+		}
+		w.dropFetched(archiveEndpoint, archive) // one an administrator put there stays
+		archive = copied
+	}
+	_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=25,message='extracting archive' WHERE id=?", j.payload.MigrationID)
 	info, err := w.Agent.Call(endpoint, "migration.inspect", map[string]any{"archivePath": archive, "username": username})
 	if err != nil {
 		failMigration(err.Error())
@@ -280,6 +359,7 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 		message = string(r[:980]) + " (audit log)"
 	}
 	_, _ = w.Store.DB.Exec("UPDATE migrations SET status='completed',progress=100,message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, j.payload.MigrationID)
+	w.dropFetched(endpoint, archive)
 	// Imported mail lands in /var/vmail; it moves into the account home like all mail.
 	_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'mail.home.move','queued',JSON_OBJECT('mailboxId',b.id)
 			FROM mailboxes b JOIN mail_domains m ON m.id=b.domain_id WHERE m.account_id=?`, accountID)
