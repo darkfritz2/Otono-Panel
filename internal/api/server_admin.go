@@ -5,7 +5,9 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/netip"
 	"regexp"
@@ -39,7 +41,7 @@ func (s *Server) adminServices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		result, ok := s.serverCall(w, "system.services", map[string]any{})
+		result, ok := s.chosenCall(w, r, "system.services", map[string]any{})
 		if ok {
 			writeJSON(w, 200, result)
 		}
@@ -49,7 +51,7 @@ func (s *Server) adminServices(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	result, ok := s.serverCall(w, "system.service", map[string]any{"unit": body.Unit, "action": body.Action})
+	result, ok := s.chosenCall(w, r, "system.service", map[string]any{"unit": body.Unit, "action": body.Action})
 	if ok {
 		writeJSON(w, 200, result)
 	}
@@ -61,7 +63,7 @@ func (s *Server) adminProcesses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		result, ok := s.serverCall(w, "system.processes", map[string]any{"limit": 100})
+		result, ok := s.chosenCall(w, r, "system.processes", map[string]any{"limit": 100})
 		if ok {
 			writeJSON(w, 200, result)
 		}
@@ -74,7 +76,7 @@ func (s *Server) adminProcesses(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	result, ok := s.serverCall(w, "system.kill", map[string]any{"pid": body.PID, "signal": body.Signal})
+	result, ok := s.chosenCall(w, r, "system.kill", map[string]any{"pid": body.PID, "signal": body.Signal})
 	if ok {
 		writeJSON(w, 200, result)
 	}
@@ -304,7 +306,22 @@ func (s *Server) adminDNSClusters(w http.ResponseWriter, r *http.Request) {
 		if endpoint, err := s.localEndpoint(); err == nil {
 			info, _ = s.Agent.Call(endpoint, "dns.cluster.info", map[string]any{})
 		}
-		writeJSON(w, 200, map[string]any{"items": items, "public": info["public"], "setup": info["setup"]})
+		// Each further server sends its own zones, with a key of its own: a peer needs the
+		// lines of every server.
+		servers := []map[string]any{}
+		for _, n := range s.otherNodes() {
+			var other map[string]any
+			err := errors.New("offline")
+			if n.online {
+				other, err = s.Agent.Call(n.endpoint, "dns.cluster.info", map[string]any{})
+			}
+			server := map[string]any{"name": n.name, "public": other["public"], "setup": other["setup"]}
+			if err != nil {
+				server["error"] = "This server did not answer"
+			}
+			servers = append(servers, server)
+		}
+		writeJSON(w, 200, map[string]any{"items": items, "public": info["public"], "setup": info["setup"], "servers": servers})
 	case http.MethodPost:
 		var body struct{ Name, Peer string }
 		if !decode(w, r, &body) {
@@ -363,33 +380,92 @@ func dnsPeerOK(peer string) bool {
 	return err == nil
 }
 
-// applyDNSCluster gives the agent the whole list of peers, without the one being removed
-// (except). It writes the error of a refused list.
-// shortcut: the zones of the first node only; call every node when zones live on more than one.
-func (s *Server) applyDNSCluster(w http.ResponseWriter, except int64) bool {
+// dnsPeers is the whole list of peers, without the one being removed (except).
+func (s *Server) dnsPeers(except int64) ([]string, error) {
 	rows, err := s.Store.DB.Query("SELECT peer FROM dns_clusters WHERE id<>? ORDER BY id", except)
 	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
-		return false
+		return nil, err
 	}
 	defer rows.Close()
 	peers := []string{}
 	for rows.Next() {
 		var peer string
 		if err := rows.Scan(&peer); err != nil {
-			writeError(w, 500, "internal_error", err.Error())
-			return false
+			return nil, err
 		}
 		if dnsPeerOK(peer) {
 			peers = append(peers, peer)
 		} // else a host name an older version saved: it copies nothing and must not block the others
 	}
-	if err := rows.Err(); err != nil {
+	return peers, rows.Err()
+}
+
+type otherNode struct {
+	name, endpoint string
+	online         bool
+}
+
+// otherNodes are the servers besides the panel's own that have joined.
+func (s *Server) otherNodes() []otherNode {
+	rows, err := s.Store.DB.Query("SELECT name,endpoint,status='online' FROM nodes WHERE is_local=0 AND status<>'joining' ORDER BY id")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var nodes []otherNode
+	for rows.Next() {
+		var n otherNode
+		if rows.Scan(&n.name, &n.endpoint, &n.online) == nil {
+			nodes = append(nodes, n)
+		}
+	}
+	return nodes
+}
+
+// applyDNSCluster gives the agents the whole list of peers, without the one being removed
+// (except). It writes the error of a list the panel's own server refused.
+// shortcut: another server that does not take the list now gets it when it answers again
+// after having been away (nodeOnline), not before; a retry per server when that is too late.
+func (s *Server) applyDNSCluster(w http.ResponseWriter, except int64) bool {
+	peers, err := s.dnsPeers(except)
+	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return false
 	}
-	_, ok := s.serverCall(w, "dns.cluster.apply", map[string]any{"peers": peers})
-	return ok
+	if _, ok := s.serverCall(w, "dns.cluster.apply", map[string]any{"peers": peers}); !ok {
+		return false
+	}
+	for _, n := range s.otherNodes() {
+		if !n.online { // gets them when it answers again (nodeOnline)
+			continue
+		}
+		if _, err := s.Agent.Call(n.endpoint, "dns.cluster.apply", map[string]any{"peers": peers}); err != nil {
+			log.Printf("DNS peers on the server %s: %v", n.name, err)
+		}
+	}
+	return true
+}
+
+// nodeDNS gives another server the DNS peers, and opens its name server to the internet
+// when the panel's own is open: the zones of its accounts must be answered like the others.
+func (s *Server) nodeDNS(endpoint string) {
+	peers, err := s.dnsPeers(0)
+	if err == nil {
+		_, err = s.Agent.Call(endpoint, "dns.cluster.apply", map[string]any{"peers": peers})
+	}
+	if err != nil {
+		log.Printf("DNS peers on %s: %v", endpoint, err)
+		return
+	}
+	var own string
+	if s.Store.ControlEndpoint(&own) != nil {
+		return
+	}
+	if info, err := s.Agent.Call(own, "dns.cluster.info", map[string]any{}); err == nil && info["public"] == true {
+		if _, err := s.Agent.Call(endpoint, "dns.public", map[string]any{}); err != nil {
+			log.Printf("open the name server on %s: %v", endpoint, err)
+		}
+	}
 }
 
 // openDNS: POST /api/server/dns-public. The name server answers the internet for the panel's zones.
@@ -400,6 +476,14 @@ func (s *Server) openDNS(w http.ResponseWriter, r *http.Request) {
 	result, ok := s.serverCall(w, "dns.public", map[string]any{})
 	if !ok {
 		return
+	}
+	for _, n := range s.otherNodes() { // the zones of their accounts are answered there
+		if !n.online {
+			continue
+		}
+		if _, err := s.Agent.Call(n.endpoint, "dns.public", map[string]any{}); err != nil {
+			log.Printf("open the name server on the server %s: %v", n.name, err)
+		}
 	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "dns.public", "server", "dns", map[string]any{"ip": clientIP(r)})
 	writeJSON(w, 200, result)

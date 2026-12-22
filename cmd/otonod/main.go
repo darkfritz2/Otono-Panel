@@ -193,6 +193,9 @@ func main() {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return agent.Credentials{}, err
 		}
+		if key, err = security.OpenNodeKey(key); err != nil {
+			return agent.Credentials{}, fmt.Errorf("the key for this node cannot be opened: %w", err)
+		}
 		return agent.Credentials{CACert: ca, ClientCert: cert, ClientKey: key, Fingerprint: fingerprint}, nil
 	})
 
@@ -212,6 +215,7 @@ func main() {
 	queue.RestoreNew = apiServer.RestoreTransferred
 	queue.FeaturesChanged = api.RedisSweepSoon
 	queue.RestoreSettings, queue.RestoreZone = apiServer.RestoreSettings, apiServer.RestoreZone
+	go apiServer.WatchNodes(ctx)
 	queue.Start(ctx)
 	current.Store(box{rec.Wrap(apiServer.Handler())})
 	rec.SetDown(nil)

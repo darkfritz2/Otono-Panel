@@ -146,9 +146,13 @@ func (s *Server) mayKeepPMA(r *http.Request) bool {
 // endPMA closes a user's phpMyAdmin: it has its own session, with a database user of its own.
 // False: the agent did not do it, and it stays open until it ends by itself within the hour.
 func (s *Server) endPMA(userID int64) bool {
-	endpoint, err := s.localEndpoint()
-	if err == nil {
-		_, err = s.Agent.Call(endpoint, "pma.sso.end", map[string]any{"owner": "u" + security.Itoa(userID)})
+	// On every server: phpMyAdmin is opened on the server of the account, and a user may
+	// have access to accounts on several.
+	endpoints, err := s.Store.NodeEndpoints()
+	for _, endpoint := range endpoints { // one that fails does not keep the others open
+		if _, failed := s.Agent.Call(endpoint, "pma.sso.end", map[string]any{"owner": "u" + security.Itoa(userID)}); failed != nil {
+			err = failed
+		}
 	}
 	if err != nil {
 		log.Printf("close phpMyAdmin of user %d: %v", userID, err)

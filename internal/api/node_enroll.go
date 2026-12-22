@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"otonopanel/v3/internal/security"
 )
 
 // enrollNode creates a per-node CA, server certificate and client certificate.
@@ -20,16 +22,23 @@ func (s *Server) enrollNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_id", "Invalid node")
 		return
 	}
+	if sessionFrom(r) == nil { // the answer holds a key the panel trusts as root
+		writeError(w, 403, "forbidden", "Sign in to the panel for this")
+		return
+	}
 	var name, hostname string
-	if err := s.Store.DB.QueryRow("SELECT name,hostname FROM nodes WHERE id=?", id).Scan(&name, &hostname); err != nil {
+	var joined bool
+	if err := s.Store.DB.QueryRow("SELECT name,hostname,joined_at IS NOT NULL FROM nodes WHERE id=?", id).Scan(&name, &hostname, &joined); err != nil {
 		writeError(w, 404, "not_found", "Node not found")
 		return
 	}
-	var localEndpoint string
-	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&localEndpoint)
-	if localEndpoint == "" {
-		_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&localEndpoint)
+	// New keys here would not reach that server: the panel could not speak to it any more.
+	if joined {
+		writeError(w, 409, "conflict", "This server joined with the command and has its keys")
+		return
 	}
+	var localEndpoint string
+	_ = s.Store.ControlEndpoint(&localEndpoint)
 	if localEndpoint == "" {
 		writeError(w, 409, "no_agent", "No local agent is available")
 		return
@@ -52,7 +61,7 @@ func (s *Server) enrollNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "enroll_failed", "Agent returned incomplete enrollment material")
 		return
 	}
-	_, err = s.Store.DB.Exec("UPDATE nodes SET agent_ca=?,agent_client_cert=?,agent_client_key=?,cert_fingerprint=?,cert_expires_at=? WHERE id=?", ca, clientCert, clientKey, fingerprint, expires, id)
+	_, err = s.Store.DB.Exec("UPDATE nodes SET agent_ca=?,agent_client_cert=?,agent_client_key=?,cert_fingerprint=?,cert_expires_at=? WHERE id=?", ca, clientCert, security.SealNodeKey(clientKey), fingerprint, expires, id)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

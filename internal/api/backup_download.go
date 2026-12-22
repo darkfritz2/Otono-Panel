@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"otonopanel/v3/internal/store"
 )
 
 // backupDownload streams one backup. accountID 0 is an administrator; any other value
@@ -25,7 +27,7 @@ func (s *Server) backupDownload(w http.ResponseWriter, r *http.Request, accountI
 	var snapshot, archive, encrypted, endpoint string
 	var owner int64
 	var finished sql.NullTime
-	err := s.Store.DB.QueryRow(`SELECT COALESCE(b.account_id,0),b.path,b.archive_path,b.encrypted_path,n.endpoint,b.finished_at FROM backups b LEFT JOIN accounts a ON a.id=b.account_id JOIN nodes n ON n.id=COALESCE(a.node_id,(SELECT MIN(id) FROM nodes)) WHERE b.id=?`, id).Scan(&owner, &snapshot, &archive, &encrypted, &endpoint, &finished)
+	err := s.Store.DB.QueryRow(`SELECT COALESCE(b.account_id,0),b.path,b.archive_path,b.encrypted_path,n.endpoint,b.finished_at FROM backups b LEFT JOIN accounts a ON a.id=b.account_id JOIN nodes n ON n.id=`+store.BackupNode+` WHERE b.id=?`, id).Scan(&owner, &snapshot, &archive, &encrypted, &endpoint, &finished)
 	if err != nil {
 		writeError(w, 404, "not_found", "Backup not found")
 		return

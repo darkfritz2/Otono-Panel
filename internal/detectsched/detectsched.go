@@ -169,7 +169,7 @@ type node struct {
 }
 
 func nodes(db *sql.DB) []node {
-	rows, err := db.Query("SELECT id,endpoint FROM nodes")
+	rows, err := db.Query("SELECT id,endpoint FROM nodes WHERE status<>'joining'")
 	if err != nil {
 		return nil
 	}

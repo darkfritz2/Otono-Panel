@@ -390,7 +390,7 @@ func (s *Server) newAddressTaken(ip string) *actionError {
 		UNION ALL SELECT 'the reseller',u.username FROM reseller_ips i JOIN resellers r ON r.id=i.reseller_id JOIN users u ON u.id=r.user_id WHERE i.ip_address=?`,
 		func(kind, name string) { use = kind + " " + name }, ip, ip)
 	if err == nil {
-		err = s.eachPair("SELECT name,endpoint FROM nodes", func(name, endpoint string) {
+		err = s.eachPair("SELECT name,endpoint FROM nodes WHERE status<>'joining'", func(name, endpoint string) {
 			if endpointIP(endpoint) == ip {
 				use = "the server " + name
 			}
@@ -573,7 +573,7 @@ func (s *Server) removeOldIPs(r *http.Request, m ipMoveRow, network networkState
 		}
 	}
 	use := ""
-	if err := s.eachPair("SELECT name,endpoint FROM nodes", func(name, endpoint string) {
+	if err := s.eachPair("SELECT name,endpoint FROM nodes WHERE status<>'joining'", func(name, endpoint string) {
 		if slices.Contains(old, endpointIP(endpoint)) {
 			use = name
 		}

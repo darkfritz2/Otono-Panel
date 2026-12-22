@@ -80,6 +80,7 @@ func PanelTLS(certPath, keyPath string) (*tls.Config, error) {
 		if _, err := r.load(); err != nil {
 			return nil, err
 		}
+		panelCertFor = func(string) (*tls.Certificate, error) { return r.load() }
 		return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.load() }}, nil
 	}
 	selfCert, selfKey, err := selfSignedPair(panelTLSDir(), "Otono Panel")
@@ -91,6 +92,13 @@ func PanelTLS(certPath, keyPath string) (*tls.Config, error) {
 		return nil, err
 	}
 	host := &certReloader{certPath: hostCertDir + "/hostname.crt", keyPath: hostCertDir + "/hostname.key"}
+	// The same choice by name alone, for the pin in a join command (node_join.go).
+	panelCertFor = func(name string) (*tls.Certificate, error) {
+		if pair, err := host.load(); err == nil && name != "" && pair.Leaf != nil && pair.Leaf.VerifyHostname(name) == nil {
+			return pair, nil
+		}
+		return self.load()
+	}
 	return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		// Only for the name it was issued for: a client by IP (no server name) gets the
 		// self-signed pair, as SupportsCertificate does not look at names.

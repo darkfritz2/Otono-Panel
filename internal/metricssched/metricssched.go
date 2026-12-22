@@ -32,7 +32,7 @@ func Collect(db *sql.DB) error {
 	if enabled == 0 {
 		return nil
 	}
-	rows, err := db.Query("SELECT id,endpoint FROM nodes ORDER BY id")
+	rows, err := db.Query("SELECT id,endpoint FROM nodes WHERE status<>'joining' ORDER BY id")
 	if err != nil {
 		return err
 	}

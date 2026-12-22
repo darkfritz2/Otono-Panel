@@ -1,0 +1,248 @@
+package worker
+
+import (
+	"bufio"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"otonopanel/v3/internal/config"
+	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/store"
+)
+
+// TestNodeRoutingLive: with an account on a second server, the jobs that used to go to the
+// panel's own server go to the account's, and each server deletes its own old backups. It
+// needs an empty scratch database whose name starts with zz (see TestMergeCPanelZoneLive).
+func TestNodeRoutingLive(t *testing.T) {
+	dsn := os.Getenv("OTONO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("OTONO_TEST_DSN not set")
+	}
+	if !strings.Contains(dsn, "/zz") {
+		t.Fatal("OTONO_TEST_DSN must name a database that starts with zz")
+	}
+	st, err := store.Open(config.Config{DSN: dsn, AdminPassword: os.Getenv("OTONO_ADMIN_PASSWORD")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	exec := func(query string, args ...any) int64 {
+		t.Helper()
+		res, err := st.DB.Exec(query, args...)
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		id, _ := res.LastInsertId()
+		return id
+	}
+
+	// Two stand-in agents that keep what they were asked.
+	var mu sync.Mutex
+	calls := map[string][]string{}
+	results := map[string]map[string]any{} // what a server answers to an op, by "server op"
+	agent := func(name string) string {
+		socket := filepath.Join(t.TempDir(), "a.sock")
+		listener, err := net.Listen("unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { listener.Close() })
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				line, _ := bufio.NewReader(conn).ReadBytes('\n')
+				var req struct {
+					Op      string         `json:"op"`
+					Payload map[string]any `json:"payload"`
+				}
+				_ = json.Unmarshal(line, &req)
+				payload, _ := json.Marshal(req.Payload)
+				mu.Lock()
+				calls[name] = append(calls[name], req.Op+" "+string(payload))
+				result := results[name+" "+req.Op]
+				mu.Unlock()
+				if result == nil {
+					removed, _ := req.Payload["paths"].([]any)
+					result = map[string]any{"removed": removed}
+				}
+				answer, _ := json.Marshal(map[string]any{"ok": true, "result": result})
+				_, _ = conn.Write(append(answer, '\n'))
+				conn.Close()
+			}
+		}()
+		return "unix://" + socket
+	}
+	// took: how often a server got an op that names text; it forgets all calls of both.
+	took := func(op, text string) (own, other int) {
+		mu.Lock()
+		defer mu.Unlock()
+		count := func(name string) (n int) {
+			for _, c := range calls[name] {
+				if strings.HasPrefix(c, op+" ") && strings.Contains(c, text) {
+					n++
+				}
+			}
+			return n
+		}
+		own, other = count("own"), count("other")
+		calls = map[string][]string{}
+		return own, other
+	}
+	exec("UPDATE nodes SET endpoint=? WHERE is_local=1", agent("own"))
+	second := exec("INSERT INTO nodes(name,hostname,role,endpoint,status) VALUES ('zz-two','two.example','all',?,'online')", agent("other"))
+	user := exec("INSERT INTO users(username,email,password_hash,role,status) VALUES ('zzroute','zzroute@outside.example','x','account','active')")
+	accountID := exec("INSERT INTO accounts(user_id,package_id,node_id,domain,username,home_dir,status) SELECT ?,(SELECT MIN(id) FROM packages),?,'zzroute.test','zzroute','/home/zzroute','active'", user, second)
+	exec("INSERT INTO mail_domains(account_id,domain) VALUES (?,'zzroute.test')", accountID)
+
+	w := &Worker{Store: st}
+	run := func(kind, payload string) {
+		t.Helper()
+		id := exec("INSERT INTO jobs(type,status,payload) VALUES (?,'queued',?)", kind, payload)
+		if err := w.processOne(); err != nil {
+			t.Fatal(err)
+		}
+		var status, note string
+		if err := st.DB.QueryRow("SELECT status,COALESCE(error,'') FROM jobs WHERE id=?", id).Scan(&status, &note); err != nil || status != "completed" {
+			t.Fatalf("%s: %s %s (%v)", kind, status, note, err)
+		}
+	}
+	there := func(what, op, text string) {
+		t.Helper()
+		if own, other := took(op, text); own != 0 || other != 1 {
+			t.Errorf("%s: %d calls on the panel's server, %d on the account's, want 0 and 1", what, own, other)
+		}
+	}
+
+	// The rows are gone when these jobs run: the account and the mail domain still name the server.
+	run("ftp.delete", `{"username":"zzroute_ftp","nodeId":`+security.Itoa(second)+`}`)
+	there("FTP login removed", "ftp.delete", "zzroute_ftp")
+	run("mail.forwarder", `{"source":"info@zzroute.test","destination":"a@outside.example"}`)
+	there("forwarder removed", "mail.forwarder", "info@zzroute.test")
+
+	// A PHP setting reaches both servers; a server without that version is left out.
+	exec("UPDATE nodes SET php_runtimes='8.3/fpm' WHERE id=?", second)
+	run("php.configure", `{"version":"8.3","handler":"fpm","ini":{"memory_limit":"200M"}}`)
+	if own, other := took("php.configure", "200M"); own != 1 || other != 1 {
+		t.Errorf("php.configure: %d and %d calls, want 1 on each server", own, other)
+	}
+	run("php.configure", `{"version":"8.1","handler":"fpm","ini":{"memory_limit":"200M"}}`)
+	if own, other := took("php.configure", "200M"); own != 1 || other != 0 {
+		t.Errorf("php.configure of a version the other server lacks: %d and %d calls, want 1 and 0", own, other)
+	}
+
+	// A web stack switch of the other server changes that server and its sites only.
+	site := "INSERT INTO sites(account_id,node_id,domain,document_root,engine,php_version,status) SELECT ?,?,?,'/home/zzroute/public_html','apache','8.3','active'"
+	moved := exec(site, accountID, second, "zzroute.test")
+	var stackBefore string
+	_ = st.DB.QueryRow("SELECT COALESCE(MAX(setting_value),'') FROM settings WHERE setting_key='web.stack'").Scan(&stackBefore)
+	// inBackground runs a job that goes on after processOne, and waits for its end.
+	inBackground := func(kind, payload string) (status, note string) {
+		t.Helper()
+		id := exec("INSERT INTO jobs(type,status,payload) VALUES (?,'queued',?)", kind, payload)
+		if err := w.processOne(); err != nil {
+			t.Fatal(err)
+		}
+		for range 60 {
+			if _ = st.DB.QueryRow("SELECT status,COALESCE(error,'') FROM jobs WHERE id=?", id).Scan(&status, &note); status == "completed" || status == "failed" {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		return status, note
+	}
+	exec("INSERT IGNORE INTO php_versions(version,handler,fpm_binary,fpm_service,ini_path,extensions,ini,is_default) VALUES ('8.3','fpm','','','','[]','{}',0)")
+	exec(`UPDATE php_versions SET ini='{"memory_limit":"222M"}' WHERE version='8.3' AND handler='fpm'`)
+	exec("UPDATE sites SET php_version='8.3' WHERE node_id=?", second)
+	status, _ := inBackground("web.stack", `{"stack":"openlitespeed","nodeId":`+security.Itoa(second)+`}`)
+	mu.Lock()
+	configured := strings.Contains(strings.Join(calls["other"], "\n"), `"handler":"lsphp","ini":{"memory_limit":"222M"}`)
+	mu.Unlock()
+	if !configured {
+		t.Error("LiteSpeed's PHP on the other server did not get the panel's php.ini settings after the switch")
+	}
+	var nodeStack, engine, stackAfter string
+	_ = st.DB.QueryRow("SELECT web_stack FROM nodes WHERE id=?", second).Scan(&nodeStack)
+	_ = st.DB.QueryRow("SELECT engine FROM sites WHERE id=?", moved).Scan(&engine)
+	_ = st.DB.QueryRow("SELECT COALESCE(MAX(setting_value),'') FROM settings WHERE setting_key='web.stack'").Scan(&stackAfter)
+	if status != "completed" || nodeStack != "openlitespeed" || engine != "openlitespeed" || stackAfter != stackBefore {
+		t.Errorf("switch of the other server: job %s, its stack %q, its site %q, the panel's setting %q (was %q)", status, nodeStack, engine, stackAfter, stackBefore)
+	}
+	if own, other := took("web.stack", `"action":"switch"`); own != 0 || other != 1 {
+		t.Errorf("the switch: %d calls on the panel's server, %d on the other, want 0 and 1", own, other)
+	}
+	exec("DELETE FROM jobs WHERE status='queued'")
+	if status, note := inBackground("lscache.purge", `{"all":true}`); status != "completed" {
+		t.Errorf("emptying every cache: %s %s", status, note)
+	}
+	if own, other := took("lscache", `"all":true`); own != 1 || other != 1 {
+		t.Errorf("emptying every cache: %d calls on the panel's server, %d on the other, want 1 and 1", own, other)
+	}
+	// The panel's own server, as a job without a server (also those queued by hand).
+	if status, note := inBackground("web.stack", `{"stack":"nginx_apache"}`); status != "completed" {
+		t.Errorf("a switch of the panel's server: %s %s", status, note)
+	}
+	if own, other := took("web.stack", `"action":"switch"`); own != 1 || other != 0 {
+		t.Errorf("a switch without a server: %d calls on the panel's, %d on the other, want 1 and 0", own, other)
+	}
+	_ = st.DB.QueryRow("SELECT web_stack FROM nodes WHERE id=?", second).Scan(&nodeStack)
+	if stack, _ := st.Setting("web.stack", "").(string); stack != "nginx_apache" || nodeStack != "openlitespeed" {
+		t.Errorf("after it: the panel's stack is %q and the other server's %q", stack, nodeStack)
+	}
+	exec("DELETE FROM jobs WHERE status='queued'")
+
+	// A new server becomes like the panel's own: PHP versions and what was set before it joined.
+	exec("DELETE FROM node_settings")
+	exec("DELETE FROM php_versions")
+	php := "INSERT INTO php_versions(version,handler,fpm_binary,fpm_service,ini_path,extensions,ini,is_default) VALUES (?,'fpm','','','','[]',?,0)"
+	exec(php, "8.3", `{"memory_limit":"333M"}`)
+	exec(php, "8.1", `{"memory_limit":"111M"}`)
+	mu.Lock()
+	results["own logs.retention"] = map[string]any{"period": "monthly", "rotate": 5, "compress": true, "sizes": map[string]any{}}
+	results["own mail.smtpchecks"] = map[string]any{"greylisting": true, "rbls": []string{"zen.spamhaus.org"}, "srs": true}
+	results["own mail.scanners"] = map[string]any{"spam": map[string]any{"enabled": true}, "antivirus": map[string]any{"enabled": false}}
+	results["own php.fpm.global"] = map[string]any{"settings": map[string]any{"process.max": "300"}}
+	results["own mail.relay"] = map[string]any{"enabled": true}
+	results["other php.stack"] = map[string]any{"remi": false, "installed": []map[string]any{{"version": "8.3", "handler": "fpm"}}}
+	calls = map[string][]string{}
+	mu.Unlock()
+	if status, note := inBackground("node.php", `{"nodeId":`+security.Itoa(second)+`}`); status != "completed" {
+		t.Errorf("node.php: %s %s", status, note)
+	}
+	mu.Lock()
+	asked := strings.Join(calls["other"], "\n")
+	mu.Unlock()
+	for _, want := range []string{`"action":"enable-remi"`, `"action":"install","handler":"fpm","version":"8.1"`, `"memory_limit":"333M"`, `"rotate":5`, `zen.spamhaus.org`,
+		`"antivirus":false,"spam":true`, `"process.max":"300"`, `ftp.settings {`} {
+		if !strings.Contains(asked, want) {
+			t.Errorf("a new server was not sent %s; it got:\n%s", want, asked)
+		}
+	}
+	mu.Lock()
+	calls, results = map[string][]string{}, map[string]map[string]any{}
+	mu.Unlock()
+
+	// Old backups of accounts that are gone: each server deletes its own.
+	exec("UPDATE backup_settings SET daily_keep=1 WHERE id=1")
+	old := "INSERT INTO backups(type,status,tier,username,path,node_id,created_at) VALUES ('account','completed','daily',?,?,?,DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 60 DAY))"
+	exec(old, "zzhere", "/var/backups/otono/snapshots/zzhere/1", nil)
+	exec(old, "zzthere", "/var/backups/otono/snapshots/zzthere/1", second)
+	run("backup.retention", `{}`)
+	mu.Lock()
+	own, other := strings.Join(calls["own"], "\n"), strings.Join(calls["other"], "\n")
+	mu.Unlock()
+	if !strings.Contains(own, "snapshots/zzhere/1") || strings.Contains(own, "zzthere") {
+		t.Errorf("the panel's server was asked: %s", own)
+	}
+	if !strings.Contains(other, "snapshots/zzthere/1") || strings.Contains(other, "zzhere") {
+		t.Errorf("the other server was asked: %s", other)
+	}
+}

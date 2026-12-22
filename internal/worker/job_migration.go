@@ -17,7 +17,7 @@ import (
 // jobMigrationTransfer makes a backup on the old cPanel server and downloads it; the agent works in the background and this job polls it.
 func (w *Worker) jobMigrationTransfer(j *job) {
 	var host, account, endpoint string
-	if err := w.Store.DB.QueryRow(`SELECT source_host,source_account,(SELECT endpoint FROM nodes ORDER BY id LIMIT 1) FROM migrations WHERE id=?`, j.payload.MigrationID).Scan(&host, &account, &endpoint); err != nil {
+	if err := w.Store.DB.QueryRow(`SELECT source_host,source_account,(SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1) FROM migrations WHERE id=?`, j.payload.MigrationID).Scan(&host, &account, &endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}

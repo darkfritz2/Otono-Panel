@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/selfupdate"
 	"otonopanel/v3/internal/store"
 	"otonopanel/v3/internal/worker"
 )
@@ -137,8 +139,30 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		writeError(w, 400, "validation_failed", message)
 		return 0, false
 	}
+	var pkg store.Package
+	var node store.Node
+	// Before the address: an account on another server gets that server's address, not the
+	// panel's, or its DNS records would point at the wrong machine.
+	if err := s.Store.DB.QueryRow("SELECT id,name,status,address,is_local FROM nodes WHERE id=?", body.NodeID).Scan(&node.ID, &node.Name, &node.Status, &node.Address, &node.IsLocal); err != nil {
+		writeError(w, 400, "invalid_node", "Select a valid node")
+		return 0, false
+	}
+	if node.Status == "joining" {
+		writeError(w, 409, "node_joining", "The server "+node.Name+" has not finished joining the panel yet")
+		return 0, false
+	}
 	if body.IPAddress == "" {
 		body.IPAddress = s.serverIP()
+		if !node.IsLocal {
+			// The address the node joined from. A private one (the two servers talk over an
+			// internal network) is no address for DNS: the administrator names the public one.
+			joined, _ := netip.ParseAddr(node.Address)
+			if !joined.IsValid() || joined.IsPrivate() || joined.IsLoopback() || joined.IsLinkLocalUnicast() {
+				writeError(w, 400, "validation_failed", "The panel knows the server "+node.Name+" by an internal address only ("+node.Address+"): give the account's public IP address")
+				return 0, false
+			}
+			body.IPAddress = node.Address
+		}
 	}
 	parsedIP, err := netip.ParseAddr(body.IPAddress)
 	if err != nil {
@@ -154,14 +178,8 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		writeError(w, 400, "weak_password", passwordPolicyMessage())
 		return 0, false
 	}
-	var pkg store.Package
-	var node store.Node
 	if err := s.Store.DB.QueryRow("SELECT id,name,disk_mb,bandwidth_mb FROM packages WHERE id=?", body.PackageID).Scan(&pkg.ID, &pkg.Name, &pkg.DiskMB, &pkg.BandwidthMB); err != nil {
 		writeError(w, 400, "invalid_package", "Select a valid package")
-		return 0, false
-	}
-	if err := s.Store.DB.QueryRow("SELECT id,name FROM nodes WHERE id=?", body.NodeID).Scan(&node.ID, &node.Name); err != nil {
-		writeError(w, 400, "invalid_node", "Select a valid node")
 		return 0, false
 	}
 	if s.reservedAccountName(w, body.Username) {
@@ -212,7 +230,7 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 	}
 	accountID, _ := res.LastInsertId()
 	if _, err := tx.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status) VALUES (?,?,?,'main',?, '8.3',?,'pending')`,
-		accountID, body.NodeID, body.Domain, home+"/public_html", s.defaultEngine()); err != nil {
+		accountID, body.NodeID, body.Domain, home+"/public_html", s.defaultEngine(body.NodeID)); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return 0, false
 	}
@@ -670,7 +688,13 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query(`SELECT id,name,hostname,role,endpoint,fingerprint,status,is_local,last_seen_at FROM nodes ORDER BY is_local DESC,name`)
+	// ?ready=1: the servers an account can be placed on (not one that is still joining).
+	ready := ""
+	if r.URL.Query().Get("ready") == "1" {
+		ready = " WHERE n.status<>'joining'"
+	}
+	rows, err := s.Store.DB.Query(`SELECT n.id,n.name,n.hostname,n.role,n.endpoint,n.fingerprint,n.status,n.is_local,n.last_seen_at,n.address,n.join_step,
+		(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id) FROM nodes n` + ready + ` ORDER BY n.is_local DESC,n.id`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -681,15 +705,23 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 		var n store.Node
 		var local int
 		var lastSeen sql.NullTime
-		if rows.Scan(&n.ID, &n.Name, &n.Hostname, &n.Role, &n.Endpoint, &n.Fingerprint, &n.Status, &local, &lastSeen) == nil {
+		if rows.Scan(&n.ID, &n.Name, &n.Hostname, &n.Role, &n.Endpoint, &n.Fingerprint, &n.Status, &local, &lastSeen, &n.Address, &n.JoinStep, &n.Accounts) == nil {
 			n.IsLocal = local != 0
+			// Kept until the server answers: "the panel cannot reach port 7443" is the
+			// likeliest way a join ends, and it ends after the certificate.
+			if n.Status == "online" || n.IsLocal {
+				n.JoinStep = ""
+			}
 			if lastSeen.Valid {
 				n.LastSeenAt = &lastSeen.Time
+			}
+			if version, ok := nodeVersions.Load(n.ID); ok && !n.IsLocal {
+				n.Version, _ = version.(string)
 			}
 			items = append(items, n)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"items": items})
+	writeJSON(w, 200, map[string]any{"items": items, "panelVersion": selfupdate.Version})
 }
 
 // createNode: POST /api/nodes. Adds a remote server; enrollNode gives it certificates.
@@ -757,7 +789,31 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", "The local node cannot be removed")
 		return
 	}
-	_, _ = s.Store.DB.Exec("DELETE FROM nodes WHERE id=?", id)
+	// Its accounts' files, mail and databases are on that server: they are moved or removed first.
+	var accounts int
+	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM accounts WHERE node_id=?", id).Scan(&accounts)
+	if accounts > 0 {
+		writeError(w, 409, "conflict", fmt.Sprintf("This server holds %d accounts: move or remove them first", accounts))
+		return
+	}
+	// Their rows find their files through this entry: without it they could never be
+	// downloaded or deleted.
+	var backups int
+	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM backups WHERE node_id=?", id).Scan(&backups)
+	if backups > 0 {
+		writeError(w, 409, "conflict", fmt.Sprintf("%d backups are stored on this server: delete them first (Backups), or keep the server", backups))
+		return
+	}
+	var name string
+	_ = s.Store.DB.QueryRow("SELECT name FROM nodes WHERE id=?", id).Scan(&name)
+	if _, err := s.Store.DB.Exec("DELETE FROM nodes WHERE id=?", id); err != nil {
+		log.Printf("remove node %d: %v", id, err)
+		writeError(w, 409, "conflict", "This server is still in use: sites, DNS zones or history point to it")
+		return
+	}
+	if name != "" {
+		s.forgetNode(name)
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -781,7 +837,7 @@ func (s *Server) testNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 502, "agent_unreachable", err.Error())
 		return
 	}
-	_, _ = s.Store.DB.Exec("UPDATE nodes SET status='online', last_seen_at=UTC_TIMESTAMP(3) WHERE id=?", id)
+	s.nodeOnline(id, endpoint)
 	writeJSON(w, 200, map[string]any{"ok": true, "status": "online"})
 }
 
@@ -829,19 +885,20 @@ func (s *Server) createSite(w http.ResponseWriter, r *http.Request) {
 	if body.PHPVersion == "" {
 		body.PHPVersion = "8.3"
 	}
-	engine, ok := s.siteEngine(body.Engine)
+	var home string
+	// A site is on its account's server, whatever the request names.
+	if err := s.Store.DB.QueryRow("SELECT home_dir,node_id FROM accounts WHERE id=?", body.AccountID).Scan(&home, &body.NodeID); err != nil {
+		writeError(w, 400, "invalid_account", "Account not found")
+		return
+	}
+	engine, ok := s.siteEngine(body.NodeID, body.Engine)
 	if !ok {
-		s.engineRefused(w)
+		s.engineRefused(w, body.NodeID)
 		return
 	}
 	body.Engine = engine
-	if !s.phpAvailable(body.PHPVersion, body.Engine) {
+	if !s.phpAvailable(body.NodeID, body.PHPVersion, body.Engine) {
 		writeError(w, 400, "validation_failed", phpUnavailableMessage(body.PHPVersion, body.Engine))
-		return
-	}
-	var home string
-	if err := s.Store.DB.QueryRow("SELECT home_dir FROM accounts WHERE id=?", body.AccountID).Scan(&home); err != nil {
-		writeError(w, 400, "invalid_account", "Account not found")
 		return
 	}
 	root := home + "/" + body.Domain
@@ -890,8 +947,8 @@ func (s *Server) updateSite(w http.ResponseWriter, r *http.Request) {
 		// A site may keep an engine from before the stack (sending it back is no change).
 		var current string
 		_ = s.Store.DB.QueryRow("SELECT engine FROM sites WHERE id=?", id).Scan(&current)
-		if _, ok := s.siteEngine(body.Engine); !ok && body.Engine != current {
-			s.engineRefused(w)
+		if _, ok := s.siteEngine(s.siteNode(id), body.Engine); !ok && body.Engine != current {
+			s.engineRefused(w, s.siteNode(id))
 			return
 		}
 	}
@@ -908,7 +965,7 @@ func (s *Server) updateSite(w http.ResponseWriter, r *http.Request) {
 		if body.Engine != "" {
 			engine = body.Engine
 		}
-		if !s.phpAvailable(version, engine) {
+		if !s.phpAvailable(s.siteNode(id), version, engine) {
 			writeError(w, 400, "validation_failed", phpUnavailableMessage(version, engine))
 			return
 		}
@@ -1189,31 +1246,36 @@ func (s *Server) databaseStats(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query("SELECT name,engine FROM account_databases WHERE status='active'")
+	rows, err := s.Store.DB.Query("SELECT n.endpoint,d.name,d.engine FROM account_databases d JOIN accounts a ON a.id=d.account_id JOIN nodes n ON n.id=a.node_id WHERE d.status='active' AND (n.is_local=1 OR n.status='online') ORDER BY n.is_local DESC,n.id")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	defer rows.Close()
-	databases := []map[string]any{}
+	endpoints, databases := []string{}, map[string][]map[string]any{}
 	for rows.Next() {
-		var name, engine string
-		if rows.Scan(&name, &engine) == nil {
-			databases = append(databases, map[string]any{"name": name, "engine": engine})
+		var endpoint, name, engine string
+		if rows.Scan(&endpoint, &name, &engine) == nil {
+			if databases[endpoint] == nil {
+				endpoints = append(endpoints, endpoint)
+			}
+			databases[endpoint] = append(databases[endpoint], map[string]any{"name": name, "engine": engine})
 		}
 	}
-	var endpoint string
-	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
-	if endpoint == "" {
-		writeJSON(w, 200, map[string]any{"sizes": map[string]any{}})
-		return
+	// Each server knows its own; one that does not answer leaves its sizes out.
+	sizes := map[string]any{}
+	for _, endpoint := range endpoints {
+		result, err := s.Agent.Call(endpoint, "database.stats", map[string]any{"databases": databases[endpoint]})
+		if err != nil {
+			log.Printf("database sizes: %v", err)
+			continue
+		}
+		part, _ := result["sizes"].(map[string]any)
+		for name, size := range part {
+			sizes[name] = size
+		}
 	}
-	result, err := s.Agent.Call(endpoint, "database.stats", map[string]any{"databases": databases})
-	if err != nil {
-		writeError(w, 502, "agent_error", err.Error())
-		return
-	}
-	writeJSON(w, 200, result)
+	writeJSON(w, 200, map[string]any{"sizes": sizes})
 }
 
 // databaseRemoteService: GET or PATCH /api/databases/remote-service. Whether MariaDB accepts
@@ -1298,7 +1360,13 @@ func (s *Server) phpMyAdminSSO(w http.ResponseWriter, r *http.Request) {
 	if payload["serverId"] = server; scope != 0 {
 		payload["databases"] = there
 	}
-	endpoint, err := s.localEndpoint()
+	// An account's phpMyAdmin is the one on its own server, next to its databases.
+	var endpoint, nodeHost string
+	var remote bool
+	err = s.Store.AccountEndpoint(scope, &endpoint)
+	if err == nil && scope != 0 {
+		err = s.Store.DB.QueryRow("SELECT n.is_local=0,COALESCE(NULLIF(n.hostname,''),n.address) FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?", scope).Scan(&remote, &nodeHost)
+	}
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -1318,6 +1386,9 @@ func (s *Server) phpMyAdminSSO(w http.ResponseWriter, r *http.Request) {
 	host := r.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
+	}
+	if remote && nodeHost != "" {
+		host = nodeHost // the browser goes to the account's server, where the sign-on was made
 	}
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]" // IPv6
@@ -1430,9 +1501,10 @@ func (s *Server) restoreAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var username, domain, status, path string
-	var account int64
+	var account, backupNode int64
 	var former sql.NullInt64
-	if err := s.Store.DB.QueryRow("SELECT username,domain,status,path,COALESCE(account_id,0),former_account_id FROM backups WHERE id=?", id).Scan(&username, &domain, &status, &path, &account, &former); err != nil {
+	if err := s.Store.DB.QueryRow(`SELECT b.username,b.domain,b.status,b.path,COALESCE(b.account_id,0),b.former_account_id,`+store.BackupNode+`
+		FROM backups b LEFT JOIN accounts a ON a.id=b.account_id WHERE b.id=?`, id).Scan(&username, &domain, &status, &path, &account, &former, &backupNode); err != nil {
 		writeError(w, 404, "not_found", "Backup not found")
 		return
 	}
@@ -1459,7 +1531,11 @@ func (s *Server) restoreAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	includeOlder := input.IncludeOlder != nil && *input.IncludeOlder
 	if input.NodeID == 0 {
-		_ = s.Store.DB.QueryRow("SELECT MIN(id) FROM nodes").Scan(&input.NodeID)
+		input.NodeID = backupNode
+	}
+	if input.NodeID != backupNode {
+		writeError(w, 409, "not_available", "The backup is on another server: the account can be restored only there")
+		return
 	}
 	accountID, ok := s.createAccountFrom(w, r, accountForm{Domain: domain, Username: username, Email: input.Email, Password: input.Password, PackageID: input.PackageID, NodeID: input.NodeID}, accountRestore{BackupID: id, Former: former, IncludeOlder: includeOlder})
 	if !ok {

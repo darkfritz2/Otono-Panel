@@ -83,7 +83,7 @@ func (s *Server) createWebdisk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.moduleOff(w, "web_disk") {
+	if s.moduleOff(w, accountID, "web_disk") {
 		return
 	}
 	var body webdiskBody

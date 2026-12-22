@@ -124,6 +124,9 @@ func panelUpdateStatus(map[string]any) (map[string]any, error) {
 // panelUpdate checks the signed manifest, stages the bundle, backs up the binaries and
 // starts the helper that applies the update.
 func panelUpdate(payload map[string]any) (map[string]any, error) {
+	if isNode() { // no otonod and no panel database here (node_update.go)
+		return nil, errors.New("this server is updated by its panel")
+	}
 	if !updateMu.TryLock() {
 		return nil, errors.New("an update is already being prepared")
 	}

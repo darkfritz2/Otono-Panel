@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -22,7 +23,7 @@ import (
 // firewallCall runs a firewall operation on the first node.
 func (s *Server) firewallCall(op string, payload map[string]any) (map[string]any, error) {
 	var endpoint string
-	if err := s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := s.Store.ControlEndpoint(&endpoint); err != nil {
 		return nil, err
 	}
 	return s.Agent.Call(endpoint, op, payload)
@@ -59,14 +60,11 @@ func (s *Server) firewallFail2ban(w http.ResponseWriter, r *http.Request) {
 		if _, err := netip.ParseAddr(clientIP(r)); err == nil && body.Action == "enable" {
 			payload["ignoreIp"] = clientIP(r)
 		}
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "firewall.fail2ban."+body.Action, "server", "firewall", map[string]any{"ip": clientIP(r), "target": body.IP})
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "firewall.fail2ban."+body.Action, "server", "firewall", onNode(r, map[string]any{"ip": clientIP(r), "target": body.IP}))
 	}
-	result, err := s.firewallCall("fail2ban", payload)
-	if err != nil {
-		writeError(w, 502, "agent_error", err.Error())
-		return
+	if result, ok := s.chosenCall(w, r, "fail2ban", payload); ok {
+		writeJSON(w, 200, result)
 	}
-	writeJSON(w, 200, result)
 }
 
 // firewallStatus returns the firewall state from the agent.
@@ -74,12 +72,9 @@ func (s *Server) firewallStatus(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	result, err := s.firewallCall("firewall.status", nil)
-	if err != nil {
-		writeError(w, 500, "agent_error", err.Error())
-		return
+	if result, ok := s.chosenCall(w, r, "firewall.status", nil); ok {
+		writeJSON(w, 200, result)
 	}
-	writeJSON(w, 200, result)
 }
 
 // firewallAction changes a port rule or an IP rule, or reloads the firewall when
@@ -90,6 +85,10 @@ func (s *Server) firewallAction(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct{ Port, IP, Action string }
 	if !decode(w, r, &body) {
+		return
+	}
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
 	op := "firewall.reload"
@@ -106,10 +105,14 @@ func (s *Server) firewallAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if body.Action == "deny" && !server.local && s.panelAddress(body.IP) {
+			writeError(w, 409, "conflict", "This is the panel's own address: blocking it there would cut that server off from the panel")
+			return
+		}
 		op = "firewall.ip"
 		payload = map[string]any{"ip": body.IP, "action": body.Action}
 	}
-	result, err := s.firewallCall(op, payload)
+	result, err := s.Agent.Call(server.endpoint, op, payload)
 	if err != nil {
 		writeError(w, 500, "agent_error", err.Error())
 		return
@@ -117,11 +120,39 @@ func (s *Server) firewallAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
+// panelAddress reports whether ip is an address other servers may see the panel at: one of
+// this machine's, or the one stored for it (behind NAT).
+func (s *Server) panelAddress(ip string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return false
+	}
+	var stored string
+	_ = s.Store.DB.QueryRow("SELECT address FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&stored)
+	if own, err := netip.ParseAddr(stored); err == nil && own.Unmap() == addr.Unmap() {
+		return true
+	}
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if own, err := netip.ParsePrefix(a.String()); err == nil && own.Addr().Unmap() == addr.Unmap() {
+			return true
+		}
+	}
+	return false
+}
+
 // firewallCSF: GET /api/firewall/csf (status) and POST
 // {"action": check|install|update|enable|confirm|disable}.
 // enable switches from firewalld to CSF with a 5-minute automatic rollback unless confirmed.
 func (s *Server) firewallCSF(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
+		return
+	}
+	if server, ok := s.chosenServer(w, r); !ok {
+		return
+	} else if !server.local {
+		// Its rules would have to keep the agent's port open for the panel, which CSF does not know.
+		writeError(w, 409, "not_available", "CSF can be used on the panel's own server only")
 		return
 	}
 	payload := map[string]any{"action": "status"}

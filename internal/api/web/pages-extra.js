@@ -356,27 +356,30 @@ const mailServerSettings = async (content, ui) => {
 async function serverConfigPage(content, ui, section) {
   const { esc } = ui;
   const mail = section === 'mail';
+  // Another server: its web stack only. The other cards are about the panel's own server.
+  const own = !mail && !ui.state.server;
   const none = Promise.resolve(null);
   const get = (path, want) => (want ? ui.api(path).catch(() => null) : none);
   const [time, upd, skel, postfix, addr, drift] = await Promise.all([
-    get('/api/server/time', !mail),
-    get('/api/server/updates', !mail),
-    get('/api/server/skeleton', !mail),
+    get('/api/server/time', own),
+    get('/api/server/updates', own),
+    get('/api/server/skeleton', own),
     get('/api/server/config/postfix', mail),
-    get('/api/server/address', !mail),
-    get('/api/server/drift', !mail),
+    get('/api/server/address', own),
+    get('/api/server/drift', own),
   ]);
-  const logret = await get('/api/server/log-retention', !mail);
+  const logret = await get('/api/server/log-retention', own);
   const scanners = await get('/api/mail/scanners', mail);
   const mscan = await get('/api/mail/mailscanner', mail);
   const smtp = await get('/api/mail/smtp-checks', mail);
   const relay = await get('/api/mail/relay', mail);
   const mtls = await get('/api/mail/tls', mail);
   const stack = await get('/api/server/webstack', !mail);
-  const ngx = stack && stack.stack === 'nginx_apache' ? await ui.api('/api/server/nginx').catch(() => null) : null;
-  const lsws = stack ? await ui.api('/api/server/litespeed').catch(() => null) : null;
+  const ngx =
+    own && stack && stack.stack === 'nginx_apache' ? await ui.api('/api/server/nginx').catch(() => null) : null;
+  const lsws = own && stack ? await ui.api('/api/server/litespeed').catch(() => null) : null;
   const lsa = lsws && lsws.product ? await ui.api('/api/server/lsadmin').catch(() => null) : null;
-  const watch = await get('/api/server/watchdog', !mail);
+  const watch = await get('/api/server/watchdog', own);
   content.innerHTML = mail
     ? ui.head(
         'Mail server settings',
@@ -427,7 +430,7 @@ async function serverConfigPage(content, ui, section) {
       '<button class="btn sm primary" id="server-ip-save">Save</button>',
     );
   }
-  if (!mail)
+  if (own)
     content.innerHTML += `<div class="grid cols-2">${card('Server time', `<p class="small">Now: <span class="mono">${esc(time.now)}</span> · ${time.synchronized ? 'synchronised' : 'not synchronised'}</p><div class="field"><label for="tz">Time zone</label><input id="tz-q" type="search" placeholder="Search time zones" aria-label="Search time zones" style="margin-bottom:6px"><select id="tz">${(time.zones?.length ? time.zones : Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : ['UTC']).map((z) => `<option value="${esc(z)}" ${z === time.timezone ? 'selected' : ''}>${esc(z.replaceAll('_', ' '))}</option>`).join('')}</select></div><div class="field"><label>NTP servers (comma separated, empty = distribution default)</label><input id="ntp" value="${esc((time.servers || []).join(', '))}"></div>${pre(ui, time.sources || '')}`, '<button class="btn sm" id="time-sync">Sync now</button> <button class="btn sm primary" id="time-save">Save</button>')}
     ${card(
       'Panel updates',
@@ -440,7 +443,7 @@ async function serverConfigPage(content, ui, section) {
         .join('')}</select></div></div>`,
       `<button class="btn sm" id="upd-check">Check</button> ${upd.available ? '<button class="btn sm primary" id="upd-install">Install</button>' : ''} <button class="btn sm" id="upd-save">Save</button>`,
     )}</div>`;
-  if (!mail)
+  if (own)
     content.innerHTML += card(
       'System updates',
       '<div id="os-updates"><p class="small muted">Reading the package list…</p></div>',
@@ -631,7 +634,7 @@ async function serverConfigPage(content, ui, section) {
       'web-server',
     );
   }
-  if (!mail)
+  if (own)
     content.innerHTML += card(
       'New account skeleton',
       `<p class="small muted">Files in <span class="mono">${esc(skel.root)}</span> are copied into every new home.</p>${rows(ui, skel.items || [], ['Path', 'Size', ''], (f) => `<tr><td class="mono">${esc(f.path)}${f.type === 'dir' ? '/' : ''}</td><td>${f.type === 'dir' ? '' : f.size}</td><td>${f.type === 'dir' ? '' : `<button class="btn sm" data-sk-edit="${esc(f.path)}">Edit</button> `}<button class="btn sm danger" data-sk-del="${esc(f.path)}">Delete</button></td></tr>`, 'The skeleton is empty.')}`,
@@ -655,7 +658,7 @@ async function serverConfigPage(content, ui, section) {
       )}`,
     );
   }
-  if (!mail)
+  if (own)
     content.innerHTML += card(
       'Service configuration files',
       '<p class="small muted">Panel-managed include files; the service is checked and reloaded on save.</p>',
@@ -1023,7 +1026,7 @@ async function serverConfigPage(content, ui, section) {
     ui.toast('Synchronised');
     ui.renderPage();
   });
-  if (!mail) osUpdatesCard(content.querySelector('#os-updates'), ui);
+  if (own) osUpdatesCard(content.querySelector('#os-updates'), ui);
   on('upd-save', async () => {
     await ui.api('/api/server/updates', {
       method: 'PATCH',
@@ -2659,7 +2662,7 @@ async function mailFilter(content, ui) {
           r.items,
           ['Taken', 'Reason', 'Size', ''],
           (x) =>
-            `<tr><td class="small">${esc(when(x.time))}</td><td class="small">${esc(x.reason)}</td><td class="small">${Number(x.size)} bytes</td><td style="white-space:nowrap"><button class="btn sm" data-mf-sncmp="${esc(x.id)}">Compare</button> <a class="btn sm" href="/api/mailfilter/snapshots/${encodeURIComponent(x.id)}/export" download>Download</a> <button class="btn sm danger" data-mf-sndel="${esc(x.id)}">Delete</button></td></tr>`,
+            `<tr><td class="small">${esc(when(x.time))}</td><td class="small">${esc(x.reason)}</td><td class="small">${Number(x.size)} bytes</td><td style="white-space:nowrap"><button class="btn sm" data-mf-sncmp="${esc(x.id)}">Compare</button> <a class="btn sm" href="${esc(ui.serverPath(`/api/mailfilter/snapshots/${encodeURIComponent(x.id)}/export`))}" download>Download</a> <button class="btn sm danger" data-mf-sndel="${esc(x.id)}">Delete</button></td></tr>`,
           'No snapshots yet.',
         ) + '<div id="mf-sn-out"></div>',
       );

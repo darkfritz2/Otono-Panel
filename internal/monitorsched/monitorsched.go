@@ -231,7 +231,7 @@ func Checks(db *sql.DB) error {
 		seen                 map[string]bool
 	}
 	nodes := map[int64]*node{}
-	rows, err := db.Query("SELECT id, endpoint FROM nodes")
+	rows, err := db.Query("SELECT id, endpoint FROM nodes WHERE status<>'joining'")
 	if err != nil {
 		return err
 	}
@@ -383,7 +383,7 @@ func queue(db *sql.DB, rule, key, title, action string, params map[string]any) {
 
 // Sweep has every server's agent stop the traces nobody collects any more.
 func Sweep(db *sql.DB) {
-	rows, err := db.Query("SELECT endpoint FROM nodes")
+	rows, err := db.Query("SELECT endpoint FROM nodes WHERE status<>'joining'")
 	if err != nil {
 		return
 	}

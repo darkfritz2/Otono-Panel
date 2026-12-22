@@ -40,7 +40,7 @@ func (s *Server) RedisSweep() {
 	}
 	nodes := []node{}
 	// The panel's own server first: one that does not answer must not hold it up.
-	rows, err := s.Store.DB.Query("SELECT id,endpoint FROM nodes WHERE endpoint<>'' ORDER BY is_local DESC,id")
+	rows, err := s.Store.DB.Query("SELECT id,endpoint FROM nodes WHERE is_local=1 OR status='online' ORDER BY is_local DESC,id")
 	if err != nil {
 		return
 	}
@@ -154,16 +154,16 @@ func (s *Server) redisPHPWithout(accountID int64, missing any) []string {
 // accounts use it; POST /api/server/redis/install installs it (valkey on EL10); POST
 // /api/server/redis/php installs PHP's redis extension where it is missing; POST
 // /api/server/redis/disable {"username"} turns one account's Redis off.
-// shortcut: this server's accounts only, add a node choice when accounts on other nodes use Redis.
+// ?node= picks the server.
 func (s *Server) serverRedis(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	var endpoint string
-	if err := s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
-		writeError(w, 500, "internal_error", "This server's node could not be read")
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
+	endpoint := server.endpoint
 	payload := map[string]any{"action": "status"}
 	if r.Method == http.MethodPost {
 		extendWriteDeadline(w, 12*time.Minute) // installs packages
@@ -191,7 +191,7 @@ func (s *Server) serverRedis(w http.ResponseWriter, r *http.Request) {
 		if action == "disable" {
 			target = payload["username"].(string)
 		}
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "redis."+action, "server", target, map[string]any{"failed": err != nil})
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "redis."+action, "server", target, onNode(r, map[string]any{"failed": err != nil}))
 	}
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())

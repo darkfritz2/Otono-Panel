@@ -4,7 +4,6 @@ package api
 // log view, and small helpers other mail files use.
 
 import (
-	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -17,11 +16,11 @@ func (s *Server) mailQueue(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
+	endpoint := server.endpoint
 	if r.Method == http.MethodGet {
 		q := r.URL.Query()
 		payload := map[string]any{"action": "list", "queue": q.Get("queue"), "sender": q.Get("sender"), "recipient": q.Get("recipient"), "bounces": q.Get("bounces") == "1",
@@ -36,7 +35,7 @@ func (s *Server) mailQueue(w http.ResponseWriter, r *http.Request) {
 			payload["olderHours"] = h
 		}
 		if a, err := strconv.ParseInt(q.Get("account"), 10, 64); err == nil && a > 0 {
-			if !s.queueAccountFilter(w, a, payload) {
+			if !s.queueAccountFilter(w, a, server, payload) {
 				return
 			}
 		}
@@ -74,7 +73,7 @@ func (s *Server) mailQueue(w http.ResponseWriter, r *http.Request) {
 			break // enough for the audit log
 		}
 	}
-	if body.Account > 0 && !s.queueAccountFilter(w, body.Account, payload) {
+	if body.Account > 0 && !s.queueAccountFilter(w, body.Account, server, payload) {
 		return
 	}
 	result, err := s.Agent.Call(endpoint, "mail.queue", payload)
@@ -98,7 +97,7 @@ func (s *Server) mailQueue(w http.ResponseWriter, r *http.Request) {
 
 // queueAccountFilter limits a queue request to one account's mail: senders at its mail
 // domains, its mailboxes, or its own name at this server (sendmail's default sender).
-func (s *Server) queueAccountFilter(w http.ResponseWriter, accountID int64, payload map[string]any) bool {
+func (s *Server) queueAccountFilter(w http.ResponseWriter, accountID int64, server chosenServer, payload map[string]any) bool {
 	var username string
 	if err := s.Store.DB.QueryRow(`SELECT username FROM accounts WHERE id=? AND status<>'terminated'`, accountID).Scan(&username); err != nil {
 		writeError(w, 404, "not_found", "Account not found")
@@ -110,7 +109,11 @@ func (s *Server) queueAccountFilter(w http.ResponseWriter, accountID int64, payl
 		return false
 	}
 	senders := []string{}
-	if host, err := os.Hostname(); err == nil && strings.Contains(host, ".") {
+	host := server.hostname
+	if server.local {
+		host, _ = os.Hostname()
+	}
+	if strings.Contains(host, ".") {
 		senders = append(senders, username+"@"+strings.ToLower(host))
 	}
 	payload["account"], payload["senderDomains"], payload["senders"] = true, domains, senders
@@ -122,11 +125,11 @@ func (s *Server) mailTracking(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
+	endpoint := server.endpoint
 	filter := strings.TrimSpace(r.URL.Query().Get("q"))
 	result, err := s.Agent.Call(endpoint, "mail.tracking", map[string]any{"filter": filter, "limit": 500})
 	if err != nil {
@@ -157,7 +160,8 @@ func (s *Server) accountMailTracking(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows.Close()
-	endpoint, err := s.localEndpoint()
+	var endpoint string
+	err = s.Store.AccountEndpoint(accountID, &endpoint) // the mail log of the account's own server
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -210,10 +214,8 @@ func validHostname(host string) bool {
 // localEndpoint is the agent endpoint of the node the panel itself runs on.
 func (s *Server) localEndpoint() (string, error) {
 	var endpoint string
-	if err := s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
-		return "", fmt.Errorf("local node: %w", err)
-	}
-	return endpoint, nil
+	err := s.Store.ControlEndpoint(&endpoint)
+	return endpoint, err
 }
 
 func (s *Server) mailQueueHelp() string { return "postfix queue and maillog" }

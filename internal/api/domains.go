@@ -65,13 +65,13 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request, accountID 
 		// engine while the web stack still offers it.
 		body.Engine = ""
 		_ = s.Store.DB.QueryRow("SELECT engine FROM sites WHERE account_id=? ORDER BY id LIMIT 1", accountID).Scan(&body.Engine)
-		if _, ok := s.siteEngine(body.Engine); !ok {
+		if _, ok := s.siteEngine(s.accountNode(accountID), body.Engine); !ok {
 			body.Engine = ""
 		}
 	}
-	engine, ok := s.siteEngine(body.Engine)
+	engine, ok := s.siteEngine(s.accountNode(accountID), body.Engine)
 	if !ok {
-		s.engineRefused(w)
+		s.engineRefused(w, s.accountNode(accountID))
 		return
 	}
 	body.Engine = engine
@@ -83,7 +83,7 @@ func (s *Server) createDomain(w http.ResponseWriter, r *http.Request, accountID 
 		writeError(w, 400, "validation_failed", "Unsupported web engine")
 		return
 	}
-	if body.Type != "redirect" && !s.phpAvailable("8.3", body.Engine) {
+	if body.Type != "redirect" && !s.phpAvailable(s.accountNode(accountID), "8.3", body.Engine) {
 		writeError(w, 400, "validation_failed", phpUnavailableMessage("8.3", body.Engine))
 		return
 	}

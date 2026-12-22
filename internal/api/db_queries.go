@@ -29,21 +29,19 @@ func (s *Server) databaseQueryScope(w http.ResponseWriter, r *http.Request) (pay
 		writeError(w, 500, "internal_error", err.Error())
 		return nil, nil, "", false
 	}
-	// shortcut: an administrator sees this server only, not the databases of other nodes; add a
-	// choice of the node when accounts are placed on several.
-	where, arg := "a.node_id IN (SELECT id FROM nodes WHERE is_local=1)", []any{}
-	var err error
+	where, arg := "a.node_id=?", []any{} // an administrator sees one server at a time
 	if scope == 0 {
-		endpoint, err = s.localEndpoint()
+		server, ok := s.chosenServer(w, r)
+		if !ok {
+			return nil, nil, "", false
+		}
+		endpoint, arg = server.endpoint, []any{server.id}
 	} else {
 		where, arg = "a.status='active' AND a.id=?", []any{scope}
 		if err := s.Store.DB.QueryRow("SELECT n.endpoint FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.status='active' AND a.id=?", scope).Scan(&endpoint); err != nil {
 			writeError(w, 404, "not_found", "Active account not found")
 			return nil, nil, "", false
 		}
-	}
-	if err != nil {
-		return fail(err)
 	}
 	accounts, domains := map[int64]*dbThreadAccount{}, map[int64]string{}
 	read := func(query string, add func(a *dbThreadAccount, value string)) error {
@@ -154,6 +152,6 @@ func (s *Server) stopDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	account, _ := result["account"].(float64)
 	// Without the text: it is customer data and can hold a password.
-	s.auditDatabase(r, "database."+body.Action+".stop", int64(account), map[string]any{"engine": body.Engine, "server": body.Server, "thread": body.ID, "user": body.User, "database": result["database"]})
+	s.auditDatabase(r, "database."+body.Action+".stop", int64(account), onNode(r, map[string]any{"engine": body.Engine, "server": body.Server, "thread": body.ID, "user": body.User, "database": result["database"]}))
 	writeJSON(w, 200, map[string]any{"stopped": true})
 }

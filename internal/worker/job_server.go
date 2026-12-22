@@ -11,34 +11,39 @@ import (
 	"time"
 
 	"otonopanel/v3/internal/notify"
+	"otonopanel/v3/internal/phprt"
 	"otonopanel/v3/internal/updatesched"
 )
 
 // jobPHPConfigure writes the server-wide php.ini settings of one PHP version.
 func (w *Worker) jobPHPConfigure(j *job) {
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
-	if _, err := w.Agent.Call(endpoint, "php.configure", map[string]any{"version": j.payload.Version, "handler": j.payload.Handler, "ini": j.payload.INI}); err != nil {
+	call := map[string]any{"version": j.payload.Version, "handler": j.payload.Handler, "ini": j.payload.INI}
+	if _, err := w.Agent.Call(endpoint, "php.configure", call); err != nil {
 		j.fail(err.Error())
 		return
 	}
+	w.toOtherServers(j, "php.configure:"+j.payload.Version+"/"+j.payload.Handler, "php.configure", call)
 	j.done()
 }
 
 // jobPHPExtension turns a PHP extension on or off for the whole server.
 func (w *Worker) jobPHPExtension(j *job) {
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
-	if _, err := w.Agent.Call(endpoint, "php.extension", map[string]any{"version": j.payload.Version, "handler": j.payload.Handler, "extension": j.payload.Extension, "enable": j.payload.Enable}); err != nil {
+	call := map[string]any{"version": j.payload.Version, "handler": j.payload.Handler, "extension": j.payload.Extension, "enable": j.payload.Enable}
+	if _, err := w.Agent.Call(endpoint, "php.extension", call); err != nil {
 		j.fail(err.Error())
 		return
 	}
+	w.toOtherServers(j, "php.extension:"+j.payload.Version+"/"+j.payload.Handler+"/"+j.payload.Extension, "php.extension", call)
 	// Sites that load it per pool drop it (now on server-wide) or may load it again (now off).
 	_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',CONCAT('{"siteId":',site_id,'}') FROM site_php_settings WHERE extensions<>'[]'`)
 	j.done()
@@ -47,7 +52,7 @@ func (w *Worker) jobPHPExtension(j *job) {
 // jobGeoIPUpdate downloads the current GeoIP database.
 func (w *Worker) jobGeoIPUpdate(j *job) {
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
@@ -91,14 +96,20 @@ func (w *Worker) jobWebStack(j *job) {
 		j.fail("unknown web stack")
 		return
 	}
-	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
-		j.fail(err.Error())
+	nodeID, endpoint, local := j.payload.NodeID, "", false
+	if nodeID == 0 { // the panel's own server
+		if err := w.Store.DB.QueryRow("SELECT id FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&nodeID); err != nil {
+			j.fail(err.Error())
+			return
+		}
+	}
+	if err := w.Store.DB.QueryRow("SELECT endpoint,is_local FROM nodes WHERE id=? AND status<>'joining'", nodeID).Scan(&endpoint, &local); err != nil {
+		j.fail("this server is not in the panel any more")
 		return
 	}
 	// Every live site on this server is rendered for the new stack. Engines the
 	// stack does not offer become its first engine; the database follows only after success.
-	rows, err := w.Store.DB.Query(`SELECT s.id FROM sites s JOIN nodes n ON n.id=s.node_id WHERE n.is_local=1 ORDER BY s.id`)
+	rows, err := w.Store.DB.Query(`SELECT s.id FROM sites s JOIN nodes n ON n.id=s.node_id WHERE n.id=? ORDER BY s.id`, nodeID)
 	if err != nil {
 		j.fail(err.Error())
 		return
@@ -178,21 +189,38 @@ func (w *Worker) jobWebStack(j *job) {
 				_, _ = w.Store.DB.Exec("UPDATE sites SET engine=? WHERE id=?", engines[0], id)
 			}
 			// Suspended or skipped sites follow too, or their next apply is refused.
-			args := []any{engines[0]}
+			args := []any{engines[0], nodeID}
 			for _, e := range engines {
 				args = append(args, e)
 			}
-			_, _ = w.Store.DB.Exec(`UPDATE sites s JOIN nodes n ON n.id=s.node_id SET s.engine=? WHERE n.is_local=1 AND s.engine NOT IN (`+strings.Repeat("?,", len(engines)-1)+`?)`, args...)
-			if j.payload.Stack == "openlitespeed" || j.payload.Stack == "lsws" {
-				w.addLSPHPVersions(sites)
+			_, _ = w.Store.DB.Exec(`UPDATE sites s JOIN nodes n ON n.id=s.node_id SET s.engine=? WHERE n.id=? AND s.engine NOT IN (`+strings.Repeat("?,", len(engines)-1)+`?)`, args...)
+			if local {
+				if j.payload.Stack == "openlitespeed" || j.payload.Stack == "lsws" {
+					w.addLSPHPVersions(sites)
+				}
+				_ = w.Store.SetSetting("web.stack", j.payload.Stack)
+			} else {
+				_, _ = w.Store.DB.Exec("UPDATE nodes SET web_stack=? WHERE id=?", j.payload.Stack, nodeID)
+				if php, err := w.Agent.Call(endpoint, "php.stack", map[string]any{"action": "status"}); err == nil {
+					StoreNodePHP(w.Store, nodeID, php)
+					versions := map[string]bool{}
+					for _, site := range sites {
+						version, _ := site["phpVersion"].(string)
+						if handler := phprt.HandlerFor(engines[0], version); version != "" && handler != phprt.FPM && !versions[version] {
+							versions[version] = true
+							if err := ConfigureNodePHP(w.Store, w.Agent, endpoint, version, handler); err != nil {
+								j.log.agentLines([]string{"Settings of PHP " + version + ": " + err.Error()}, -1)
+							}
+						}
+					}
+				}
 			}
-			_ = w.Store.SetSetting("web.stack", j.payload.Stack)
 			// Sites changed while the job built its list (or refused as nginx afterwards)
 			// get the new stack too.
-			_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',CONCAT('{"siteId":',s.id,'}') FROM sites s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=s.node_id WHERE n.is_local=1 AND a.status='active' AND s.status NOT IN ('suspended','terminated')`)
+			_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',CONCAT('{"siteId":',s.id,'}') FROM sites s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=s.node_id WHERE n.id=? AND a.status='active' AND s.status NOT IN ('suspended','terminated')`, nodeID)
 			// Sites that show the suspended page: the switch leaves suspended sites out.
 			_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('web.pages','queued','{"mode":"existing"}')`)
-			_ = w.Store.Audit(0, "system", "web.stack.applied", "server", "", map[string]any{"stack": j.payload.Stack, "sites": len(sites), "movedToApache": len(moved), "notes": task["notes"]})
+			_ = w.Store.Audit(0, "system", "web.stack.applied", "server", "", map[string]any{"node": nodeID, "stack": j.payload.Stack, "sites": len(sites), "movedToApache": len(moved), "notes": task["notes"]})
 			j.done()
 			return
 		}
@@ -210,7 +238,7 @@ func (w *Worker) jobPanelUpdate(j *job) {
 		return
 	}
 	var endpoint string
-	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
+	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
 		j.fail("local node: " + err.Error())
 		return
 	}

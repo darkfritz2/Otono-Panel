@@ -93,7 +93,7 @@ func (s *Server) listMigrationArchives(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var endpoint string
-	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	_ = s.Store.ControlEndpoint(&endpoint)
 	result, err := s.Agent.Call(endpoint, "migration.archives", map[string]any{})
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
@@ -123,7 +123,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var endpoint string
-	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	_ = s.Store.ControlEndpoint(&endpoint)
 	if endpoint == "" {
 		writeError(w, 400, "no_node", "No node is configured")
 		return
@@ -201,10 +201,16 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if body.NodeID == 0 {
-			_ = s.Store.DB.QueryRow("SELECT id FROM nodes ORDER BY id LIMIT 1").Scan(&body.NodeID)
+			body.NodeID, _ = s.Store.ControlNodeID()
 		}
 		if body.NodeID == 0 {
 			writeError(w, 400, "invalid_node", "No node is available")
+			return
+		}
+		// The archive is on the panel's own server, and a restore reads it from there.
+		var local bool
+		if s.Store.DB.QueryRow("SELECT is_local FROM nodes WHERE id=?", body.NodeID).Scan(&local) != nil || !local {
+			writeError(w, 409, "not_available", "An archive can be restored only on the panel's own server so far")
 			return
 		}
 		var pkgName string
@@ -262,7 +268,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		accountID, _ := res.LastInsertId()
-		if _, err := tx.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status) VALUES (?,?,?,'main',?, '8.3',?,'pending')`, accountID, body.NodeID, body.Domain, home+"/public_html", s.defaultEngine()); err != nil {
+		if _, err := tx.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status) VALUES (?,?,?,'main',?, '8.3',?,'pending')`, accountID, body.NodeID, body.Domain, home+"/public_html", s.defaultEngine(body.NodeID)); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
@@ -322,8 +328,13 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var domain, username, home string
-	if err := s.Store.DB.QueryRow("SELECT domain,username,home_dir FROM accounts WHERE id=? AND status<>'terminated'", body.AccountID).Scan(&domain, &username, &home); err != nil {
+	var local bool
+	if err := s.Store.DB.QueryRow("SELECT a.domain,a.username,a.home_dir,n.is_local FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=? AND a.status<>'terminated'", body.AccountID).Scan(&domain, &username, &home, &local); err != nil {
 		writeError(w, 404, "account_not_found", "Target account not found")
+		return
+	}
+	if !local {
+		writeError(w, 409, "not_available", "The account "+username+" is on another server: an archive can be restored only on the panel's own server so far")
 		return
 	}
 	res, err := s.Store.DB.Exec("INSERT INTO migrations(kind,domain,username,status,progress,message,archive_path,account_id) VALUES ('restore',?,?,'queued',0,'',?,?)", domain, username, body.ArchivePath, body.AccountID)
@@ -399,7 +410,7 @@ func (s *Server) migrationInspect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var endpoint string
-	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+	_ = s.Store.ControlEndpoint(&endpoint)
 	result, err := s.Agent.Call(endpoint, "migration.inspect", map[string]any{"archivePath": body.ArchivePath})
 	if err != nil {
 		writeError(w, 500, "inspect_failed", err.Error())

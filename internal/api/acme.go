@@ -32,7 +32,7 @@ func (s *Server) prepareACMEDNS(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "validation_failed", "Account or domain is required")
 			return
 		}
-		_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes ORDER BY id LIMIT 1").Scan(&endpoint)
+		_ = s.Store.ControlEndpoint(&endpoint)
 	}
 	result, err := s.Agent.Call(endpoint, "acme.dns.prepare", map[string]any{"domain": domain})
 	if err != nil {

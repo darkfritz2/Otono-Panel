@@ -28,9 +28,10 @@ func stackModulesOff(stack string) map[string]string {
 	return off
 }
 
-// moduleOff answers 409 with the reason when the feature's module is not active.
-func (s *Server) moduleOff(w http.ResponseWriter, feature string) bool {
-	if reason := stackModulesOff(s.webStack())[feature]; reason != "" {
+// moduleOff answers 409 with the reason when the feature's module is not active on the
+// server of the account; account 0 is an administrator's view of the panel's own server.
+func (s *Server) moduleOff(w http.ResponseWriter, accountID int64, feature string) bool {
+	if reason := stackModulesOff(s.nodeStack(s.accountNode(accountID)))[feature]; reason != "" {
 		writeError(w, http.StatusConflict, "not_available", reason)
 		return true
 	}

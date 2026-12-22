@@ -93,13 +93,98 @@ mariadb-install-db --no-defaults --user=mysql --datadir=/db --auth-root-authenti
 for _ in $(seq 30); do /usr/bin/mysql -uroot -e 'SELECT 1' >/dev/null 2>&1 && break; /usr/bin/sleep 1; done
 [ "$(/usr/bin/mysql -uroot -N -e 'SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name="otono_v3"')" = 0 ] || { echo "not an empty MariaDB: stop"; exit 1; }
 
+
+fwhas() { /usr/bin/firewall-offline-cmd --list-all 2>/dev/null | grep -qE -- "$1"; }
+show() { [ $failed = 0 ] || echo "$out" | sed -E 's/(Password: +)[^ ]+/\1***/' | tail -15; }
+echo "== a server that joins a panel (join.sh, install.sh in node mode)"
+# The panel is a stand-in for curl: it answers the join routes from files, signs the request
+# with a CA of its own and notes what it was sent.
+mkdir -p /panel/ca /src/bin
+openssl req -x509 -newkey rsa:2048 -nodes -keyout /panel/ca/ca.key -out /panel/ca/ca.crt -subj /CN=test-ca -days 2 2>/dev/null
+printf '\x7fELF agent\n' >/src/bin/otono-agent
+tar -czf /panel/bundle.tar.gz -C /src deploy/install.sh deploy/otono-agent.service deploy/otono-tmpfiles.conf bin/otono-agent
+mv $S/curl /state/curl.panel
+cat >$S/curl <<'X'
+#!/bin/bash
+out=/proc/self/fd/1 data="" url="" cfg="" # the copy has no /dev/stdout
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o) out=$2; shift ;; -d) data=$2; shift ;; -K) cfg=$2; shift ;; -m | -H) shift ;;
+	http*) url=$1 ;;
+	esac
+	shift
+done
+grep -q 'pinnedpubkey = "sha256//' "$cfg" && grep -q '^insecure' "$cfg" || { echo "no pin" >&2; exit 2; }
+echo "$url $data" | cut -c1-200 >>/state/panel
+[ -e /state/panel-down ] && exit 22
+case "$url" in
+*/join/progress) echo '{"ok":true}' >"$out" ;;
+*/join/bundle) cp /panel/bundle.tar.gz "$out" ;;
+*/join/csr)
+	# Once per command, as the panel does.
+	[ -e /state/csr-refused -o -e /state/signed ] && { echo '{"error":{"message":"used already"}}' >"$out"; exit 22; }
+	jq -r .csr "${data#@}" >/panel/in.csr
+	printf 'subjectAltName=IP:192.0.2.9\n' >/panel/ext
+	/usr/bin/openssl x509 -req -in /panel/in.csr -CA /panel/ca/ca.crt -CAkey /panel/ca/ca.key -CAcreateserial -days 2 -extfile /panel/ext -out /panel/out.crt 2>/dev/null
+	[ -e /state/wrong-cert ] && cp /panel/ca/ca.crt /panel/out.crt
+	[ -e /state/wrong-cert ] || touch /state/signed
+	jq -n --rawfile ca /panel/ca/ca.crt --rawfile crt /panel/out.crt '{caCert:$ca, serverCert:$crt, panelAddresses:["192.0.2.1","2001:db8::1"]}' >"$out" ;;
+*/join/status)
+	fp=""; [ -e /state/signed ] && fp="sha256:$(/usr/bin/openssl x509 -noout -fingerprint -sha256 -in /panel/out.crt | sed 's/.*=//; s/://g' | tr A-F a-f)"
+	st=joining; [ -e /state/joined ] && st=online
+	echo '{"status":"'$st'","problem":"connection refused","fingerprint":"'"$fp"'","os":"'"$(cat /state/os)"'"}' >"$out" ;;
+esac
+X
+# The copy's / is a small disk in memory and has no systemd of its own.
+printf '#!/bin/bash\necho; echo "x 1 1 99999 1 /"\n' >$S/df
+chmod 755 $S/curl $S/df
+mkdir -p /run/systemd/system
+sed -n 's/^VERSION_ID="\{0,1\}\([0-9]*\).*/\1/p' /etc/os-release >/state/os
+PINV="sha256//$(printf 'a%.0s' $(seq 43))="
+TOK=$(printf 'b%.0s' $(seq 64))
+join() { out=$(bash /src/deploy/join.sh "${1-https://panel.test:2087}" "$PINV" "$TOK" 2>&1); code=$?; }
+join "https://panel.test:2087/x y"; ok "half a command is refused" test $code -ne 0 -a ! -e /state/panel
+touch /state/panel-down; join; ok "a command the panel does not know stops before anything is installed" test $code -ne 0 -a ! -e /etc/otono
+rm /state/panel-down
+mkdir -p /etc/otono; touch /etc/otono/v3.env
+join; ok "a server with a panel of its own is refused" grep -q 'Panel of its own' <<<"$out"
+ok "and the panel is told" grep -q 'join/progress.*Stopped' /state/panel
+rm -rf /etc/otono
+echo 7 >/state/os; join; ok "another system version than the panel's is refused" bash -c 'grep -q "panel version 7" <<<"$0" && [ ! -e /etc/otono ]' "$out"
+sed -n 's/^VERSION_ID="\{0,1\}\([0-9]*\).*/\1/p' /etc/os-release >/state/os
+touch /state/csr-refused; join; ok "it stops when the panel issues no certificate" test $code -ne 0
+ok "installed as a node meanwhile" test "$(cat /etc/otono/role 2>/dev/null)" = node
+ok "no panel, no panel database, no settings file" test ! -e /usr/local/bin/otonod -a ! -e /etc/otono/v3.env -a "$(/usr/bin/mysql -uroot -N -e 'SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name="otono_v3"')" = 0
+ok "the agent is installed and started, the panel service is not" bash -c 'grep -q "restart otono-agent" /state/calls && ! grep -q otonod /state/calls'
+ok "web is open, the panels' ports are not" bash -c "/usr/bin/firewall-offline-cmd --list-all | grep -q 'services:.*http' && ! /usr/bin/firewall-offline-cmd --list-all | grep -qE '2083|2087'"
+ok "no key was kept without a certificate" test ! -e /etc/otono/agent-tls/server.key
+rm /state/csr-refused
+touch /state/wrong-cert; join; ok "a certificate for another key is refused" test $code -ne 0 -a ! -e /etc/otono/agent-tls/server.key
+rm /state/wrong-cert
+join; ok "it stops when the panel cannot reach the server" grep -q 'port 7443' <<<"$out"; show
+ok "and says what the panel saw" grep -q 'connection refused' <<<"$out"
+sum=$(sha256sum /etc/otono/agent-tls/server.key)
+touch /state/joined; join; ok "the same command again ends well" test $code -eq 0; show
+ok "with the key and certificate of the first run" bash -c 'grep -q "has its certificate already" <<<"$0" && [ "$(sha256sum /etc/otono/agent-tls/server.key)" = "$1" ]' "$out" "$sum"
+rm /state/signed /state/joined
+join; ok "a new command does not go on with the old certificate" bash -c 'grep -q "Asking the panel" <<<"$0" && [ "$(sha256sum /etc/otono/agent-tls/server.key)" != "$1" ]' "$out" "$sum"
+touch /state/joined; join; ok "and joins" test $code -eq 0; show
+ok "the key is the server's own, closed to others" test "$(stat -c '%U:%G %a' /etc/otono/agent-tls/server.key)" = "root:root 600"
+ok "the certificate belongs to it and to the panel's CA" bash -c 'openssl verify -CAfile /etc/otono/agent-tls/ca.crt /etc/otono/agent-tls/server.crt && [ "$(openssl x509 -pubkey -noout -in /etc/otono/agent-tls/server.crt)" = "$(openssl pkey -pubout -in /etc/otono/agent-tls/server.key)" ]'
+ok "the key never went to the panel" no grep -q 'PRIVATE KEY' /state/panel /panel/in.csr
+ok "the agent port is open to the panel only" bash -c "fwhas() { /usr/bin/firewall-offline-cmd --list-all | grep -qE -- \"\$1\"; }; fwhas 'source address=\"192.0.2.1\" port port=\"7443\"' && fwhas 'family=\"ipv6\" source address=\"2001:db8::1\"' && ! fwhas 'ports:.*7443'"
+ok "the token is not left on disk" no grep -rqs "$TOK" /root /etc/otono /tmp
+bash /src/deploy/install.sh >/dev/null 2>&1; ok "a panel is not installed over a node by accident" test ! -e /etc/otono/v3.env
+# Back to a server without anything for the panel's own cases.
+rm -rf /etc/otono /opt/otono-v3 /usr/local/bin/otono* /var/lib/otono /var/backups/otono /etc/firewalld/zones/* /root/otono-* /src/bin /state/calls /state/fwcalls /state/dnf /state/fw
+rm -f $S/df
+mv /state/curl.panel $S/curl
+
 run() { out=$(bash /src/deploy/install.sh 2>&1); code=$?; }
 val() { sed -n "s/^$1=//p" /etc/otono/v3.env; }
 dbpass() { val OTONO_DB_DSN | sed 's/^otono://; s/@tcp.*//'; }
 signs_in() { /usr/bin/mysql -h127.0.0.1 -uotono -p"$(dbpass)" otono_v3 -e 'SELECT 1'; }
 admin() { /usr/bin/mysql -N otono_v3 -e 'SELECT p FROM users'; }
-fwhas() { /usr/bin/firewall-offline-cmd --list-all 2>/dev/null | grep -qE -- "$1"; }
-show() { [ $failed = 0 ] || echo "$out" | sed -E 's/(Password: +)[^ ]+/\1***/' | tail -15; }
 
 echo "== a first run that stops half way (the database goes away)"
 touch /state/mysql-broken; run; ok "it stops" test $code -ne 0

@@ -145,7 +145,7 @@ func (s *Server) addIPBlock(w http.ResponseWriter, r *http.Request, accountID in
 	if !decode(w, r, &body) {
 		return
 	}
-	if s.moduleOff(w, "ip_blocker") {
+	if s.moduleOff(w, accountID, "ip_blocker") {
 		return
 	}
 	if body.CIDR == "" {

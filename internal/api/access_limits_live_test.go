@@ -17,11 +17,13 @@ import (
 
 // limitsAgent answers the panel's agent calls on a socket of its own and keeps them.
 type limitsAgent struct {
-	mu      sync.Mutex
-	calls   []string
-	folders map[string][]map[string]any // what file.list answers, by path
-	broken  bool                        // every call fails
-	during  func(op string)             // runs while a call is being answered
+	mu       sync.Mutex
+	calls    []string
+	folders  map[string][]map[string]any // what file.list answers, by path
+	results  map[string]map[string]any   // what another op answers
+	endpoint string                      // where it listens
+	broken   bool                        // every call fails
+	during   func(op string)             // runs while a call is being answered
 }
 
 func (l *liveTest) agent() *limitsAgent {
@@ -42,7 +44,8 @@ func (l *liveTest) agent() *limitsAgent {
 			go a.answer(conn)
 		}
 	}()
-	l.exec("UPDATE nodes SET endpoint=?", "unix://"+socket)
+	a.endpoint = "unix://" + socket
+	l.exec("UPDATE nodes SET endpoint=?", a.endpoint)
 	return a
 }
 
@@ -70,6 +73,8 @@ func (a *limitsAgent) answer(conn net.Conn) {
 		} else {
 			out = map[string]any{"ok": false, "error": "no such folder"}
 		}
+	} else if result, ok := a.results[req.Op]; ok {
+		out["result"] = result
 	}
 	_ = json.NewEncoder(conn).Encode(out)
 }

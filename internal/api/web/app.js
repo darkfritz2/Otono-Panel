@@ -42,13 +42,19 @@ const badge = (status) =>
 const fmt = (v) => Number(v || 0).toLocaleString();
 
 // toast: show a short message for 3 seconds. It sets textContent, so the message needs no escaping.
-function toast(message) {
-  toastEl.textContent = message;
+// A warning stays for 10 seconds, also when the page says "Saved" right after it.
+function toast(message, warning = '') {
+  if (warning) Object.assign(toast, { _warning: warning, _until: Date.now() + 10000 });
+  const kept = Date.now() < (toast._until || 0) ? toast._warning : '';
+  toastEl.textContent = [message, kept].filter(Boolean).join('. ');
   toastEl.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => {
-    toastEl.hidden = true;
-  }, 3000);
+  toast._t = setTimeout(
+    () => {
+      toastEl.hidden = true;
+    },
+    kept ? 10000 : 3000,
+  );
 }
 
 // A button handler that does not catch its own error would otherwise fail without a word.
@@ -66,12 +72,78 @@ const resellerPath = (path) =>
     ? `${path}${path.includes('?') ? '&' : '?'}accountId=${Number(state.resellerAccount?.id) || 0}`
     : path;
 
+// Which server a page is about (docs/REMOTE_NODES.md). serverPages: the pages that show one server
+// at a time and the requests that name it (?node=); everyServer: settings that all servers get;
+// panelOnly: pages about the panel's own server. The strip above the page says which one it is.
+const serverPages = {
+  services: /^\/api\/server\/(services|processes)\b/,
+  serverconfig: /^\/api\/server\/webstack$/,
+  phpstack: /^\/api\/php\/stack\b/,
+  software: /^\/api\/server\/software\b/,
+  mariadb: /^\/api\/server\/mariadb$/,
+  advisor: /^\/api\/server\/security-advisor$/,
+  waf: /^\/api\/server\/waf\b/,
+  redis: /^\/api\/server\/redis\b/,
+  firewall: /^\/api\/firewall\b/,
+  queries: /^\/api\/databases\/queries\b/,
+  mailqueue: /^\/api\/mail\/queue\b/,
+  mailtracking: /^\/api\/mail\/tracking\b/,
+  mailfilter: /^\/api\/(mailfilter|mail\/mailscanner)\b/,
+};
+const everyServer = {
+  php: 'These settings apply to every server.',
+  mailserver:
+    'These settings apply to every server, except MailScanner and mail TLS: those cards are about the panel’s own server.',
+};
+const panelOnly = ['networking', 'csf', 'crs', 'ipaddresses', 'metrics', 'monitor'];
+const serverPath = (path) =>
+  state.server && state.user?.role === 'admin' && serverPages[state.route]?.test(path)
+    ? `${path}${path.includes('?') ? '&' : '?'}node=${state.server}`
+    : path;
+
+// serverStrip: the server choice above a page, or a line that says which servers it is about.
+// Nothing with one server. It is outside #content, which every page draws anew.
+async function serverStrip(route) {
+  const choice = Object.hasOwn(serverPages, route);
+  const shown =
+    state.user.role === 'admin' && (choice || Object.hasOwn(everyServer, route) || panelOnly.includes(route));
+  // A failed list is an error of the page: without it the page would be about the wrong server.
+  const list = shown ? (await api('/api/nodes')).items.filter((n) => n.status !== 'joining') : [];
+  if (state.route !== route) return; // the user went on meanwhile
+  document.getElementById('server-strip')?.remove();
+  // A server that was removed must not leave its number behind: the next page would ask for it.
+  if (shown && !list.some((n) => n.id === state.server && !n.isLocal)) state.server = 0;
+  if (list.length < 2) return;
+  const strip = document.createElement('div');
+  strip.id = 'server-strip';
+  strip.className = 'content server-strip small'; // content: the page's own side margins
+  if (choice) {
+    strip.innerHTML = `<label for="server-pick">Server</label><select id="server-pick">${list
+      .map((n) => {
+        const id = n.isLocal ? 0 : n.id;
+        const note = n.isLocal ? ' (the panel’s own)' : n.status === 'online' ? '' : ` (${n.status})`;
+        return `<option value="${id}" ${id === state.server ? 'selected' : ''}>${esc(n.name + note)}</option>`;
+      })
+      .join('')}</select><span class="muted">${
+      route === 'serverconfig' && !state.server
+        ? 'The web server is the chosen server’s. Log retention and NGINX settings go to every server; the other cards are about the panel’s own.'
+        : 'This page shows and changes the chosen server.'
+    }</span>`;
+    strip.querySelector('select').onchange = (event) => {
+      state.server = Number(event.target.value);
+      modalClose();
+      renderPage();
+    };
+  } else strip.textContent = everyServer[route] || 'This page is about the panel’s own server.';
+  document.getElementById('content')?.before(strip);
+}
+
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   // Only requests that change something carry the CSRF token. It came with the login or /api/me
   // answer and lives in memory only.
   if (state.csrf && options.method && options.method !== 'GET') headers['X-CSRF-Token'] = state.csrf;
-  const res = await fetch(resellerPath(path), { credentials: 'same-origin', ...options, headers });
+  const res = await fetch(serverPath(resellerPath(path)), { credentials: 'same-origin', ...options, headers });
   let data = null;
   try {
     data = await res.json();
@@ -91,6 +163,8 @@ async function api(path, options = {}) {
     if (res.status === 503 && data?.error?.code === 'maintenance') location.reload();
     throw error;
   }
+  // Saved, but not every server took it (it gets the setting again when it comes back).
+  if (data?.otherServers?.length) toast('', `Not on every server: ${data.otherServers.join('; ')}`);
   // A change may have queued a job: the activity panel looks for it.
   if (options.method && options.method !== 'GET' && !path.startsWith('/api/activity')) activity.kick();
   return data;
@@ -112,6 +186,7 @@ const activityLabels = {
   'account.suspend': 'Suspend account',
   'account.unsuspend': 'Unsuspend account',
   'web.stack': 'Web server switch',
+  'node.php': 'Install PHP versions on a new server',
   'wordpress.install': 'Install WordPress',
   'wordpress.update': 'Update WordPress',
   'wordpress.staging': 'Copy WordPress site',
@@ -350,7 +425,7 @@ async function restoreUploadedArchive(archivePath) {
   const [info, packages, nodes] = await Promise.all([
     api('/api/migrations/inspect', { method: 'POST', body: JSON.stringify({ archivePath }) }),
     api('/api/packages'),
-    api('/api/nodes'),
+    api('/api/nodes?ready=1'),
   ]);
   const ex = info.existingAccount;
   const otono = info.format === 'otono';
@@ -1550,6 +1625,8 @@ async function renderPage() {
   before.replaceWith(content);
   if (content.contains(focused)) focused.focus({ preventScroll: true });
   try {
+    await serverStrip(route);
+    if (state.route !== route) return;
     const off = moduleOffReason(route);
     if (off) content.innerHTML = `<div class="card"><h2>Not available</h2><p>${esc(off)}</p></div>`;
     else await renderRoute(route, content);
@@ -1593,6 +1670,7 @@ const extraUI = () => ({
   navigate,
   renderPage,
   renderSoon,
+  serverPath,
   state,
   selectSearch,
   addDestination,
@@ -1619,7 +1697,7 @@ async function renderRoute(route, content) {
   if (route === 'accounts') return renderAccounts(content);
   if (route === 'resellers') return renderResellers(content);
   if (route === 'packages') return renderPackages(content);
-  if (route === 'nodes') return renderNodes(content);
+  if (route === 'nodes') return (await import('./nodes.js')).nodes(content, extraUI());
   if (route === 'metrics') return renderMetrics(content);
   if (route === 'migrations') return renderMigrations(content);
   if (route === 'firewall') return renderFirewall(content);
@@ -1691,7 +1769,7 @@ async function renderAccounts(content) {
     ${data.items.map((a) => `<tr><td><strong>${esc(a.domain)}</strong><div class="mono small muted">${esc(a.homeDir)}</div></td><td>${esc(a.username)}</td><td>${esc(a.package)}</td><td>${esc(a.node)}</td><td>${badge(a.status)}</td><td class="row-actions"><button class="btn sm primary" data-login="${a.id}" ${a.status === 'active' ? '' : 'disabled'} title="Open this account's panel">Log in</button> <select class="sm" data-account="${a.id}" aria-label="Actions for ${esc(a.domain)}"><option value="">Actions…</option>${ACCOUNT_ACTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No accounts.</td></tr>'}</tbody></table></div>`;
   bulkAccounts(content, data.items, extraUI());
   document.getElementById('add-account').onclick = async () => {
-    const [packages, nodes] = await Promise.all([api('/api/packages'), api('/api/nodes')]);
+    const [packages, nodes] = await Promise.all([api('/api/packages'), api('/api/nodes?ready=1')]);
     openModal(
       'Create account',
       'Creates the panel user, account and primary site record.',
@@ -1713,8 +1791,11 @@ async function renderAccounts(content) {
           nodes.items[0]?.id,
           'text',
           true,
-          nodes.items.map((n) => ({ value: n.id, label: n.name })),
+          nodes.items.map((n) => ({ value: n.id, label: n.isLocal ? n.name : `${n.name} (${n.hostname})` })),
         ) +
+        (nodes.items.length > 1
+          ? field('ipAddress', "Public IP address (blank = the server's own)", '', 'text', false)
+          : '') +
         field('featureListId', 'Feature list', featureOptions[0]?.value || '', 'text', true, featureOptions),
       async (v) => {
         await api('/api/accounts', {
@@ -2157,7 +2238,7 @@ async function rootTerminalCard(content) {
 // forAccount: the account owner's own shell (normal or jailed, chosen by the administrator).
 async function renderAdminTerminal(content, forAccount = false) {
   closeAdminTerminal();
-  const nodes = forAccount ? [] : (await api('/api/nodes')).items || [];
+  const nodes = forAccount ? [] : (await api('/api/nodes?ready=1')).items || [];
   content.innerHTML = forAccount
     ? head('Terminal', 'An interactive shell in your account, starting in your home directory.')
     : head(
@@ -2583,74 +2664,6 @@ async function renderPackages(content) {
           if (!confirm('Delete this package?')) return;
           await api(`/api/packages/${b.dataset.deletePackage}`, { method: 'DELETE' });
           toast('Deleted');
-          renderPage();
-        } catch (e) {
-          toast(e.message);
-        }
-      }),
-  );
-}
-
-// ---- Admin: servers (/nodes) ---------------------------------------------------------------
-async function renderNodes(content) {
-  const data = await api('/api/nodes');
-  content.innerHTML = head(
-    'Servers',
-    'Control and data-plane nodes.',
-    `<button class="btn primary" id="add-node">Add server</button>`,
-  );
-  content.innerHTML += `<div class="grid cols-2">${data.items.map((n) => `<div class="card"><div style="display:flex;justify-content:space-between"><h2>${esc(n.name)} ${n.isLocal ? '<span class="badge">local</span>' : ''}</h2>${badge(n.status)}</div><div class="mono small muted">${esc(n.endpoint)}</div><div class="small" style="margin-top:6px">${esc(n.role)} · ${esc(n.hostname)}</div><div style="margin-top:10px"><button class="btn sm" data-test-node="${n.id}">Test</button> <button class="btn sm" data-enroll-node="${n.id}">Enroll / rotate</button> <button class="btn sm danger" data-delete-node="${n.id}">Remove</button></div></div>`).join('')}</div>`;
-  document.getElementById('add-node').onclick = () =>
-    openModal(
-      'Add server',
-      'Register an agent endpoint.',
-      field('name', 'Name') +
-        field('hostname', 'Hostname', '', 'text', false) +
-        field('role', 'Role', 'edge', 'text', true, [
-          { value: 'edge', label: 'Edge' },
-          { value: 'db', label: 'Database' },
-          { value: 'control', label: 'Control' },
-        ]) +
-        field('endpoint', 'Endpoint', 'unix:///run/otono/agent.sock') +
-        field('fingerprint', 'TLS SHA-256 fingerprint', '', 'text', false),
-      async (v) => {
-        await api('/api/nodes', { method: 'POST', body: JSON.stringify(v) });
-        toast('Server added');
-        renderPage();
-      },
-    );
-  content.querySelectorAll('[data-test-node]').forEach(
-    (b) =>
-      (b.onclick = async () => {
-        try {
-          await api(`/api/nodes/${b.dataset.testNode}/test`, { method: 'POST' });
-          toast('Agent reachable');
-          renderPage();
-        } catch (e) {
-          toast(e.message);
-        }
-      }),
-  );
-  content.querySelectorAll('[data-enroll-node]').forEach(
-    (b) =>
-      (b.onclick = async () => {
-        const r = await api(`/api/nodes/${b.dataset.enrollNode}/enroll`, { method: 'POST' });
-        openModal(
-          `Node enrollment: ${r.name}`,
-          'Copy the server certificate, key and CA to the remote agent. The client certificate is stored on the control plane.',
-          `<p class="small">Fingerprint: <span class="mono">${esc(r.fingerprint)}</span><br>Expires: ${esc(r.expiresAt)}</p><div class="field"><label>CA certificate</label><textarea rows="5" class="mono">${esc(r.caCert)}</textarea></div><div class="field"><label>Server certificate</label><textarea rows="5" class="mono">${esc(r.serverCert)}</textarea></div><div class="field"><label>Server private key (one-time display)</label><textarea rows="5" class="mono">${esc(r.serverKey)}</textarea></div>`,
-          async () => {},
-        );
-        renderPage();
-      }),
-  );
-  content.querySelectorAll('[data-delete-node]').forEach(
-    (b) =>
-      (b.onclick = async () => {
-        try {
-          if (!confirm('Remove this server from the panel?')) return;
-          await api(`/api/nodes/${b.dataset.deleteNode}`, { method: 'DELETE' });
-          toast('Removed');
           renderPage();
         } catch (e) {
           toast(e.message);
@@ -3712,7 +3725,7 @@ async function renderMigrations(content) {
     api('/api/migrations'),
     api('/api/accounts'),
     api('/api/packages'),
-    api('/api/nodes'),
+    api('/api/nodes?ready=1'),
   ]);
   content.innerHTML = head(
     'Migration',
@@ -6039,7 +6052,7 @@ async function renderServerAdmin(content, section = 'all') {
   if (want('networking'))
     content.innerHTML += `<div class="card" style="margin-top:14px"><h2>IP addresses</h2><div class="table-wrap"><table><thead><tr><th>Address</th><th>Interface</th><th></th></tr></thead><tbody>${(ips.items || []).map((i) => `<tr><td class="mono">${esc(i.address)}</td><td>${esc(i.interface)}</td><td><button class="btn sm danger" data-ip-delete="${i.id}">Remove</button></td></tr>`).join('') || '<tr><td colspan="3" class="muted">No managed IPs.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-ip" style="margin-top:8px">Add IP alias</button></div>`;
   if (want('dnscluster'))
-    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>DNS cluster</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Peer</th><th>Status</th><th></th></tr></thead><tbody>${(clusters.items || []).map((c) => `<tr><td>${esc(c.name)}</td><td class="mono small">${esc(c.peer)}</td><td>${badge(c.status)}${c.lastError ? `<div class="small muted">${esc(c.lastError)}</div>` : ''}</td><td><button class="btn sm" data-cluster-test="${c.id}">Test</button> <button class="btn sm danger" data-cluster-delete="${c.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No peers.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-cluster" style="margin-top:8px">Add peer</button>${clusters.public === false ? `<p class="small" style="margin-top:14px">The name server answers only this server now, so no peer can copy a zone and nobody can look one up.</p><button class="btn sm" id="dns-public">Answer the internet</button>` : ''}${clusters.setup ? `<h3 style="margin-top:14px">Set up a peer</h3><p class="small muted">Once per peer, in its named.conf (BIND 9.18 or later). New, changed and removed zones then follow by themselves. The key is a secret.</p><textarea class="mono small" rows="16" style="width:100%" readonly>${esc(clusters.setup)}</textarea>` : ''}</div>`;
+    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>DNS cluster</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Peer</th><th>Status</th><th></th></tr></thead><tbody>${(clusters.items || []).map((c) => `<tr><td>${esc(c.name)}</td><td class="mono small">${esc(c.peer)}</td><td>${badge(c.status)}${c.lastError ? `<div class="small muted">${esc(c.lastError)}</div>` : ''}</td><td><button class="btn sm" data-cluster-test="${c.id}">Test</button> <button class="btn sm danger" data-cluster-delete="${c.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No peers.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-cluster" style="margin-top:8px">Add peer</button>${clusters.public === false ? `<p class="small" style="margin-top:14px">The name server answers only this server now, so no peer can copy a zone and nobody can look one up.</p><button class="btn sm" id="dns-public">Answer the internet</button>` : ''}${clusters.setup ? `<h3 style="margin-top:14px">Set up a peer</h3><p class="small muted">Once per peer, in its named.conf (BIND 9.18 or later). New, changed and removed zones then follow by themselves. The key is a secret.</p><textarea class="mono small" rows="16" style="width:100%" readonly>${esc(clusters.setup)}</textarea>` : ''}${(clusters.servers || []).map((n) => `<h3 style="margin-top:14px">Set up a peer for the server ${esc(n.name)}</h3>${n.setup ? `<p class="small muted">The zones of the accounts on ${esc(n.name)} come from that server: a peer needs these lines too.</p><textarea class="mono small" rows="16" style="width:100%" readonly>${esc(n.setup)}</textarea>` : `<p class="small muted">${esc(n.error || 'No peers yet.')}</p>`}`).join('')}</div>`;
   if (want('bandwidth'))
     content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Use and limits</h2><p class="small muted">Counted every 6 hours. Bandwidth is the web traffic in the site logs; FTP and mail are not in it.</p><div class="table-wrap"><table><thead><tr><th>Account</th><th>Disk MB</th><th>Bandwidth MB</th><th>Limit MB</th><th>Usage</th><th></th></tr></thead><tbody>${(bandwidth.items || []).map((b) => `<tr><td>${esc(b.domain)}<div class="small muted">${b.countedAt ? esc(new Date(b.countedAt).toLocaleString()) : 'Not counted yet'}</div></td><td>${fmt(b.diskMb)} / ${b.diskLimitMb ? fmt(b.diskLimitMb) : '∞'}</td><td>${fmt(b.usedMb)}</td><td>${b.limitMb ? fmt(b.limitMb) : '∞'}${b.overrideMb ? ' (override)' : ''}</td><td>${b.percent}%</td><td><button class="btn sm" data-bw-limit="${b.id}" data-bw-value="${b.overrideMb || b.limitMb}">Set limit</button></td></tr>`).join('')}</tbody></table></div><button class="btn sm" id="recount-usage" style="margin-top:8px">Count now</button></div>`;
   document.querySelectorAll('[data-service-restart]').forEach(

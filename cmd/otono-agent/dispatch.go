@@ -31,6 +31,10 @@ func dispatch(req request) (map[string]any, error) {
 	switch req.Op {
 	case "node.enroll":
 		return nodeEnroll(req.Payload)
+	case "node.sign":
+		return nodeSign(req.Payload)
+	case "node.forget":
+		return nodeForget(req.Payload)
 	case "auth.events":
 		return authEvents(req.Payload)
 	case "directory.privacy":
@@ -202,6 +206,8 @@ func dispatch(req request) (map[string]any, error) {
 		return skeletonOp(req.Payload)
 	case "panel.update":
 		return panelUpdate(req.Payload)
+	case "node.update":
+		return nodeUpdate(req.Payload)
 	case "panel.update.status":
 		return panelUpdateStatus(req.Payload)
 	case "panel.backup":

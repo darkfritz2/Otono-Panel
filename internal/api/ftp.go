@@ -82,12 +82,15 @@ func (s *Server) deleteFTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var username string
-	if err := s.Store.DB.QueryRow("SELECT username FROM ftp_accounts WHERE id=?", id).Scan(&username); err != nil {
+	var nodeID int64
+	if err := s.Store.DB.QueryRow("SELECT f.username,a.node_id FROM ftp_accounts f JOIN accounts a ON a.id=f.account_id WHERE f.id=?", id).Scan(&username, &nodeID); err != nil {
 		writeError(w, 404, "not_found", "FTP account not found")
 		return
 	}
 	// The job first: without it the login would keep working with no row in the panel.
-	if s.queueJob("ftp.delete", map[string]any{"username": username}) == 0 {
+	// The server, not the account: its row is gone when the job runs, and with an account id the
+	// job would wait behind that account's backup while the login still works.
+	if s.queueJob("ftp.delete", map[string]any{"username": username, "nodeId": nodeID}) == 0 {
 		writeError(w, 500, "internal_error", "Could not queue the job")
 		return
 	}

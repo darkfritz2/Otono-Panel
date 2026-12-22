@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"otonopanel/v3/internal/worker"
 )
 
 // adminAgent forwards one admin request body to an agent op on the panel's node and
@@ -182,6 +184,7 @@ func (s *Server) serverLogRetention(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPut {
+		s.toOtherServers(result, "logs.retention", "logs.retention", payload)
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "server.log_retention", "server", "logrotate", payload)
 	}
 	writeJSON(w, 200, result)
@@ -240,6 +243,12 @@ func (s *Server) serverConfigFile(w http.ResponseWriter, r *http.Request) {
 	s.adminAgent(w, r, "config.file", map[string]any{"target": target, "action": "write", "content": body.Content}, true)
 }
 
+// postfixOwn: settings that name one server, its addresses or its files; they stay on the
+// panel's own server.
+var postfixOwn = map[string]bool{"myhostname": true, "mydomain": true, "myorigin": true, "mydestination": true, "mynetworks": true,
+	"smtp_bind_address": true, "smtp_bind_address6": true, "smtp_helo_name": true, "inet_interfaces": true, "proxy_interfaces": true,
+	"smtpd_tls_cert_file": true, "smtpd_tls_key_file": true, "smtpd_tls_chain_files": true}
+
 // serverPostfix: GET lists main.cf overrides; PATCH {"settings":{"message_size_limit":"20971520"}}.
 func (s *Server) serverPostfix(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
@@ -262,6 +271,20 @@ func (s *Server) serverPostfix(w http.ResponseWriter, r *http.Request) {
 	result, ok := s.serverCall(w, "config.postfix", map[string]any{"action": "write", "settings": settings})
 	if !ok {
 		return
+	}
+	for key := range settings {
+		if postfixOwn[key] {
+			delete(settings, key)
+		}
+	}
+	// One record per key: a save changes only the keys it names.
+	for key, value := range settings {
+		worker.KeepSetting(s.Store, "config.postfix:"+key, "config.postfix", map[string]any{"action": "write", "settings": map[string]any{key: value}})
+	}
+	if len(settings) > 0 {
+		if problems := worker.SendToOthers(s.Store, s.Agent, "config.postfix", map[string]any{"action": "write", "settings": settings}); len(problems) > 0 {
+			result["otherServers"] = problems
+		}
 	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "config.postfix", "server", "", map[string]any{"settings": body.Settings})
 	writeJSON(w, 200, result)
@@ -288,7 +311,7 @@ func (s *Server) phpFPMGlobal(w http.ResponseWriter, r *http.Request) {
 	for key, value := range body.Settings {
 		settings[key] = value
 	}
-	result, ok := s.serverCall(w, "php.fpm.global", map[string]any{"version": body.Version, "action": "write", "settings": settings})
+	result, ok := s.everyServer(w, "php.fpm.global:"+body.Version, "php.fpm.global", map[string]any{"version": body.Version, "action": "write", "settings": settings})
 	if !ok {
 		return
 	}

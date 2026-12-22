@@ -72,6 +72,9 @@ func (s *Server) mailCountryFilter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPut {
+		s.toOtherServers(result, "mail.country", "mail.country", payload)
+	}
+	if r.Method == http.MethodPut {
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.country", "server", "mail", map[string]any{"refuse": payload["refuse"], "junk": payload["junk"], "allow": payload["allow"]})
 	}
 	writeJSON(w, 200, result)

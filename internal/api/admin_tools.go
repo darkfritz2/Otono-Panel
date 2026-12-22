@@ -165,11 +165,18 @@ func (s *Server) securityAdvisor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	extendWriteDeadline(w, 3*time.Minute)
-	result, ok := s.serverCall(w, "security.advisor", map[string]any{})
+	result, ok := s.chosenCall(w, r, "security.advisor", map[string]any{})
 	if !ok {
 		return
 	}
 	checks, _ := result["checks"].([]any)
+	// The rest is about the panel: with the panel's own server only.
+	if c, ok := s.chosenServer(w, r); !ok || !c.local {
+		if ok {
+			writeJSON(w, 200, map[string]any{"checks": checks})
+		}
+		return
+	}
 	add := func(id, severity, title, detail, fix string) {
 		checks = append(checks, map[string]any{"id": id, "severity": severity, "title": title, "detail": detail, "fix": fix})
 	}
@@ -212,12 +219,12 @@ func (s *Server) mariadbTuning(w http.ResponseWriter, r *http.Request) {
 		}
 		payload["settings"] = settings
 	}
-	result, ok := s.serverCall(w, "mariadb.tuning", payload)
+	result, ok := s.chosenCall(w, r, "mariadb.tuning", payload)
 	if !ok {
 		return
 	}
 	if settings, write := payload["settings"].(map[string]any); write {
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "server.mariadb.tune", "server", "mariadb", settings)
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "server.mariadb.tune", "server", "mariadb", onNode(r, settings))
 	}
 	writeJSON(w, 200, result)
 }
@@ -559,9 +566,9 @@ func (s *Server) serverSoftware(w http.ResponseWriter, r *http.Request) {
 		}
 		payload = map[string]any{"action": body.Action, "package": body.Package}
 		// Audit the attempt: a refused or failed change is still worth a record.
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "software."+body.Action, "package", body.Package, nil)
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "software."+body.Action, "package", body.Package, onNode(r, nil))
 	}
-	result, ok := s.serverCall(w, "software.packages", payload)
+	result, ok := s.chosenCall(w, r, "software.packages", payload)
 	if !ok {
 		return
 	}

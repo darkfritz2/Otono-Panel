@@ -70,6 +70,12 @@ type Node struct {
 	Status      string     `json:"status"`
 	IsLocal     bool       `json:"isLocal"`
 	LastSeenAt  *time.Time `json:"lastSeenAt,omitempty"`
+	Address     string     `json:"address"`
+	// JoinStep is what a joining server last reported; Accounts is how many accounts live on it.
+	JoinStep string `json:"joinStep,omitempty"`
+	Accounts int    `json:"accounts"`
+	// Version is the agent's, as last answered ("" for the panel's own server or no answer yet).
+	Version string `json:"version,omitempty"`
 }
 
 type Account struct {
@@ -524,6 +530,65 @@ func (s *Store) Seed(cfg config.Config) error {
 
 // Close closes the database pool.
 func (s *Store) Close() error { return s.DB.Close() }
+
+// controlNode picks the node the panel itself runs on. Every caller that means "this
+// server" goes through it: "the first node" and "the local node" were two queries that
+// name the same row only while the panel's node has the lowest id.
+const controlNode = "FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1"
+
+// ControlEndpoint writes the agent endpoint of the panel's own node into dst. It is for
+// work that belongs to the panel's server (its update, its certificate, its backup); work
+// for an account, a site or a zone uses that row's node_id instead.
+func (s *Store) ControlEndpoint(dst *string) error {
+	if err := s.DB.QueryRow("SELECT endpoint " + controlNode).Scan(dst); err != nil {
+		return fmt.Errorf("the panel's own node: %w", err)
+	}
+	return nil
+}
+
+// NodeEndpoints lists the agents of every server that has joined, the panel's own first: for
+// what must be done wherever a user may have left something (an open phpMyAdmin).
+func (s *Store) NodeEndpoints() ([]string, error) {
+	rows, err := s.DB.Query("SELECT endpoint FROM nodes WHERE status<>'joining' ORDER BY is_local DESC,id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var endpoints []string
+	for rows.Next() {
+		var endpoint string
+		if err := rows.Scan(&endpoint); err != nil {
+			return nil, err
+		}
+		endpoints = append(endpoints, endpoint)
+	}
+	return endpoints, rows.Err()
+}
+
+// AccountEndpoint writes the agent endpoint of the server an account lives on into dst;
+// account 0 (an administrator's view) means the panel's own server.
+func (s *Store) AccountEndpoint(accountID int64, dst *string) error {
+	if accountID == 0 {
+		return s.ControlEndpoint(dst)
+	}
+	if err := s.DB.QueryRow("SELECT n.endpoint FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?", accountID).Scan(dst); err != nil {
+		return fmt.Errorf("the account's server: %w", err)
+	}
+	return nil
+}
+
+// BackupNode is the SQL for the id of the server a backup's files are on, in a query that
+// names backups b and joins accounts a (LEFT JOIN: a terminated account's backup has none):
+// the server noted when the backup was made, else its account's, else the panel's own.
+const BackupNode = "COALESCE(b.node_id,a.node_id,(SELECT id FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1))"
+
+// ControlNodeID is the id of the panel's own node, the default place for a new account
+// when the caller names none.
+func (s *Store) ControlNodeID() (int64, error) {
+	var id int64
+	err := s.DB.QueryRow("SELECT id " + controlNode).Scan(&id)
+	return id, err
+}
 
 // Setting returns the JSON-decoded value of key, or fallback when the key is missing
 // or its value is not valid JSON.

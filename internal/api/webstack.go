@@ -5,6 +5,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 )
@@ -46,8 +47,8 @@ func engineIn(engines []string, engine string) bool {
 }
 
 // siteEngine checks a requested engine against the stack; "" gives the default.
-func (s *Server) siteEngine(requested string) (string, bool) {
-	engines := stackEngines[s.webStack()]
+func (s *Server) siteEngine(nodeID int64, requested string) (string, bool) {
+	engines := stackEngines[s.nodeStack(nodeID)]
 	if requested == "" {
 		return engines[0], true
 	}
@@ -56,23 +57,23 @@ func (s *Server) siteEngine(requested string) (string, bool) {
 
 // defaultEngine is the engine of a new account's first site: the first one of the server's stack.
 // A fixed "apache" made account creation fail on the LiteSpeed stacks.
-func (s *Server) defaultEngine() string {
-	engine, _ := s.siteEngine("")
+func (s *Server) defaultEngine(nodeID int64) string {
+	engine, _ := s.siteEngine(nodeID, "")
 	return engine
 }
 
-func (s *Server) engineRefused(w http.ResponseWriter) {
-	writeError(w, 400, "validation_failed", "This server runs the "+stackLabels[s.webStack()]+" web stack; that engine is not available. An administrator can change the stack under Server configuration.")
+func (s *Server) engineRefused(w http.ResponseWriter, nodeID int64) {
+	writeError(w, 400, "validation_failed", "This server runs the "+stackLabels[s.nodeStack(nodeID)]+" web stack; that engine is not available. An administrator can change the stack under Server configuration.")
 }
 
 // stackPreflight says what a switch to target changes.
-func (s *Server) stackPreflight(target string) map[string]any {
+func (s *Server) stackPreflight(nodeID int64, target string) map[string]any {
 	count := func(query string, args ...any) int {
 		n := 0
 		_ = s.Store.DB.QueryRow(query, args...).Scan(&n)
 		return n
 	}
-	local := "JOIN nodes n ON n.id=s.node_id AND n.is_local=1"
+	local := fmt.Sprintf("JOIN nodes n ON n.id=s.node_id AND n.id=%d", nodeID)
 	engines := stackEngines[target]
 	moved := 0
 	rows, err := s.Store.DB.Query("SELECT s.engine FROM sites s " + local + " JOIN accounts a ON a.id=s.account_id WHERE a.status='active' AND s.status NOT IN ('suspended','terminated')")
@@ -115,20 +116,20 @@ func (s *Server) stackPreflight(target string) map[string]any {
 		result["phpExtensionSites"] = choices()
 	}
 	if target == "apache" {
-		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1")
-		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT account_id) FROM webdisk_accounts")
+		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1 AND node_id=?", nodeID)
+		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT w.account_id) FROM webdisk_accounts w JOIN accounts a ON a.id=w.account_id WHERE a.node_id=?", nodeID)
 		result["unavailable"] = []string{"NGINX page cache", "Web Disk", "mail client autoconfiguration (autoconfig.<domain>)"}
 	}
 	if target == "openlitespeed" {
-		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1")
-		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT account_id) FROM webdisk_accounts")
+		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1 AND node_id=?", nodeID)
+		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT w.account_id) FROM webdisk_accounts w JOIN accounts a ON a.id=w.account_id WHERE a.node_id=?", nodeID)
 		result["unavailable"] = []string{"NGINX page cache", "Web Disk", "mail client autoconfiguration (autoconfig.<domain>)",
 			".htaccess access rules it cannot express, such as Require host (a site with one blocks the switch)", "dedicated IP per site (every site answers on all addresses)",
 			"Apache handlers and custom MIME types", "ModSecurity (WAF)", "IP blocker", "custom error pages"}
 	}
 	if target == "lsws" {
-		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1")
-		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT account_id) FROM webdisk_accounts")
+		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1 AND node_id=?", nodeID)
+		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT w.account_id) FROM webdisk_accounts w JOIN accounts a ON a.id=w.account_id WHERE a.node_id=?", nodeID)
 		result["unavailable"] = []string{"NGINX page cache", "Web Disk", "mail client autoconfiguration (autoconfig.<domain>)",
 			"per-site PHP extensions (one php.ini per lsphp version)", "entry processes per site (LiteSpeed's own lsphp limits apply)", "PHP 8.6", "Options in .htaccess",
 			"SELinux confinement of web server and PHP (LiteSpeed runs unconfined, see LITESPEED.md)",
@@ -143,20 +144,29 @@ func (s *Server) serverWebStack(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
+	server, ok := s.chosenServer(w, r)
+	if !ok {
+		return
+	}
 	if r.Method == http.MethodGet {
-		result, ok := s.serverCall(w, "web.stack", map[string]any{"action": "status"})
+		result, ok := s.chosenCall(w, r, "web.stack", map[string]any{"action": "status"})
 		if !ok {
 			return
 		}
 		// While a switch runs the agent already names the target; it may still roll back.
 		if task, _ := result["task"].(map[string]any); task == nil || task["busy"] != true {
-			if v, _ := result["stack"].(string); stackEngines[v] != nil {
+			if v, _ := result["stack"].(string); stackEngines[v] != nil && server.local {
 				_ = s.Store.SetSetting("web.stack", v)
+			} else if stackEngines[v] != nil {
+				_, _ = s.Store.DB.Exec("UPDATE nodes SET web_stack=? WHERE id=?", v, server.id)
 			}
 		}
 		options := []map[string]any{}
 		for _, name := range []string{"apache", "nginx_apache", "openlitespeed", "lsws"} {
-			options = append(options, s.stackPreflight(name))
+			if name == "lsws" && !server.local {
+				continue // its licence is entered on the panel's own server only
+			}
+			options = append(options, s.stackPreflight(server.id, name))
 		}
 		result["options"] = options
 		writeJSON(w, 200, result)
@@ -170,20 +180,25 @@ func (s *Server) serverWebStack(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "Stack must be apache, nginx_apache, openlitespeed or lsws")
 		return
 	}
+	if body.Stack == "lsws" && !server.local {
+		writeError(w, 409, "not_available", "LiteSpeed Enterprise can be used on the panel's own server only: its licence is entered there")
+		return
+	}
 	var running int
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='web.stack' AND status IN ('queued','running')").Scan(&running)
 	if running > 0 {
 		writeError(w, 409, "busy", "A web server switch is already queued or running")
 		return
 	}
-	raw, _ := json.Marshal(map[string]any{"stack": body.Stack})
+	from := s.nodeStack(server.id)
+	raw, _ := json.Marshal(map[string]any{"stack": body.Stack, "nodeId": server.id})
 	res, err := s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('web.stack','queued',?)`, string(raw))
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	id, _ := res.LastInsertId()
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "web.stack", "server", "web", map[string]any{"stack": body.Stack, "from": s.webStack()})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "web.stack", "server", "web", onNode(r, map[string]any{"stack": body.Stack, "from": from}))
 	writeJSON(w, 202, map[string]any{"jobId": id})
 }
 

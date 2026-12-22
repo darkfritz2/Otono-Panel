@@ -121,7 +121,7 @@ func (s *Server) resellerNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "forbidden", "Reseller profile required")
 		return
 	}
-	rows, err := s.Store.DB.Query("SELECT id,name FROM nodes ORDER BY id")
+	rows, err := s.Store.DB.Query("SELECT id,name FROM nodes WHERE status<>'joining' ORDER BY is_local DESC,id")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -201,18 +201,27 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 	if body.IPAddress == "" && len(reseller.IPs) > 0 {
 		body.IPAddress = reseller.IPs[0]
 	}
+	var nodeID int64
+	var node store.Node
+	if body.NodeID == 0 {
+		body.NodeID, _ = s.Store.ControlNodeID()
+	}
+	if err := s.Store.DB.QueryRow("SELECT id,address,is_local FROM nodes WHERE id=? AND status<>'joining'", body.NodeID).Scan(&nodeID, &node.Address, &node.IsLocal); err != nil {
+		writeError(w, 400, "invalid_node", "Select a valid node")
+		return
+	}
 	addr, err := netip.ParseAddr(body.IPAddress)
-	if err != nil || !containsString(reseller.IPs, addr.String()) {
+	if node.IsLocal && (err != nil || !containsString(reseller.IPs, addr.String())) {
 		writeError(w, 400, "invalid_ip", "Select an IP delegated to this reseller")
 		return
 	}
-	var nodeID int64
-	if body.NodeID == 0 {
-		_ = s.Store.DB.QueryRow("SELECT id FROM nodes ORDER BY id LIMIT 1").Scan(&body.NodeID)
-	}
-	if err := s.Store.DB.QueryRow("SELECT id FROM nodes WHERE id=?", body.NodeID).Scan(&nodeID); err != nil {
-		writeError(w, 400, "invalid_node", "Select a valid node")
-		return
+	if !node.IsLocal {
+		// The delegated addresses are the panel server's: DNS must name the account's server.
+		if addr, err = netip.ParseAddr(node.Address); err != nil || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() {
+			writeError(w, 409, "not_available", "The panel does not know a public address of this server: ask the administrator to create the account")
+			return
+		}
+		body.IPAddress = addr.String()
 	}
 	if s.reservedAccountName(w, body.Username) {
 		return
@@ -286,7 +295,7 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	accountID, _ := res.LastInsertId()
-	if _, err := tx.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status) VALUES (?,?,?,'main',?,'8.3',?,'pending')`, accountID, body.NodeID, body.Domain, home+"/public_html", s.defaultEngine()); err != nil {
+	if _, err := tx.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status) VALUES (?,?,?,'main',?,'8.3',?,'pending')`, accountID, body.NodeID, body.Domain, home+"/public_html", s.defaultEngine(body.NodeID)); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
