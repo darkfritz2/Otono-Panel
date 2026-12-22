@@ -91,15 +91,13 @@ func mailImport(payload map[string]any) (map[string]any, error) {
 		}
 	}()
 	before := mailboxMessages(email)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-	defer cancel()
 	out := &cappedBuffer{limit: 64 << 10}
-	cmd := exec.CommandContext(ctx, "doveadm", "-o", "imapc_host=127.0.0.1", "-o", "imapc_port="+strconv.Itoa(listener.Addr().(*net.TCPAddr).Port),
+	cmd := exec.Command("doveadm", "-o", "imapc_host=127.0.0.1", "-o", "imapc_port="+strconv.Itoa(listener.Addr().(*net.TCPAddr).Port),
 		"-o", "imapc_user=import", "-o", "imapc_password=x", "-o", "imapc_ssl=no", "-o", "imapc_features=rfc822.size fetch-headers",
 		"sync", "-1", "-R", "-x", `\All`, "-u", email, "imapc:")
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.WaitDelay = 10 * time.Second
-	err = cmd.Run()
+	err = runCopy(clockOf(payload), copyQuiet, cmd)
 	result := map[string]any{"email": email, "imported": max(0, mailboxMessages(email)-before)}
 	// 2: everything that could be copied was, but another sync changed something meanwhile.
 	var exit *exec.ExitError
@@ -111,7 +109,7 @@ func mailImport(payload map[string]any) (map[string]any, error) {
 		return nil, fmt.Errorf("import stopped after %v new messages: the other mailbox is bigger than this one may be", result["imported"])
 	}
 	if err != nil {
-		return nil, fmt.Errorf("import stopped after %v new messages: %s", result["imported"], lastLines(out.String(), 2))
+		return nil, fmt.Errorf("import stopped after %v new messages: %s", result["imported"], lastLines(out.String()+"\n"+err.Error(), 2))
 	}
 	return result, nil
 }

@@ -80,7 +80,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 		}
 		// One restic run per account at a time: the stage folder is the account's.
 		jobStep(payload, "waiting for other backups of this account to finish")
-		unlock := resticLock(username)
+		unlock := resticLock(clockOf(payload), username)
 		var once sync.Once
 		stage := resticStage(username)
 		// The stage (dumps, keys) is emptied before the lock goes: a second backup of the
@@ -127,7 +127,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 			}
 		}
 	} else if len(mailDomains) > 0 {
-		if err := copyVmail(mailDomains, snapshot, previous); err != nil {
+		if err := copyVmail(clockOf(payload), mailDomains, snapshot, previous); err != nil {
 			return nil, err
 		}
 	}
@@ -181,7 +181,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 		}
 		jobStep(payload, "saving files, mail and settings")
 		lastTenth := -1
-		id, processed, warning, err := resticBackup(username, home, paths, func(percent float64, done, total int64) {
+		id, processed, warning, err := resticBackup(clockOf(payload), username, home, paths, func(percent float64, done, total int64) {
 			jobPercent(payload, int(percent*100))
 			if tenth := int(percent * 10); tenth > lastTenth && tenth < 10 {
 				lastTenth = tenth
@@ -236,7 +236,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 	// all and both copy the raw MariaDB data directory of the whole server, not only this account's databases.
 	if databaseMode == "all" || databaseMode == "both" {
 		_ = os.MkdirAll(filepath.Join(snapshot, "mysql-data"), 0750)
-		if out, err := exec.Command("rsync", "-a", "--delete", "/var/lib/mysql/", filepath.Join(snapshot, "mysql-data")+"/").CombinedOutput(); err != nil {
+		if out, err := copyOutput(clockOf(payload), copyQuiet, "rsync", "-a", "--delete", "/var/lib/mysql/", filepath.Join(snapshot, "mysql-data")+"/"); err != nil {
 			return nil, fmt.Errorf("mysql-data copy: %s", strings.TrimSpace(string(out)))
 		}
 	}
@@ -255,12 +255,12 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 	var archiveSize float64
 	var err error
 	if ref == nil {
-		archivePath, archiveFormat, archiveSize, err = createPortableArchive(snapshot, username, home, databaseMode, compressedArchive)
+		archivePath, archiveFormat, archiveSize, err = createPortableArchive(clockOf(payload), snapshot, username, home, databaseMode, compressedArchive)
 	} else if portable, _ := payload["portable"].(bool); portable {
 		// A full archive on every run would cost what restic saves: it is made only for
 		// the off-site uploads (worker: an enabled destination); a download builds one
 		// on demand (backupPartial).
-		archivePath, archiveFormat, archiveSize, err = createPortableArchiveRestic(snapshot, username, ref, compressedArchive)
+		archivePath, archiveFormat, archiveSize, err = createPortableArchiveRestic(clockOf(payload), snapshot, username, ref, compressedArchive)
 	}
 	if err != nil {
 		return nil, err
@@ -280,7 +280,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 		// The restic repository is encrypted already; the off-site archive, when there is
 		// one, is encrypted as with rsync.
 		if archivePath != "" {
-			encrypted, encryptedSize, err := encryptFile(archivePath, username)
+			encrypted, encryptedSize, err := encryptFile(clockOf(payload), archivePath, username)
 			if err != nil {
 				return nil, err
 			}
@@ -331,7 +331,7 @@ func copyHomeAsUser(payload map[string]any, username, home, snapshot, previous s
 	}
 	args = append(args, "localhost:"+home+"/", filepath.Join(snapshot, "homedir")+"/")
 	jobStep(payload, "copying the home folder")
-	out, err := exec.Command("rsync", args...).CombinedOutput()
+	out, err := copyOutput(clockOf(payload), copyQuiet, "rsync", args...)
 	if err != nil {
 		// 23/24: some files could not be read as the user (mode 000) or vanished meanwhile.
 		var exit *exec.ExitError
@@ -364,10 +364,10 @@ func dumpDatabases(payload map[string]any, parts string) error {
 		}
 		cmd := s.command(context.Background(), "mariadb-dump", "--single-transaction", "--routines", "--events", name)
 		cmd.Stdout = file
-		err = cmd.Run()
+		err = runCopy(clockOf(payload), workQuiet, cmd)
 		file.Close()
 		if err != nil {
-			return fmt.Errorf("mysqldump %s failed", name)
+			return fmt.Errorf("mysqldump %s failed: %v", name, err)
 		}
 	}
 	return nil
@@ -408,7 +408,7 @@ func dumpGrants(payload map[string]any, parts string) {
 }
 
 // copyVmail copies the mail of these domains from /var/vmail, linked against the previous snapshot.
-func copyVmail(mailDomains []any, snapshot, previous string) error {
+func copyVmail(clock *copyClock, mailDomains []any, snapshot, previous string) error {
 	_ = os.MkdirAll(filepath.Join(snapshot, "mail"), 0750)
 	for _, raw := range mailDomains {
 		domain, _ := raw.(string)
@@ -428,7 +428,7 @@ func copyVmail(mailDomains []any, snapshot, previous string) error {
 			}
 		}
 		args = append(args, source+"/", target+"/")
-		if out, err := exec.Command("rsync", args...).CombinedOutput(); err != nil {
+		if out, err := copyOutput(clock, copyQuiet, "rsync", args...); err != nil {
 			return fmt.Errorf("rsync mail %s: %s", domain, strings.TrimSpace(string(out)))
 		}
 	}
@@ -487,7 +487,7 @@ func folderSize(root string) int64 {
 
 // createPortableArchive packs the snapshot as cpmove-<user>.tar(.gz) under
 // /var/backups/otono/archives. The staging tree is hard links, so nothing is copied twice.
-func createPortableArchive(snapshot, username, home, databaseMode string, compressed bool) (string, string, float64, error) {
+func createPortableArchive(clock *copyClock, snapshot, username, home, databaseMode string, compressed bool) (string, string, float64, error) {
 	staging, err := os.MkdirTemp("/var/lib/otono-agent", "archive-")
 	if err != nil {
 		return "", "", 0, err
@@ -540,7 +540,7 @@ func createPortableArchive(snapshot, username, home, databaseMode string, compre
 		args = []string{"-C", staging, "-czf", archivePath, "cpmove-" + username}
 		format = "tar.gz"
 	}
-	if out, err := exec.Command("tar", args...).CombinedOutput(); err != nil {
+	if out, err := copyOutput(clock, copyQuiet, "tar", args...); err != nil {
 		return "", "", 0, fmt.Errorf("archive: %s", strings.TrimSpace(string(out)))
 	}
 	if err := os.Chmod(archivePath, 0640); err != nil {
@@ -603,12 +603,12 @@ func backupPartial(payload map[string]any) (map[string]any, error) {
 			os.Remove(name)
 			return nil, errors.New("invalid snapshot path")
 		}
-		if err := writeResticTarFile(name, snapshot, username, ref, "", components, nil, false); err != nil {
+		if err := writeResticTarFile(clockOf(payload), name, snapshot, username, ref, "", components, nil, false); err != nil {
 			return nil, fmt.Errorf("partial tar: %v", err)
 		}
 	} else {
 		args := append([]string{"-C", snapshot, "-cf", name}, components...)
-		if out, err := exec.Command("tar", args...).CombinedOutput(); err != nil {
+		if out, err := copyOutput(clockOf(payload), copyQuiet, "tar", args...); err != nil {
 			os.Remove(name)
 			return nil, fmt.Errorf("partial tar: %s", strings.TrimSpace(string(out)))
 		}
@@ -846,7 +846,7 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		defer os.RemoveAll(tmp)
-		if err := extractResticParts(ref, backupPath, username, tmp, owned); err != nil {
+		if err := extractResticParts(clockOf(payload), ref, backupPath, username, tmp, owned); err != nil {
 			return nil, err
 		}
 		parts = tmp
@@ -877,7 +877,9 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 		skipped = append(skipped, labelProblem)
 	}
 	for _, restorePart := range []func(string, map[string]bool) ([]string, error){
-		restoreSnapshotMail,
+		func(parts string, owned map[string]bool) ([]string, error) {
+			return restoreSnapshotMail(clockOf(payload), parts, owned)
+		},
 		restoreSnapshotCertificates,
 		restoreSnapshotZones,
 	} {
@@ -918,7 +920,7 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 }
 
 // extractResticParts unpacks mail, certificates, zones, cron and grants of a restic backup into dir.
-func extractResticParts(ref *resticRef, backupPath, username, dir string, owned map[string]bool) error {
+func extractResticParts(clock *copyClock, ref *resticRef, backupPath, username, dir string, owned map[string]bool) error {
 	// Only the mail of domains the account still owns: the rest is skipped below anyway,
 	// and the extraction needs room for every mailbox it writes.
 	kept := *ref
@@ -928,10 +930,10 @@ func extractResticParts(ref *resticRef, backupPath, username, dir string, owned 
 			kept.Mail = append(kept.Mail, domain)
 		}
 	}
-	src, wait := resticTarReader(backupPath, username, &kept, []string{"mail", "ssl", "dns", "cron"}, []string{"mysql.sql"})
+	src, wait := resticTarReader(clock, backupPath, username, &kept, []string{"mail", "ssl", "dns", "cron"}, []string{"mysql.sql"})
 	cmd := exec.Command("tar", "-x", "-C", dir, "-f", "-")
 	cmd.Stdin = src
-	out, tarErr := cmd.CombinedOutput()
+	out, tarErr := copyCmdOutput(clock, workQuiet, cmd)
 	_, _ = io.Copy(io.Discard, src) // a tar that stopped early must not leave the writer blocked
 	if _, err := wait(); err != nil {
 		return fmt.Errorf("read backup: %v", err)
@@ -944,7 +946,7 @@ func extractResticParts(ref *resticRef, backupPath, username, dir string, owned 
 
 // restoreSnapshotMail puts back the mail that was in /var/vmail. skipped names the domains the
 // account no longer owns.
-func restoreSnapshotMail(parts string, owned map[string]bool) (skipped []string, err error) {
+func restoreSnapshotMail(clock *copyClock, parts string, owned map[string]bool) (skipped []string, err error) {
 	mailRoot := filepath.Join(parts, "mail")
 	if entries, err := os.ReadDir(mailRoot); err == nil {
 		if err := os.MkdirAll("/var/vmail", 0770); err != nil {
@@ -959,7 +961,7 @@ func restoreSnapshotMail(parts string, owned map[string]bool) (skipped []string,
 				continue
 			}
 			target := filepath.Join("/var/vmail", entry.Name())
-			if out, err := exec.Command("rsync", "-a", "--delete", filepath.Join(mailRoot, entry.Name())+"/", target+"/").CombinedOutput(); err != nil {
+			if out, err := copyOutput(clock, copyQuiet, "rsync", "-a", "--delete", filepath.Join(mailRoot, entry.Name())+"/", target+"/"); err != nil {
 				return skipped, fmt.Errorf("restore mail %s: %s", entry.Name(), strings.TrimSpace(string(out)))
 			}
 			if out, err := exec.Command("chown", "-R", "vmail:vmail", target).CombinedOutput(); err != nil {
@@ -1147,10 +1149,10 @@ func backupArchive(payload map[string]any) (map[string]any, error) {
 			return nil, errors.New("invalid snapshot path")
 		}
 		components := []string{"homedir", "mysql", "mysql-data", "mail", "ssl", "dns", "cron", "logs"}
-		if err := writeResticTarFile(archive, path, username, ref, "", components, append([]string{resticMarker}, resticSnapshotFiles...), true); err != nil {
+		if err := writeResticTarFile(clockOf(payload), archive, path, username, ref, "", components, append([]string{resticMarker}, resticSnapshotFiles...), true); err != nil {
 			return nil, fmt.Errorf("archive: %v", err)
 		}
-	} else if out, err := exec.Command("tar", "-czf", archive, "-C", path, ".").CombinedOutput(); err != nil {
+	} else if out, err := copyOutput(clockOf(payload), copyQuiet, "tar", "-czf", archive, "-C", path, "."); err != nil {
 		return nil, fmt.Errorf("archive: %s", strings.TrimSpace(string(out)))
 	}
 	_ = os.Chmod(archive, 0600)
@@ -1161,7 +1163,7 @@ func backupArchive(payload map[string]any) (map[string]any, error) {
 	}
 	defer f.Close()
 	hash := sha256.New()
-	size, err := io.Copy(hash, f)
+	size, err := io.Copy(hash, clockReader{f, clockOf(payload)})
 	if err != nil {
 		return nil, err
 	}
@@ -1207,7 +1209,7 @@ func backupPrune(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	for username := range resticUsers {
-		resticForget(username, terminate)
+		resticForget(clockOf(payload), username, terminate)
 	}
 	return map[string]any{"removed": removed}, nil
 }

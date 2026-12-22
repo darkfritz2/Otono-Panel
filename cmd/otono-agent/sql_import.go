@@ -64,7 +64,7 @@ func (c *sqlLineCheck) Read(p []byte) (int, error) {
 // importSQLFile imports a dump using a temporary database user that only has
 // privileges on the target database. The mysql client therefore cannot read
 // arbitrary files or run as MariaDB root.
-func importSQLFile(database, path string) error {
+func importSQLFile(clock *copyClock, database, path string) error {
 	if err := validateSQLFile(path); err != nil {
 		return err
 	}
@@ -73,11 +73,11 @@ func importSQLFile(database, path string) error {
 		return err
 	}
 	defer file.Close()
-	return importSQL(database, filepath.Base(path), file)
+	return importSQL(clock, database, filepath.Base(path), file)
 }
 
 // importSQL is importSQLFile for a dump that is being read; name is for messages.
-func importSQL(database, name string, dump io.Reader) error {
+func importSQL(clock *copyClock, database, name string, dump io.Reader) error {
 	if !detectDBAllowed(database) {
 		return errors.New("invalid database name")
 	}
@@ -109,7 +109,7 @@ func importSQL(database, name string, dump io.Reader) error {
 	// root's files (this client runs as root) into the user's table.
 	cmd := exec.Command("mariadb", s.defaultsArg(defaultsPath), "--binary-mode", "--sandbox", "--local-infile=0", database)
 	cmd.Stdin, cmd.WaitDelay = dump, 5*time.Second
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := copyCmdOutput(clock, workQuiet, cmd); err != nil {
 		return fmt.Errorf("import %s: %s", name, strings.TrimSpace(string(out)+" "+err.Error()))
 	}
 	return nil

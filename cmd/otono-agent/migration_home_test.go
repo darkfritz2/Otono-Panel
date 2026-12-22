@@ -46,7 +46,7 @@ func TestRestoreArchiveHomeAsUser(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_ = restoreArchiveHome(name, home, source, nil) // an error for the planted link is fine
+	_ = restoreArchiveHome(nil, name, home, source, nil) // an error for the planted link is fine
 	if _, err := os.Lstat(filepath.Join(outside, "x.txt")); err == nil {
 		t.Fatal("a file was written through the planted link")
 	}

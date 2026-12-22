@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"otonopanel/v3/internal/agent"
 )
 
 // dispatch runs the handler for req.Op. An operation that is not listed here is refused.
@@ -19,7 +21,15 @@ func dispatch(req request) (map[string]any, error) {
 	if req.Op == "job.progress" {
 		return jobProgressOp(req.Payload)
 	}
-	jobOf(req.Payload) // a job's call: its progress log exists from here on
+	j := jobOf(req.Payload) // a job's call: its progress log exists from here on
+	if agent.LongOp(req.Op) && req.Payload != nil {
+		clock := newCopyClock()
+		req.Payload[copyClockKey] = clock
+		if j != nil {
+			j.setClock(clock)
+			defer j.dropClock(clock)
+		}
+	}
 	if mariadbUpgradeBlocks[req.Op] && mariadbUpgrading() {
 		return nil, errors.New("MariaDB is being upgraded: try again when that is over")
 	}

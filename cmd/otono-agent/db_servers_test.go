@@ -328,7 +328,7 @@ func TestRemoteDBServer(t *testing.T) {
 		t.Errorf("the registry after a sync: %v", reg.Databases)
 	}
 	must("forget", forgetDatabase("zzdbs_there"))
-	must("import", importSQL("zzdbs_one", "dump", strings.NewReader("CREATE TABLE a (id INT); INSERT INTO a VALUES (1),(2);\n")))
+	must("import", importSQL(newCopyClock(), "zzdbs_one", "dump", strings.NewReader("CREATE TABLE a (id INT); INSERT INTO a VALUES (1),(2);\n")))
 	_, err = remote.script("zzdbs_one", "CREATE VIEW v AS SELECT COUNT(*) AS n FROM a;")
 	must("view", err)
 	_, err = databaseRename(map[string]any{"name": "zzdbs_one", "newName": "zzdbs_two"})
@@ -363,7 +363,7 @@ func TestRemoteDBServer(t *testing.T) {
 	if strings.Contains(string(grants), ip) || strings.Count(string(grants), "`zzdbs\\_two`") != 2 {
 		t.Errorf("grants in the backup:\n%s", regexp.MustCompile(`\*[0-9A-F]{40}`).ReplaceAllString(string(grants), "*"))
 	}
-	must("restore", importSQLFile("zzdbs_two", filepath.Join(parts, "mysql", "zzdbs_two.sql")))
+	must("restore", importSQLFile(newCopyClock(), "zzdbs_two", filepath.Join(parts, "mysql", "zzdbs_two.sql")))
 	_, err = remote.script("", "DROP USER 'zzdbs_u1'@'"+ip+"';")
 	must("drop", err)
 	must("restore grants", runRestoreGrants(string(grants)))

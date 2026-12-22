@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -93,7 +92,7 @@ func backupAdopt(payload map[string]any) (map[string]any, error) {
 	if err := adoptSizeOK(archive, root, staging); err != nil {
 		return nil, err
 	}
-	if out, err := exec.Command("tar", "--no-same-owner", "-xf", archive, "-C", staging, "--", root).CombinedOutput(); err != nil {
+	if out, err := copyOutput(clockOf(payload), copyQuiet, "tar", "--no-same-owner", "-xf", archive, "-C", staging, "--", root); err != nil {
 		return nil, fmt.Errorf("extract: %s", lastLines(strings.TrimSpace(string(out)), 2))
 	}
 	skipped, err := adoptClean(staging, root)

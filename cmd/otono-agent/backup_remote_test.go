@@ -65,7 +65,10 @@ func TestRemoteFetchAndDrop(t *testing.T) {
 		list: func() ([]remoteFile, error) {
 			return []remoteFile{{testArchive, size}, {"otono-panel-20261220T162729Z.tar", size}, {"cpmove-other-20261220T024100Z.tar", size}, {"cpmove-huge-20261220T024100Z.tar", 1 << 60}}, nil
 		},
-		copy: func(_ remoteFile, to string) error { copied++; return os.WriteFile(to, []byte(content), 0644) },
+		copy: func(_ *copyClock, _ remoteFile, to string) error {
+			copied++
+			return os.WriteFile(to, []byte(content), 0644)
+		},
 	}
 	fetch := func(name string) (string, error) {
 		res, err := remoteAction("fetch", remote, map[string]any{"name": name})
@@ -133,7 +136,7 @@ func TestListingMakesNoFolder(t *testing.T) {
 // A destination that sends more than it listed is stopped, not left to fill the disk.
 func TestCopyLimit(t *testing.T) {
 	to := filepath.Join(t.TempDir(), "x")
-	if _, err := copyFor(5, "dd", "if=/dev/zero", "of="+to, "bs=1M", "count=3"); err == nil {
+	if _, err := copyFor(newCopyClock(), 5, "dd", "if=/dev/zero", "of="+to, "bs=1M", "count=3"); err == nil {
 		t.Error("the copy went past its limit")
 	}
 	if info, err := os.Stat(to); err != nil || info.Size() > 1<<20 {

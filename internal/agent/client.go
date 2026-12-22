@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,6 +27,12 @@ type Client struct {
 	// while a call runs the agent's progress lines for it ("job.progress") go to Progress.
 	Job      int64
 	Progress func(lines []string, percent int)
+	// Active, when set, hears every few seconds during a long operation how long ago its copies last
+	// moved data, and which copy runs ("" when none counts its bytes).
+	Active func(status string, idle time.Duration)
+	// Patient lets a long operation run past LongOpIdle while its copies move data. Only for a job
+	// that runs beside the job loop: one that runs on it holds up every other job.
+	Patient bool
 }
 
 // Credentials are the per-node mTLS material stored in the nodes table.
@@ -169,7 +176,7 @@ func dialAgent(endpoint string) (net.Conn, error) {
 var longOps = map[string]bool{
 	"backup.create": true, "backup.home": true, "backup.home.restore": true, "backup.account.restore": true,
 	"backup.restore": true, "backup.adopt": true, "backup.partial": true, "backup.archive": true, "backup.destination": true,
-	"migration.inspect": true, "migration.restore": true, "migration.transfer": true, "account.move": true, "account.convert.copy": true,
+	"migration.inspect": true, "migration.restore": true, "migration.transfer": true, "account.move": true, "account.convert.copy": true, "account.convert.mail": true, "account.convert.mailsync": true, "account.convert.verify": true,
 	"mail.home.move": true, "mail.import": true, "account.terminate.keephome": true, "malware.scan": true, "mail.scan": true, "web.stack": true, "php.stack": true, "redis.php": true,
 	"container.deploy": true, "container.engine": true, "catalog.install": true, "wordpress.install": true, "mail.mailscanner": true, "mail.scanners": true, "panel.backup": true, "panel.backup.pack": true, "panel.restore": true,
 	"backup.prune": true, "backup.engine": true, // restic forget --prune, the restic install
@@ -184,7 +191,15 @@ var longOps = map[string]bool{
 // LongOp reports whether op is one of longOps (the agent keeps such a connection open as long).
 func LongOp(op string) bool { return longOps[op] }
 
-// callDeadline is how long one exchange may take: 6 hours for longOps, otherwise 10 minutes.
+// LongOpIdle is how long a call of longOps waits without a sign of activity: from its start, and
+// from the last data that its copies moved. The agent itself stops a copy that hangs sooner.
+const LongOpIdle = 6 * time.Hour
+
+// LongOpMax ends any call and any copy, also one that still trickles.
+const LongOpMax = 7 * 24 * time.Hour
+
+// callDeadline is how long one exchange may take: LongOpIdle for longOps, otherwise 10 minutes. Call
+// moves the deadline of a long one while data moves.
 func callDeadline(op string) time.Duration {
 	if op == "job.progress" || op == "node.ping" || op == "panel.update.status" || op == "mail.tls" {
 		// A progress read must never hold up the job's own call, and "does it answer" is
@@ -192,9 +207,18 @@ func callDeadline(op string) time.Duration {
 		return 10 * time.Second
 	}
 	if longOps[op] {
-		return 6 * time.Hour
+		return LongOpIdle
 	}
 	return 10 * time.Minute
+}
+
+// activeDeadline is the deadline of a long call that began at started and last moved data at active.
+func activeDeadline(started, active time.Time) time.Time {
+	deadline := active.Add(LongOpIdle)
+	if last := started.Add(LongOpMax); deadline.After(last) {
+		return last
+	}
+	return deadline
 }
 
 // Call sends one request and waits for its answer, within callDeadline(op): past it the
@@ -202,7 +226,7 @@ func callDeadline(op string) time.Duration {
 // Call repeats dialAgent's connection code.
 func (c Client) Call(endpoint, op string, payload map[string]any) (map[string]any, error) {
 	if c.Job <= 0 || c.Progress == nil || op == "job.progress" {
-		return call(endpoint, op, payload)
+		return call(endpoint, op, payload, nil)
 	}
 	withJob := make(map[string]any, len(payload)+1)
 	for k, v := range payload {
@@ -211,13 +235,14 @@ func (c Client) Call(endpoint, op string, payload map[string]any) (map[string]an
 	withJob["_job"] = c.Job
 	stop, stopped := make(chan struct{}), make(chan struct{})
 	started := time.Now()
+	var conn atomic.Pointer[net.Conn] // the call's own connection, once it is open
 	go func() {
 		defer close(stopped)
 		ticked := false
 		// The agent hands each line out once (agent jobs.go), so the several calls of one
 		// job, a requeued job or a restarted otonod never copy a line twice.
 		poll := func() bool {
-			res, err := call(endpoint, "job.progress", map[string]any{"job": c.Job})
+			res, err := call(endpoint, "job.progress", map[string]any{"job": c.Job}, nil)
 			if err != nil {
 				// An agent without the operation (an older remote node) or a busy socket:
 				// the job runs on, without detail.
@@ -237,6 +262,17 @@ func (c Client) Call(endpoint, op string, payload map[string]any) (map[string]an
 			}
 			if len(lines) > 0 || percent >= 0 {
 				c.Progress(lines, percent)
+			}
+			// An older agent sends no "idle": its calls end after LongOpIdle, as before.
+			if seconds, ok := res["idle"].(float64); ok && longOps[op] {
+				idle := time.Duration(seconds * float64(time.Second))
+				if open := conn.Load(); open != nil && c.Patient {
+					_ = (*open).SetDeadline(activeDeadline(started, time.Now().Add(-idle)))
+				}
+				if c.Active != nil {
+					status, _ := res["status"].(string)
+					c.Active(status, idle)
+				}
 			}
 			return true
 		}
@@ -260,14 +296,14 @@ func (c Client) Call(endpoint, op string, payload map[string]any) (map[string]an
 			}
 		}
 	}()
-	result, err := call(endpoint, op, withJob)
+	result, err := call(endpoint, op, withJob, func(open net.Conn) { conn.Store(&open) })
 	close(stop)
 	<-stopped
 	return result, err
 }
 
-// call is one request and its answer.
-func call(endpoint, op string, payload map[string]any) (map[string]any, error) {
+// call is one request and its answer. opened, when set, gets the connection.
+func call(endpoint, op string, payload map[string]any, opened func(net.Conn)) (map[string]any, error) {
 	var conn net.Conn
 	var err error
 	if strings.HasPrefix(endpoint, "tls://") {
@@ -293,6 +329,9 @@ func call(endpoint, op string, payload map[string]any) (map[string]any, error) {
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(callDeadline(op)))
+	if opened != nil {
+		opened(conn)
+	}
 	request, _ := json.Marshal(map[string]any{"op": op, "payload": payload})
 	if _, err := conn.Write(append(request, '\n')); err != nil {
 		return nil, err

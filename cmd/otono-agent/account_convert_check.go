@@ -38,12 +38,12 @@ type convertEntry struct {
 
 // convertList lists dir as the account user (root reads nothing in the home) and calls fn
 // for each entry, in find's order: a folder before what it holds.
-func convertList(side convertSide, dir string, fn func(convertEntry)) error {
+func convertList(clock *copyClock, side convertSide, dir string, fn func(convertEntry)) error {
 	pr, pw := io.Pipe()
 	errOut := &cappedBuffer{limit: 4096}
 	done := make(chan error, 1)
 	go func() {
-		err := userRunIO(side.user, side.home, 2*time.Hour, nil, nil, pw, errOut, "find", "-H", dir, "-mindepth", "1", // -H: the start folder may be a link, as tar -C follows it
+		err := userCopy(clock, copyQuiet, side.user, side.home, nil, pw, errOut, "find", "-H", dir, "-mindepth", "1", // -H: the start folder may be a link, as tar -C follows it
 			"(", "-type", "d", "-printf", `d\t0\t%T@\t%C@\t%P\0`, ")", "-o",
 			"(", "-type", "f", "-printf", `f\t%s\t%T@\t%C@\t%P\0`, ")", "-o",
 			"(", "-type", "l", "-printf", `l\t0\t%T@\t%C@\t%P\0`, ")")
@@ -94,7 +94,7 @@ func convertMailKey(e convertEntry) (key string, msg, skip bool) {
 
 // convertLock waits for the target account's copy in flight (a retried job) and takes it.
 func convertLock(user string) (func(), error) {
-	for deadline := time.Now().Add(6 * time.Hour); ; time.Sleep(5 * time.Second) {
+	for deadline := time.Now().Add(copyMax); ; time.Sleep(5 * time.Second) {
 		if _, busy := convertCopying.LoadOrStore(user, true); !busy {
 			return func() { convertCopying.Delete(user) }, nil
 		}
@@ -161,7 +161,7 @@ func accountConvertVerify(payload map[string]any) (map[string]any, error) {
 	// The copy's side in memory (key to size, -1 for a folder or link), the source streamed.
 	target := map[string]int64{}
 	types := map[string]byte{}
-	if err := convertList(to, toAbs, func(e convertEntry) {
+	if err := convertList(clockOf(payload), to, toAbs, func(e convertEntry) {
 		key := e.p
 		if kind == "mail" {
 			var skip bool
@@ -176,7 +176,7 @@ func accountConvertVerify(payload map[string]any) (map[string]any, error) {
 	}
 	missing, checked := 0, 0
 	sample := []string{}
-	if err := convertList(from, fromAbs, func(e convertEntry) {
+	if err := convertList(clockOf(payload), from, fromAbs, func(e convertEntry) {
 		// ctime, not mtime: the user can set mtime (touch -d) but not ctime; reading a file
 		// changes neither.
 		if since > 0 && e.ctime >= since {
@@ -247,7 +247,7 @@ func accountConvertMailSync(payload map[string]any) (map[string]any, error) {
 	}
 	msgs := map[string]held{}
 	paths := map[string]bool{}
-	if err := convertList(to, toAbs, func(e convertEntry) {
+	if err := convertList(clockOf(payload), to, toAbs, func(e convertEntry) {
 		paths[e.p] = true
 		if key, msg, _ := convertMailKey(e); msg {
 			msgs[key] = held{e.p, e.ctime}
@@ -258,7 +258,7 @@ func accountConvertMailSync(payload map[string]any) (map[string]any, error) {
 	add, renames := []string{}, []string{}
 	copied := 0
 	sourceMsgs := map[string]bool{}
-	if err := convertList(from, fromAbs, func(e convertEntry) {
+	if err := convertList(clockOf(payload), from, fromAbs, func(e convertEntry) {
 		key, msg, skip := convertMailKey(e)
 		if skip && e.typ != 'd' {
 			return
@@ -311,7 +311,7 @@ func accountConvertMailSync(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	if len(add) > 0 {
-		if err := convertTar(from, to, fromAbs, toAbs, "mail", add); err != nil {
+		if err := convertTar(clockOf(payload), from, to, fromAbs, toAbs, "mail", add); err != nil {
 			return nil, err
 		}
 	}

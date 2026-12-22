@@ -27,6 +27,7 @@ func (j *job) fail(message string) { j.finish("failed", message) }
 // into the error column too: only administrators see it there.
 func (j *job) finish(status, message string) {
 	db := j.worker.Store.DB
+	lastActive.Delete(j.id)
 	if databaseJobs[j.kind] {
 		j.worker.syncDatabaseServers()
 	}
@@ -131,7 +132,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 	"migration.restore":  (*Worker).jobMigrationRestore,
 	"migration.transfer": (*Worker).jobMigrationTransfer,
 
-	"panel.backup.upload": (*Worker).jobPanelBackupUpload,
+	"panel.backup.upload": offLoop((*Worker).jobPanelBackupUpload),
 	"panel.update":        (*Worker).jobPanelUpdate,
 
 	"mariadb.upgrade": (*Worker).jobMariadbUpgrade,

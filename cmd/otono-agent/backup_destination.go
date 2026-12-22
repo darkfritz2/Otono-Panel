@@ -6,6 +6,7 @@ package main
 // live in a temporary folder for the length of one call.
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -271,11 +272,11 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 				to = backupMACPath(to)
 			}
 			err := uploadVerified(func(again ...string) error {
-				if out, err := exec.Command("rsync", append(append(slices.Clone(args), again...), source, to)...).CombinedOutput(); err != nil {
+				if out, err := copyOutput(clockOf(payload), workQuiet, "rsync", append(append(slices.Clone(args), again...), source, to)...); err != nil {
 					return fmt.Errorf("rsync upload: %s", strings.TrimSpace(string(out)))
 				}
 				return nil
-			}, func() error { return verifyRsyncUpload(source, to, sshOpts) })
+			}, func() error { return verifyRsyncUpload(clockOf(payload), source, to, sshOpts) })
 			if err != nil {
 				return nil, err
 			}
@@ -344,12 +345,12 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 	verified := ""
 	err = uploadVerified(func(again ...string) error {
 		args := append([]string{"--config", configPath, command, local, remote}, again...)
-		if out, err := exec.Command("rclone", args...).CombinedOutput(); err != nil {
+		if out, err := copyOutput(clockOf(payload), copyQuiet, "rclone", args...); err != nil {
 			return fmt.Errorf("rclone upload: %s", strings.TrimSpace(string(out)))
 		}
 		return nil
 	}, func() (err error) {
-		verified, err = verifyRcloneUpload(configPath, local, checkIn)
+		verified, err = verifyRcloneUpload(clockOf(payload), configPath, local, checkIn)
 		return err
 	})
 	if err != nil {
@@ -383,13 +384,14 @@ func uploadVerified(send func(again ...string) error, verify func() error) error
 
 // verifyRsyncUpload reads the copy at the destination again and compares every checksum: the upload's
 // own check ends before the other side has written the file to its disk.
-func verifyRsyncUpload(source, to string, sshOpts []string) error {
+func verifyRsyncUpload(clock *copyClock, source, to string, sshOpts []string) error {
 	cmd := exec.Command("rsync", "-rlcn", "--out-format=%n", "-e", "ssh "+strings.Join(sshOpts, " "), source, to)
-	out, err := cmd.Output()
-	if err != nil {
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := runCopy(clock, workQuiet, cmd); err != nil {
 		return fmt.Errorf("the copy at the destination could not be checked: %v", err)
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
 		if line != "" && !strings.HasPrefix(line, "skipping non-regular file") {
 			return errors.New("the copy at the destination differs from the backup: " + line)
 		}
@@ -399,8 +401,8 @@ func verifyRsyncUpload(source, to string, sshOpts []string) error {
 
 // verifyRcloneUpload compares the copy in folder with local and says how: by checksum, or by size where
 // the destination has no checksums (FTP, most WebDAV servers).
-func verifyRcloneUpload(configPath, local, folder string) (string, error) {
-	out, err := exec.Command("rclone", "--config", configPath, "check", local, folder, "--one-way").CombinedOutput()
+func verifyRcloneUpload(clock *copyClock, configPath, local, folder string) (string, error) {
+	out, err := copyOutput(clock, workQuiet, "rclone", "--config", configPath, "check", local, folder, "--one-way")
 	if err != nil {
 		return "", fmt.Errorf("the copy at the destination differs from the backup: %s", lastLines(strings.TrimSpace(string(out)), 3))
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -50,6 +51,7 @@ const webConfigLevel = "5" // 3: OpenLiteSpeed proxy secret; 4: web stack (Liste
 func (w *Worker) background(finish func(status, message string), fn func()) {
 	select {
 	case longJobSlots <- struct{}{}:
+		w.Agent.Patient = true // nothing waits behind it: it may run as long as it moves data
 		go func() {
 			defer func() { <-longJobSlots }()
 			// A panic here would stop otonod; it fails the job instead, so its
@@ -186,19 +188,32 @@ func (w *Worker) Start(ctx context.Context) {
 	}()
 }
 
-// jobTimeout is how long a job may stay running before reapStuck fails it. Most agent calls
-// end after 10 minutes; the long ones (agent.longOps) may take 6 hours each.
-// shortcut: a job of several long calls (account.convert) can be failed while it still runs,
-// raise this when such a job is seen to pass 6 hours. account.move is left to pollMoves.
-const jobTimeout = 6 * time.Hour
+// jobTimeout is how long a job may show no activity before reapStuck fails it: as long as one agent
+// call may (most end after 10 minutes). account.move is left to pollMoves.
+const jobTimeout = agent.LongOpIdle
 
-// reapStuck fails jobs that have been running longer than jobTimeout, so they stop
+// lastActive is when each job last showed activity: its start, and the data its copies moved. In
+// memory: no job survives a restart as running.
+var lastActive sync.Map // job id to time.Time
+
+// jobActive notes that the job moved data idle ago.
+func jobActive(id int64, idle time.Duration) { lastActive.Store(id, time.Now().Add(-idle)) }
+
+// jobStuck reports whether a job that started more than jobTimeout ago is to be given up; old is one
+// past agent.LongOpMax.
+func jobStuck(id int64, old bool) bool {
+	at, known := lastActive.Load(id)
+	return old || !known || time.Since(at.(time.Time)) > jobTimeout
+}
+
+// reapStuck fails jobs that showed no activity for longer than jobTimeout, so they stop
 // blocking their "queued or running" guards, and tells the administrator. It runs on the
 // job loop, so it catches lost background jobs, not a handler that hangs the loop itself.
 // shortcut: a reaped job that still ends later overwrites this result with its own (finish
 // has no status check); add a run token to the row if that ever matters.
 func (w *Worker) reapStuck() {
-	rows, err := w.Store.DB.Query(`SELECT id,type FROM jobs WHERE status='running' AND type <> 'account.move' AND started_at < UTC_TIMESTAMP(3) - INTERVAL 6 HOUR`)
+	rows, err := w.Store.DB.Query(`SELECT id,type,started_at < UTC_TIMESTAMP(3) - INTERVAL ? SECOND FROM jobs WHERE status='running' AND type <> 'account.move' AND started_at < UTC_TIMESTAMP(3) - INTERVAL ? SECOND`,
+		int64(agent.LongOpMax.Seconds()), int64(jobTimeout.Seconds()))
 	if err != nil {
 		return
 	}
@@ -209,21 +224,23 @@ func (w *Worker) reapStuck() {
 	jobs := []stuck{}
 	for rows.Next() {
 		var j stuck
-		if rows.Scan(&j.id, &j.typ) == nil {
+		var old bool
+		if rows.Scan(&j.id, &j.typ, &old) == nil && jobStuck(j.id, old) {
 			jobs = append(jobs, j)
 		}
 	}
 	rows.Close()
 	for _, j := range jobs {
-		res, err := w.Store.DB.Exec(`UPDATE jobs SET status='failed', finished_at=UTC_TIMESTAMP(3), error='timed out: running for more than 6 hours; start it again', payload=JSON_REMOVE(payload,'$.password','$.passwordHash','$.privateKey','$.key','$.token','$.adminPassword') WHERE id=? AND status='running'`, j.id)
+		res, err := w.Store.DB.Exec(`UPDATE jobs SET status='failed', finished_at=UTC_TIMESTAMP(3), error='timed out: no activity for 6 hours; start it again', payload=JSON_REMOVE(payload,'$.password','$.passwordHash','$.privateKey','$.key','$.token','$.adminPassword') WHERE id=? AND status='running'`, j.id)
 		if err != nil {
 			continue
 		}
+		lastActive.Delete(j.id)
 		if n, _ := res.RowsAffected(); n == 0 {
 			continue
 		}
 		_, _ = w.Store.DB.Exec(`UPDATE app_services SET status='failed', last_error='timed out' WHERE status='queued' AND id=(SELECT CAST(JSON_VALUE(payload,'$.appId') AS UNSIGNED) FROM jobs WHERE id=? AND type IN ('wordpress.install','wordpress.staging','catalog.install','container.deploy'))`, j.id)
-		notify.Admin(w.Store.DB, "job_failed", fmt.Sprintf("job %d (%s) timed out", j.id, j.typ), fmt.Sprintf("Job %d (%s) ran for more than 6 hours and was marked failed. See the Jobs page.", j.id, j.typ))
+		notify.Admin(w.Store.DB, "job_failed", fmt.Sprintf("job %d (%s) timed out", j.id, j.typ), fmt.Sprintf("Job %d (%s) showed no activity for 6 hours and was marked failed. See the Jobs page.", j.id, j.typ))
 	}
 	w.releaseHomeBackups()
 	w.releaseIPMoves()

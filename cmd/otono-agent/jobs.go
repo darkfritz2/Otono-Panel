@@ -15,8 +15,9 @@ import (
 
 type jobProgress struct {
 	progressLog
-	percent int // -1: unknown
-	sent    int // lines already handed to the worker
+	percent int        // -1: unknown
+	clock   *copyClock // of the call that runs, nil when it is not a long one
+	sent    int        // lines already handed to the worker
 	touched time.Time
 }
 
@@ -44,12 +45,35 @@ func jobOf(payload map[string]any) *jobProgress {
 	j.percent = -1 // a new call of the job: the last call's percentage is over
 	j.Unlock()
 	// Finished jobs are forgotten after an hour; the worker has their lines by then.
+	// One whose long call still runs stays: otonod waits only as long as it hears of activity.
 	for k, v := range jobLogs.m {
-		if time.Since(v.touched) > time.Hour {
+		v.Lock()
+		running := v.clock != nil
+		v.Unlock()
+		if !running && time.Since(v.touched) > time.Hour {
 			delete(jobLogs.m, k)
 		}
 	}
 	return j
+}
+
+func (j *jobProgress) setClock(c *copyClock) {
+	j.Lock()
+	j.clock = c
+	j.Unlock()
+}
+
+// dropClock ends a long call. The clock of a later call of the same job stays: the earlier one may
+// have run on after otonod gave it up.
+func (j *jobProgress) dropClock(c *copyClock) {
+	jobLogs.Lock()
+	j.touched = time.Now()
+	jobLogs.Unlock()
+	j.Lock()
+	if j.clock == c {
+		j.clock = nil
+	}
+	j.Unlock()
 }
 
 func jobIDOf(payload map[string]any) int64 {
@@ -74,6 +98,9 @@ func jobOfExisting(payload map[string]any) *jobProgress {
 // jobStep adds a line to the calling job's log (nothing when the call is not a job's).
 func jobStep(payload map[string]any, format string, args ...any) {
 	if j := jobOfExisting(payload); j != nil {
+		if c, ok := payload[copyClockKey].(*copyClock); ok {
+			c.show(nil) // the copy before this step is over
+		}
 		j.step(format, args...)
 	}
 }
@@ -90,7 +117,8 @@ func jobPercent(payload map[string]any, percent int) {
 
 // jobProgressOp is "job.progress": {"job": id} returns the lines not handed out yet and the
 // percentage. Each line is handed out once: the worker polls during each of a job's calls.
-// It takes no lock a long operation holds.
+// It takes no lock a long operation holds. For a long operation "idle" says for how many seconds no
+// data moved (otonod waits as long as data moves) and "status" names the copy with its bytes so far.
 func jobProgressOp(payload map[string]any) (map[string]any, error) {
 	id := int64(0)
 	if v, ok := payload["job"].(float64); ok && v >= 1 && v <= 1e15 {
@@ -112,7 +140,11 @@ func jobProgressOp(payload map[string]any) (map[string]any, error) {
 		lines = append(lines, j.lines[j.sent:]...)
 		j.sent = len(j.lines)
 	}
-	return map[string]any{"lines": lines, "percent": j.percent}, nil
+	out := map[string]any{"lines": lines, "percent": j.percent}
+	if j.clock != nil {
+		out["idle"], out["status"] = j.clock.idle().Seconds(), j.clock.status()
+	}
+	return out, nil
 }
 
 // humanBytes is a size for a progress line.

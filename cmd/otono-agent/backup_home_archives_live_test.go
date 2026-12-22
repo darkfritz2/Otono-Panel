@@ -40,7 +40,7 @@ func TestBackupLeavesHomeArchivesLive(t *testing.T) {
 		t.Fatal(repo + " exists")
 	}
 	defer os.RemoveAll(repo)
-	id, _, _, err := resticBackup(username, home, []string{home}, nil)
+	id, _, _, err := resticBackup(newCopyClock(), username, home, []string{home}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,7 +35,7 @@ func folderRemote(folder string) remoteDir {
 			}
 			return files, err
 		},
-		copy: func(f remoteFile, to string) error {
+		copy: func(_ *copyClock, f remoteFile, to string) error {
 			raw, err := os.ReadFile(filepath.Join(folder, f.Name))
 			if err != nil {
 				return err
@@ -211,7 +211,7 @@ func TestUploadHeals(t *testing.T) {
 	err := uploadVerified(func(again ...string) error {
 		sent++
 		return exec.Command("rsync", append(append([]string{"-az"}, again...), local, there)...).Run()
-	}, func() error { return verifyRsyncUpload(local, there, nil) })
+	}, func() error { return verifyRsyncUpload(newCopyClock(), local, there, nil) })
 	if raw, _ := os.ReadFile(there); err != nil || sent != 2 || string(raw) != "whole" {
 		t.Errorf("sent %d times, %q, %v", sent, raw, err)
 	}
@@ -257,16 +257,16 @@ func TestUploadVerified(t *testing.T) {
 	check := func(want bool) {
 		t.Helper()
 		got := map[string]error{
-			"rsync file":   verifyRsyncUpload(filepath.Join(local, "a.tar"), filepath.Join(there, "a.tar"), nil),
-			"rsync folder": verifyRsyncUpload(local+"/", there, nil),
+			"rsync file":   verifyRsyncUpload(newCopyClock(), filepath.Join(local, "a.tar"), filepath.Join(there, "a.tar"), nil),
+			"rsync folder": verifyRsyncUpload(newCopyClock(), local+"/", there, nil),
 		}
 		if rcloneErr == nil {
 			var how string
-			how, got["rclone file"] = verifyRcloneUpload(conf, filepath.Join(local, "a.tar"), "dest:"+there)
+			how, got["rclone file"] = verifyRcloneUpload(newCopyClock(), conf, filepath.Join(local, "a.tar"), "dest:"+there)
 			if want && how != "checksum" {
 				t.Errorf("checked by %q", how)
 			}
-			_, got["rclone folder"] = verifyRcloneUpload(conf, local, "dest:"+there)
+			_, got["rclone folder"] = verifyRcloneUpload(newCopyClock(), conf, local, "dest:"+there)
 		}
 		for name, err := range got {
 			if (err == nil) != want {

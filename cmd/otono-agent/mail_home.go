@@ -301,14 +301,15 @@ func mailHomeMove(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	_ = os.Chmod(stageRoot, 0711) // the user passes through to its own staging folder only
+	clock := clockOf(payload)
 	copyPass := func(sub string, ignoreExisting bool) error {
 		stage, err := os.MkdirTemp(stageRoot, "box-")
 		if err != nil {
 			return err
 		}
 		defer os.RemoveAll(stage)
-		if out, err := runFor(30*time.Minute, "cp", "-a", filepath.Join(oldDir, sub)+"/.", stage); err != nil {
-			return fmt.Errorf("copy: %s", lastLines(out, 2))
+		if out, err := copyOutput(clock, copyQuiet, "cp", "-a", filepath.Join(oldDir, sub)+"/.", stage); err != nil {
+			return fmt.Errorf("copy: %s", lastLines(string(out), 2))
 		}
 		if out, err := runFor(10*time.Minute, "chown", "-R", fmt.Sprintf("%d:%d", o.uid, o.gid), stage); err != nil {
 			return fmt.Errorf("chown: %s", lastLines(out, 2))
@@ -320,8 +321,9 @@ func mailHomeMove(payload map[string]any) (map[string]any, error) {
 		if ignoreExisting {
 			args = []string{"cp", "-R", "-P", "-p", "-n", "-T"}
 		}
-		if out, err := userRun(o.user, o.home, 30*time.Minute, "", nil, append(args, stage, filepath.Join(dest, sub))...); err != nil {
-			return fmt.Errorf("copy into home: %s", lastLines(out, 2))
+		out := &cappedBuffer{limit: 4096}
+		if err := userCopy(clock, copyQuiet, o.user, o.home, nil, out, out, append(args, stage, filepath.Join(dest, sub))...); err != nil {
+			return fmt.Errorf("copy into home: %s", lastLines(out.String(), 2))
 		}
 		return nil
 	}

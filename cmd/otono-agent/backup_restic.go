@@ -58,10 +58,25 @@ var resticIDRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // account wait for each other instead of failing on restic's lock.
 var resticLocks sync.Map // username -> *sync.Mutex
 
-func resticLock(username string) func() {
-	mu, _ := resticLocks.LoadOrStore(username, &sync.Mutex{})
-	mu.(*sync.Mutex).Lock()
-	return mu.(*sync.Mutex).Unlock
+// Waiting for it counts as activity: the operation that holds it has its own limit.
+func resticLock(clock *copyClock, username string) func() {
+	v, _ := resticLocks.LoadOrStore(username, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	for !mu.TryLock() {
+		clock.touch()
+		time.Sleep(time.Second)
+	}
+	return mu.Unlock
+}
+
+// resticActivity counts what a restic backup got done, not the status lines that it also writes
+// while it hangs. The returned function is called with each line and its bytes_done.
+func resticActivity(clock *copyClock) func(line string, done int64) {
+	seen := int64(0)
+	return func(line string, done int64) {
+		clock.add(max(0, done-seen) - int64(len(line)+1))
+		seen = max(seen, done)
+	}
 }
 
 // resticRef is homedir.restic: which restic snapshot holds the backup and where its parts
@@ -200,7 +215,7 @@ func resticReady() error {
 //
 // onStatus, when set, gets restic's progress (percent done, bytes done, bytes in total)
 // about every two seconds.
-func resticBackup(username, home string, paths []string, onStatus func(percent float64, done, total int64)) (id string, processed int64, warning string, err error) {
+func resticBackup(clock *copyClock, username, home string, paths []string, onStatus func(percent float64, done, total int64)) (id string, processed int64, warning string, err error) {
 	if err := resticInit(username); err != nil {
 		return "", 0, "", err
 	}
@@ -221,6 +236,7 @@ func resticBackup(username, home string, paths []string, onStatus func(percent f
 	cmd.Env = append(resticEnv(username), "RESTIC_PROGRESS_FPS=0.5")
 	// stdout is read line by line as it comes (status lines, then the summary), so a long
 	// run's status lines never fill a buffer; the errors of unreadable files go to stderr.
+	activity := resticActivity(clock)
 	stdout := &lineWriter{onLine: func(line string) {
 		var msg struct {
 			Type       string  `json:"message_type"`
@@ -230,7 +246,9 @@ func resticBackup(username, home string, paths []string, onStatus func(percent f
 			BytesDone  int64   `json:"bytes_done"`
 			TotalBytes int64   `json:"total_bytes"`
 		}
-		if json.Unmarshal([]byte(line), &msg) != nil {
+		err := json.Unmarshal([]byte(line), &msg)
+		activity(line, msg.BytesDone)
+		if err != nil {
 			return
 		}
 		switch {
@@ -242,7 +260,7 @@ func resticBackup(username, home string, paths []string, onStatus func(percent f
 	}}
 	stderr := &cappedBuffer{limit: 64 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	_, runErr := runCmdFor(cmd, 6*time.Hour)
+	runErr := runCopy(clock, workQuiet, cmd)
 	stdout.flush()
 	if runErr != nil {
 		var exit *exec.ExitError
@@ -254,7 +272,7 @@ func resticBackup(username, home string, paths []string, onStatus func(percent f
 			// Mostly mail moved from new/ to cur/ while restic read it; the next backup has it.
 			return id, processed, "some files changed or could not be read while the backup ran and are not in it: " + lastLines(strings.TrimSpace(stderr.String()), 2), nil
 		}
-		return "", 0, "", fmt.Errorf("restic backup: %s", lastLines(strings.TrimSpace(stderr.String()), 3))
+		return "", 0, "", fmt.Errorf("restic backup: %s", lastLines(strings.TrimSpace(stderr.String()+"\n"+runErr.Error()), 3))
 	}
 	if id == "" {
 		return "", 0, "", errors.New("restic backup: no snapshot id in its output")
@@ -300,8 +318,8 @@ func resticKeep(hdr *tar.Header, uid int) bool {
 
 // writeResticHome copies the home of a restic snapshot into tw as prefix+"homedir/...".
 // Entries the account could not read are left out and counted.
-func writeResticHome(tw *tar.Writer, username string, ref *resticRef, prefix string) (int, error) {
-	return writeResticTree(tw, username, ref.Snapshot, ref.Home,
+func writeResticHome(clock *copyClock, tw *tar.Writer, username string, ref *resticRef, prefix string) (int, error) {
+	return writeResticTree(clock, tw, username, ref.Snapshot, ref.Home,
 		func(rel string) (string, bool) { return prefix + "homedir/" + rel, true },
 		func(hdr *tar.Header) bool { return resticKeep(hdr, ref.UID) }, true)
 }
@@ -310,8 +328,8 @@ func writeResticHome(tw *tar.Writer, username string, ref *resticRef, prefix str
 // in tw from its path below src (false: not copied); keep, when set, leaves entries out
 // and counts them. Only folders, files and hard links pass, and symbolic links when
 // symlinks is set (the root-made parts have none: one there is not followed or kept).
-func writeResticTree(tw *tar.Writer, username, id, src string, rename func(rel string) (string, bool), keep func(*tar.Header) bool, symlinks bool) (skipped int, err error) {
-	defer resticLock(username)()
+func writeResticTree(clock *copyClock, tw *tar.Writer, username, id, src string, rename func(rel string) (string, bool), keep func(*tar.Header) bool, symlinks bool) (skipped int, err error) {
+	defer resticLock(clock, username)()
 	cmd := exec.Command("restic", resticNoPassword, "dump", "--archive", "tar", id, src)
 	cmd.Env = resticEnv(username)
 	stdout, err := cmd.StdoutPipe()
@@ -320,7 +338,8 @@ func writeResticTree(tw *tar.Writer, username, id, src string, rename func(rel s
 	}
 	stderr := &cappedBuffer{limit: 4096}
 	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
+	wait, err := startCopy(clock, workQuiet, cmd)
+	if err != nil {
 		return 0, err
 	}
 	left := map[string]bool{}
@@ -376,12 +395,12 @@ func writeResticTree(tw *tar.Writer, username, id, src string, rename func(rel s
 		}
 	}()
 	_, _ = io.Copy(io.Discard, stdout)
-	waitErr := cmd.Wait()
+	waitErr := wait()
 	if copyErr != nil {
 		return skipped, copyErr
 	}
 	if waitErr != nil {
-		return skipped, fmt.Errorf("restic dump: %s", lastLines(stderr.String(), 2))
+		return skipped, fmt.Errorf("restic dump: %s", lastLines(stderr.String()+"\n"+waitErr.Error(), 2))
 	}
 	return skipped, nil
 }
@@ -432,7 +451,7 @@ func writeDirTar(tw *tar.Writer, root, prefix string) error {
 // backup as one tar under prefix, in the layout of an rsync snapshot folder: the home,
 // mail and the stage's parts from the repository, the rest (mysql-data, manifest) from the
 // folder. It returns how many home entries were left out.
-func writeResticSnapshotTar(w io.Writer, snapshot, username string, ref *resticRef, prefix string, components, files []string) (int, error) {
+func writeResticSnapshotTar(clock *copyClock, w io.Writer, snapshot, username string, ref *resticRef, prefix string, components, files []string) (int, error) {
 	tw := tar.NewWriter(w)
 	skipped := 0
 	staged := map[string]bool{}
@@ -440,12 +459,12 @@ func writeResticSnapshotTar(w io.Writer, snapshot, username string, ref *resticR
 		var err error
 		switch c {
 		case "homedir":
-			skipped, err = writeResticHome(tw, username, ref, prefix)
+			skipped, err = writeResticHome(clock, tw, username, ref, prefix)
 		case "mysql", "ssl", "dns", "cron", "logs":
 			staged[c] = true
 		case "mail":
 			for _, domain := range ref.Mail {
-				_, err = writeResticTree(tw, username, ref.Snapshot, filepath.Join(resticMailRoot, domain),
+				_, err = writeResticTree(clock, tw, username, ref.Snapshot, filepath.Join(resticMailRoot, domain),
 					func(rel string) (string, bool) { return prefix + "mail/" + domain + "/" + rel, true }, nil, false)
 				if err != nil {
 					break
@@ -460,7 +479,7 @@ func writeResticSnapshotTar(w io.Writer, snapshot, username string, ref *resticR
 	}
 	if len(staged) > 0 || slices.Contains(files, "mysql.sql") {
 		staged["mysql.sql"] = slices.Contains(files, "mysql.sql")
-		_, err := writeResticTree(tw, username, ref.Snapshot, ref.Stage, func(rel string) (string, bool) {
+		_, err := writeResticTree(clock, tw, username, ref.Snapshot, ref.Stage, func(rel string) (string, bool) {
 			top, _, _ := strings.Cut(strings.TrimSuffix(rel, "/"), "/")
 			return prefix + rel, staged[top]
 		}, nil, false)
@@ -485,7 +504,7 @@ func writeResticSnapshotTar(w io.Writer, snapshot, username string, ref *resticR
 // resticTarReader streams writeResticSnapshotTar to a reader (restore); wait reports how
 // the writing ended and how many home entries were left out. The reader must be read to
 // its end (or closed) before wait.
-func resticTarReader(snapshot, username string, ref *resticRef, components, files []string) (*io.PipeReader, func() (int, error)) {
+func resticTarReader(clock *copyClock, snapshot, username string, ref *resticRef, components, files []string) (*io.PipeReader, func() (int, error)) {
 	pr, pw := io.Pipe()
 	type end struct {
 		skipped int
@@ -493,7 +512,7 @@ func resticTarReader(snapshot, username string, ref *resticRef, components, file
 	}
 	done := make(chan end, 1)
 	go func() {
-		skipped, err := writeResticSnapshotTar(pw, snapshot, username, ref, "", components, files)
+		skipped, err := writeResticSnapshotTar(clock, pw, snapshot, username, ref, "", components, files)
 		pw.CloseWithError(err)
 		done <- end{skipped, err}
 	}()
@@ -506,7 +525,7 @@ func resticSkippedNote(skipped int) string {
 }
 
 // writeResticTarFile writes a restic-engine snapshot to a tar or tar.gz file (0640 root).
-func writeResticTarFile(path, snapshot, username string, ref *resticRef, prefix string, components, files []string, compressed bool) error {
+func writeResticTarFile(clock *copyClock, path, snapshot, username string, ref *resticRef, prefix string, components, files []string, compressed bool) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0640)
 	if err != nil {
 		return err
@@ -518,7 +537,7 @@ func writeResticTarFile(path, snapshot, username string, ref *resticRef, prefix 
 		gz = gzip.NewWriter(bw)
 		w = gz
 	}
-	skipped, err := writeResticSnapshotTar(w, snapshot, username, ref, prefix, components, files)
+	skipped, err := writeResticSnapshotTar(clock, w, snapshot, username, ref, prefix, components, files)
 	if skipped > 0 {
 		log.Printf("restic %s: %s (%s)", username, resticSkippedNote(skipped), path)
 	}
@@ -543,7 +562,7 @@ var resticSnapshotFiles = []string{"mysql.sql", "homedir_paths", "mysql_host_not
 
 // createPortableArchiveRestic is createPortableArchive for a restic-engine snapshot: the
 // same cpmove layout, the home streamed from the repository.
-func createPortableArchiveRestic(snapshot, username string, ref *resticRef, compressed bool) (string, string, float64, error) {
+func createPortableArchiveRestic(clock *copyClock, snapshot, username string, ref *resticRef, compressed bool) (string, string, float64, error) {
 	archiveRoot := filepath.Join("/var/backups/otono/archives", username)
 	if err := os.MkdirAll(archiveRoot, 0750); err != nil {
 		return "", "", 0, err
@@ -560,7 +579,7 @@ func createPortableArchiveRestic(snapshot, username string, ref *resticRef, comp
 	}
 	// Never mysql-data: the account owner can download this archive (createPortableArchive).
 	components := []string{"homedir", "mysql", "mail", "ssl", "dns", "cron", "logs"}
-	if err := writeResticTarFile(archivePath, snapshot, username, ref, "cpmove-"+username+"/", components, resticSnapshotFiles, compressed); err != nil {
+	if err := writeResticTarFile(clock, archivePath, snapshot, username, ref, "cpmove-"+username+"/", components, resticSnapshotFiles, compressed); err != nil {
 		return "", "", 0, fmt.Errorf("archive: %v", err)
 	}
 	if out, err := exec.Command("chown", "root:otono", archivePath).CombinedOutput(); err != nil {
@@ -575,7 +594,7 @@ func createPortableArchiveRestic(snapshot, username string, ref *resticRef, comp
 
 // encryptFile writes an account's archive encrypted with the server's backup key to
 // /var/backups/otono/encrypted/<user>/<archive>.enc, as encryptBackupSnapshot does.
-func encryptFile(path, username string) (string, float64, error) {
+func encryptFile(clock *copyClock, path, username string) (string, float64, error) {
 	key, err := backupKey()
 	if err != nil {
 		return "", 0, err
@@ -585,7 +604,7 @@ func encryptFile(path, username string) (string, float64, error) {
 		return "", 0, err
 	}
 	target := filepath.Join(root, filepath.Base(path)+sealedSuffix)
-	if err := sealFile(path, target, key); err != nil {
+	if err := sealFile(clock, path, target, key); err != nil {
 		return "", 0, err
 	}
 	info, err := os.Stat(target)
@@ -598,15 +617,15 @@ func encryptFile(path, username string) (string, float64, error) {
 // resticForget makes the account's repository match its snapshot folders: restic
 // snapshots no folder refers to any more are forgotten and their data pruned; a repository
 // left with none is removed with its cache. Snapshots younger than 7 hours stay: a backup
-// still running (6 h at most) has not written its folder yet. Called after folders are
+// that just ended has not written its folder yet (one that runs holds resticLock). Called after folders are
 // removed (retention, terminate).
 // With terminate, the account is gone: the age guard does not apply and the repository
 // is removed once no folder refers to it.
-func resticForget(username string, terminate bool) {
+func resticForget(clock *copyClock, username string, terminate bool) {
 	if !usernameRE.MatchString(username) {
 		return
 	}
-	defer resticLock(username)()
+	defer resticLock(clock, username)()
 	if terminate {
 		_ = os.RemoveAll(resticStage(username)) // a crashed backup's dumps and keys
 	}
@@ -659,8 +678,10 @@ func resticForget(username string, terminate bool) {
 		return
 	}
 	args := append([]string{"forget", "--quiet", "--prune"}, forget...)
-	if out, err := resticRun(username, 6*time.Hour, args...); err != nil {
-		log.Printf("restic %s: forget: %s", username, lastLines(out, 2))
+	cmd := exec.Command("restic", append([]string{resticNoPassword}, args...)...)
+	cmd.Env = resticEnv(username)
+	if out, err := copyCmdOutput(clock, workQuiet, cmd); err != nil {
+		log.Printf("restic %s: forget: %s", username, lastLines(string(out), 2))
 	}
 }
 

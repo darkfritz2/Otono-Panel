@@ -15,6 +15,15 @@ import (
 	"otonopanel/v3/internal/security"
 )
 
+// transferIdle is longer than the agent's own limits for the silent parts of a transfer (3 hours for
+// the backup on the cPanel server, migration_transfer.go), so its reason is the one shown.
+const transferIdle = 4 * time.Hour
+
+// activityNote ends a progress message with the time data last moved.
+func activityNote(idle time.Duration) string {
+	return ", last activity " + time.Now().Add(-idle).Format("15:04:05")
+}
+
 // jobMigrationTransfer makes a backup on the old cPanel server and downloads it; the agent works in the background and this job polls it.
 func (w *Worker) jobMigrationTransfer(j *job) {
 	// On the server the account goes to, so that nothing passes through the panel's.
@@ -54,8 +63,9 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 			return
 		}
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=10,message='connecting' WHERE id=?", migrationID)
-		deadline, shown := time.Now().Add(4*time.Hour), ""
-		for time.Now().Before(deadline) {
+		// Without a change for transferIdle the transfer is given up, however long it ran before.
+		started, changed, last, shown := time.Now(), time.Now(), "", ""
+		for time.Since(changed) < transferIdle && time.Since(started) < agent.LongOpMax {
 			time.Sleep(15 * time.Second)
 			state, err := w.Agent.Call(endpoint, "migration.transfer", map[string]any{"action": "status", "migrationId": migrationID})
 			if err != nil {
@@ -63,6 +73,10 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 				return
 			}
 			phase, _ := state["phase"].(string)
+			if now := fmt.Sprint(phase, state["bytesDone"]); now != last {
+				last, changed = now, time.Now()
+				jobActive(j.id, 0)
+			}
 			if done, _ := state["done"].(bool); done {
 				if message, _ := state["error"].(string); message != "" {
 					fail(message)
@@ -113,9 +127,9 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 				shown = step
 				j.log.agentLines([]string{time.Now().Format("15:04:05") + " " + phase}, progress)
 			}
-			_, _ = w.Store.DB.Exec("UPDATE migrations SET progress=?,message=? WHERE id=?", progress, phase, migrationID)
+			_, _ = w.Store.DB.Exec("UPDATE migrations SET progress=?,message=? WHERE id=?", progress, phase+activityNote(time.Since(changed)), migrationID)
 		}
-		fail("the transfer did not finish within 4 hours")
+		fail("the transfer showed no progress for 4 hours, or ran for 7 days")
 	})
 }
 
@@ -149,11 +163,12 @@ func (w *Worker) copyArchive(j *job, from, to, archive, username string) (string
 			return "", fmt.Errorf("copy the archive to the account's server: %w", err)
 		}
 		offset, size = offset+int64(read), int64(total)
+		jobActive(j.id, 0)
 		if percent := int(offset * 20 / size); percent != shown {
 			shown = percent
 			step := fmt.Sprintf("copying the archive to the account's server: %d of %d MB", offset>>20, size>>20)
 			j.log.agentLines([]string{time.Now().Format("15:04:05") + " " + step}, percent)
-			_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=?,message=? WHERE id=?", percent, step, j.payload.MigrationID)
+			_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=?,message=? WHERE id=?", percent, step+activityNote(0), j.payload.MigrationID)
 		}
 	}
 	done, err := send(map[string]any{"done": true})
@@ -167,16 +182,33 @@ func (w *Worker) copyArchive(j *job, from, to, archive, username string) (string
 	return path, nil
 }
 
-// archiveAway reports whether the archive of a restore is on another server than its account.
-func (w *Worker) archiveAway(migrationID int64) (away bool) {
-	_ = w.Store.DB.QueryRow(`SELECT a.node_id<>COALESCE(m.node_id,(SELECT id FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1))
-		FROM migrations m JOIN accounts a ON a.id=m.account_id WHERE m.id=?`, migrationID).Scan(&away)
-	return away
+// showSteps makes the agent's steps the migration's message too, as the Migration page shows that:
+// the step or the copy that runs with its bytes, and when data last moved. w is the job's own.
+func (w *Worker) showSteps(j *job) {
+	toLog, toJob := w.Agent.Progress, w.Agent.Active
+	step, written := "", time.Time{}
+	w.Agent.Progress = func(lines []string, percent int) {
+		toLog(lines, percent)
+		if len(lines) > 0 {
+			_, step, _ = strings.Cut(lines[len(lines)-1], " ")
+			_, _ = w.Store.DB.Exec("UPDATE migrations SET message=?,progress=GREATEST(progress,?) WHERE id=? AND status='running'", step, percent, j.payload.MigrationID)
+		}
+	}
+	w.Agent.Active = func(status string, idle time.Duration) {
+		toJob(status, idle)
+		if status == "" {
+			status = step
+		}
+		if status == "" || time.Since(written) < 10*time.Second {
+			return
+		}
+		written = time.Now()
+		_, _ = w.Store.DB.Exec("UPDATE migrations SET message=? WHERE id=? AND status='running'", status+activityNote(idle), j.payload.MigrationID)
+	}
 }
 
-// jobMigrationRestore brings an archive (cPanel's or our own) into an account. A direct copy from
-// the cPanel server, or of the archive from another server, can take hours, so it runs beside the
-// queue.
+// jobMigrationRestore brings an archive (cPanel's or our own) into an account. It can take
+// hours, so it runs beside the queue.
 func (w *Worker) jobMigrationRestore(j *job) {
 	var raw struct {
 		Password string
@@ -184,11 +216,7 @@ func (w *Worker) jobMigrationRestore(j *job) {
 	}
 	_ = json.Unmarshal(j.raw, &raw)
 	if raw.Remote == nil {
-		if w.archiveAway(j.payload.MigrationID) {
-			w.background(j.finish, func() { w.migrationRestore(j, nil) })
-		} else {
-			w.migrationRestore(j, nil)
-		}
+		w.background(j.finish, func() { w.migrationRestore(j, nil) })
 		return
 	}
 	w.background(j.finish, func() {
@@ -199,20 +227,12 @@ func (w *Worker) jobMigrationRestore(j *job) {
 			return
 		}
 		raw.Remote["password"] = password
-		// The agent's steps are the migration's message too: the Migration page shows that.
-		toLog := w.Agent.Progress
-		w.Agent.Progress = func(lines []string, percent int) {
-			toLog(lines, percent)
-			if len(lines) > 0 {
-				_, step, _ := strings.Cut(lines[len(lines)-1], " ")
-				_, _ = w.Store.DB.Exec("UPDATE migrations SET message=?,progress=GREATEST(progress,?) WHERE id=? AND status='running'", step, percent, j.payload.MigrationID)
-			}
-		}
 		w.migrationRestore(j, raw.Remote)
 	})
 }
 
 func (w *Worker) migrationRestore(j *job, remote map[string]any) {
+	w.showSteps(j)
 	var archive, username, home, domain, endpoint, archiveEndpoint, accountStatus string
 	var accountID, nodeID, archiveNode int64
 	if err := w.Store.DB.QueryRow(`SELECT m.archive_path,a.username,a.home_dir,a.domain,n.endpoint,a.status,a.id,n.id,COALESCE(f.id,0),COALESCE(f.endpoint,'')

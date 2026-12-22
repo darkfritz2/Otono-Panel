@@ -40,7 +40,7 @@ var (
 	homeBackupFileRE = regexp.MustCompile(`^backup-\d{1,2}\.\d{1,2}\.\d{4}_\d{1,2}-\d{1,2}-\d{1,2}_[a-z][a-z0-9_]*\.tar(\.gz)?$`)
 )
 
-// transferBackupWait bounds how long the agent waits for the remote backup.
+// transferBackupWait bounds how long the agent waits for the remote backup to appear or to grow.
 const transferBackupWait = 3 * time.Hour
 
 type transferState struct {
@@ -334,7 +334,7 @@ func runTransfer(id string, c *uapiClient, username string, fresh bool) (string,
 		var stableSince time.Time
 		for {
 			if time.Now().After(deadline) {
-				return "", "", errors.New("the cPanel server did not finish the backup within 3 hours")
+				return "", "", errors.New("the backup on the cPanel server did not grow for 3 hours")
 			}
 			time.Sleep(30 * time.Second)
 			now, err := c.homeBackups()
@@ -347,6 +347,7 @@ func runTransfer(id string, c *uapiClient, username string, fresh bool) (string,
 				}
 				if name != file || b.size != size {
 					file, size, stableSince = name, b.size, time.Now()
+					deadline = time.Now().Add(transferBackupWait)
 					setTransfer(id, func(s *transferState) { // cPanel names no total
 						s.Phase = fmt.Sprintf("backing up on the cPanel server: %d MB so far", size>>20)
 					})
@@ -392,8 +393,13 @@ func runTransfer(id string, c *uapiClient, username string, fresh bool) (string,
 	}
 	defer out.Close()
 	setTransfer(id, func(s *transferState) { s.BytesTotal = resp.ContentLength })
-	counter := &countWriter{id: id}
-	if _, err := io.Copy(io.MultiWriter(out, counter), resp.Body); err != nil {
+	clock := newCopyClock()
+	stop := clock.guard(copyQuiet, nil, func() { resp.Body.Close() })
+	_, err = io.Copy(io.MultiWriter(out, &countWriter{id: id}), clockReader{resp.Body, clock})
+	if why := stop(); why != nil && err != nil {
+		err = fmt.Errorf("download %s: %w", file, why)
+	}
+	if err != nil {
 		_ = os.Remove(target)
 		return "", "", err
 	}

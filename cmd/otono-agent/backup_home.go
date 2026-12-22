@@ -163,6 +163,7 @@ func backupHome(payload map[string]any) (map[string]any, error) {
 	}
 	defer os.RemoveAll(staging)
 	dumped := int64(0)
+	clock := clockOf(payload)
 	for _, name := range databases {
 		file, err := os.OpenFile(filepath.Join(staging, name+".sql"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 		if err != nil {
@@ -178,18 +179,16 @@ func backupHome(payload map[string]any) (map[string]any, error) {
 			file.Close()
 			return nil, err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-		cmd := s.command(ctx, "mariadb-dump", "--single-transaction", "--routines", "--events", "--triggers", name)
+		cmd := s.command(context.Background(), "mariadb-dump", "--single-transaction", "--routines", "--events", "--triggers", name)
 		cmd.Stdout = dump
-		err = cmd.Run()
-		cancel()
+		err = runCopy(clock, workQuiet, cmd)
 		file.Close()
 		dumped += dump.n
 		if dump.exceeded {
 			return nil, fmt.Errorf("the database %s does not fit in the account's disk space", name)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("mysqldump %s failed", name)
+			return nil, fmt.Errorf("mysqldump %s failed: %v", name, err)
 		}
 	}
 
@@ -208,7 +207,7 @@ func backupHome(payload map[string]any) (map[string]any, error) {
 	writeDone := make(chan error, 1)
 	go func() {
 		stderr := &cappedBuffer{limit: 4096}
-		err := userRunIO(username, home, 6*time.Hour, nil, outR, io.Discard, stderr, "sh", "-c", `umask 077 && set -C && exec cat > "$1"`, "sh", part)
+		err := userCopy(clock, copyQuiet, username, home, outR, io.Discard, stderr, "sh", "-c", `umask 077 && set -C && exec cat > "$1"`, "sh", part)
 		if err != nil {
 			err = fmt.Errorf("%v: %s", err, lastLines(stderr.String(), 2))
 		}
@@ -223,7 +222,7 @@ func backupHome(payload map[string]any) (map[string]any, error) {
 	readDone := make(chan error, 1)
 	go func() {
 		stderr := &cappedBuffer{limit: 4096}
-		err := userRunIO(username, home, 6*time.Hour, nil, strings.NewReader(""), inW, stderr,
+		err := userCopy(clock, copyQuiet, username, home, strings.NewReader(""), inW, stderr,
 			"tar", "-cf", "-", "--exclude=./backups", storeOut, "--warning=no-file-changed", "--ignore-failed-read", "-C", home, ".")
 		if err != nil {
 			err = fmt.Errorf("read home: %v: %s", err, lastLines(stderr.String(), 2))
@@ -376,10 +375,11 @@ func backupHomeRestore(payload map[string]any) (map[string]any, error) {
 	defer os.RemoveAll(staging)
 	sum := sha256.New()
 	srcR, srcW := io.Pipe()
+	clock := clockOf(payload)
 	srcDone := make(chan error, 1)
 	go func() {
 		stderr := &cappedBuffer{limit: 4096}
-		err := userRunIO(username, home, 6*time.Hour, nil, strings.NewReader(""), srcW, stderr, "cat", "--", file)
+		err := userCopy(clock, copyQuiet, username, home, strings.NewReader(""), srcW, stderr, "cat", "--", file)
 		if err != nil {
 			err = fmt.Errorf("read backup: %s", lastLines(stderr.String(), 2))
 		}
@@ -393,7 +393,7 @@ func backupHomeRestore(payload map[string]any) (map[string]any, error) {
 		<-srcDone
 		return nil, fmt.Errorf("read backup: %v", err)
 	}
-	dumps, readErr := restoreHomeTar(username, home, tar.NewReader(gz), allowed, staging, nil)
+	dumps, readErr := restoreHomeTar(clock, username, home, tar.NewReader(gz), allowed, staging, nil)
 	if readErr == nil {
 		_, readErr = io.Copy(io.Discard, hashed) // the gzip trailer and anything after it
 	}
@@ -408,7 +408,7 @@ func backupHomeRestore(payload map[string]any) (map[string]any, error) {
 	if !verified {
 		var failed []string
 		for _, db := range dumps {
-			if err := importSQLFile(db, filepath.Join(staging, db+".sql")); err != nil {
+			if err := importSQLFile(clock, db, filepath.Join(staging, db+".sql")); err != nil {
 				failed = append(failed, db+" ("+lastLines(err.Error(), 1)+")")
 			}
 		}
@@ -421,7 +421,7 @@ func backupHomeRestore(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("the backup file was changed after it was made: its files were restored, its databases were not")
 	}
 	// The dumps are the agent's own (checksum above), from the account's own databases.
-	if err := importHomeDumps(staging, dumps); err != nil {
+	if err := importHomeDumps(clock, staging, dumps); err != nil {
 		return nil, err
 	}
 	return map[string]any{"restored": true, "databases": dumps}, nil
@@ -432,12 +432,12 @@ func backupHomeRestore(payload map[string]any) (map[string]any, error) {
 // root-only staging folder. It returns the databases whose dump was saved.
 // want, when set, picks the home entries restored by their path below the home
 // ("public_html/index.php"); nil restores all of them.
-func restoreHomeTar(username, home string, tr *tar.Reader, allowed map[string]bool, staging string, want func(rel string) bool) ([]string, error) {
+func restoreHomeTar(clock *copyClock, username, home string, tr *tar.Reader, allowed map[string]bool, staging string, want func(rel string) bool) ([]string, error) {
 	homeR, homeW := io.Pipe()
 	homeDone := make(chan error, 1)
 	go func() {
 		stderr := &cappedBuffer{limit: 4096}
-		err := userRunIO(username, home, 6*time.Hour, nil, homeR, io.Discard, stderr, "tar", "-xf", "-", "-C", home, "--no-same-owner")
+		err := userCopy(clock, copyQuiet, username, home, homeR, io.Discard, stderr, "tar", "-xf", "-", "-C", home, "--no-same-owner")
 		if err != nil {
 			err = fmt.Errorf("restore files: %s", lastLines(stderr.String(), 2))
 		}
@@ -521,7 +521,7 @@ func restoreHomeTar(username, home string, tr *tar.Reader, allowed map[string]bo
 }
 
 // importHomeDumps imports the staged dumps into their databases.
-func importHomeDumps(staging string, dumps []string) error {
+func importHomeDumps(clock *copyClock, staging string, dumps []string) error {
 	var failed []string
 	for _, db := range dumps {
 		dump, err := os.Open(filepath.Join(staging, db+".sql"))
@@ -537,14 +537,12 @@ func importHomeDumps(staging string, dumps []string) error {
 		}
 		// The dump holds text the user wrote (routine and view bodies, names): the client
 		// runs sandboxed (no \! shell, no source, no files) and without LOCAL INFILE.
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-		cmd := s.command(ctx, "mariadb", "--sandbox", "--binary-mode", "--local-infile=0", db)
+		cmd := s.command(context.Background(), "mariadb", "--sandbox", "--binary-mode", "--local-infile=0", db)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/root", "LANG=C.UTF-8"}
 		cmd.Stdin = dump
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := copyCmdOutput(clock, workQuiet, cmd); err != nil {
 			failed = append(failed, db+" ("+lastLines(string(out), 1)+")")
 		}
-		cancel()
 		dump.Close()
 	}
 	if len(failed) > 0 {
@@ -623,6 +621,7 @@ func backupAccountRestore(payload map[string]any) (map[string]any, error) {
 	}
 	defer os.RemoveAll(staging)
 	var src io.Reader
+	clock := clockOf(payload)
 	wait := func() error { return nil }
 	ref, isRestic := readResticRef(backupPath)
 	skippedNote := ""
@@ -636,7 +635,7 @@ func backupAccountRestore(payload map[string]any) (map[string]any, error) {
 		// shortcut: a restore by date reads the whole home out of restic and keeps the chosen
 		// paths (restoreHomeTar's want), slow for a large home; dump only the chosen paths
 		// when that matters.
-		src, resticWait = resticTarReader(backupPath, username, ref, []string{"homedir", "mysql"}, nil)
+		src, resticWait = resticTarReader(clock, backupPath, username, ref, []string{"homedir", "mysql"}, nil)
 		wait = func() error {
 			skipped, err := resticWait()
 			if skipped > 0 {
@@ -676,13 +675,14 @@ func backupAccountRestore(payload map[string]any) (map[string]any, error) {
 		}
 		stderr := &cappedBuffer{limit: 4096}
 		cmd.Stderr = stderr
-		if err := cmd.Start(); err != nil {
+		ended, err := startCopy(clock, copyQuiet, cmd)
+		if err != nil {
 			return nil, err
 		}
 		src = stdout
 		wait = func() error {
-			if err := cmd.Wait(); err != nil {
-				return fmt.Errorf("read backup: %s", lastLines(stderr.String(), 2))
+			if err := ended(); err != nil {
+				return fmt.Errorf("read backup: %s", lastLines(stderr.String()+"\n"+err.Error(), 2))
 			}
 			return nil
 		}
@@ -692,7 +692,7 @@ func backupAccountRestore(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		defer file.Close()
-		gz, err := gzip.NewReader(file)
+		gz, err := gzip.NewReader(clockReader{file, clock})
 		if err != nil {
 			return nil, fmt.Errorf("read backup: %v", err)
 		}
@@ -700,7 +700,7 @@ func backupAccountRestore(payload map[string]any) (map[string]any, error) {
 	default:
 		return nil, errors.New("backup is not a folder or a file")
 	}
-	dumps, readErr := restoreHomeTar(username, home, tar.NewReader(src), allowed, staging, want)
+	dumps, readErr := restoreHomeTar(clock, username, home, tar.NewReader(src), allowed, staging, want)
 	_, _ = io.Copy(io.Discard, src) // let tar -c finish
 	if err := wait(); readErr == nil {
 		readErr = err
@@ -710,7 +710,7 @@ func backupAccountRestore(payload map[string]any) (map[string]any, error) {
 	}
 	var failed []string
 	for _, db := range dumps {
-		if err := importSQLFile(db, filepath.Join(staging, db+".sql")); err != nil {
+		if err := importSQLFile(clock, db, filepath.Join(staging, db+".sql")); err != nil {
 			failed = append(failed, db+" ("+lastLines(err.Error(), 1)+")")
 		}
 	}

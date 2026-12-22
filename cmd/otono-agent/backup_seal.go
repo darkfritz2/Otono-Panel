@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -30,8 +29,8 @@ const (
 var panelSealKeyPath = "/etc/otono/panel-backup.key"
 
 // sealFile writes in, encrypted with the key file, as out and its MAC.
-func sealFile(in, out, keyPath string) error {
-	if msg, err := exec.Command("openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-salt", "-pass", "file:"+keyPath, "-in", in, "-out", out).CombinedOutput(); err != nil {
+func sealFile(clock *copyClock, in, out, keyPath string) error {
+	if msg, err := copyOutput(clock, copyQuiet, "openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-salt", "-pass", "file:"+keyPath, "-in", in, "-out", out); err != nil {
 		_ = os.Remove(out)
 		return fmt.Errorf("encrypt: %s", strings.TrimSpace(string(msg)))
 	}
@@ -45,14 +44,14 @@ func sealFile(in, out, keyPath string) error {
 
 // openSealed decrypts sealed as out. The MAC beside it comes first: a file without one, or that this key
 // did not make, is not decrypted.
-func openSealed(sealed, out, keyPath string) error {
+func openSealed(clock *copyClock, sealed, out, keyPath string) error {
 	if !fileExists(backupMACPath(sealed)) {
 		return errors.New("its .hmac file is missing: whether the copy was changed cannot be checked")
 	}
 	if _, err := verifyBackupMAC(sealed, keyPath); err != nil {
 		return err
 	}
-	if msg, err := exec.Command("openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-pass", "file:"+keyPath, "-in", sealed, "-out", out).CombinedOutput(); err != nil {
+	if msg, err := copyOutput(clock, copyQuiet, "openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-pass", "file:"+keyPath, "-in", sealed, "-out", out); err != nil {
 		_ = os.Remove(out)
 		return fmt.Errorf("decrypt: %s", strings.TrimSpace(string(msg)))
 	}
@@ -136,7 +135,7 @@ func sealPanelCopy(file string, pack func() error) (string, error) {
 			return "", err
 		}
 	}
-	if err := sealFile(file, sealed, panelSealKeyPath); err != nil {
+	if err := sealFile(newCopyClock(), file, sealed, panelSealKeyPath); err != nil {
 		return "", err
 	}
 	return sealed, os.Remove(file)
@@ -182,5 +181,5 @@ func openBackupCommand(sealed string, in io.Reader) (string, error) {
 			return "", err
 		}
 	}
-	return out, openSealed(sealed, out, key)
+	return out, openSealed(newCopyClock(), sealed, out, key)
 }

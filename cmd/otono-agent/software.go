@@ -72,6 +72,17 @@ func userRun(username, home string, timeout time.Duration, stdin string, env []s
 // userRunIO is userRun with streams: stdin, stdout and stderr are the caller's (an archive
 // written into the home, read out of it).
 func userRunIO(username, home string, timeout time.Duration, env []string, stdin io.Reader, stdout, stderr io.Writer, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	err := userRunCtx(ctx, username, home, env, stdin, stdout, stderr, func(int) {}, args...)
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w after %s", errRunTimeout, timeout)
+	}
+	return err
+}
+
+// userRunCtx is userRunIO that ends when ctx ends; started gets the process id of the command.
+func userRunCtx(ctx context.Context, username, home string, env []string, stdin io.Reader, stdout, stderr io.Writer, started func(pid int), args ...string) error {
 	// Never root or a system user, whatever the caller checked: usernameRE also matches "root".
 	account, _, err := panelUser(username)
 	if err != nil {
@@ -85,7 +96,7 @@ func userRunIO(username, home string, timeout time.Duration, env []string, stdin
 	full := append([]string{"/usr/sbin/runuser", "-u", username, "--",
 		// The agent's UMask=0077 would make the user's new files unreadable by the web server.
 		"/bin/sh", "-c", `umask 022 && exec "$@"`, "otono-run"}, args...)
-	return scopeRun([]string{"--slice=user-" + account.Uid + ".slice"}, home, timeout, env, stdin, stdout, stderr, full...)
+	return scopeRunCtx(ctx, []string{"--slice=user-" + account.Uid + ".slice"}, home, env, stdin, stdout, stderr, started, full...)
 }
 
 var errRunTimeout = errors.New("timed out")

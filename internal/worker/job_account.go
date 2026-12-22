@@ -480,7 +480,8 @@ func (w *Worker) jobAccountProvision(j *job) {
 // every stored copy of the old path follows it, the quota is set on the new filesystem
 // and only then the agent deletes the old home.
 func (w *Worker) pollMoves() {
-	// stale: running for more than 12 hours (copy 6 h + check 2 h + switch), so retries give up.
+	// stale: running for more than 12 hours, so retries give up; only an agent that does not answer
+	// or a database that fails comes to that, as a copy of any length answers "copying".
 	rows, err := w.Store.DB.Query(`SELECT id,payload,COALESCE(started_at < UTC_TIMESTAMP(3) - INTERVAL 12 HOUR,0) FROM jobs WHERE type='account.move' AND status='running'`)
 	if err != nil {
 		return

@@ -40,13 +40,14 @@ type remoteFile struct {
 // remoteDir is an open destination: how to list its folder and copy one file out of it.
 type remoteDir struct {
 	list func() ([]remoteFile, error)
-	copy func(f remoteFile, to string) error
+	copy func(clock *copyClock, f remoteFile, to string) error
 }
 
 // copyFor runs a copy that can write no file larger than the listed one: a destination that keeps
 // sending would fill the disk. 1 MB at least, for the program's own small files.
-func copyFor(size int64, name string, args ...string) (string, error) {
-	return runFor(5*time.Hour, "prlimit", append([]string{fmt.Sprintf("--fsize=%d", max(size, 1<<20)), name}, args...)...)
+func copyFor(clock *copyClock, size int64, name string, args ...string) (string, error) {
+	out, err := copyOutput(clock, copyQuiet, "prlimit", append([]string{fmt.Sprintf("--fsize=%d", max(size, 1<<20)), name}, args...)...)
+	return strings.TrimSpace(string(out)), err
 }
 
 // parseRsyncList reads the output of rsync --list-only.
@@ -78,8 +79,8 @@ func rsyncRemote(target string, sshOpts []string) remoteDir {
 			}
 			return parseRsyncList(out), nil
 		},
-		copy: func(f remoteFile, to string) error {
-			if out, err := copyFor(f.Size, "rsync", "-t", "--timeout=300", "-e", shell, folder+f.Name, to); err != nil {
+		copy: func(clock *copyClock, f remoteFile, to string) error {
+			if out, err := copyFor(clock, f.Size, "rsync", "-t", "--timeout=300", "-e", shell, folder+f.Name, to); err != nil {
 				return fmt.Errorf("copy from the backup server: %s", lastLines(out, 3))
 			}
 			return nil
@@ -107,8 +108,8 @@ func rcloneRemote(configPath, remote string) remoteDir {
 			}
 			return files, nil
 		},
-		copy: func(f remoteFile, to string) error {
-			if out, err := copyFor(f.Size, "rclone", args("copyto", strings.TrimSuffix(remote, "/")+"/"+f.Name, to)...); err != nil {
+		copy: func(clock *copyClock, f remoteFile, to string) error {
+			if out, err := copyFor(clock, f.Size, "rclone", args("copyto", strings.TrimSuffix(remote, "/")+"/"+f.Name, to)...); err != nil {
 				return fmt.Errorf("copy from the destination: %s", lastLines(out, 3))
 			}
 			return nil
@@ -131,7 +132,7 @@ func remoteAction(action string, dir remoteDir, payload map[string]any) (map[str
 	}
 	for _, f := range files {
 		if f.Name == name {
-			path, err := remoteFetch(dir, files, f, str(payload, "recoveryKey"))
+			path, err := remoteFetch(clockOf(payload), dir, files, f, str(payload, "recoveryKey"))
 			if err != nil {
 				return nil, err
 			}
@@ -197,7 +198,7 @@ func checkAccountStamp(path, account, stamp string) error {
 // remoteFetch copies one file to this server: a panel copy into panelRestoreDir, an account archive
 // where a restore reads archives. The name appears only when the file is whole, and an encrypted copy is
 // there decrypted: an account's with this server's backup.key, the panel's with the recovery key.
-func remoteFetch(dir remoteDir, files []remoteFile, f remoteFile, typedKey string) (string, error) {
+func remoteFetch(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFile, typedKey string) (string, error) {
 	plain, sealed := strings.CutSuffix(f.Name, sealedSuffix)
 	folder, name := migrationDirs[1], remoteFetchedPrefix+plain
 	panel := remotePanelRE.FindStringSubmatch(f.Name)
@@ -223,7 +224,7 @@ func remoteFetch(dir remoteDir, files []remoteFile, f remoteFile, typedKey strin
 	}
 	part, final := filepath.Join(folder, "."+name+".part"), filepath.Join(folder, name)
 	defer os.Remove(part)
-	if err := dir.copy(f, part); err != nil {
+	if err := dir.copy(clock, f, part); err != nil {
 		return "", err
 	}
 	info, err := os.Lstat(part)
@@ -231,7 +232,7 @@ func remoteFetch(dir remoteDir, files []remoteFile, f remoteFile, typedKey strin
 		return "", errors.New(f.Name + " did not arrive whole; try again")
 	}
 	if sealed {
-		if part, err = remoteOpen(dir, files, f, part, panel != nil, typedKey); err != nil {
+		if part, err = remoteOpen(clock, dir, files, f, part, panel != nil, typedKey); err != nil {
 			return "", err
 		}
 		defer os.Remove(part)
@@ -259,7 +260,7 @@ func remoteFetch(dir remoteDir, files []remoteFile, f remoteFile, typedKey strin
 }
 
 // remoteOpen fetches the MAC of the encrypted copy at part and returns the decrypted file.
-func remoteOpen(dir remoteDir, files []remoteFile, f remoteFile, part string, panel bool, typedKey string) (string, error) {
+func remoteOpen(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFile, part string, panel bool, typedKey string) (string, error) {
 	key := backupKeyPath
 	if panel {
 		path, err := writeRecoveryKey(filepath.Dir(part), typedKey)
@@ -277,11 +278,11 @@ func remoteOpen(dir remoteDir, files []remoteFile, f remoteFile, part string, pa
 	}
 	mac := backupMACPath(part)
 	defer os.Remove(mac)
-	if err := dir.copy(files[i], mac); err != nil {
+	if err := dir.copy(clock, files[i], mac); err != nil {
 		return "", err
 	}
 	out := part + ".open"
-	if err := openSealed(part, out, key); err != nil {
+	if err := openSealed(clock, part, out, key); err != nil {
 		if panel {
 			return "", fmt.Errorf("%s does not open with this recovery key, or it was changed (%w)", f.Name, err)
 		}

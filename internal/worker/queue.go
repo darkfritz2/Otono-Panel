@@ -8,13 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"time"
 
 	"otonopanel/v3/internal/agent"
 	"otonopanel/v3/internal/security"
 )
 
 // longJobTypesSQL are the job types that take a long-job slot (processOne).
-const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','wordpress.lscache','lscache.purge','catalog.install','container.deploy','container.install','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import','backup.create','backup.fetch','backup.restore','backup.upload','mail.home.move'`
+const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','wordpress.lscache','lscache.purge','catalog.install','container.deploy','container.install','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import','backup.create','backup.fetch','backup.restore','backup.upload','mail.home.move','panel.backup.upload'`
 
 // importBlocksSQL are the jobs of an account that wait for its running mailbox import. The import
 // can take an hour, and the customer picks the server it reads from, so the account's other jobs
@@ -50,6 +51,9 @@ func (w *Worker) nextJobQuery() (string, error) {
 		// And two backups or uploads: a nightly run of every account is heavy on the disk and
 		// must leave slots for the customers' jobs.
 		` AND (q.type NOT IN ('backup.create','backup.upload') OR (SELECT COUNT(*) FROM jobs m WHERE m.type IN ('backup.create','backup.upload') AND m.status='running')<2)` +
+		// One archive on a server's disk at a time: two that start together would each find the room that only
+		// one of them has. A direct copy ("remote") unpacks no home.
+		` AND (q.type<>'migration.restore' OR JSON_CONTAINS_PATH(q.payload,'one','$.remote') OR NOT EXISTS (SELECT 1 FROM jobs m WHERE m.type='migration.restore' AND m.status='running' AND NOT JSON_CONTAINS_PATH(m.payload,'one','$.remote')))` +
 		// One archive from a destination at a time, and only when the one before it is restored: a whole
 		// server's archives do not fit on the disk beside the accounts.
 		` AND (q.type<>'backup.fetch' OR NOT EXISTS (SELECT 1 FROM jobs m WHERE (m.type='backup.fetch' AND m.status='running') OR (m.type IN ('migration.restore','account.provision') AND m.status IN ('queued','running'))))` +
@@ -112,8 +116,9 @@ func (w *Worker) processOne() error {
 	j.log.step("started")
 	// From here the agent calls of this job carry its id, and their progress lines land in
 	// its log (agent jobs.go).
-	w = &Worker{Store: w.Store, RestoreNew: w.RestoreNew, FeaturesChanged: w.FeaturesChanged, RestoreSettings: w.RestoreSettings, RestoreZone: w.RestoreZone, Agent: agent.Client{Job: j.id, Progress: j.log.agentLines}}
+	w = &Worker{Store: w.Store, RestoreNew: w.RestoreNew, FeaturesChanged: w.FeaturesChanged, RestoreSettings: w.RestoreSettings, RestoreZone: w.RestoreZone, Agent: agent.Client{Job: j.id, Progress: j.log.agentLines, Active: func(_ string, idle time.Duration) { jobActive(j.id, idle) }}}
 	j.worker = w
+	jobActive(j.id, 0)
 	// A panic in a handler fails this job instead of stopping otonod.
 	defer func() {
 		if r := recover(); r != nil {

@@ -133,7 +133,7 @@ func accountConvertCopy(payload map[string]any) (map[string]any, error) {
 			_, _ = userRun(to.user, to.home, 30*time.Second, "", nil, "rm", "-f", "--", index)
 		}
 	}
-	if err := convertTar(from, to, fromAbs, toAbs, kind, nil); err != nil {
+	if err := convertTar(clockOf(payload), from, to, fromAbs, toAbs, kind, nil); err != nil {
 		return nil, err
 	}
 	return map[string]any{"copied": true}, nil
@@ -141,7 +141,7 @@ func accountConvertCopy(payload map[string]any) (map[string]any, error) {
 
 // convertTar streams fromAbs (all of it, or only list: paths relative to it, folders not
 // recursed, existing files in toAbs kept) from one user's tar to the other's.
-func convertTar(from, to convertSide, fromAbs, toAbs, kind string, list []string) error {
+func convertTar(clock *copyClock, from, to convertSide, fromAbs, toAbs, kind string, list []string) error {
 	// --mode on the reading side: the archive carries no setuid, setgid or sticky bit and no
 	// group or world write, so the source user keeps no way into the new account's files.
 	// Mail is also closed to others (0750/0640, as mailHomeMode).
@@ -163,12 +163,12 @@ func convertTar(from, to convertSide, fromAbs, toAbs, kind string, list []string
 	createOut := &cappedBuffer{limit: 4096}
 	created := make(chan error, 1)
 	go func() {
-		err := userRunIO(from.user, from.home, 6*time.Hour, nil, stdin, pw, createOut, create...)
+		err := userCopy(clock, copyQuiet, from.user, from.home, stdin, pw, createOut, create...)
 		_ = pw.Close() // EOF, not the error: the reader would report it as its own
 		created <- err
 	}()
 	extractOut := &cappedBuffer{limit: 4096}
-	extractErr := userRunIO(to.user, to.home, 6*time.Hour, nil, pr, io.Discard, extractOut, extract...)
+	extractErr := userCopy(clock, copyQuiet, to.user, to.home, pr, io.Discard, extractOut, extract...)
 	_ = pr.CloseWithError(io.ErrClosedPipe) // a writer still blocked stops
 	createErr := <-created
 	// GNU tar exits 1 when a file changed while it read it (mail being delivered): the copy

@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"otonopanel/v3/internal/agent"
 	"otonopanel/v3/internal/layout"
 )
 
@@ -447,9 +446,6 @@ func serve(conn net.Conn, allow map[string]bool, maxLine int) {
 		write(conn, response{Error: err.Error()})
 		return
 	}
-	if agent.LongOp(req.Op) {
-		_ = conn.SetDeadline(time.Now().Add(6 * time.Hour)) // as long as otonod waits (internal/agent)
-	}
 	// A terminal keeps the connection open as a stream (pty.go).
 	if req.Op == "pty.root" || req.Op == "pty.user" {
 		ptyServe(conn, req.Op, req.Payload)
@@ -466,6 +462,8 @@ func serve(conn net.Conn, allow map[string]bool, maxLine int) {
 // write sends value as one JSON line. A failed write is ignored: the client is gone.
 func write(conn net.Conn, value response) {
 	raw, _ := json.Marshal(value)
+	// The operation may have run for days: the limit is for sending the answer.
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Minute))
 	_, _ = conn.Write(append(raw, '\n'))
 }
 

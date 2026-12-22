@@ -21,6 +21,15 @@ import (
 	"otonopanel/v3/internal/webpages"
 )
 
+// archiveListing names everything in an archive. tar reads the whole file for it.
+func archiveListing(clock *copyClock, archive string) ([]byte, error) {
+	var out bytes.Buffer
+	cmd := exec.Command("tar", "-tf", archive)
+	cmd.Stdout = &out
+	err := runCopy(clock, copyQuiet, cmd)
+	return out.Bytes(), err
+}
+
 // migrationInspect lists a cpmove archive: the cPanel user name and the components it holds.
 func migrationInspect(payload map[string]any) (map[string]any, error) {
 	archive, err := migrationArchivePath(str(payload, "archivePath"))
@@ -31,9 +40,9 @@ func migrationInspect(payload map[string]any) (map[string]any, error) {
 		return map[string]any{"username": account, "domain": domain, "format": "otono", "userExists": linuxUserExists(account), "components": map[string]bool{"homedir": true, "mysql": true}}, nil
 	}
 	// GNU tar detects gzip by itself, so .tar and .tar.gz both work.
-	listing, err := exec.Command("tar", "-tf", archive).Output()
+	listing, err := archiveListing(clockOf(payload), archive)
 	if err != nil {
-		return nil, errors.New("archive is unreadable")
+		return nil, fmt.Errorf("archive is unreadable: %v", err)
 	}
 	root := ""
 	for _, line := range strings.Split(string(listing), "\n") {
@@ -167,9 +176,9 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(staging)
-	listing, err := exec.Command("tar", "-tf", archive).Output()
+	listing, err := archiveListing(clockOf(payload), archive)
 	if err != nil {
-		return nil, errors.New("archive is unreadable")
+		return nil, fmt.Errorf("archive is unreadable: %v", err)
 	}
 	for _, entry := range strings.Split(string(listing), "\n") {
 		entry = strings.TrimSpace(entry)
@@ -196,7 +205,7 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	if out, err := exec.Command("tar", "--no-same-owner", "-xf", archive, "-C", extractTo).CombinedOutput(); err != nil {
+	if out, err := copyOutput(clockOf(payload), copyQuiet, "tar", "--no-same-owner", "-xf", archive, "-C", extractTo); err != nil {
 		return nil, fmt.Errorf("extract: %s", strings.TrimSpace(string(out)))
 	}
 	// The panel's own backup holds a home and databases only: anything else in it (DNS
@@ -221,7 +230,7 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	importDump := importSQLFile
+	importDump := func(db, path string) error { return importSQLFile(clockOf(payload), db, path) }
 	if direct != nil {
 		if err := direct.fetchParts(source, sizes.home); err != nil {
 			return nil, err
@@ -237,7 +246,7 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	if direct != nil {
 		copyHome = func() error { return direct.copyHome(payload, sizes, username, home) }
 	}
-	if err := restoreArchiveHome(username, home, source, copyHome); err != nil {
+	if err := restoreArchiveHome(payload, username, home, source, copyHome); err != nil {
 		return nil, err
 	}
 	labelProblem := relabelHomeMail(username, home)
@@ -282,7 +291,7 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	}
 	databaseNote := databasePlaceNote(slices.Concat(databases, replacedDatabases), otonoAccount == "")
 	// Mail of a domain the account has (a restore over it) is merged into that domain's.
-	skipped = append(skipped, importArchiveMail(source, append(stringList(payload["domains"]), domain))...)
+	skipped = append(skipped, importArchiveMail(clockOf(payload), source, append(stringList(payload["domains"]), domain))...)
 	zoneRecords, more := readArchiveZones(source)
 	skipped = append(skipped, more...)
 	if err := importArchiveCertificate(source, domain); err != nil {
@@ -362,7 +371,7 @@ func archiveAccountFolder(staging string) (string, error) {
 
 // restoreArchiveHome copies the archive's home into the account's and gives it to the user;
 // copyHome, when set, brings the home from elsewhere instead.
-func restoreArchiveHome(username, home, source string, copyHome func() error) error {
+func restoreArchiveHome(payload map[string]any, username, home, source string, copyHome func() error) error {
 	if err := os.MkdirAll(home, 0755); err != nil {
 		return err
 	}
@@ -388,18 +397,22 @@ func restoreArchiveHome(username, home, source string, copyHome func() error) er
 		}
 		var packErr, unpackErr bytes.Buffer
 		pack.Stderr = &packErr
-		if err := pack.Start(); err != nil {
+		clock := clockOf(payload)
+		packed, err := startCopy(clock, copyQuiet, pack)
+		if err != nil {
 			return err
 		}
-		err = userRunIO(username, home, 6*time.Hour, nil, files, io.Discard, &unpackErr, "tar", "-xpf", "-", "--no-overwrite-dir", "-C", home)
+		counter := newStepWriter(payload, clock, "copying the files", 0, 0, 0)
+		err = userCopy(clock, copyQuiet, username, home, io.TeeReader(files, counter), io.Discard, &unpackErr, "tar", "-xpf", "-", "--no-overwrite-dir", "-C", home)
 		_, _ = io.Copy(io.Discard, files) // let tar end when the unpacking stopped early
-		if werr := pack.Wait(); err == nil && werr != nil {
-			return fmt.Errorf("home: %s", strings.TrimSpace(packErr.String()))
+		if werr := packed(); err == nil && werr != nil {
+			return fmt.Errorf("home: %s", lastLines(packErr.String()+"\n"+werr.Error(), 3))
 		}
 		if err != nil {
 			// Also when the home holds a file the user may not replace: named here, not skipped.
 			return fmt.Errorf("home: %s", lastLines(unpackErr.String(), 2))
 		}
+		jobStep(payload, "copying the files: done")
 		// The home keeps its mode: tar gave it the archive's (0700 when the archive has no
 		// entry for the folder), and the web server could not enter it (403).
 		if err := os.Chmod(home, homeInfo.Mode().Perm()); err != nil {
@@ -506,7 +519,7 @@ func importArchiveDatabases(source, otonoAccount string, ownedDatabases []string
 
 // importArchiveMail copies the archive's mail into /var/vmail. It returns what was left out: the
 // domains whose mail here may be another account's, and those whose copy failed.
-func importArchiveMail(source string, ownDomains []string) (skipped []string) {
+func importArchiveMail(clock *copyClock, source string, ownDomains []string) (skipped []string) {
 	entries, err := os.ReadDir(filepath.Join(source, "mail"))
 	if os.IsNotExist(err) {
 		return nil
@@ -528,7 +541,7 @@ func importArchiveMail(source string, ownDomains []string) (skipped []string) {
 			skipped = append(skipped, "mail of "+entry.Name()+" ("+err.Error()+")")
 			continue
 		}
-		if out, err := exec.Command("rsync", "-a", filepath.Join(source, "mail", entry.Name())+"/", target+"/").CombinedOutput(); err != nil {
+		if out, err := copyOutput(clock, copyQuiet, "rsync", "-a", filepath.Join(source, "mail", entry.Name())+"/", target+"/"); err != nil {
 			skipped = append(skipped, "mail of "+entry.Name()+", in part or whole ("+lastLines(string(out), 1)+")")
 		}
 		// Also after a copy that stopped half way: Dovecot must be able to read what is there.

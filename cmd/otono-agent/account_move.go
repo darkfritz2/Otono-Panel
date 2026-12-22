@@ -261,13 +261,14 @@ func runMove(state *moveState) {
 		fail(fmt.Errorf("freeze: %v", err))
 		return
 	}
-	if out, err := runFor(6*time.Hour, "rsync", "-aHAX", "--numeric-ids", "--one-file-system", "--delete", state.From+"/", state.To+"/"); err != nil {
-		fail(fmt.Errorf("copy: %s", lastLines(out, 3)))
+	clock := newCopyClock()
+	if out, err := copyOutput(clock, copyQuiet, "rsync", "-aHAX", "--numeric-ids", "--one-file-system", "--delete", state.From+"/", state.To+"/"); err != nil {
+		fail(fmt.Errorf("copy: %s", lastLines(string(out), 3)))
 		return
 	}
 	// A dry run must find nothing left to copy before the switch.
-	if out, err := runFor(2*time.Hour, "rsync", "-aHAXn", "--numeric-ids", "--one-file-system", "--delete", "--itemize-changes", state.From+"/", state.To+"/"); err != nil || strings.TrimSpace(out) != "" {
-		fail(fmt.Errorf("copy check found differences: %s", lastLines(out, 5)))
+	if out, err := copyOutput(clock, copyQuiet, "rsync", "-aHAXn", "--numeric-ids", "--one-file-system", "--delete", "--itemize-changes", state.From+"/", state.To+"/"); err != nil || strings.TrimSpace(string(out)) != "" {
+		fail(fmt.Errorf("copy check found differences: %s", lastLines(string(out), 5)))
 		return
 	}
 	// An on-demand PHP worker can respawn between pkill and usermod: retry a few times.

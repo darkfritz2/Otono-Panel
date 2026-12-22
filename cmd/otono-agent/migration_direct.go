@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -19,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -122,7 +124,7 @@ type directSizes struct {
 // measure asks for the home folder, its size without cPanel's own backups in it, and the
 // size of the databases.
 func (s *directSource) measure() (directSizes, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // du of millions of files is silent
 	defer cancel()
 	var out bytes.Buffer
 	err := s.run(ctx, &out, `h=$(getent passwd `+s.account+` | cut -d: -f6); echo "$h"; du -sxb --exclude='backup-*_`+s.account+`.tar.gz' -- "$h" | cut -f1; uapi --output=json --user=`+s.account+` Mysql list_databases`)
@@ -221,6 +223,21 @@ func (s *directSource) pipe(ctx context.Context, counter io.Writer, script strin
 	return err
 }
 
+// watched is pipe without a time limit: it ends when no data came for quiet.
+func (s *directSource) watched(clock *copyClock, quiet time.Duration, counter *stepWriter, script string, into func(io.Reader) error, sshArgs ...string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stop := clock.guard(quiet, nil, cancel) // counter tells the clock what came
+	err := s.pipe(ctx, counter, script, into, sshArgs...)
+	if why := stop(); why != nil && err != nil {
+		return errors.New(counter.label + ": " + why.Error())
+	}
+	if err == nil {
+		jobStep(counter.payload, "%s: done", counter.label)
+	}
+	return err
+}
+
 // keptError remembers why out refused data: ssh's exit status hides it.
 type keptError struct {
 	w   io.Writer
@@ -274,17 +291,15 @@ func (s *directSource) fetchParts(source, home string) error {
 // copyHome copies the home straight into the new account's, written by the account's own user:
 // whatever names or links the old server sends, they reach no further than that user does.
 func (s *directSource) copyHome(payload map[string]any, sizes directSizes, username, home string) error {
-	const limit = 5 * time.Hour
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
-	defer cancel()
+	clock := clockOf(payload)
 	jobStep(payload, "copying the files")
-	counter := &stepWriter{payload: payload, label: "copying the files", total: sizes.homeBytes, from: 30, to: 60}
+	counter := newStepWriter(payload, clock, "copying the files", sizes.homeBytes, 30, 60)
 	// tar ends with 1 when a file changed or vanished while it was read: the site is live.
 	script := "cd " + sizes.home + " || exit 2; tar --warning=no-file-changed --warning=no-file-removed --warning=no-file-ignored --one-file-system --exclude='./backup-*_" + s.account + ".tar.gz' -cf - . ; [ $? -le 1 ]"
-	return s.pipe(ctx, counter, script, func(r io.Reader) error {
+	return s.watched(clock, copyQuiet, counter, script, func(r io.Reader) error {
 		problems := &cappedBuffer{limit: 1 << 16}
 		// The folders the panel made keep their own modes and labels.
-		err := userRunIO(username, home, limit, nil, r, io.Discard, problems, "tar", "-xpf", "-", "--no-overwrite-dir", "-C", home)
+		err := userCopy(clock, copyQuiet, username, home, r, io.Discard, problems, "tar", "-xpf", "-", "--no-overwrite-dir", "-C", home)
 		if err != nil {
 			return errors.New("writing the files as " + username + ": " + strings.TrimSpace(lastLines(problems.String(), 2)+" "+err.Error()))
 		}
@@ -299,31 +314,51 @@ func (s *directSource) importDatabase(payload map[string]any, db string) error {
 	}
 	jobStep(payload, "copying the database %s", db)
 	jobPercent(payload, 65)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Hour)
-	defer cancel()
-	counter := &stepWriter{payload: payload, label: "copying the database " + db}
-	return s.pipe(ctx, counter, "mysqldump --single-transaction --quick --routines --triggers --events --hex-blob --no-tablespaces --default-character-set=utf8mb4 "+db,
-		func(r io.Reader) error { return importSQL(db, db, newSQLLineCheck(r)) }, "-C")
+	clock := clockOf(payload)
+	counter := newStepWriter(payload, clock, "copying the database "+db, 0, 0, 0)
+	return s.watched(clock, workQuiet, counter, "mysqldump --single-transaction --quick --routines --triggers --events --hex-blob --no-tablespaces --default-character-set=utf8mb4 "+db,
+		func(r io.Reader) error { return importSQL(clock, db, db, newSQLLineCheck(r)) }, "-C")
 }
 
-// stepWriter counts a stream into the job's log: a line per 100 MB, and the percentage between
-// from and to when the total is known.
+// stepWriter counts a stream into the job's log: a line now and then, and the percentage between
+// from and to when the total is known. What it counts is activity for the clock.
 type stepWriter struct {
-	payload            map[string]any
-	label              string
-	total, done, shown int64
-	from, to           int64
+	payload  map[string]any
+	clock    *copyClock
+	label    string
+	total    int64
+	from, to int64
+	shown    int64
+	done     atomic.Int64
+}
+
+// newStepWriter makes the counter of a copy and shows it as the operation's status; total 0: unknown.
+func newStepWriter(payload map[string]any, clock *copyClock, label string, total, from, to int64) *stepWriter {
+	w := &stepWriter{payload: payload, clock: clock, label: label, total: total, from: from, to: to}
+	clock.show(w)
+	return w
 }
 
 func (w *stepWriter) Write(p []byte) (int, error) {
-	if w.done += int64(len(p)); w.done-w.shown >= 100<<20 {
-		w.shown = w.done
+	done := w.done.Add(int64(len(p)))
+	w.clock.add(int64(len(p)))
+	// The log has room for 500 lines, whatever the size of the copy.
+	if done-w.shown >= max(100<<20, w.total/100, done/20) {
+		w.shown = done
+		if j := jobOfExisting(w.payload); j != nil {
+			j.step("%s", w.status()) // not jobStep: that ends the status
+		}
 		if w.total > 0 {
-			jobStep(w.payload, "%s: %d of %d MB", w.label, min(w.done, w.total)>>20, w.total>>20) // tar adds its own headers
-			jobPercent(w.payload, int(w.from+(w.to-w.from)*min(w.done, w.total)/w.total))
-		} else {
-			jobStep(w.payload, "%s: %d MB", w.label, w.done>>20)
+			jobPercent(w.payload, int(w.from+(w.to-w.from)*min(done, w.total)/w.total))
 		}
 	}
 	return len(p), nil
+}
+
+func (w *stepWriter) status() string {
+	done := w.done.Load()
+	if w.total > 0 {
+		return fmt.Sprintf("%s: %s of %s", w.label, humanBytes(min(done, w.total)), humanBytes(w.total)) // tar adds its own headers
+	}
+	return fmt.Sprintf("%s: %s", w.label, humanBytes(done))
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"otonopanel/v3/internal/config"
 	"otonopanel/v3/internal/store"
@@ -36,6 +37,23 @@ func TestBackupQueueOrderLive(t *testing.T) {
 		}
 		id, _ := res.LastInsertId()
 		return id
+	}
+	exec("DELETE FROM jobs")
+
+	// A job that runs long is given up only when nothing moves any more.
+	started := func(hours int) int64 {
+		return exec("INSERT INTO jobs(type,status,payload,started_at) VALUES ('migration.restore','running','{}',UTC_TIMESTAMP(3) - INTERVAL ? HOUR)", hours)
+	}
+	moving, silent, lost, endless, young := started(30), started(30), started(30), started(24*8), started(5)
+	jobActive(moving, time.Minute)
+	jobActive(silent, 7*time.Hour)
+	jobActive(endless, 0)
+	(&Worker{Store: st}).reapStuck()
+	for id, want := range map[int64]string{moving: "running", silent: "failed", lost: "failed", endless: "failed", young: "running"} {
+		var got string
+		if err := st.DB.QueryRow("SELECT status FROM jobs WHERE id=?", id).Scan(&got); err != nil || got != want {
+			t.Errorf("job %d is %s, want %s (%v)", id, got, want, err)
+		}
 	}
 	exec("DELETE FROM jobs")
 	account := func(name string) int64 {
@@ -104,5 +122,19 @@ func TestBackupQueueOrderLive(t *testing.T) {
 	restore := exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued','{}')")
 	if got := next(); got != restore {
 		t.Errorf("job %d runs, want the queued restore %d before the next fetch", got, restore)
+	}
+	// Archives are unpacked one at a time; a direct copy waits for none of them.
+	exec("UPDATE jobs SET status='completed' WHERE type='backup.fetch'")
+	unpacking := exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','running','{}')")
+	if got := next(); got != 0 {
+		t.Errorf("beside an archive being unpacked job %d runs, want none", got)
+	}
+	direct := exec(`INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued','{"remote":{"host":"x"}}')`)
+	if got := next(); got != direct {
+		t.Errorf("beside an archive being unpacked job %d runs, want the direct copy %d", got, direct)
+	}
+	exec(`UPDATE jobs SET payload='{"remote":{"host":"x"}}' WHERE id=?`, unpacking)
+	if got := next(); got != restore {
+		t.Errorf("beside a direct copy job %d runs, want the restore %d", got, restore)
 	}
 }
