@@ -31,12 +31,11 @@ type lockedDBUser struct {
 }
 
 type dbLockState struct {
-	Users []lockedDBUser // MariaDB
-	Roles []string       // PostgreSQL
+	Users []lockedDBUser
 }
 
 func (st dbLockState) save(path string) error {
-	if len(st.Users)+len(st.Roles) == 0 {
+	if len(st.Users) == 0 {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -49,9 +48,9 @@ func (st dbLockState) save(path string) error {
 	return writeFileAtomic(path, raw, 0600)
 }
 
-// databaseLock is the op account.dblock: {account: "a<panel id>", action, users, roles, hosts}. The panel's id
+// databaseLock is the op account.dblock: {account: "a<panel id>", action, users, hosts}. The panel's id
 // and not the user name, which a rename changes between the two. Action lock closes the named MariaDB
-// users and PostgreSQL roles and ends their connections, unlock opens what lock closed, and forget
+// users and ends their connections, unlock opens what lock closed, and forget
 // drops the record of a terminated account. All may be repeated.
 func databaseLock(payload map[string]any) (map[string]any, error) {
 	account := str(payload, "account")
@@ -71,7 +70,7 @@ func databaseLock(payload map[string]any) (map[string]any, error) {
 	}
 	switch str(payload, "action") {
 	case "lock":
-		err = st.lock(path, stringList(payload["users"]), stringList(payload["roles"]), stringList(payload["hosts"]))
+		err = st.lock(path, stringList(payload["users"]), stringList(payload["hosts"]))
 	case "unlock":
 		err = st.unlock(path)
 	case "forget":
@@ -79,11 +78,11 @@ func databaseLock(payload map[string]any) (map[string]any, error) {
 	default:
 		return nil, errors.New("invalid action")
 	}
-	return map[string]any{"users": len(st.Users), "roles": len(st.Roles)}, err
+	return map[string]any{"users": len(st.Users)}, err
 }
 
 // lock goes on after a failure: a server that does not answer must not leave the others open.
-func (st *dbLockState) lock(path string, users, roles, hosts []string) error {
+func (st *dbLockState) lock(path string, users, hosts []string) error {
 	var failed []error
 	for _, user := range users {
 		if !databaseIdent(user) || systemDBUsers[user] || user == "roundcube" { // the webmail's own
@@ -99,26 +98,6 @@ func (st *dbLockState) lock(path string, users, roles, hosts []string) error {
 			if err := st.lockOn(path, s, user, hosts); err != nil {
 				failed = append(failed, err)
 			}
-		}
-	}
-	for _, role := range roles {
-		if !pgName(role) || role == "postgres" {
-			failed = append(failed, errors.New("invalid database role"))
-			continue
-		}
-		open, err := pgAdmin(fmt.Sprintf("SELECT 1 FROM pg_roles WHERE rolcanlogin AND rolname='%s';", role))
-		if err != nil {
-			failed = append(failed, fmt.Errorf("postgresql: %s", pgMessage(open)))
-			continue
-		}
-		if open == "1" && !slices.Contains(st.Roles, role) {
-			st.Roles = append(st.Roles, role)
-			if err := st.save(path); err != nil {
-				return err
-			}
-		}
-		if err := pgRun(fmt.Sprintf("ALTER ROLE \"%s\" NOLOGIN;\nSELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='%[1]s';", role)); err != nil && open == "1" {
-			failed = append(failed, err)
 		}
 	}
 	return errors.Join(failed...)
@@ -195,18 +174,6 @@ func (st *dbLockState) unlock(path string) error {
 		s, err := reg.server(u.Server)
 		if err == nil {
 			_, err = s.scriptSoon(fmt.Sprintf("ALTER USER IF EXISTS '%s'@'%s' ACCOUNT UNLOCK;", u.User, u.Host))
-		}
-		if err != nil {
-			failed = append(failed, err)
-		}
-		return err == nil
-	})
-	st.Roles = slices.DeleteFunc(st.Roles, func(role string) bool {
-		there, err := pgAdmin(fmt.Sprintf("SELECT 1 FROM pg_roles WHERE rolname='%s';", role))
-		if err != nil {
-			err = fmt.Errorf("postgresql: %s", pgMessage(there))
-		} else if strings.TrimSpace(there) == "1" { // dropped meanwhile: nothing to open
-			err = pgRun(fmt.Sprintf("ALTER ROLE \"%s\" LOGIN;", role))
 		}
 		if err != nil {
 			failed = append(failed, err)

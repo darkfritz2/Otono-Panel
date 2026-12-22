@@ -348,14 +348,8 @@ func (s *Server) defaultDatabaseServer(w http.ResponseWriter, r *http.Request) {
 }
 
 // newDatabaseServer is the server for a new database: the one an administrator chose, otherwise
-// the one for new databases. PostgreSQL is always on the panel's own server.
-func (s *Server) newDatabaseServer(chosen *int64, admin bool, engine string) (int64, error) {
-	if engine == "postgres" {
-		if chosen != nil && *chosen != 0 && admin {
-			return 0, errors.New("PostgreSQL databases are on the panel's own server")
-		}
-		return 0, nil
-	}
+// the one for new databases.
+func (s *Server) newDatabaseServer(chosen *int64, admin bool) (int64, error) {
 	var id int64
 	if chosen == nil || !admin {
 		err := s.Store.DB.QueryRow("SELECT id FROM database_servers WHERE is_default=1 LIMIT 1").Scan(&id)

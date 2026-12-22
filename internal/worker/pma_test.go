@@ -154,7 +154,7 @@ func TestSuspendClosesPMALive(t *testing.T) {
 			t.Errorf("database users: %q, want %s", locks, want)
 		}
 	}
-	all := `,"hosts":[],"roles":["zzone_p"],"users":["zzone_a","zzone_more"]`
+	all := `,"hosts":[],"users":["zzone_a","zzone_more"]`
 	if _, note := run("account.suspend"); note != "" {
 		t.Errorf("suspend: %q", note)
 	}

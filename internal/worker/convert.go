@@ -521,11 +521,6 @@ func (w *Worker) convertAddon(jobID int64, raw []byte, step func(string, ...any)
 			fail(err)
 			return
 		}
-		// Before the records move: an agent that does not know this operation yet stops it here.
-		if err := w.convertReleasePostgres(src.endpoint, src.username, p.AccountID, p.Databases); err != nil {
-			fail(fmt.Errorf("check the PostgreSQL databases: %w", err))
-			return
-		}
 		mark("checked the copies against the source (files, sizes, mail, databases)")
 		if err := w.convertVenvs(src, dst, plan); err != nil {
 			fail(fmt.Errorf("python environments: %w", err))
@@ -556,10 +551,6 @@ func (w *Worker) convertAddon(jobID int64, raw []byte, step func(string, ...any)
 		return
 	} else if list, _ := res["dropped"].([]any); len(list) > 0 {
 		step("domain forwards between the two accounts ended: %v", list)
-	}
-	if err := w.convertReleasePostgres(src.endpoint, dst.username, p.NewAccountID, p.Databases); err != nil {
-		fail(fmt.Errorf("take the moved PostgreSQL databases away from %s: %w", src.username, err))
-		return
 	}
 	if res, err := w.Agent.Call(src.endpoint, "calendar.share", map[string]any{"action": "split", "domains": plan.Domains}); err != nil {
 		step("shared calendars between the two accounts could not be ended: %v", err)
@@ -788,31 +779,6 @@ func (w *Worker) convertCheckDatabases(endpoint string, ids []int64) error {
 		return fmt.Errorf("not on the server any more: %s; nothing was switched", strings.Join(names, ", "))
 	}
 	return nil
-}
-
-// convertReleasePostgres ends every other account's access to those of the databases that are
-// PostgreSQL and this account's: after the move, the source account's query role (agent
-// postgres_query.go) is still a member of their owners. A retry repeats it.
-func (w *Worker) convertReleasePostgres(endpoint, username string, accountID int64, databases []int64) error {
-	list := []map[string]any{}
-	for _, id := range databases {
-		var name, owner, engine string
-		err := w.Store.DB.QueryRow("SELECT name,username,engine FROM account_databases WHERE id=? AND account_id=?", id, accountID).Scan(&name, &owner, &engine)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue // deleted in the new account before a retry
-		}
-		if err != nil {
-			return err
-		}
-		if engine == "postgres" {
-			list = append(list, map[string]any{"name": name, "username": owner})
-		}
-	}
-	if len(list) == 0 {
-		return nil
-	}
-	_, err := w.Agent.Call(endpoint, "postgres.release", map[string]any{"username": username, "databases": list})
-	return err
 }
 
 // convertVenvs points the Python virtual environments in moved Python apps at their new

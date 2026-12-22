@@ -367,10 +367,6 @@ func dispatch(req request) (map[string]any, error) {
 		return databaseQueries(req.Payload)
 	case "database.query.stop":
 		return databaseQueryStop(req.Payload)
-	case "postgres.query": // postgres_query.go
-		return postgresQuery(req.Payload)
-	case "postgres.release":
-		return postgresRelease(req.Payload)
 	case "mariadb.upgrade.info": // mariadb_upgrade.go
 		return mariadbUpgradeInfo(req.Payload)
 	case "mariadb.upgrade":

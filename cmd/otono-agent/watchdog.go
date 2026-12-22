@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-var watchedServices = []string{"httpd", "nginx", "php-fpm", "mariadb", "postgresql", "named", "postfix", "dovecot", "pure-ftpd", "sshd", msUnit, olsUnit, "opendkim", "spamassassin", "clamd@scan"}
+var watchedServices = []string{"httpd", "nginx", "php-fpm", "mariadb", "named", "postfix", "dovecot", "pure-ftpd", "sshd", msUnit, olsUnit, "opendkim", "spamassassin", "clamd@scan"}
 
 // watchdogServices is the fixed list plus every account's PHP-FPM master (fpm_account.go)
 // and Redis:

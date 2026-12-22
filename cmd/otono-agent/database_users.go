@@ -456,16 +456,8 @@ func databaseRename(payload map[string]any) (map[string]any, error) {
 	}
 	renameMu.Lock() // a repeated job waits for the one a panel restart left running here
 	defer renameMu.Unlock()
-	if engine := str(payload, "engine"); engine == "postgres" || engine == "postgresql" {
-		for _, statement := range []string{
-			fmt.Sprintf("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='%s'", name),
-			fmt.Sprintf(`ALTER DATABASE "%s" RENAME TO "%s"`, name, newName),
-		} {
-			if err := pgRun(statement + ";"); err != nil {
-				return nil, err
-			}
-		}
-		return map[string]any{"name": newName}, nil
+	if postgresEngine(str(payload, "engine")) {
+		return nil, errNoPostgres
 	}
 	if fileExists(dbRenamePath(name)) {
 		if err := undoRename(dbRenamePath(name)); err != nil {

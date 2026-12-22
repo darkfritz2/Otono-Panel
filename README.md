@@ -28,7 +28,7 @@ Implemented:
 - Apache serves the sites by default; NGINX in front, LiteSpeed Enterprise and OpenLiteSpeed are selectable web stacks, engine selection,
   Several PHP versions, per-site PHP-FPM pools, php.ini and extension management
 - PHP-FPM pool per account, `open_basedir`, Unix socket
-- MariaDB/MySQL and optional PostgreSQL (`OTONO_POSTGRES=1`) create/delete/password, remote grants,
+- MariaDB/MySQL create/delete/password, remote grants,
   database sizes, phpMyAdmin and opt-in remote MySQL
 - Packages: list/create/update/delete
 - Nodes: list/create/update/delete/agent ping
@@ -164,7 +164,7 @@ docs/BRUTE_FORCE.md        auth brute force, counters, CIDR/country policy
 docs/GEOIP.md         DB-IP country database, overrides and policy lookup
 docs/WEB_SERVER.md    Apache backend, NGINX front, engine selection
 docs/PHP.md           PHP versions, per-site FPM pools, php.ini and extensions
-docs/DATABASES.md     MariaDB/MySQL, PostgreSQL, phpMyAdmin and remote access
+docs/DATABASES.md     MariaDB/MySQL, phpMyAdmin and remote access
 docs/BACKUPS.md       incremental snapshots, retention and scheduling
 docs/BACKUP_DESTINATIONS.md  S3, FTP, Drive, Rsync and WebDAV
 docs/BACKUP_FORMAT.md        versioned snapshot manifest and tar layout

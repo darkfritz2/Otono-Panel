@@ -81,22 +81,8 @@ func databaseCreate(payload map[string]any) (map[string]any, error) {
 	if charset != "utf8mb4" && charset != "utf8" && charset != "latin1" {
 		return nil, errors.New("unsupported charset")
 	}
-	if engine == "postgres" || engine == "postgresql" {
-		if !pgNewName(name) || !pgNewName(username) {
-			return nil, errors.New("invalid database or username")
-		}
-		if err := pgRun(fmt.Sprintf("BEGIN;\nCREATE ROLE \"%s\" LOGIN PASSWORD '%s';\n%s\nCOMMIT;", username, password, pgMarkUser(username))); err != nil {
-			return nil, err
-		}
-		if err := pgRun(fmt.Sprintf(`CREATE DATABASE "%s" OWNER "%s";`, name, username)); err != nil {
-			_ = pgRun(fmt.Sprintf(`DROP ROLE "%s";`, username)) // made just above; databaseDelete drops only the owner of a database
-			return nil, err
-		}
-		// Otherwise every role may connect, the query page's account roles too (postgres_query.go).
-		if err := pgRun(fmt.Sprintf(`REVOKE CONNECT ON DATABASE "%s" FROM PUBLIC;`, name)); err != nil {
-			return nil, err
-		}
-		return map[string]any{"name": name, "username": username, "engine": "postgres", "created": true}, nil
+	if postgresEngine(engine) {
+		return nil, errNoPostgres
 	}
 	reg, err := readDBRegistry()
 	if err != nil {
@@ -126,6 +112,12 @@ func databaseCreate(payload map[string]any) (map[string]any, error) {
 	return map[string]any{"name": name, "username": username, "engine": "mariadb", "charset": charset, "remoteHosts": hosts, "created": true}, nil
 }
 
+// errNoPostgres: PostgreSQL support was removed on 2026-12-22 (docs/DATABASES.md). A row left
+// from before must never be read as MariaDB: a database of the same name may be another's.
+var errNoPostgres = errors.New("PostgreSQL databases are not supported")
+
+func postgresEngine(engine string) bool { return engine == "postgres" || engine == "postgresql" }
+
 // databaseDelete drops a database and its user.
 func databaseDelete(payload map[string]any) (map[string]any, error) {
 	name := str(payload, "name")
@@ -134,23 +126,7 @@ func databaseDelete(payload map[string]any) (map[string]any, error) {
 	if !detectDBAllowed(name) || !databaseIdent(username) {
 		return nil, errors.New("invalid database or username")
 	}
-	if engine == "postgres" || engine == "postgresql" {
-		if !pgName(name) || !pgName(username) { // databaseCreate refused it: nothing is there
-			return map[string]any{"name": name, "engine": "postgres", "deleted": true}, nil
-		}
-		there, err := pgOwnedBy(name, username)
-		if err != nil {
-			return nil, err
-		}
-		if there {
-			// Marked first (older ones are not), so that a next try finds it when only half of this works.
-			if err := pgRun(fmt.Sprintf("%s\nDROP DATABASE \"%s\";\nDROP ROLE \"%s\";", pgMarkUser(username), name, username)); err != nil {
-				return nil, err
-			}
-		} else if err := pgDropLeftUser(username); err != nil {
-			// Any other role of this name is somebody else's, and why the database was never made.
-			return nil, err
-		}
+	if postgresEngine(engine) { // a row from before: nothing of it is the panel's to drop
 		return map[string]any{"name": name, "engine": "postgres", "deleted": true}, nil
 	}
 	s, err := serverOf(name)
@@ -222,18 +198,8 @@ func databasePassword(payload map[string]any) (map[string]any, error) {
 	if !databaseIdent(name) || !databaseIdent(username) || len(password) < 12 || strings.ContainsAny(password, "\r\n'\\") {
 		return nil, errors.New("invalid database password request")
 	}
-	if engine == "postgres" || engine == "postgresql" {
-		there, err := pgOwnedBy(name, username)
-		if err != nil {
-			return nil, err
-		}
-		if !there {
-			return nil, errors.New("the database does not exist")
-		}
-		if err := pgRun(fmt.Sprintf(`ALTER ROLE "%s" WITH PASSWORD '%s';`, username, password)); err != nil {
-			return nil, err
-		}
-		return map[string]any{"passwordChanged": true}, nil
+	if postgresEngine(engine) {
+		return nil, errNoPostgres
 	}
 	// On every server and for every host it has: the customer has one user with one password.
 	if err := setDBUserPassword(username, password); err != nil {
@@ -249,8 +215,8 @@ func databaseRemote(payload map[string]any) (map[string]any, error) {
 	username := str(payload, "username")
 	password := str(payload, "password")
 	engine := str(payload, "engine")
-	if engine == "postgres" || engine == "postgresql" {
-		return nil, errors.New("PostgreSQL remote access requires pg_hba configuration")
+	if postgresEngine(engine) {
+		return nil, errNoPostgres
 	}
 	if !databaseIdent(name) || !databaseIdent(username) || len(password) < 12 || strings.ContainsAny(password, "\r\n'\\") {
 		return nil, errors.New("invalid database request")
@@ -343,13 +309,7 @@ func databaseStats(payload map[string]any) (map[string]any, error) {
 		if !databaseIdent(name) {
 			continue
 		}
-		if engine == "postgres" || engine == "postgresql" {
-			if out, err := pgAdmin(fmt.Sprintf("SELECT pg_database_size('%s');", name)); err == nil {
-				var bytes int64
-				fmt.Sscan(out, &bytes)
-				sizes[name] = float64(bytes) / 1024 / 1024
-			}
-		} else {
+		if !postgresEngine(engine) {
 			mysqlNames = append(mysqlNames, name)
 		}
 	}

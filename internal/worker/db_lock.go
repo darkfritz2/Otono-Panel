@@ -25,18 +25,14 @@ func (w *Worker) databaseLocks(endpoint string, accountID int64, action string) 
 			return err
 		}
 		defer rows.Close()
-		users, roles := []string{}, []string{}
+		users := []string{}
 		for rows.Next() {
 			var name string
 			var postgres bool
 			if err := rows.Scan(&name, &postgres); err != nil {
 				return err
 			}
-			switch {
-			case name == "":
-			case postgres:
-				roles = append(roles, name)
-			default:
+			if name != "" && !postgres { // a PostgreSQL row from before is not a MariaDB user
 				users = append(users, name)
 			}
 		}
@@ -47,7 +43,7 @@ func (w *Worker) databaseLocks(endpoint string, accountID int64, action string) 
 		if err != nil {
 			return err
 		}
-		payload["users"], payload["roles"], payload["hosts"] = users, roles, hosts
+		payload["users"], payload["hosts"] = users, hosts
 	}
 	_, err := w.Agent.Call(endpoint, "account.dblock", payload)
 	return err

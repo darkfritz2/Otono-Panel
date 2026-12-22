@@ -6,7 +6,6 @@ set -euo pipefail
 #   ./deploy/install.sh                 # full install
 #   ./deploy/install.sh --check         # preflight only
 #   OTONO_INSTALL_PACKAGES=0 ./deploy/install.sh
-#   OTONO_POSTGRES=1 ./deploy/install.sh   # also install PostgreSQL for customer databases
 #   OTONO_RELEASE_URL=https://updates.example.com/otono ./deploy/install.sh
 #                                         # signed release binaries instead of a Go build
 #   OTONO_RELEASE_DIR=/root/release ./deploy/install.sh  # the same, from a local folder
@@ -97,9 +96,6 @@ PACKAGES=(
   bind bind-utils pure-ftpd rclone certbot
   firewalld
 )
-# PostgreSQL is only for customer databases (the panel uses MariaDB), so it is opt-in.
-POSTGRES="${OTONO_POSTGRES:-0}"
-[[ "$POSTGRES" == "1" ]] && PACKAGES+=(postgresql-server)
 [[ $USE_RELEASE -eq 1 || "$NODE" == 1 ]] || PACKAGES+=(go)
 
 FW_RUNNING=0
@@ -274,11 +270,6 @@ if [[ $INSTALLED -eq 0 ]]; then
   systemctl enable --now firewalld httpd php-fpm named postfix dovecot pure-ftpd
 elif [[ -n "${OTONO_ADMIN_ALLOW:-}" ]]; then
   if [[ $FW_RUNNING -eq 1 ]]; then open_admin_ports; else log "warning: firewalld does not run; OTONO_ADMIN_ALLOW was not applied"; fi
-fi
-if [[ "$POSTGRES" == "1" ]]; then
-  # initdb first: the postgresql unit refuses to start on an empty data directory.
-  [[ -f /var/lib/pgsql/data/PG_VERSION ]] || postgresql-setup --initdb >/dev/null
-  systemctl enable --now postgresql
 fi
 
 # Started from /opt/otono-v3 itself there is nothing to copy (cp would fail).

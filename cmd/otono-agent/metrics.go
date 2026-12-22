@@ -144,8 +144,8 @@ func metricsSnapshot(payload map[string]any) (map[string]any, error) {
 	lastNetRx, lastNetTx = rx, tx
 	lastMetricAt = now
 	services := map[string]bool{}
-	for _, service := range []string{"nginx", "httpd", "php-fpm", "mariadb", "postgresql", "named", "postfix", "dovecot", "pure-ftpd", "sshd"} {
-		// Optional services (PostgreSQL, NGINX) that are not enabled are not reported, so they raise no alert.
+	for _, service := range []string{"nginx", "httpd", "php-fpm", "mariadb", "named", "postfix", "dovecot", "pure-ftpd", "sshd"} {
+		// Optional services (NGINX) that are not enabled are not reported, so they raise no alert.
 		if exec.Command("systemctl", "is-enabled", "--quiet", service).Run() != nil {
 			continue
 		}

@@ -18,7 +18,7 @@ const maxDatabaseUsers = 100
 
 // accountName builds "<account user>_<suffix>" for a database or a database user, and refuses a
 // name that could be another account's: "_" is allowed in user names, so bob's "x_app" would be
-// the "app" of the account bob_x, and bob's "x" the PostgreSQL role of that account itself.
+// the "app" of the account bob_x, and bob's "x" a user named like that account itself.
 func (s *Server) accountName(accountID int64, suffix string, limit int) (string, error) {
 	suffix = strings.ToLower(strings.TrimSpace(suffix))
 	if suffix == "" || !isSafeName(suffix) {
@@ -30,7 +30,13 @@ func (s *Server) accountName(accountID int64, suffix string, limit int) (string,
 	}
 	name := username + "_" + suffix
 	var other int
-	if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM (SELECT username FROM accounts UNION SELECT username FROM account_former_names) n WHERE username=? OR LENGTH(username)>LENGTH(?) AND LEFT(?,LENGTH(username)+1)=CONCAT(username,'_')`, name, username, name).Scan(&other); err != nil || other > 0 {
+	// One count per table, not a UNION: on a new installation the two columns have different
+	// collations, the UNION failed (error 1271) and every name was refused.
+	const taken = `username=? OR LENGTH(username)>LENGTH(?) AND LEFT(?,LENGTH(username)+1)=CONCAT(username,'_')`
+	if err := s.Store.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM accounts WHERE `+taken+`)+(SELECT COUNT(*) FROM account_former_names WHERE `+taken+`)`,
+		name, username, name, name, username, name).Scan(&other); err != nil {
+		return "", errors.New("The name could not be checked: " + err.Error())
+	} else if other > 0 {
 		return "", errors.New("This name belongs to another account: choose another one")
 	}
 	if len(name) > limit {
@@ -261,7 +267,7 @@ func (s *Server) ownDatabase(w http.ResponseWriter, r *http.Request) (id, accoun
 
 // renameDatabase: POST /api/databases/{id}/rename {name}: the new suffix.
 func (s *Server) renameDatabase(w http.ResponseWriter, r *http.Request) {
-	id, accountID, old, engine, _, ok := s.ownDatabase(w, r)
+	id, accountID, old, _, _, ok := s.ownDatabase(w, r)
 	if !ok {
 		return
 	}
@@ -269,11 +275,7 @@ func (s *Server) renameDatabase(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	limit := 64
-	if engine == "postgres" {
-		limit = 63
-	}
-	name, err := s.accountName(accountID, body.Name, limit)
+	name, err := s.accountName(accountID, body.Name, 64)
 	if err != nil {
 		writeError(w, 400, "validation_failed", err.Error())
 		return
@@ -313,7 +315,7 @@ func (s *Server) repairDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engine == "postgres" {
-		writeError(w, 400, "unsupported", "PostgreSQL databases have no check or repair")
+		writeError(w, 400, "unsupported", "Only MariaDB databases have a check or repair")
 		return
 	}
 	result, err := s.Agent.Call(endpoint, "database.repair", map[string]any{"name": name, "repair": body.Repair})
