@@ -17,7 +17,7 @@ export async function nodes(content, ui) {
     const buttons = n.isLocal
       ? ''
       : (joining
-          ? `<button class="btn sm primary" data-join="${n.id}">Show the command</button> `
+          ? `<button class="btn sm" data-join="${n.id}">New command</button> `
           : `<button class="btn sm" data-test="${n.id}">Test</button> `) +
         `<button class="btn sm danger" data-remove="${n.id}" data-name="${esc(n.name)}">Remove</button>`;
     return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><h2>${esc(n.name)} ${n.isLocal ? '<span class="badge">panel</span>' : ''}</h2>${ui.badge(n.status)}</div>${line}<div style="margin-top:10px">${buttons}</div></div>`;
@@ -49,7 +49,7 @@ export async function nodes(content, ui) {
        <p><button type="button" class="btn" id="join-copy">Copy the command</button></p>
        <p class="small" id="join-state" role="status">Waiting for the command to run on the new server</p>
        <p class="small muted">The new server must be an empty AlmaLinux machine. It installs web, PHP, mail, DNS and MariaDB, then connects to this panel by itself. You can close this window: the Servers page shows the progress too.</p>`,
-      async () => {},
+      async () => ui.renderSoon(0),
       'Close',
     );
     document.getElementById('join-copy').onclick = () =>
@@ -62,7 +62,6 @@ export async function nodes(content, ui) {
       const state = document.getElementById('join-state');
       if (!state) {
         clearInterval(watch);
-        ui.renderSoon(0);
         return;
       }
       try {
@@ -80,7 +79,18 @@ export async function nodes(content, ui) {
   };
 
   document.getElementById('add-node').onclick = () => joinDialog(0);
-  content.querySelectorAll('[data-join]').forEach((b) => (b.onclick = () => joinDialog(b.dataset.join)));
+  // A new command ends the old one: a server that is running it would stop half way.
+  content
+    .querySelectorAll('[data-join]')
+    .forEach(
+      (b) =>
+        (b.onclick = () =>
+          confirm(
+            'Make a new command for this server? The command you got before stops working, also on a server that is running it right now.',
+          ) && joinDialog(b.dataset.join)),
+    );
+  // What a joining server reports shows up by itself.
+  if (items.some((n) => n.status === 'joining') && !document.getElementById('join-state')) ui.renderSoon(5000);
   content.querySelectorAll('[data-test]').forEach(
     (b) =>
       (b.onclick = async () => {

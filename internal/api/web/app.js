@@ -1716,8 +1716,11 @@ async function renderAccounts(content) {
           nodes.items[0]?.id,
           'text',
           true,
-          nodes.items.map((n) => ({ value: n.id, label: n.name })),
+          nodes.items.map((n) => ({ value: n.id, label: n.isLocal ? n.name : `${n.name} (${n.hostname})` })),
         ) +
+        (nodes.items.length > 1
+          ? field('ipAddress', "Public IP address (blank = the server's own)", '', 'text', false)
+          : '') +
         field('featureListId', 'Feature list', featureOptions[0]?.value || '', 'text', true, featureOptions),
       async (v) => {
         await api('/api/accounts', {

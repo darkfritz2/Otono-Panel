@@ -8,6 +8,8 @@ import (
 	"compress/gzip"
 	"crypto/tls"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -152,6 +154,89 @@ func TestLiveNodeJoin(t *testing.T) {
 	late := l.bearer(newToken)
 	late.userPort = false
 	late.want(401, "GET", "/join/status", nil)
+
+	// The same machine joins under a new command (it was installed again): it takes the
+	// place of its old entry, so that one endpoint has one set of keys.
+	l.exec("UPDATE nodes SET join_expires_at=NULL, join_token_hash='', status='offline' WHERE id=?", id)
+	second := admin.want(200, "POST", "/api/nodes/join-command", map[string]any{})
+	secondID := int64(second["id"].(float64))
+	again2 := l.bearer(regexp.MustCompile(`'([0-9a-f]{64})'$`).FindStringSubmatch(second["command"].(string))[1])
+	again2.userPort, again2.ip = false, "198.51.100.7"
+	if out := again2.want(200, "GET", "/join/status", nil); out["certificate"] != false {
+		t.Errorf("a new command says it has a certificate: %v", out)
+	}
+	// Not while the old entry holds accounts.
+	l.exec("UPDATE accounts SET node_id=? WHERE id=?", id, accountID)
+	if out := again2.want(409, "POST", "/join/csr", map[string]any{"csr": "request"}); !strings.Contains(toText(out), "holds 1 accounts") {
+		t.Errorf("a machine whose entry holds accounts: %v", out)
+	}
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND joined_at IS NULL AND endpoint LIKE 'joining://%'", secondID) != 1 {
+		t.Error("the refused request used the command up")
+	}
+	l.exec("UPDATE accounts SET node_id=(SELECT id FROM nodes WHERE is_local=1) WHERE id=?", accountID)
+	again2.want(200, "POST", "/join/csr", map[string]any{"csr": "request"})
+	if l.count("SELECT COUNT(*) FROM nodes WHERE endpoint='tls://198.51.100.7:7443'") != 1 || l.count("SELECT COUNT(*) FROM nodes WHERE id=?", id) != 0 {
+		t.Error("two entries for one machine")
+	}
+	if out := again2.want(200, "GET", "/join/status", nil); out["certificate"] != true {
+		t.Errorf("after the certificate: %v", out)
+	}
+	id = secondID
+
+	// The watch: a server that answers is online, one that stays silent three times is
+	// offline, a command nobody ran goes after a day, a fresh one stays.
+	l.exec("UPDATE nodes SET endpoint=(SELECT endpoint FROM (SELECT endpoint FROM nodes WHERE is_local=1) x), status='unknown' WHERE id=?", id)
+	stale := int64(admin.want(200, "POST", "/api/nodes/join-command", map[string]any{})["id"].(float64))
+	fresh := int64(admin.want(200, "POST", "/api/nodes/join-command", map[string]any{})["id"].(float64))
+	l.exec("UPDATE nodes SET join_expires_at=DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 2 DAY) WHERE id=?", stale)
+	misses := map[int64]int{}
+	l.s.checkNodes(misses)
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND status='online' AND last_seen_at IS NOT NULL", id) != 1 {
+		t.Error("a server that answers is not online")
+	}
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=?", stale) != 0 || l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND status='joining'", fresh) != 1 {
+		t.Error("old and new join commands after the watch")
+	}
+	agent.broken = true
+	l.s.checkNodes(misses)
+	l.s.checkNodes(misses)
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND status='online'", id) != 1 {
+		t.Error("two missed answers made the server offline")
+	}
+	l.s.checkNodes(misses)
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND status='offline'", id) != 1 {
+		t.Error("three missed answers did not")
+	}
+	agent.broken = false
+	admin.want(200, "DELETE", "/api/nodes/"+security.Itoa(fresh), nil)
+
+	// A new account on another server gets that server's address; an internal one is asked for.
+	l.exec("UPDATE nodes SET status='online', address='198.51.100.7' WHERE id=?", id)
+	form := map[string]any{"domain": "zzonnode.test", "email": "a@outside.example", "password": testPassword + "-Xy9", "packageId": l.count("SELECT MIN(id) FROM packages"), "nodeId": id}
+	created := admin.want(201, "POST", "/api/accounts", form)
+	if l.count("SELECT COUNT(*) FROM accounts WHERE id=? AND node_id=? AND ip_address='198.51.100.7'", int64(created["id"].(float64)), id) != 1 {
+		t.Error("the account did not get its server's address")
+	}
+	l.exec("DELETE FROM jobs")
+	l.exec("DELETE FROM accounts WHERE node_id=?", id)
+	l.exec("UPDATE nodes SET address='10.0.0.7' WHERE id=?", id)
+	form["domain"] = "zzonnode2.test"
+	if out := admin.want(400, "POST", "/api/accounts", form); !strings.Contains(toText(out), "internal address") {
+		t.Errorf("an account on a server known by an internal address: %v", out)
+	}
+
+	// Opened as localhost, the panel gives no command: the new server could not use it.
+	r := httptest.NewRequest("POST", "/api/nodes/join-command", strings.NewReader("{}"))
+	r.RemoteAddr, r.Host = "192.0.2.10:40000", "127.0.0.1:2087"
+	for _, c := range admin.cookies {
+		r.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+	}
+	r.Header.Set("X-CSRF-Token", admin.csrf)
+	rec := httptest.NewRecorder()
+	l.handler.ServeHTTP(rec, r)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "127.0.0.1") {
+		t.Errorf("a command for a panel opened as 127.0.0.1: %d %s", rec.Code, rec.Body)
+	}
 
 	// An API token cannot add a server.
 	apiToken := "otono_zz-join-token"

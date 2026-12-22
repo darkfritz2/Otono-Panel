@@ -141,7 +141,7 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 	var node store.Node
 	// Before the address: an account on another server gets that server's address, not the
 	// panel's, or its DNS records would point at the wrong machine.
-	if err := s.Store.DB.QueryRow("SELECT id,name,status,address FROM nodes WHERE id=?", body.NodeID).Scan(&node.ID, &node.Name, &node.Status, &node.Address); err != nil {
+	if err := s.Store.DB.QueryRow("SELECT id,name,status,address,is_local FROM nodes WHERE id=?", body.NodeID).Scan(&node.ID, &node.Name, &node.Status, &node.Address, &node.IsLocal); err != nil {
 		writeError(w, 400, "invalid_node", "Select a valid node")
 		return 0, false
 	}
@@ -150,8 +150,16 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 		return 0, false
 	}
 	if body.IPAddress == "" {
-		if body.IPAddress = node.Address; body.IPAddress == "" {
-			body.IPAddress = s.serverIP()
+		body.IPAddress = s.serverIP()
+		if !node.IsLocal {
+			// The address the node joined from. A private one (the two servers talk over an
+			// internal network) is no address for DNS: the administrator names the public one.
+			joined, _ := netip.ParseAddr(node.Address)
+			if !joined.IsValid() || joined.IsPrivate() || joined.IsLoopback() || joined.IsLinkLocalUnicast() {
+				writeError(w, 400, "validation_failed", "The panel knows the server "+node.Name+" by an internal address only ("+node.Address+"): give the account's public IP address")
+				return 0, false
+			}
+			body.IPAddress = node.Address
 		}
 	}
 	parsedIP, err := netip.ParseAddr(body.IPAddress)

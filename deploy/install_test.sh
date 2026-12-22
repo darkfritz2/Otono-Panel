@@ -106,7 +106,7 @@ tar -czf /panel/bundle.tar.gz -C /src deploy/install.sh deploy/otono-agent.servi
 mv $S/curl /state/curl.panel
 cat >$S/curl <<'X'
 #!/bin/bash
-out=/dev/stdout data="" url="" cfg=""
+out=/proc/self/fd/1 data="" url="" cfg="" # the copy has no /dev/stdout
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-o) out=$2; shift ;; -d) data=$2; shift ;; -K) cfg=$2; shift ;; -m | -H) shift ;;
@@ -121,19 +121,24 @@ case "$url" in
 */join/progress) echo '{"ok":true}' >"$out" ;;
 */join/bundle) cp /panel/bundle.tar.gz "$out" ;;
 */join/csr)
-	[ -e /state/csr-refused ] && { echo '{"error":{"message":"used already"}}' >"$out"; exit 22; }
+	# Once per command, as the panel does.
+	[ -e /state/csr-refused -o -e /state/signed ] && { echo '{"error":{"message":"used already"}}' >"$out"; exit 22; }
 	jq -r .csr "${data#@}" >/panel/in.csr
 	printf 'subjectAltName=IP:192.0.2.9\n' >/panel/ext
 	/usr/bin/openssl x509 -req -in /panel/in.csr -CA /panel/ca/ca.crt -CAkey /panel/ca/ca.key -CAcreateserial -days 2 -extfile /panel/ext -out /panel/out.crt 2>/dev/null
 	[ -e /state/wrong-cert ] && cp /panel/ca/ca.crt /panel/out.crt
+	[ -e /state/wrong-cert ] || touch /state/signed
 	jq -n --rawfile ca /panel/ca/ca.crt --rawfile crt /panel/out.crt '{caCert:$ca, serverCert:$crt, panelAddresses:["192.0.2.1","2001:db8::1"]}' >"$out" ;;
-*/join/status) if [ -e /state/joined ]; then echo '{"status":"online"}'; else echo '{"status":"joining","problem":"connection refused"}'; fi >"$out" ;;
+*/join/status)
+	cert=false; [ -e /state/signed ] && cert=true
+	if [ -e /state/joined ]; then echo '{"status":"online","certificate":true,"os":"'"$(cat /state/os)"'"}'; else echo '{"status":"joining","problem":"connection refused","certificate":'$cert',"os":"'"$(cat /state/os)"'"}'; fi >"$out" ;;
 esac
 X
 # The copy's / is a small disk in memory and has no systemd of its own.
 printf '#!/bin/bash\necho; echo "x 1 1 99999 1 /"\n' >$S/df
 chmod 755 $S/curl $S/df
 mkdir -p /run/systemd/system
+sed -n 's/^VERSION_ID="\{0,1\}\([0-9]*\).*/\1/p' /etc/os-release >/state/os
 PINV="sha256//$(printf 'a%.0s' $(seq 43))="
 TOK=$(printf 'b%.0s' $(seq 64))
 join() { out=$(bash /src/deploy/join.sh "${1-https://panel.test:2087}" "$PINV" "$TOK" 2>&1); code=$?; }
@@ -144,6 +149,8 @@ mkdir -p /etc/otono; touch /etc/otono/v3.env
 join; ok "a server with a panel of its own is refused" grep -q 'Panel of its own' <<<"$out"
 ok "and the panel is told" grep -q 'join/progress.*Stopped' /state/panel
 rm -rf /etc/otono
+echo 7 >/state/os; join; ok "another system version than the panel's is refused" bash -c 'grep -q "panel version 7" <<<"$0" && [ ! -e /etc/otono ]' "$out"
+sed -n 's/^VERSION_ID="\{0,1\}\([0-9]*\).*/\1/p' /etc/os-release >/state/os
 touch /state/csr-refused; join; ok "it stops when the panel issues no certificate" test $code -ne 0
 ok "installed as a node meanwhile" test "$(cat /etc/otono/role 2>/dev/null)" = node
 ok "no panel, no panel database, no settings file" test ! -e /usr/local/bin/otonod -a ! -e /etc/otono/v3.env -a "$(/usr/bin/mysql -uroot -N -e 'SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name="otono_v3"')" = 0
@@ -155,7 +162,12 @@ touch /state/wrong-cert; join; ok "a certificate for another key is refused" tes
 rm /state/wrong-cert
 join; ok "it stops when the panel cannot reach the server" grep -q 'port 7443' <<<"$out"; show
 ok "and says what the panel saw" grep -q 'connection refused' <<<"$out"
-touch /state/joined; join; ok "the next run ends well" test $code -eq 0; show
+sum=$(sha256sum /etc/otono/agent-tls/server.key)
+touch /state/joined; join; ok "the same command again ends well" test $code -eq 0; show
+ok "with the key and certificate of the first run" bash -c 'grep -q "has its certificate already" <<<"$0" && [ "$(sha256sum /etc/otono/agent-tls/server.key)" = "$1" ]' "$out" "$sum"
+rm /state/signed /state/joined /etc/otono/agent-tls/server.crt
+join; ok "a new command on a server whose certificate is gone gets a new one" test $code -ne 0 -a -s /etc/otono/agent-tls/server.crt
+touch /state/joined; join; ok "and joins" test $code -eq 0; show
 ok "the key is the server's own, closed to others" test "$(stat -c '%U:%G %a' /etc/otono/agent-tls/server.key)" = "root:root 600"
 ok "the certificate belongs to it and to the panel's CA" bash -c 'openssl verify -CAfile /etc/otono/agent-tls/ca.crt /etc/otono/agent-tls/server.crt && [ "$(openssl x509 -pubkey -noout -in /etc/otono/agent-tls/server.crt)" = "$(openssl pkey -pubout -in /etc/otono/agent-tls/server.key)" ]'
 ok "the key never went to the panel" no grep -q 'PRIVATE KEY' /state/panel /panel/in.csr

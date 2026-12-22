@@ -11,8 +11,8 @@
 #   4. makes this server's key here and has the panel sign a certificate for it,
 #   5. lets the panel, and nobody else, reach the agent port, and waits for the panel to say
 #      that it reaches this server.
-# It can be run again: a run that stopped half way goes on. A new command from the panel is
-# needed after an hour, or once the certificate was issued.
+# It can be run again: a run that stopped half way goes on, also after the certificate was
+# issued. A new command from the panel is needed after an hour.
 set -Eeuo pipefail
 
 PANEL="${1:-}" PIN="${2:-}" TOKEN="${3:-}"
@@ -53,8 +53,8 @@ trap 'stop "a step failed (line $LINENO)" "The lines above say why. When it is f
 if ! panel -m 20 "$PANEL/join/status" >/dev/null 2>"$WORK/err"; then
   cat "$WORK/err" >&2
   echo >&2
-  echo "The panel did not accept this command: it is older than an hour, or it was used already." >&2
-  echo "Press Add server in the panel again and use the new command." >&2
+  echo "The panel did not accept this command: it is older than an hour, or a newer command was made." >&2
+  echo "In the panel, press New command on this server's card (or Add server) and use that command." >&2
   exit 1
 fi
 step "Checking this server"
@@ -62,8 +62,13 @@ step "Checking this server"
 [[ ! -f /etc/otono/v3.env ]] || stop "this server runs an Otono Panel of its own" "A panel cannot join another panel. Use a new, empty server."
 [[ ! -d /usr/local/cpanel && ! -d /usr/local/psa && ! -d /usr/local/directadmin ]] ||
   stop "this server runs another control panel" "Use a new, empty server: the installer would change its web and mail setup."
+# The panel's system version, read without jq (which the installer brings).
+panel_os="$(panel -m 20 "$PANEL/join/status" 2>/dev/null | grep -o '"os":"[0-9]*"' | tr -dc 0-9 || true)"
+my_os="$(sed -n 's/^VERSION_ID="\{0,1\}\([0-9]*\).*/\1/p' /etc/os-release 2>/dev/null)"
 grep -qE '^(ID|ID_LIKE)=.*(rhel|almalinux|rocky)' /etc/os-release 2>/dev/null ||
-  stop "this is not AlmaLinux" "Install AlmaLinux 10 on this server, the same system as the panel's, and run the command again."
+  stop "this is not AlmaLinux" "Install AlmaLinux ${panel_os:-10} on this server, the same system as the panel's, and run the command again."
+[[ -z "$panel_os" || "$my_os" == "$panel_os" ]] ||
+  stop "this server runs version ${my_os:-?} of its system, the panel version ${panel_os}" "Install AlmaLinux ${panel_os} on this server, the same as the panel's, and run the command again."
 free_mb="$(df -Pm / | awk 'NR==2 {print $4}')"
 [[ "${free_mb:-0}" -ge 5000 ]] || stop "less than 5 GB is free on /" "Give this server a larger disk."
 for tool in tar gzip openssl; do
@@ -82,34 +87,48 @@ step "Installing web, PHP, mail, DNS, MariaDB and the agent (a few minutes)"
 OTONO_NODE=1 bash "$WORK/src/deploy/install.sh" || stop "the installer stopped" "The lines above say why. When it is fixed, run the same command again."
 
 # --- 4. this server's key and certificate ---
-step "Asking the panel for this server's certificate"
 TLS=/etc/otono/agent-tls
 install -d -o root -g otono -m 0750 "$TLS"
-# The key is made here and never leaves this server; the panel gets a request to sign.
-( umask 077; openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/server.key" )
-NAME="$(hostname -f 2>/dev/null || hostname)"
-openssl req -new -key "$WORK/server.key" -subj "/CN=otono-agent" -out "$WORK/server.csr"
-jq -n --rawfile csr "$WORK/server.csr" --arg hostname "$NAME" '{csr: $csr, hostname: $hostname}' > "$WORK/request.json"
-panel -m 60 -H 'Content-Type: application/json' -d @"$WORK/request.json" -o "$WORK/answer.json" "$PANEL/join/csr" || {
-  jq -r '.error.message // .message // empty' "$WORK/answer.json" 2>/dev/null >&2 || true
-  stop "the panel did not issue a certificate" "Press Add server in the panel again and use the new command."
+# The key on disk belongs to the certificate, and the certificate to the CA next to it.
+have_certificate() {
+  [[ -s "$TLS/server.key" && -s "$TLS/server.crt" && -s "$TLS/ca.crt" && -s "$TLS/panel-addresses" ]] &&
+    openssl verify -CAfile "$TLS/ca.crt" "$TLS/server.crt" >/dev/null 2>&1 &&
+    [[ "$(openssl x509 -pubkey -noout -in "$TLS/server.crt")" == "$(openssl pkey -pubout -in "$TLS/server.key" 2>/dev/null)" ]]
 }
-jq -er .caCert "$WORK/answer.json" > "$WORK/ca.crt"
-jq -er .serverCert "$WORK/answer.json" > "$WORK/server.crt"
-# The answer must be a certificate for the key made above, signed by the CA that came with it.
-openssl verify -CAfile "$WORK/ca.crt" "$WORK/server.crt" >/dev/null
-[[ "$(openssl x509 -pubkey -noout -in "$WORK/server.crt")" == "$(openssl pkey -pubout -in "$WORK/server.key")" ]] ||
-  stop "the certificate from the panel is not for this server's key" "Run the command again."
-install -o root -g root -m 0600 "$WORK/server.key" "$TLS/server.key.new"
-install -o root -g otono -m 0644 "$WORK/server.crt" "$TLS/server.crt.new"
-install -o root -g otono -m 0644 "$WORK/ca.crt" "$TLS/ca.crt.new"
-for f in server.key server.crt ca.crt; do mv -f "$TLS/$f.new" "$TLS/$f"; done
-# Only this panel's CA may speak to the agent: keys of an earlier installation are of no use.
-rm -f "$TLS/ca.key" "$TLS/client.crt" "$TLS/client.key"
+# A second run of the same command: the panel signed this command's request already and
+# would not sign another, so go on with what the first run got.
+if [[ "$(panel -m 20 "$PANEL/join/status" | jq -r .certificate)" == true ]] && have_certificate; then
+  step "This server has its certificate already"
+else
+  step "Asking the panel for this server's certificate"
+  # The key is made here and never leaves this server; the panel gets a request to sign.
+  ( umask 077; openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/server.key" )
+  NAME="$(hostname -f 2>/dev/null || hostname)"
+  openssl req -new -key "$WORK/server.key" -subj "/CN=otono-agent" -out "$WORK/server.csr"
+  jq -n --rawfile csr "$WORK/server.csr" --arg hostname "$NAME" '{csr: $csr, hostname: $hostname}' > "$WORK/request.json"
+  panel -m 60 -H 'Content-Type: application/json' -d @"$WORK/request.json" -o "$WORK/answer.json" "$PANEL/join/csr" || {
+    why="$(jq -r '.error.message // empty' "$WORK/answer.json" 2>/dev/null || true)"
+    stop "the panel did not issue a certificate" "${why:-In the panel, press New command on the card of this server and use that command.}"
+  }
+  jq -er .caCert "$WORK/answer.json" > "$WORK/ca.crt"
+  jq -er .serverCert "$WORK/answer.json" > "$WORK/server.crt"
+  # The answer must be a certificate for the key made above, signed by the CA that came with it.
+  openssl verify -CAfile "$WORK/ca.crt" "$WORK/server.crt" >/dev/null
+  [[ "$(openssl x509 -pubkey -noout -in "$WORK/server.crt")" == "$(openssl pkey -pubout -in "$WORK/server.key")" ]] ||
+    stop "the certificate from the panel is not for this server's key" "Run the command again."
+  install -o root -g root -m 0600 "$WORK/server.key" "$TLS/server.key.new"
+  install -o root -g otono -m 0644 "$WORK/server.crt" "$TLS/server.crt.new"
+  install -o root -g otono -m 0644 "$WORK/ca.crt" "$TLS/ca.crt.new"
+  jq -r '.panelAddresses[]?' "$WORK/answer.json" > "$TLS/panel-addresses.new"
+  # The key last: with it in place the set is complete (have_certificate).
+  for f in panel-addresses ca.crt server.crt server.key; do mv -f "$TLS/$f.new" "$TLS/$f"; done
+  # Only this panel's CA may speak to the agent: keys of an earlier installation are of no use.
+  rm -f "$TLS/ca.key" "$TLS/client.crt" "$TLS/client.key"
+fi
 
 # --- 5. the agent port, for the panel only ---
 step "Opening the agent port to the panel"
-mapfile -t FROM < <(jq -r '.panelAddresses[]?' "$WORK/answer.json")
+mapfile -t FROM < "$TLS/panel-addresses"
 [[ ${#FROM[@]} -gt 0 ]] || stop "the panel did not say which address it comes from" "Run the command again."
 for src in "${FROM[@]}"; do
   [[ "$src" =~ ^[0-9a-fA-F:.]+$ ]] || continue

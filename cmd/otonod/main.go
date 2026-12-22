@@ -210,10 +210,10 @@ func main() {
 	monitorsched.Start(ctx, db.DB)
 	updatesched.Start(ctx, db.DB)
 	webhooks.Start(ctx, db.DB)
-	go watchNodes(ctx, db.DB)
 
 	apiServer := api.New(db, cfg)
 	queue.RestoreNew = apiServer.RestoreTransferred
+	go apiServer.WatchNodes(ctx)
 	queue.Start(ctx)
 	current.Store(box{rec.Wrap(apiServer.Handler())})
 	rec.SetDown(nil)

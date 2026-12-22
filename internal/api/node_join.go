@@ -15,10 +15,12 @@ package api
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -29,6 +31,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,8 +93,15 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		name = h
 	}
-	if net.ParseIP(name) != nil {
+	if ip := net.ParseIP(name); ip != nil {
 		name = "" // a client that comes by address sends no server name
+		if ip.IsLoopback() {
+			writeError(w, 400, "validation_failed", "You opened the panel as 127.0.0.1: the new server could not reach it under that address. Open the panel by its host name or public address, then try again")
+			return
+		}
+	} else if name == "localhost" {
+		writeError(w, 400, "validation_failed", "You opened the panel as localhost: the new server could not reach it under that name. Open the panel by its host name or public address, then try again")
+		return
 	}
 	if panelCertFor == nil {
 		writeError(w, 409, "no_tls", "The panel does not answer over HTTPS itself, so a new server cannot check that it talks to this panel")
@@ -292,12 +302,32 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		writeError(w, 409, "conflict", "This command was used already: press Add server in the panel again and use the new command")
+		writeError(w, 409, "conflict", "This command gave a certificate to a server already. For this server: press New command on its card in the panel. For another server: press Add server")
 		return
 	}
 	fail := func(status int, code, message string) {
 		_, _ = s.Store.DB.Exec("UPDATE nodes SET joined_at=NULL WHERE id=?", node.id)
 		writeError(w, status, code, message)
+	}
+	// One row per machine: otonod finds a node's key by its endpoint. A machine that was
+	// installed again takes the place of its old row; one that holds accounts is not replaced.
+	nodeEndpoint := "tls://" + net.JoinHostPort(address, "7443")
+	var oldID int64
+	var oldName string
+	var oldAccounts int
+	err = s.Store.DB.QueryRow("SELECT n.id,n.name,(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id) FROM nodes n WHERE n.endpoint=? AND n.id<>?", nodeEndpoint, node.id).Scan(&oldID, &oldName, &oldAccounts)
+	if err == nil {
+		if oldAccounts > 0 {
+			fail(409, "conflict", fmt.Sprintf("This machine (%s) is the server %s in the panel already, and it holds %d accounts. Nothing was changed", address, oldName, oldAccounts))
+			return
+		}
+		if _, err := s.Store.DB.Exec("DELETE FROM nodes WHERE id=?", oldID); err != nil {
+			fail(409, "conflict", fmt.Sprintf("This machine (%s) is the server %s in the panel already: remove that server on the Servers page first", address, oldName))
+			return
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		fail(500, "internal_error", err.Error())
+		return
 	}
 	endpoint, err := s.localEndpoint()
 	if err != nil {
@@ -321,7 +351,7 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	}
 	_, err = s.Store.DB.Exec(`UPDATE nodes SET agent_ca=?,agent_client_cert=?,agent_client_key=?,cert_fingerprint=?,cert_expires_at=?,
 		endpoint=?,hostname=?,address=?,status='unknown',join_step='Certificate issued; waiting for the server to answer' WHERE id=?`,
-		ca, clientCert, security.SealNodeKey(clientKey), fingerprint, expires.UTC(), "tls://"+net.JoinHostPort(address, "7443"), hostname, address, node.id)
+		ca, clientCert, security.SealNodeKey(clientKey), fingerprint, expires.UTC(), nodeEndpoint, hostname, address, node.id)
 	if err != nil {
 		fail(500, "internal_error", err.Error())
 		return
@@ -362,5 +392,71 @@ func (s *Server) joinStatus(w http.ResponseWriter, r *http.Request) {
 			_, _ = s.Store.DB.Exec("UPDATE nodes SET status='online', last_seen_at=UTC_TIMESTAMP(3), join_step='' WHERE id=?", node.id)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"status": status, "problem": problem})
+	// certificate: this command's request was signed, so a second run of it on that server
+	// goes on with what it has. os: the panel's AlmaLinux version, for the server's check.
+	writeJSON(w, 200, map[string]any{"status": status, "problem": problem, "certificate": node.joined, "os": osMajor()})
+}
+
+// osMajor is the major version of this server's system ("10"), or "" when it cannot be read.
+func osMajor() string {
+	raw, _ := os.ReadFile("/etc/os-release")
+	for _, line := range strings.Split(string(raw), "\n") {
+		if value, ok := strings.CutPrefix(line, "VERSION_ID="); ok {
+			major, _, _ := strings.Cut(strings.Trim(value, `"'`), ".")
+			if _, err := strconv.Atoi(major); err == nil {
+				return major
+			}
+		}
+	}
+	return ""
+}
+
+// WatchNodes asks every other server's agent each minute whether it answers and keeps
+// nodes.status and last_seen_at current, so the Servers page shows what is true now and not
+// what the last press of Test found.
+func (s *Server) WatchNodes(ctx context.Context) {
+	misses := map[int64]int{}
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			s.checkNodes(misses)
+		}
+	}
+}
+
+// nodeMisses is how many checks in a row a server must stay silent before it is shown as
+// offline: one lost answer (a restart of its agent, a short network break) is not an outage.
+const nodeMisses = 3
+
+func (s *Server) checkNodes(misses map[int64]int) {
+	// A command nobody ran: the placeholder row goes a day after its hour ended. A server
+	// that got its certificate has a host name and stays.
+	_, _ = s.Store.DB.Exec("DELETE FROM nodes WHERE status='joining' AND hostname='' AND is_local=0 AND join_expires_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 1 DAY)")
+	rows, err := s.Store.DB.Query("SELECT id,endpoint FROM nodes WHERE is_local=0 AND status<>'joining'")
+	if err != nil {
+		return
+	}
+	endpoints := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var endpoint string
+		if rows.Scan(&id, &endpoint) == nil {
+			endpoints[id] = endpoint
+		}
+	}
+	rows.Close()
+	for id, endpoint := range endpoints {
+		if _, err := s.Agent.Call(endpoint, "node.ping", map[string]any{}); err == nil {
+			delete(misses, id)
+			_, _ = s.Store.DB.Exec("UPDATE nodes SET status='online', last_seen_at=UTC_TIMESTAMP(3) WHERE id=? AND status<>'joining'", id)
+			continue
+		}
+		if misses[id]++; misses[id] >= nodeMisses {
+			_, _ = s.Store.DB.Exec("UPDATE nodes SET status='offline' WHERE id=? AND status<>'joining'", id)
+		}
+	}
 }
