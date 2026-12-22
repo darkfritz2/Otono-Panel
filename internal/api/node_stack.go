@@ -27,11 +27,11 @@ func (s *Server) siteNode(siteID int64) (nodeID int64) {
 // nodeStack is the web stack of a server; 0 and the panel's own row mean webStack().
 func (s *Server) nodeStack(nodeID int64) string {
 	var local bool
-	var stack, endpoint string
-	if nodeID == 0 || s.Store.DB.QueryRow("SELECT is_local,web_stack,endpoint FROM nodes WHERE id=?", nodeID).Scan(&local, &stack, &endpoint) != nil || local {
+	var stack, endpoint, status string
+	if nodeID == 0 || s.Store.DB.QueryRow("SELECT is_local,web_stack,endpoint,status FROM nodes WHERE id=?", nodeID).Scan(&local, &stack, &endpoint, &status) != nil || local {
 		return s.webStack()
 	}
-	if stackEngines[stack] == nil {
+	if stackEngines[stack] == nil && status == "online" {
 		s.readNodeStack(nodeID, endpoint)
 		_ = s.Store.DB.QueryRow("SELECT web_stack FROM nodes WHERE id=?", nodeID).Scan(&stack)
 	}
@@ -60,15 +60,17 @@ func (s *Server) readNodeStack(nodeID int64, endpoint string) {
 // for the panel's own server, whose runtimes are in php_versions.
 func (s *Server) nodeHasPHP(nodeID int64, version, handler string) (has, known bool) {
 	var local bool
-	var runtimes, endpoint string
+	var runtimes, endpoint, status string
 	read := func() error {
-		return s.Store.DB.QueryRow("SELECT is_local,php_runtimes,endpoint FROM nodes WHERE id=?", nodeID).Scan(&local, &runtimes, &endpoint)
+		return s.Store.DB.QueryRow("SELECT is_local,php_runtimes,endpoint,status FROM nodes WHERE id=?", nodeID).Scan(&local, &runtimes, &endpoint, &status)
 	}
 	if nodeID == 0 || read() != nil || local {
 		return false, false
 	}
 	if runtimes == "" { // not asked yet
-		s.readNodeStack(nodeID, endpoint)
+		if status == "online" {
+			s.readNodeStack(nodeID, endpoint)
+		}
 		if read() != nil || runtimes == "" {
 			return false, false
 		}

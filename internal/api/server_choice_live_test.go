@@ -103,6 +103,46 @@ func serverPagesLive(t *testing.T, l *liveTest, admin *person, own, other *limit
 	if security.TOTPKeyLoaded() && l.count("SELECT COUNT(*) FROM node_settings WHERE payload LIKE '%zz-relay-secret%'") != 0 {
 		t.Error("the relay's password is stored in clear")
 	}
+	// The other settings for every server.
+	l.exec("UPDATE nodes SET web_stack='nginx_apache', php_runtimes='8.3/fpm' WHERE id=?", second)
+	if err := l.s.Store.SetSetting("web.stack", "nginx_apache"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		method, path, op, text string
+		body                   any
+	}{
+		{"PUT", "/api/mail/smtp-checks", "mail.smtpchecks", `"srs":true`, map[string]any{"greylisting": true, "rbls": []string{}, "srs": true}},
+		{"PUT", "/api/mail/smtp-checks", "mail.smtpchecks", `"maxRecipients":50`, map[string]any{"greylisting": true, "rbls": []string{}, "maxRecipients": 50}},
+		{"PUT", "/api/mail/country-filter", "mail.country", `"refuse":["KP"]`, map[string]any{"refuse": []string{"KP"}, "junk": []string{}, "allow": []string{}}},
+		{"PATCH", "/api/server/config/postfix", "config.postfix", `"message_size_limit":"20971520"`, map[string]any{"settings": map[string]string{"message_size_limit": "20971520"}}},
+		{"PUT", "/api/php/fpm-global", "php.fpm.global", `"process.max":"300"`, map[string]any{"version": "8.3", "settings": map[string]string{"process.max": "300"}}},
+		{"PUT", "/api/server/nginx", "nginx.settings", `"serverTokens":true`, map[string]any{"values": map[string]any{}, "serverTokens": true}},
+		{"PUT", "/api/security/host-access", "security.hostaccess", "203.0.113.77", map[string]any{"rules": []map[string]any{{"service": "ssh", "address": "203.0.113.77", "action": "allow"}}}},
+	} {
+		forget()
+		admin.want(200, c.method, c.path, c.body)
+		there := other.took(c.op, c.text)
+		if here := own.took(c.op, c.text); here != 1 || there != 1 {
+			t.Errorf("%s: %d calls on the panel's server, %d on the other, want 1 and 1", c.op, here, there)
+		}
+	}
+	if l.count(`SELECT COUNT(*) FROM node_settings WHERE name='mail.smtpchecks'`) != 1 {
+		t.Error("the SMTP checks are not kept")
+	}
+	forget()
+	worker.ReplaySettings(l.s.Store, l.s.Agent, second)
+	if other.took("mail.smtpchecks", `"srs":true`) != 1 {
+		t.Error("a value left out of the last save is lost for a server that comes back")
+	}
+	// A server without NGINX or that PHP version is left out.
+	l.exec("UPDATE nodes SET web_stack='apache', php_runtimes='8.4/fpm' WHERE id=?", second)
+	forget()
+	admin.want(200, "PUT", "/api/server/nginx", map[string]any{"values": map[string]any{}, "serverTokens": false})
+	if other.took("nginx.settings", "") != 0 {
+		t.Error("NGINX settings went to a server without NGINX")
+	}
+
 	other.broken = true
 	out := admin.want(200, "PUT", "/api/server/log-retention", map[string]any{"period": "daily", "rotate": 9, "compress": true})
 	other.broken = false
@@ -122,7 +162,25 @@ func serverPagesLive(t *testing.T, l *liveTest, admin *person, own, other *limit
 		t.Error("the replay went to the panel's own server too")
 	}
 
+	// The same through the minute's check.
+	l.exec("UPDATE nodes SET status='offline' WHERE id=?", second)
+	if code, _ := admin.call("GET", "/api/server/services?"+node, nil); code != 503 || other.took("", "") != 0 {
+		t.Errorf("a page of a server that is away answered %d, want 503 at once", code)
+	}
+	l.s.checkNodes(map[int64]int{})
+	replayed := 0
+	for range 50 {
+		if replayed = other.took("logs.retention", `"rotate":9`); replayed > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if replayed != 1 {
+		t.Errorf("the check of the servers sent the settings %d times to one that came back, want once", replayed)
+	}
+
 	// The first time a server answers, it gets the panel's PHP versions.
+	l.exec("DELETE FROM jobs WHERE type='node.php'")
 	l.exec("UPDATE nodes SET status='unknown' WHERE id=?", second)
 	l.s.checkNodes(map[int64]int{})
 	queued := func() int {

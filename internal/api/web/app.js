@@ -84,7 +84,11 @@ const serverPages = {
   mailtracking: /^\/api\/mail\/tracking\b/,
   mailfilter: /^\/api\/(mailfilter|mail\/mailscanner)\b/,
 };
-const everyServer = ['php', 'mailserver'];
+const everyServer = {
+  php: 'These settings apply to every server.',
+  mailserver:
+    'These settings apply to every server, except MailScanner and mail TLS: those cards are about the panel’s own server.',
+};
 const panelOnly = ['networking', 'csf', 'crs', 'ipaddresses', 'metrics', 'monitor'];
 const serverPath = (path) =>
   state.server && state.user?.role === 'admin' && serverPages[state.route]?.test(path)
@@ -95,10 +99,10 @@ const serverPath = (path) =>
 // Nothing with one server. It is outside #content, which every page draws anew.
 async function serverStrip(route) {
   const choice = Object.hasOwn(serverPages, route);
-  const shown = state.user.role === 'admin' && (choice || everyServer.includes(route) || panelOnly.includes(route));
-  const list = shown
-    ? ((await api('/api/nodes').catch(() => null))?.items || []).filter((n) => n.status !== 'joining')
-    : [];
+  const shown =
+    state.user.role === 'admin' && (choice || Object.hasOwn(everyServer, route) || panelOnly.includes(route));
+  // A failed list is an error of the page: without it the page would be about the wrong server.
+  const list = shown ? (await api('/api/nodes')).items.filter((n) => n.status !== 'joining') : [];
   if (state.route !== route) return; // the user went on meanwhile
   document.getElementById('server-strip')?.remove();
   // A server that was removed must not leave its number behind: the next page would ask for it.
@@ -114,16 +118,17 @@ async function serverStrip(route) {
         const note = n.isLocal ? ' (the panel’s own)' : n.status === 'online' ? '' : ` (${n.status})`;
         return `<option value="${id}" ${id === state.server ? 'selected' : ''}>${esc(n.name + note)}</option>`;
       })
-      .join('')}</select><span class="muted">This page shows and changes the chosen server.</span>`;
+      .join('')}</select><span class="muted">${
+      route === 'serverconfig' && !state.server
+        ? 'The web server is the chosen server’s. Log retention and NGINX settings go to every server; the other cards are about the panel’s own.'
+        : 'This page shows and changes the chosen server.'
+    }</span>`;
     strip.querySelector('select').onchange = (event) => {
       state.server = Number(event.target.value);
       modalClose();
       renderPage();
     };
-  } else
-    strip.textContent = everyServer.includes(route)
-      ? 'These settings apply to every server.'
-      : 'This page is about the panel’s own server.';
+  } else strip.textContent = everyServer[route] || 'This page is about the panel’s own server.';
   document.getElementById('content')?.before(strip);
 }
 

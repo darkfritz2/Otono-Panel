@@ -165,12 +165,7 @@ func (w *Worker) jobMailScanners(j *job) {
 		j.fail(err.Error())
 		return
 	}
-	// One record per scanner: a save that names only one leaves the other as it is.
-	for _, name := range []string{"spam", "antivirus"} {
-		if on, ok := call[name]; ok {
-			w.toOtherServers(j, "mail.scanners:"+name, "mail.scanners", map[string]any{"action": "set", name: on})
-		}
-	}
+	w.toOtherServers(j, "mail.scanners", "mail.scanners", call)
 	startTask, _ := started["task"].(map[string]any)
 	startedAt := fmt.Sprint(startTask["started"])
 	// The agent works in the background (packages, signatures, clamd start): wait

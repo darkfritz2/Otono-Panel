@@ -69,14 +69,23 @@ func ToOtherServers(st *store.Store, a agent.Client, name, op string, payload ma
 	return SendToOthers(st, a, op, KeepSetting(st, name, op, payload))
 }
 
+// keptWhenOmitted: the fields a save may leave out (an empty relay password counts as that).
+var keptWhenOmitted = map[string][]string{
+	"mail.relay":      {"password"},
+	"mail.smtpchecks": {"tlsAuthOnly", "srs", "outgoingSpamScan", "autoHold"},
+	"mail.scanners":   {"spam", "antivirus"},
+}
+
 // KeepSetting stores a setting for servers that are away or join later, and returns the
 // payload another server needs.
 func KeepSetting(st *store.Store, name, op string, payload map[string]any) map[string]any {
 	payload = maps.Clone(payload)
-	// An empty relay password means "keep the saved one", which another server may not have.
-	if password, ok := payload["password"].(string); ok && password == "" {
-		if _, earlier, err := loadSetting(st, name); err == nil && earlier["password"] != nil {
-			payload["password"] = earlier["password"]
+	// What a save leaves out means "as it was", which another server cannot know.
+	if _, earlier, err := loadSetting(st, name); err == nil {
+		for _, key := range keptWhenOmitted[op] {
+			if v, sent := payload[key]; (!sent || v == "") && earlier[key] != nil {
+				payload[key] = earlier[key]
+			}
 		}
 	}
 	if err := keepSetting(st, name, op, payload); err != nil {
@@ -160,6 +169,88 @@ func loadSetting(st *store.Store, name string) (op string, payload map[string]an
 	return op, payload, json.Unmarshal([]byte(raw), &payload)
 }
 
+// seedSettings keeps the settings the panel's own server has now and that were never saved
+// since they are kept (migration 113), so that the first server to join gets them too. It
+// returns what cannot be read back, for the administrator.
+func seedSettings(st *store.Store, a agent.Client) (notes []string) {
+	kept := func(name string) bool {
+		var n int
+		_ = st.DB.QueryRow("SELECT COUNT(*) FROM node_settings WHERE name=?", name).Scan(&n)
+		return n > 0
+	}
+	var endpoint string
+	if err := st.ControlEndpoint(&endpoint); err != nil {
+		return []string{err.Error()}
+	}
+	read := func(op, action string, fields ...string) map[string]any {
+		if kept(op) {
+			return nil
+		}
+		now, err := a.Call(endpoint, op, map[string]any{"action": action})
+		if err != nil {
+			notes = append(notes, "The panel's own "+op+" could not be read: "+err.Error())
+			return nil
+		}
+		payload := map[string]any{}
+		for _, field := range fields {
+			if v, ok := now[field]; ok {
+				payload[field] = v
+			}
+		}
+		return payload
+	}
+	for op, fields := range map[string][]string{
+		"logs.retention": {"period", "rotate", "compress"},
+		"mail.country":   {"refuse", "junk", "allow"},
+		"mail.smtpchecks": {"greylisting", "rbls", "archive", "sendLimitPerHour", "spamRcptPerHour", "tlsAuthOnly", "heloChecks",
+			"slowFailures", "maxRecipients", "rejectHostname", "srs", "outgoingSpamScan", "autoHold"},
+	} {
+		if payload := read(op, "status", fields...); len(payload) > 0 {
+			payload["action"] = "save"
+			KeepSetting(st, op, op, payload)
+		}
+	}
+	if stack, _ := st.Setting("web.stack", "").(string); stack == "nginx_apache" {
+		if payload := read("nginx.settings", "get", "values", "serverTokens"); len(payload) > 0 {
+			payload["action"] = "set"
+			KeepSetting(st, "nginx.settings", "nginx.settings", payload)
+		}
+	}
+	if payload := read("mail.scanners", "status", "spam", "antivirus"); len(payload) > 0 {
+		set, anyOn := map[string]any{"action": "set"}, false
+		for name, v := range payload {
+			scanner, _ := v.(map[string]any)
+			on := scanner["enabled"] == true
+			set[name], anyOn = on, anyOn || on
+		}
+		// Both off is also what a server with MailScanner says; that one is switched on for
+		// each server, so the new server must not lose its scanners over it.
+		if anyOn {
+			KeepSetting(st, "mail.scanners", "mail.scanners", set)
+		}
+	}
+	if rules, _ := st.Setting("security.hostaccess.rules", nil).([]any); len(rules) > 0 && !kept("security.hostaccess") {
+		KeepSetting(st, "security.hostaccess", "security.hostaccess", map[string]any{"rules": rules})
+	}
+	if !kept("ftp.settings") {
+		var clients, perIP, low, high, banner string
+		var tls bool
+		if st.DB.QueryRow("SELECT max_clients,max_per_ip,passive_min,passive_max,banner,require_tls FROM ftp_settings WHERE id=1").Scan(&clients, &perIP, &low, &high, &banner, &tls) == nil {
+			mode := "optional"
+			if tls {
+				mode = "required"
+			}
+			KeepSetting(st, "ftp.settings", "ftp.settings", map[string]any{"maxClients": clients, "maxPerIP": perIP, "passiveMin": low, "passiveMax": high, "banner": banner, "tls": mode})
+		}
+	}
+	if !kept("mail.relay") {
+		if relay, err := a.Call(endpoint, "mail.relay", map[string]any{"action": "status"}); err == nil && relay["enabled"] == true {
+			notes = append(notes, "The mail relay is not on the new server: enter its password and save it once more under Mail server settings")
+		}
+	}
+	return notes
+}
+
 // replaying keeps two replays from running on one server at a time.
 var replaying sync.Map
 
@@ -216,11 +307,11 @@ func StoreNodePHP(st *store.Store, nodeID int64, status map[string]any) {
 	_, _ = st.DB.Exec("UPDATE nodes SET php_runtimes=? WHERE id=?", strings.Join(runtimes, ","), nodeID)
 }
 
-// ConfigureNodePHP gives a runtime that is new on a server the php.ini settings the panel
-// shows for it.
+// ConfigureNodePHP gives a runtime on a server the php.ini settings the panel shows for that
+// version. LiteSpeed's build gets those of PHP-FPM when the panel's own server has no such build.
 func ConfigureNodePHP(st *store.Store, a agent.Client, endpoint, version, handler string) error {
 	var raw []byte
-	if st.DB.QueryRow("SELECT ini FROM php_versions WHERE version=? AND handler=?", version, handler).Scan(&raw) != nil {
+	if st.DB.QueryRow("SELECT ini FROM php_versions WHERE version=? AND handler IN (?,'fpm') ORDER BY handler=? DESC LIMIT 1", version, handler, handler).Scan(&raw) != nil {
 		return nil // the panel's own server does not have it: the runtime's defaults
 	}
 	var ini map[string]any
@@ -231,8 +322,8 @@ func ConfigureNodePHP(st *store.Store, a agent.Client, endpoint, version, handle
 	return err
 }
 
-// jobNodePHP installs the panel's PHP-FPM versions on a server that has just joined, so that
-// an account can be placed there with any version the panel offers.
+// jobNodePHP makes a server that has just joined like the panel's own: its PHP-FPM versions,
+// so that an account can be placed there with any version the panel offers, and its settings.
 func (w *Worker) jobNodePHP(j *job) {
 	nodes, err := otherServers(w.Store, "id=?", j.payload.NodeID)
 	if err != nil || len(nodes) == 0 {
@@ -241,6 +332,10 @@ func (w *Worker) jobNodePHP(j *job) {
 	}
 	n := nodes[0]
 	w.background(j.finish, func() {
+		// Kept first and sent whatever happens to PHP: a server that fails here still gets them,
+		// now or when it next comes back.
+		notes := append(seedSettings(w.Store, w.Agent), "Settings changed under Postfix, PHP-FPM or PHP extensions before the panel kept them for new servers are not on this one: save them once more")
+		j.log.agentLines(notes, -1)
 		rows, err := w.Store.DB.Query("SELECT version FROM php_versions WHERE handler='fpm' ORDER BY version")
 		if err != nil {
 			j.fail(err.Error())
@@ -256,6 +351,7 @@ func (w *Worker) jobNodePHP(j *job) {
 		rows.Close()
 		status, err := w.Agent.Call(n.endpoint, "php.stack", map[string]any{"action": "status"})
 		if err != nil {
+			ReplaySettings(w.Store, w.Agent, n.id)
 			j.fail(err.Error())
 			return
 		}
@@ -280,14 +376,18 @@ func (w *Worker) jobNodePHP(j *job) {
 			}
 			if _, err := w.Agent.Call(n.endpoint, "php.stack", map[string]any{"action": "install", "version": version, "handler": phprt.FPM}); err != nil {
 				problems = append(problems, "PHP "+version+": "+err.Error())
+			}
+		}
+		if status, err := w.Agent.Call(n.endpoint, "php.stack", map[string]any{"action": "status"}); err == nil {
+			StoreNodePHP(w.Store, n.id, status)
+		}
+		for _, version := range versions { // also those the installer brought
+			if !has(version) {
 				continue
 			}
 			if err := ConfigureNodePHP(w.Store, w.Agent, n.endpoint, version, phprt.FPM); err != nil {
 				problems = append(problems, "settings of PHP "+version+": "+err.Error())
 			}
-		}
-		if status, err := w.Agent.Call(n.endpoint, "php.stack", map[string]any{"action": "status"}); err == nil {
-			StoreNodePHP(w.Store, n.id, status)
 		}
 		ReplaySettings(w.Store, w.Agent, n.id)
 		if len(problems) > 0 {

@@ -1246,7 +1246,7 @@ func (s *Server) databaseStats(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query("SELECT n.endpoint,d.name,d.engine FROM account_databases d JOIN accounts a ON a.id=d.account_id JOIN nodes n ON n.id=a.node_id WHERE d.status='active' ORDER BY n.is_local DESC,n.id")
+	rows, err := s.Store.DB.Query("SELECT n.endpoint,d.name,d.engine FROM account_databases d JOIN accounts a ON a.id=d.account_id JOIN nodes n ON n.id=a.node_id WHERE d.status='active' AND (n.is_local=1 OR n.status='online') ORDER BY n.is_local DESC,n.id")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

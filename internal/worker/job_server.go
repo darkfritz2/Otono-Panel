@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"otonopanel/v3/internal/notify"
+	"otonopanel/v3/internal/phprt"
 	"otonopanel/v3/internal/updatesched"
 )
 
@@ -202,6 +203,16 @@ func (w *Worker) jobWebStack(j *job) {
 				_, _ = w.Store.DB.Exec("UPDATE nodes SET web_stack=? WHERE id=?", j.payload.Stack, nodeID)
 				if php, err := w.Agent.Call(endpoint, "php.stack", map[string]any{"action": "status"}); err == nil {
 					StoreNodePHP(w.Store, nodeID, php)
+					versions := map[string]bool{}
+					for _, site := range sites {
+						version, _ := site["phpVersion"].(string)
+						if handler := phprt.HandlerFor(engines[0], version); version != "" && handler != phprt.FPM && !versions[version] {
+							versions[version] = true
+							if err := ConfigureNodePHP(w.Store, w.Agent, endpoint, version, handler); err != nil {
+								j.log.agentLines([]string{"Settings of PHP " + version + ": " + err.Error()}, -1)
+							}
+						}
+					}
 				}
 			}
 			// Sites changed while the job built its list (or refused as nginx afterwards)

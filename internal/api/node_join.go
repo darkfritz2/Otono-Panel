@@ -475,8 +475,9 @@ func (s *Server) nodeOnline(id int64, endpoint string) {
 		if back, _ := res.RowsAffected(); back > 0 {
 			s.readNodeStack(id, endpoint)
 			s.nodeDNS(endpoint)
-			go worker.ReplaySettings(s.Store, s.Agent, id)
-			if before == "joining" || before == "unknown" { // the first time: the panel's PHP versions
+			if before != "joining" && before != "unknown" {
+				go worker.ReplaySettings(s.Store, s.Agent, id)
+			} else { // the first time: the panel's PHP versions, then its settings
 				if _, err := s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('node.php','queued',JSON_OBJECT('nodeId',?))", id); err != nil {
 					log.Printf("PHP versions for node %d: %v", id, err)
 				}

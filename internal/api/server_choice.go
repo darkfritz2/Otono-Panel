@@ -49,6 +49,9 @@ func (s *Server) chosenServer(w http.ResponseWriter, r *http.Request) (chosenSer
 	}
 	if c.local {
 		c.hostname = ""
+	} else if status == "offline" { // said at once, instead of a page that waits for each call to time out
+		writeError(w, 503, "server_offline", c.name+" does not answer. The panel tries it again every minute.")
+		return c, false
 	}
 	return c, true
 }

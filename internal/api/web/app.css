@@ -578,7 +578,7 @@ kbd {
   max-width: 1440px;
   margin: 0 auto;
 }
-.server-strip {
+html .content.server-strip {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -586,7 +586,7 @@ kbd {
   padding-top: 16px;
   padding-bottom: 0;
 }
-.server-strip select {
+html .content.server-strip select {
   width: auto;
   max-width: 100%;
 }
