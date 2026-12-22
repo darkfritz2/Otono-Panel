@@ -130,8 +130,9 @@ case "$url" in
 	[ -e /state/wrong-cert ] || touch /state/signed
 	jq -n --rawfile ca /panel/ca/ca.crt --rawfile crt /panel/out.crt '{caCert:$ca, serverCert:$crt, panelAddresses:["192.0.2.1","2001:db8::1"]}' >"$out" ;;
 */join/status)
-	cert=false; [ -e /state/signed ] && cert=true
-	if [ -e /state/joined ]; then echo '{"status":"online","certificate":true,"os":"'"$(cat /state/os)"'"}'; else echo '{"status":"joining","problem":"connection refused","certificate":'$cert',"os":"'"$(cat /state/os)"'"}'; fi >"$out" ;;
+	fp=""; [ -e /state/signed ] && fp="sha256:$(/usr/bin/openssl x509 -noout -fingerprint -sha256 -in /panel/out.crt | sed 's/.*=//; s/://g' | tr A-F a-f)"
+	st=joining; [ -e /state/joined ] && st=online
+	echo '{"status":"'$st'","problem":"connection refused","fingerprint":"'"$fp"'","os":"'"$(cat /state/os)"'"}' >"$out" ;;
 esac
 X
 # The copy's / is a small disk in memory and has no systemd of its own.
@@ -165,8 +166,8 @@ ok "and says what the panel saw" grep -q 'connection refused' <<<"$out"
 sum=$(sha256sum /etc/otono/agent-tls/server.key)
 touch /state/joined; join; ok "the same command again ends well" test $code -eq 0; show
 ok "with the key and certificate of the first run" bash -c 'grep -q "has its certificate already" <<<"$0" && [ "$(sha256sum /etc/otono/agent-tls/server.key)" = "$1" ]' "$out" "$sum"
-rm /state/signed /state/joined /etc/otono/agent-tls/server.crt
-join; ok "a new command on a server whose certificate is gone gets a new one" test $code -ne 0 -a -s /etc/otono/agent-tls/server.crt
+rm /state/signed /state/joined
+join; ok "a new command does not go on with the old certificate" bash -c 'grep -q "Asking the panel" <<<"$0" && [ "$(sha256sum /etc/otono/agent-tls/server.key)" != "$1" ]' "$out" "$sum"
 touch /state/joined; join; ok "and joins" test $code -eq 0; show
 ok "the key is the server's own, closed to others" test "$(stat -c '%U:%G %a' /etc/otono/agent-tls/server.key)" = "root:root 600"
 ok "the certificate belongs to it and to the panel's CA" bash -c 'openssl verify -CAfile /etc/otono/agent-tls/ca.crt /etc/otono/agent-tls/server.crt && [ "$(openssl x509 -pubkey -noout -in /etc/otono/agent-tls/server.crt)" = "$(openssl pkey -pubout -in /etc/otono/agent-tls/server.key)" ]'

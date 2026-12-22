@@ -27,7 +27,7 @@ func SealNodeKey(key string) string {
 	}
 	sealed, err := SealTOTP(nodeSecretID, key)
 	if err != nil {
-		return key
+		return totpSealPrefix // cannot be opened: the node fails visibly instead of its key lying in clear
 	}
 	return sealed
 }

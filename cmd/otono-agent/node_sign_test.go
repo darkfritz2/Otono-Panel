@@ -70,6 +70,16 @@ func TestNodeSign(t *testing.T) {
 		t.Errorf("client key: %v %v", info, err)
 	}
 
+	if _, err := nodeForget(map[string]any{"name": "../node-2"}); err == nil {
+		t.Error("a path was taken as a node name")
+	}
+	if _, err := nodeForget(map[string]any{"name": "node-2"}); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(nodesDir, "node-2")); err == nil {
+		t.Error("the keys of a forgotten node are still there")
+	}
+
 	weak, _ := rsa.GenerateKey(rand.Reader, 2048)
 	other, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	forged := []byte(csr)

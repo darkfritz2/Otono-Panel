@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -33,6 +34,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"otonopanel/v3/deploy"
@@ -290,7 +292,9 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	address := ip.String()
 	hostname := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(body.Hostname), "."))
 	dns := []any{}
-	if len(hostname) <= 253 && joinNodeHostRE.MatchString(hostname) && net.ParseIP(hostname) == nil && hostname != "localhost" {
+	// The name is the server's own word: it is kept only when DNS says it is this address,
+	// or links to the server (phpMyAdmin) could be sent to a host of somebody's choosing.
+	if len(hostname) <= 253 && joinNodeHostRE.MatchString(hostname) && net.ParseIP(hostname) == nil && hostname != "localhost" && resolvesTo(hostname, address) {
 		dns = append(dns, hostname)
 	} else {
 		hostname = address
@@ -314,15 +318,13 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	nodeEndpoint := "tls://" + net.JoinHostPort(address, "7443")
 	var oldID int64
 	var oldName string
-	var oldAccounts int
-	err = s.Store.DB.QueryRow("SELECT n.id,n.name,(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id) FROM nodes n WHERE n.endpoint=? AND n.id<>?", nodeEndpoint, node.id).Scan(&oldID, &oldName, &oldAccounts)
+	var oldAccounts, oldBackups int
+	err = s.Store.DB.QueryRow(`SELECT n.id,n.name,(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id),(SELECT COUNT(*) FROM backups b WHERE b.node_id=n.id)
+		FROM nodes n WHERE n.endpoint=? AND n.id<>?`, nodeEndpoint, node.id).Scan(&oldID, &oldName, &oldAccounts, &oldBackups)
 	if err == nil {
-		if oldAccounts > 0 {
-			fail(409, "conflict", fmt.Sprintf("This machine (%s) is the server %s in the panel already, and it holds %d accounts. Nothing was changed", address, oldName, oldAccounts))
-			return
-		}
-		if _, err := s.Store.DB.Exec("DELETE FROM nodes WHERE id=?", oldID); err != nil {
-			fail(409, "conflict", fmt.Sprintf("This machine (%s) is the server %s in the panel already: remove that server on the Servers page first", address, oldName))
+		// Its backups count too: their rows find their files through the server's entry.
+		if oldAccounts+oldBackups > 0 {
+			fail(409, "conflict", fmt.Sprintf("This machine (%s) is the server %s in the panel already, and it holds %d accounts and %d backups. Nothing was changed", address, oldName, oldAccounts, oldBackups))
 			return
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -349,6 +351,15 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 		fail(500, "internal_error", "The panel's agent returned an incomplete certificate")
 		return
 	}
+	// The old entry goes only now, when the new certificate exists: a refused request must
+	// leave it as it was.
+	if oldID != 0 {
+		if _, err := s.Store.DB.Exec("DELETE FROM nodes WHERE id=? AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.node_id=nodes.id)", oldID); err != nil {
+			fail(409, "conflict", fmt.Sprintf("This machine (%s) is the server %s in the panel already: remove that server on the Servers page first", address, oldName))
+			return
+		}
+		s.forgetNode(oldName)
+	}
 	_, err = s.Store.DB.Exec(`UPDATE nodes SET agent_ca=?,agent_client_cert=?,agent_client_key=?,cert_fingerprint=?,cert_expires_at=?,
 		endpoint=?,hostname=?,address=?,status='unknown',join_step='Certificate issued; waiting for the server to answer' WHERE id=?`,
 		ca, clientCert, security.SealNodeKey(clientKey), fingerprint, expires.UTC(), nodeEndpoint, hostname, address, node.id)
@@ -371,6 +382,32 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"name": node.name, "caCert": ca, "serverCert": serverCert, "panelAddresses": from})
 }
 
+// lookupHost is net.LookupHost; a var for tests.
+var lookupHost = net.LookupHost
+
+// resolvesTo reports whether a host name has the address among its DNS records.
+func resolvesTo(host, address string) bool {
+	found, _ := lookupHost(host)
+	for _, a := range found {
+		if ip := net.ParseIP(a); ip != nil && ip.String() == address {
+			return true
+		}
+	}
+	return false
+}
+
+// forgetNode removes the keys the panel's agent keeps for a server that left (its CA key
+// could sign new certificates that machine would still trust). Best effort: logged only.
+func (s *Server) forgetNode(name string) {
+	endpoint, err := s.localEndpoint()
+	if err == nil {
+		_, err = s.Agent.Call(endpoint, "node.forget", map[string]any{"name": name})
+	}
+	if err != nil {
+		log.Printf("keys of the removed server %s stay in /etc/otono/nodes: %v", name, err)
+	}
+}
+
 // joinStatus: GET /join/status. Tells the joining server whether the panel reaches it; the
 // first good answer of its agent makes the node online.
 func (s *Server) joinStatus(w http.ResponseWriter, r *http.Request) {
@@ -378,8 +415,8 @@ func (s *Server) joinStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var status, endpoint string
-	if err := s.Store.DB.QueryRow("SELECT status,endpoint FROM nodes WHERE id=?", node.id).Scan(&status, &endpoint); err != nil {
+	var status, endpoint, fingerprint string
+	if err := s.Store.DB.QueryRow("SELECT status,endpoint,COALESCE(cert_fingerprint,'') FROM nodes WHERE id=?", node.id).Scan(&status, &endpoint, &fingerprint); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
@@ -394,7 +431,12 @@ func (s *Server) joinStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	// certificate: this command's request was signed, so a second run of it on that server
 	// goes on with what it has. os: the panel's AlmaLinux version, for the server's check.
-	writeJSON(w, 200, map[string]any{"status": status, "problem": problem, "certificate": node.joined, "os": osMajor()})
+	// fingerprint: of the certificate this command got, so that the server can tell it from
+	// one an earlier join left on its disk.
+	if !node.joined {
+		fingerprint = ""
+	}
+	writeJSON(w, 200, map[string]any{"status": status, "problem": problem, "certificate": node.joined, "fingerprint": fingerprint, "os": osMajor()})
 }
 
 // osMajor is the major version of this server's system ("10"), or "" when it cannot be read.
@@ -449,13 +491,32 @@ func (s *Server) checkNodes(misses map[int64]int) {
 		}
 	}
 	rows.Close()
+	for id := range misses {
+		if _, there := endpoints[id]; !there {
+			delete(misses, id) // a server that was removed
+		}
+	}
+	// All at once: a server that does not answer must not hold up the others' check
+	// (node.ping gives up after 10 seconds, agent callDeadline).
+	answers := map[int64]bool{}
+	var mu sync.Mutex
+	var wait sync.WaitGroup
 	for id, endpoint := range endpoints {
-		if _, err := s.Agent.Call(endpoint, "node.ping", map[string]any{}); err == nil {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			_, err := s.Agent.Call(endpoint, "node.ping", map[string]any{})
+			mu.Lock()
+			answers[id] = err == nil
+			mu.Unlock()
+		}()
+	}
+	wait.Wait()
+	for id, answered := range answers {
+		if answered {
 			delete(misses, id)
 			_, _ = s.Store.DB.Exec("UPDATE nodes SET status='online', last_seen_at=UTC_TIMESTAMP(3) WHERE id=? AND status<>'joining'", id)
-			continue
-		}
-		if misses[id]++; misses[id] >= nodeMisses {
+		} else if misses[id]++; misses[id] >= nodeMisses {
 			_, _ = s.Store.DB.Exec("UPDATE nodes SET status='offline' WHERE id=? AND status<>'joining'", id)
 		}
 	}

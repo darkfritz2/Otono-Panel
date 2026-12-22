@@ -33,6 +33,8 @@ func dispatch(req request) (map[string]any, error) {
 		return nodeEnroll(req.Payload)
 	case "node.sign":
 		return nodeSign(req.Payload)
+	case "node.forget":
+		return nodeForget(req.Payload)
 	case "auth.events":
 		return authEvents(req.Payload)
 	case "directory.privacy":

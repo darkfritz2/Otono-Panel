@@ -32,6 +32,14 @@ func TestLiveNodeJoin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	oldLookup := lookupHost
+	lookupHost = func(host string) ([]string, error) {
+		if host == "node2.example" {
+			return []string{"198.51.100.7"}, nil
+		}
+		return []string{"203.0.113.99"}, nil
+	}
+	t.Cleanup(func() { lookupHost = oldLookup })
 	oldCert, oldBins := panelCertFor, joinBins
 	panelCertFor = func(string) (*tls.Certificate, error) { return &pair, nil }
 	joinBins = t.TempDir()
@@ -174,11 +182,33 @@ func TestLiveNodeJoin(t *testing.T) {
 		t.Error("the refused request used the command up")
 	}
 	l.exec("UPDATE accounts SET node_id=(SELECT id FROM nodes WHERE is_local=1) WHERE id=?", accountID)
-	again2.want(200, "POST", "/join/csr", map[string]any{"csr": "request"})
+	// Nor while backups are stored on it: nor may it be removed then.
+	backupID := l.exec("INSERT INTO backups(account_id,type,status,node_id) VALUES (?,'account','completed',?)", accountID, id)
+	again2.want(409, "POST", "/join/csr", map[string]any{"csr": "request"})
+	if out := admin.want(409, "DELETE", "/api/nodes/"+security.Itoa(id), nil); !strings.Contains(toText(out), "1 backups") {
+		t.Errorf("removing a server with backups: %v", out)
+	}
+	l.exec("DELETE FROM backups WHERE id=?", backupID)
+	// A request the panel's agent refuses leaves the old entry in place.
+	agent.broken = true
+	again2.want(400, "POST", "/join/csr", map[string]any{"csr": "request"})
+	agent.broken = false
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=?", id) != 1 {
+		t.Error("a refused request removed the machine's old entry")
+	}
+	agent.took("", "")
+	// A host name that does not point at the server is not taken over.
+	again2.want(200, "POST", "/join/csr", map[string]any{"csr": "request", "hostname": "panel.example"})
+	if agent.took("node.forget", `"name":"node-`) != 1 {
+		t.Error("the old entry's keys were not removed")
+	}
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND hostname='198.51.100.7'", secondID) != 1 {
+		t.Error("a host name that points elsewhere was stored")
+	}
 	if l.count("SELECT COUNT(*) FROM nodes WHERE endpoint='tls://198.51.100.7:7443'") != 1 || l.count("SELECT COUNT(*) FROM nodes WHERE id=?", id) != 0 {
 		t.Error("two entries for one machine")
 	}
-	if out := again2.want(200, "GET", "/join/status", nil); out["certificate"] != true {
+	if out := again2.want(200, "GET", "/join/status", nil); out["certificate"] != true || out["fingerprint"] != "sha256:ab" {
 		t.Errorf("after the certificate: %v", out)
 	}
 	id = secondID

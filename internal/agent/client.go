@@ -186,8 +186,10 @@ func LongOp(op string) bool { return longOps[op] }
 
 // callDeadline is how long one exchange may take: 6 hours for longOps, otherwise 10 minutes.
 func callDeadline(op string) time.Duration {
-	if op == "job.progress" {
-		return 10 * time.Second // a progress read must never hold up the job's own call
+	if op == "job.progress" || op == "node.ping" {
+		// A progress read must never hold up the job's own call, and "does it answer" is
+		// answered at once or not at all.
+		return 10 * time.Second
 	}
 	if longOps[op] {
 		return 6 * time.Hour

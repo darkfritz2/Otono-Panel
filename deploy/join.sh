@@ -15,6 +15,9 @@
 # issued. A new command from the panel is needed after an hour.
 set -Eeuo pipefail
 
+# All of it in one function, called on the last line: a download that broke off half way
+# runs nothing.
+main() {
 PANEL="${1:-}" PIN="${2:-}" TOKEN="${3:-}"
 say() { printf '\033[1;36m[otono]\033[0m %s\n' "$*"; }
 [[ "$PANEL" =~ ^https://[][A-Za-z0-9.:-]+$ && "$PIN" =~ ^sha256//[A-Za-z0-9+/=]{44}$ && "$TOKEN" =~ ^[0-9a-f]{64}$ ]] || {
@@ -97,7 +100,11 @@ have_certificate() {
 }
 # A second run of the same command: the panel signed this command's request already and
 # would not sign another, so go on with what the first run got.
-if [[ "$(panel -m 20 "$PANEL/join/status" | jq -r .certificate)" == true ]] && have_certificate; then
+# The certificate on disk must be the one this command got, not one of an earlier join.
+issued="$(panel -m 20 "$PANEL/join/status" | jq -r '.fingerprint // empty')"
+mine=""
+! have_certificate || mine="sha256:$(openssl x509 -noout -fingerprint -sha256 -in "$TLS/server.crt" | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f')"
+if [[ -n "$issued" && "$issued" == "$mine" ]]; then
   step "This server has its certificate already"
 else
   step "Asking the panel for this server's certificate"
@@ -155,3 +162,5 @@ for _ in $(seq 1 30); do
   problem="$(jq -r '.problem // empty' "$WORK/status.json")"
 done
 stop "the panel cannot reach this server on port 7443" "A firewall between the two servers (the provider's, a security group) must let the panel reach TCP port 7443 here. Then press Test on the Servers page. ${problem}"
+}
+main "$@"

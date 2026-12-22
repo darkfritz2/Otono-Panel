@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -789,9 +790,23 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", fmt.Sprintf("This server holds %d accounts: move or remove them first", accounts))
 		return
 	}
-	if _, err := s.Store.DB.Exec("DELETE FROM nodes WHERE id=?", id); err != nil {
-		writeError(w, 409, "conflict", "This server is still in use (sites, DNS zones or history point to it): "+err.Error())
+	// Their rows find their files through this entry: without it they could never be
+	// downloaded or deleted.
+	var backups int
+	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM backups WHERE node_id=?", id).Scan(&backups)
+	if backups > 0 {
+		writeError(w, 409, "conflict", fmt.Sprintf("%d backups are stored on this server: delete them first (Backups), or keep the server", backups))
 		return
+	}
+	var name string
+	_ = s.Store.DB.QueryRow("SELECT name FROM nodes WHERE id=?", id).Scan(&name)
+	if _, err := s.Store.DB.Exec("DELETE FROM nodes WHERE id=?", id); err != nil {
+		log.Printf("remove node %d: %v", id, err)
+		writeError(w, 409, "conflict", "This server is still in use: sites, DNS zones or history point to it")
+		return
+	}
+	if name != "" {
+		s.forgetNode(name)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

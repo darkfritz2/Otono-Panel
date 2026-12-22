@@ -192,6 +192,16 @@ func nodeSign(payload map[string]any) (map[string]any, error) {
 	}, nil
 }
 
+// nodeForget removes what this agent keeps for a server that left the panel: with its CA key
+// gone nobody can sign a certificate that machine would still trust.
+func nodeForget(payload map[string]any) (map[string]any, error) {
+	name := strings.ToLower(strings.TrimSpace(str(payload, "name")))
+	if !nodeNameRE.MatchString(name) {
+		return nil, errors.New("invalid node name")
+	}
+	return map[string]any{"name": name}, os.RemoveAll(filepath.Join(nodesDir, name))
+}
+
 // anyList reads a JSON array of strings from a payload value.
 func anyList(v any) []string {
 	raw, _ := v.([]any)
