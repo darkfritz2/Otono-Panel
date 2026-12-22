@@ -262,6 +262,10 @@ func (s *Server) ownDatabase(w http.ResponseWriter, r *http.Request) (id, accoun
 		writeError(w, 409, "not_active", "The database is not active")
 		return id, accountID, name, engine, endpoint, false
 	}
+	if engine == "postgres" { // a row from before the removal: only deleting it is left (docs/DATABASES.md)
+		writeError(w, 400, "unsupported", "PostgreSQL databases are not supported: this one can only be deleted")
+		return id, accountID, name, engine, endpoint, false
+	}
 	return id, accountID, name, engine, endpoint, true
 }
 
@@ -306,16 +310,12 @@ func (s *Server) renameDatabase(w http.ResponseWriter, r *http.Request) {
 
 // repairDatabase: POST /api/databases/{id}/repair {repair}. Without repair it only checks.
 func (s *Server) repairDatabase(w http.ResponseWriter, r *http.Request) {
-	_, accountID, name, engine, endpoint, ok := s.ownDatabase(w, r)
+	_, accountID, name, _, endpoint, ok := s.ownDatabase(w, r)
 	if !ok {
 		return
 	}
 	var body struct{ Repair bool }
 	if !decode(w, r, &body) {
-		return
-	}
-	if engine == "postgres" {
-		writeError(w, 400, "unsupported", "Only MariaDB databases have a check or repair")
 		return
 	}
 	result, err := s.Agent.Call(endpoint, "database.repair", map[string]any{"name": name, "repair": body.Repair})

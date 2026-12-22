@@ -66,7 +66,7 @@ func (s *Server) convertAddonInfo(w http.ResponseWriter, r *http.Request) {
 		addons = append(addons, item)
 	}
 	databases := []map[string]any{}
-	if rows, err := s.Store.DB.Query("SELECT id,name,username,engine FROM account_databases WHERE account_id=? ORDER BY name", id); err == nil {
+	if rows, err := s.Store.DB.Query("SELECT id,name,username,engine FROM account_databases WHERE account_id=? AND engine<>'postgres' ORDER BY name", id); err == nil {
 		for rows.Next() {
 			var dbID int64
 			var name, user, engine string
@@ -221,7 +221,7 @@ func (s *Server) convertAddon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dbUsers := map[int64]string{}
-	if rows, err := s.Store.DB.Query("SELECT id,username FROM account_databases WHERE account_id=?", id); err == nil {
+	if rows, err := s.Store.DB.Query("SELECT id,username FROM account_databases WHERE account_id=? AND engine<>'postgres'", id); err == nil {
 		for rows.Next() {
 			var dbID int64
 			var u string
