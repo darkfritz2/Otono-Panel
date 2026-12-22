@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,9 @@ func TestOLSAccessLikeApache(t *testing.T) {
 		{"below-any-closed", login + "Require valid-user\nSatisfy any\nOrder allow,deny\nDeny from all\n", "Require all granted\n", true},
 		{"below-inherits", login + "Require valid-user\n" + everyone, "", false},
 		{"host", "", "Require host localhost\n", true},
+		{"all-unclosed", "", "<RequireAll>\nRequire all denied\n", true},
+		{"all-unclosed-pw", "", login + "<RequireAll>\nRequire valid-user\n</RequireAll\n", true},
+		{"files-unclosed", "", "<Files x.html>\nRequire all denied\n", true},
 	}
 	base := filepath.Join(site.Root, "zz-access")
 	defer os.RemoveAll(base)
@@ -204,6 +208,41 @@ func TestOLSAccessLikeApache(t *testing.T) {
 			}
 		}
 		t.Logf("%-22s Apache/OLS%s bad=%v", c.name, line, bad)
+	}
+}
+
+// TestOLSPreviewLive changes nothing: with OTONO_OLS_PREVIEW=1 it shows what this build's access rules
+// would change in the sites of the server, to look at before a deploy.
+func TestOLSPreviewLive(t *testing.T) {
+	if os.Getenv("OTONO_OLS_PREVIEW") == "" {
+		t.Skip("OTONO_OLS_PREVIEW is not set")
+	}
+	started := time.Now()
+	blocks := olsAccessRender()
+	t.Logf("%d sites read in %s", len(blocks), time.Since(started).Round(time.Millisecond))
+	for safe, b := range blocks {
+		raw, err := os.ReadFile(filepath.Join(olsVhosts, "otono-"+safe, "vhconf.conf"))
+		if err != nil || !strings.Contains(string(raw), olsAccessBegin) {
+			t.Logf("%s: has no access block now (%v)", safe, err)
+			continue
+		}
+		next := olsWithAccess(string(raw), b[0], b[1])
+		if next == string(raw) {
+			t.Logf("%s: unchanged", safe)
+			continue
+		}
+		was, will := strings.Split(string(raw), "\n"), strings.Split(next, "\n")
+		for _, line := range will {
+			if !slices.Contains(was, line) {
+				t.Logf("%s: + %s", safe, line)
+			}
+		}
+		for _, line := range was {
+			if !slices.Contains(will, line) {
+				t.Logf("%s: - %s", safe, line)
+			}
+		}
+		t.Logf("%s: CHANGED", safe)
 	}
 }
 
