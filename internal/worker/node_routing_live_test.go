@@ -159,7 +159,16 @@ func TestNodeRoutingLive(t *testing.T) {
 		}
 		return status, note
 	}
+	exec("INSERT IGNORE INTO php_versions(version,handler,fpm_binary,fpm_service,ini_path,extensions,ini,is_default) VALUES ('8.3','fpm','','','','[]','{}',0)")
+	exec(`UPDATE php_versions SET ini='{"memory_limit":"222M"}' WHERE version='8.3' AND handler='fpm'`)
+	exec("UPDATE sites SET php_version='8.3' WHERE node_id=?", second)
 	status, _ := inBackground("web.stack", `{"stack":"openlitespeed","nodeId":`+security.Itoa(second)+`}`)
+	mu.Lock()
+	configured := strings.Contains(strings.Join(calls["other"], "\n"), `"handler":"lsphp","ini":{"memory_limit":"222M"}`)
+	mu.Unlock()
+	if !configured {
+		t.Error("LiteSpeed's PHP on the other server did not get the panel's php.ini settings after the switch")
+	}
 	var nodeStack, engine, stackAfter string
 	_ = st.DB.QueryRow("SELECT web_stack FROM nodes WHERE id=?", second).Scan(&nodeStack)
 	_ = st.DB.QueryRow("SELECT engine FROM sites WHERE id=?", moved).Scan(&engine)
@@ -171,6 +180,12 @@ func TestNodeRoutingLive(t *testing.T) {
 		t.Errorf("the switch: %d calls on the panel's server, %d on the other, want 0 and 1", own, other)
 	}
 	exec("DELETE FROM jobs WHERE status='queued'")
+	if status, note := inBackground("lscache.purge", `{"all":true}`); status != "completed" {
+		t.Errorf("emptying every cache: %s %s", status, note)
+	}
+	if own, other := took("lscache", `"all":true`); own != 1 || other != 1 {
+		t.Errorf("emptying every cache: %d calls on the panel's server, %d on the other, want 1 and 1", own, other)
+	}
 	// The panel's own server, as a job without a server (also those queued by hand).
 	if status, note := inBackground("web.stack", `{"stack":"nginx_apache"}`); status != "completed" {
 		t.Errorf("a switch of the panel's server: %s %s", status, note)
@@ -194,6 +209,7 @@ func TestNodeRoutingLive(t *testing.T) {
 	results["own logs.retention"] = map[string]any{"period": "monthly", "rotate": 5, "compress": true, "sizes": map[string]any{}}
 	results["own mail.smtpchecks"] = map[string]any{"greylisting": true, "rbls": []string{"zen.spamhaus.org"}, "srs": true}
 	results["own mail.scanners"] = map[string]any{"spam": map[string]any{"enabled": true}, "antivirus": map[string]any{"enabled": false}}
+	results["own php.fpm.global"] = map[string]any{"settings": map[string]any{"process.max": "300"}}
 	results["own mail.relay"] = map[string]any{"enabled": true}
 	results["other php.stack"] = map[string]any{"remi": false, "installed": []map[string]any{{"version": "8.3", "handler": "fpm"}}}
 	calls = map[string][]string{}
@@ -205,7 +221,7 @@ func TestNodeRoutingLive(t *testing.T) {
 	asked := strings.Join(calls["other"], "\n")
 	mu.Unlock()
 	for _, want := range []string{`"action":"enable-remi"`, `"action":"install","handler":"fpm","version":"8.1"`, `"memory_limit":"333M"`, `"rotate":5`, `zen.spamhaus.org`,
-		`"antivirus":false,"spam":true`, `ftp.settings {`} {
+		`"antivirus":false,"spam":true`, `"process.max":"300"`, `ftp.settings {`} {
 		if !strings.Contains(asked, want) {
 			t.Errorf("a new server was not sent %s; it got:\n%s", want, asked)
 		}

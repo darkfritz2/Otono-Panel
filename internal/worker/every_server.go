@@ -243,6 +243,33 @@ func seedSettings(st *store.Store, a agent.Client) (notes []string) {
 			KeepSetting(st, "ftp.settings", "ftp.settings", map[string]any{"maxClients": clients, "maxPerIP": perIP, "passiveMin": low, "passiveMax": high, "banner": banner, "tls": mode})
 		}
 	}
+	versions := []string{}
+	if rows, err := st.DB.Query("SELECT version FROM php_versions WHERE handler='fpm' ORDER BY version"); err == nil {
+		for rows.Next() {
+			var version string
+			if rows.Scan(&version) == nil && !kept("php.fpm.global:"+version) {
+				versions = append(versions, version)
+			}
+		}
+		rows.Close()
+	}
+	for _, version := range versions {
+		now, err := a.Call(endpoint, "php.fpm.global", map[string]any{"version": version})
+		if err != nil {
+			notes = append(notes, "The panel's own PHP-FPM settings of "+version+" could not be read: "+err.Error())
+		} else if settings, _ := now["settings"].(map[string]any); len(settings) > 0 {
+			KeepSetting(st, "php.fpm.global:"+version, "php.fpm.global", map[string]any{"version": version, "action": "write", "settings": settings})
+		}
+	}
+	// These two cannot be told from what the installer set: named when the audit log knows a change.
+	for op, page := range map[string]string{"config.postfix": "Postfix settings", "php.extension": "PHP extensions"} {
+		var changed, records int
+		_ = st.DB.QueryRow("SELECT COUNT(*) FROM audit_logs WHERE action=?", op).Scan(&changed)
+		_ = st.DB.QueryRow("SELECT COUNT(*) FROM node_settings WHERE op=?", op).Scan(&records)
+		if changed > 0 && records == 0 {
+			notes = append(notes, page+" changed before the panel kept them for new servers are not on this one: save them once more")
+		}
+	}
 	if !kept("mail.relay") {
 		if relay, err := a.Call(endpoint, "mail.relay", map[string]any{"action": "status"}); err == nil && relay["enabled"] == true {
 			notes = append(notes, "The mail relay is not on the new server: enter its password and save it once more under Mail server settings")
@@ -256,20 +283,20 @@ var replaying sync.Map
 
 // ReplaySettings sends a server every kept setting, oldest first. One it refuses is logged
 // and does not stop the others.
-func ReplaySettings(st *store.Store, a agent.Client, nodeID int64) {
+func ReplaySettings(st *store.Store, a agent.Client, nodeID int64) (problems []string) {
 	if _, busy := replaying.LoadOrStore(nodeID, true); busy {
-		return
+		return nil
 	}
 	defer replaying.Delete(nodeID)
 	nodes, err := otherServers(st, "id=?", nodeID)
 	if err != nil || len(nodes) == 0 {
-		return
+		return nil
 	}
 	names := []string{}
 	rows, err := st.DB.Query("SELECT name FROM node_settings ORDER BY updated_at,name")
 	if err != nil {
 		log.Printf("settings for the server %s: %v", nodes[0].name, err)
-		return
+		return []string{"The settings could not be read: " + err.Error()}
 	}
 	for rows.Next() {
 		var name string
@@ -285,8 +312,10 @@ func ReplaySettings(st *store.Store, a agent.Client, nodeID int64) {
 		}
 		if err != nil {
 			log.Printf("setting %s on the server %s: %v", name, nodes[0].name, err)
+			problems = append(problems, "Not taken by this server: "+name+": "+err.Error())
 		}
 	}
+	return problems
 }
 
 // StoreNodePHP stores which PHP runtimes a php.stack status names.
@@ -334,8 +363,7 @@ func (w *Worker) jobNodePHP(j *job) {
 	w.background(j.finish, func() {
 		// Kept first and sent whatever happens to PHP: a server that fails here still gets them,
 		// now or when it next comes back.
-		notes := append(seedSettings(w.Store, w.Agent), "Settings changed under Postfix, PHP-FPM or PHP extensions before the panel kept them for new servers are not on this one: save them once more")
-		j.log.agentLines(notes, -1)
+		j.log.agentLines(seedSettings(w.Store, w.Agent), -1)
 		rows, err := w.Store.DB.Query("SELECT version FROM php_versions WHERE handler='fpm' ORDER BY version")
 		if err != nil {
 			j.fail(err.Error())
@@ -351,7 +379,7 @@ func (w *Worker) jobNodePHP(j *job) {
 		rows.Close()
 		status, err := w.Agent.Call(n.endpoint, "php.stack", map[string]any{"action": "status"})
 		if err != nil {
-			ReplaySettings(w.Store, w.Agent, n.id)
+			j.log.agentLines(ReplaySettings(w.Store, w.Agent, n.id), -1)
 			j.fail(err.Error())
 			return
 		}
@@ -389,7 +417,7 @@ func (w *Worker) jobNodePHP(j *job) {
 				problems = append(problems, "settings of PHP "+version+": "+err.Error())
 			}
 		}
-		ReplaySettings(w.Store, w.Agent, n.id)
+		j.log.agentLines(ReplaySettings(w.Store, w.Agent, n.id), -1)
 		if len(problems) > 0 {
 			j.fail(strings.Join(problems, "; "))
 			return
