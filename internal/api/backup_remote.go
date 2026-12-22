@@ -132,6 +132,9 @@ func (s *Server) restoreRemoteAccounts(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 409, "not_available", "The account "+m[1]+" is on another server: restore it there")
 				return
 			}
+		} else if !s.localTakesAccounts() { // said before the archive is fetched
+			writeError(w, 409, "node_closed", importsHere)
+			return
 		}
 		var busy int
 		if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM migrations WHERE username=? AND status IN ('queued','running')", m[1]).Scan(&busy); err != nil {

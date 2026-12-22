@@ -1770,6 +1770,11 @@ async function renderAccounts(content) {
   bulkAccounts(content, data.items, extraUI());
   document.getElementById('add-account').onclick = async () => {
     const [packages, nodes] = await Promise.all([api('/api/packages'), api('/api/nodes?ready=1')]);
+    nodes.items = nodes.items.filter((n) => n.newAccounts);
+    if (!nodes.items.length) {
+      toast('No server takes new accounts: allow them on the Servers page');
+      return;
+    }
     openModal(
       'Create account',
       'Creates the panel user, account and primary site record.',
@@ -1793,7 +1798,7 @@ async function renderAccounts(content) {
           true,
           nodes.items.map((n) => ({ value: n.id, label: n.isLocal ? n.name : `${n.name} (${n.hostname})` })),
         ) +
-        (nodes.items.length > 1
+        (nodes.items.length > 1 || !nodes.items[0].isLocal
           ? field('ipAddress', "Public IP address (blank = the server's own)", '', 'text', false)
           : '') +
         field('featureListId', 'Feature list', featureOptions[0]?.value || '', 'text', true, featureOptions),
@@ -2339,6 +2344,10 @@ async function renderResellerPage(route, content) {
         api('/api/reseller/nodes'),
         api('/api/reseller/overview'),
       ]);
+      if (!nodes.items.length) {
+        toast('No server takes new accounts now: ask the administrator');
+        return;
+      }
       openModal(
         'Create reseller account',
         `${overview.accountCount} / ${overview.maxAccounts || '∞'} accounts used.`,

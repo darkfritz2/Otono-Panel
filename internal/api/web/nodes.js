@@ -2,6 +2,10 @@
 // command to paste on the new server; the rest runs by itself and is shown here step by step.
 // Values go through esc().
 
+// A name other servers can look up; the agent decides (publicHostname), this only picks the hint.
+// A server without a name joins with its address as the name.
+const hasPublicName = (host) => /\.[a-z][^.]*$/i.test(host) && !/^localhost|\.local(domain)?$/i.test(host);
+
 const post = (body) => ({ method: 'POST', body: JSON.stringify(body || {}) });
 
 export async function nodes(content, ui) {
@@ -13,14 +17,20 @@ export async function nodes(content, ui) {
     const where = n.isLocal ? 'This server: the panel runs here' : n.hostname || n.address || '';
     const line = joining
       ? `<div class="small" style="margin-top:6px">${esc(n.joinStep || 'Waiting for the command to run on the new server')}</div>`
-      : `<div class="small" style="margin-top:6px">${esc(where)}${n.address && n.address !== where ? ' · ' + esc(n.address) : ''}</div><div class="small muted">${Number(n.accounts)} accounts${n.version ? ` · agent ${esc(n.version)}${n.version !== data.panelVersion ? ` (the panel runs ${esc(data.panelVersion)}; the server updates itself within the hour)` : ''}` : ''}</div>${n.joinStep ? `<div class="small" style="margin-top:6px">${esc(n.joinStep)}</div>` : ''}`;
+      : `<div class="small" style="margin-top:6px">${esc(where)}${n.address && n.address !== where ? ' · ' + esc(n.address) : ''}</div><div class="small muted">${Number(n.accounts)} accounts${n.version ? ` · agent ${esc(n.version)}${n.version !== data.panelVersion ? ` (the panel runs ${esc(data.panelVersion)}; the server updates itself within the hour)` : ''}` : ''}</div>${n.joinStep ? `<div class="small" style="margin-top:6px">${esc(n.joinStep)}</div>` : ''}${
+          n.isLocal || hasPublicName(n.hostname || '')
+            ? ''
+            : `<div class="small" style="margin-top:6px"><strong>No host name yet:</strong> mail programs cannot send through this server. Point a name such as server2.example.com at ${esc(n.address || 'its address')}, run <code>hostnamectl set-hostname server2.example.com</code> on the server, then press Mail certificate.</div>`
+        }`;
     const buttons = n.isLocal
       ? ''
       : (joining
           ? `<button class="btn sm" data-join="${n.id}">New command</button> `
-          : `<button class="btn sm" data-test="${n.id}">Test</button> `) +
+          : `<button class="btn sm" data-test="${n.id}">Test</button> <button class="btn sm" data-cert="${n.id}" title="The certificate for the server's own name, which mail programs need. The panel also gets it by itself.">Mail certificate</button> `) +
         `<button class="btn sm danger" data-remove="${n.id}" data-name="${esc(n.name)}">Remove</button>`;
-    return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><h2>${esc(n.name)} ${n.isLocal ? '<span class="badge">panel</span>' : ''}</h2>${ui.badge(n.status)}</div>${line}<div style="margin-top:10px">${buttons}</div></div>`;
+    // Off keeps the accounts that are there: the panel's own server can then only run the panel.
+    const placing = `<p class="small" style="margin-top:10px"><label><input type="checkbox" data-placing="${n.id}" ${n.newAccounts ? 'checked' : ''}> New accounts can be created on this server</label></p>`;
+    return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><h2>${esc(n.name)} ${n.isLocal ? '<span class="badge">panel</span>' : ''}</h2>${ui.badge(n.status)}</div>${line}${placing}<div style="margin-top:10px">${buttons}</div></div>`;
   };
   content.innerHTML =
     ui.head(
@@ -104,6 +114,46 @@ export async function nodes(content, ui) {
           toast('The server answers');
         } catch (error) {
           toast(`The server does not answer: ${error.message}`);
+        }
+        ui.renderSoon(0);
+      }),
+  );
+  content.querySelectorAll('[data-placing]').forEach(
+    (box) =>
+      (box.onchange = async () => {
+        box.disabled = true;
+        try {
+          await api(`/api/nodes/${box.dataset.placing}/new-accounts`, {
+            method: 'PUT',
+            body: JSON.stringify({ enabled: box.checked }),
+          });
+          const others = items.some((n) => n.newAccounts && n.id !== Number(box.dataset.placing));
+          toast(
+            box.checked
+              ? 'New accounts can be created on this server'
+              : others
+                ? 'No new accounts on this server; the ones it has stay'
+                : 'No server takes new accounts now',
+          );
+        } catch (error) {
+          toast(error.message);
+        }
+        ui.renderSoon(0);
+      }),
+  );
+  content.querySelectorAll('[data-cert]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const got = await api(`/api/mail/tls/hostname?node=${b.dataset.cert}`, post());
+          toast(
+            got.queued
+              ? 'Requested: the result shows under Jobs'
+              : `${got.hostname} has a valid certificate; it is renewed by itself`,
+          );
+        } catch (error) {
+          toast(error.message);
         }
         ui.renderSoon(0);
       }),

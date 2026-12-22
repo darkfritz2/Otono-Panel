@@ -430,6 +430,7 @@ func (w *Worker) jobNodePHP(j *job) {
 			}
 		}
 		j.log.agentLines(ReplaySettings(w.Store, w.Agent, n.id), -1)
+		QueueServerCertificates(w.Store, w.Agent, "id=?", n.id)
 		if len(problems) > 0 {
 			j.fail(strings.Join(problems, "; "))
 			return

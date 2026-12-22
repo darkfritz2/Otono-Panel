@@ -186,9 +186,9 @@ func LongOp(op string) bool { return longOps[op] }
 
 // callDeadline is how long one exchange may take: 6 hours for longOps, otherwise 10 minutes.
 func callDeadline(op string) time.Duration {
-	if op == "job.progress" || op == "node.ping" || op == "panel.update.status" {
+	if op == "job.progress" || op == "node.ping" || op == "panel.update.status" || op == "mail.tls" {
 		// A progress read must never hold up the job's own call, and "does it answer" is
-		// answered at once or not at all.
+		// answered at once or not at all. mail.tls only reads files, also for a public page.
 		return 10 * time.Second
 	}
 	if longOps[op] {

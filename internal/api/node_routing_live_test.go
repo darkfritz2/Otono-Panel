@@ -1,6 +1,9 @@
 package api
 
 import (
+	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,4 +125,113 @@ func TestLiveNodeRouting(t *testing.T) {
 	}
 
 	serverPagesLive(t, l, admin, own, other, second, accountID)
+	mailNamesLive(t, l, admin, own, other, second, accountID)
+	newAccountsLive(t, l, admin, second)
+}
+
+// newAccountsLive: a server that is switched off takes no new account by any way.
+func newAccountsLive(t *testing.T, l *liveTest, admin *person, second int64) {
+	l.exec("UPDATE nodes SET status='online',new_accounts=1,address='198.51.100.7' WHERE id=?", second)
+	l.exec("UPDATE nodes SET status='joining' WHERE is_local=0 AND id<>?", second)
+	local, err := l.s.Store.ControlNodeID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(node int64, on bool) {
+		t.Helper()
+		admin.want(200, "PUT", "/api/nodes/"+security.Itoa(node)+"/new-accounts", map[string]any{"enabled": on})
+	}
+	admin.want(400, "PUT", "/api/nodes/"+security.Itoa(local)+"/new-accounts", map[string]any{})
+	admin.want(404, "PUT", "/api/nodes/999999/new-accounts", map[string]any{"enabled": true})
+	pkg := l.count("SELECT MIN(id) FROM packages")
+	form := func(name string, node int64) map[string]any {
+		return map[string]any{"domain": name + ".test", "username": name, "email": name + "@outside.example", "password": testPassword, "packageId": pkg, "nodeId": node}
+	}
+	whmcs := func(name string) map[string]any {
+		return admin.want(200, "POST", "/api/whmcs", map[string]any{"action": "createaccount", "domain": name + ".test", "username": name, "email": name + "@outside.example", "password": testPassword})
+	}
+	placed := func(name string, node int64, address string) {
+		t.Helper()
+		if l.count("SELECT COUNT(*) FROM accounts WHERE username=? AND node_id=? AND ip_address=?", name, node, address) != 1 {
+			t.Errorf("%s is not on server %d with the address %s", name, node, address)
+		}
+	}
+
+	whmcs("zzwhmone")
+	placed("zzwhmone", local, l.s.serverIP())
+	set(local, false)
+	if code, out := admin.call("POST", "/api/accounts", form("zzclosed", local)); code != 409 || errorCode(out) != "node_closed" {
+		t.Errorf("an account on a server that takes none: %d %v", code, out)
+	}
+	admin.want(201, "POST", "/api/accounts", form("zzopen", second))
+	placed("zzopen", second, "198.51.100.7")
+	whmcs("zzwhmtwo")
+	placed("zzwhmtwo", second, "198.51.100.7")
+	if code, out := admin.call("POST", "/api/migrations/batch", map[string]any{"host": "source.example", "whmUser": "root", "password": "x", "accounts": []string{"zzmoved"}, "packageId": pkg}); code != 409 || errorCode(out) != "node_closed" {
+		t.Errorf("a transfer to a panel server that takes no accounts: %d %v", code, out)
+	}
+	destination := l.exec("INSERT INTO backup_destinations(name,type,config,secret,enabled) VALUES ('zz-off','local','{}','{}',0)")
+	if code, out := admin.call("POST", "/api/backup-destinations/"+security.Itoa(destination)+"/restore-accounts", map[string]any{"names": []string{"cpmove-zzgone-20261220T024100Z.tar"}}); code != 409 || errorCode(out) != "node_closed" {
+		t.Errorf("an account from a backup destination: %d %v", code, out)
+	}
+	set(second, false)
+	if out := whmcs("zzwhmthree"); out["result"] == "success" {
+		t.Error("WHMCS made an account while no server takes any")
+	}
+	if l.count("SELECT COUNT(*) FROM users WHERE username IN ('zzclosed','zzwhmthree')") != 0 {
+		t.Error("a refused account left its user")
+	}
+	set(local, true)
+	set(second, true)
+	if l.count("SELECT COUNT(*) FROM audit_logs WHERE action='node.new_accounts'") != 4 {
+		t.Error("the switch is not in the audit log")
+	}
+}
+
+// mailNamesLive: mail programs are told the name of the server the domain is on, and the
+// button for a server's own certificate says at once what is missing.
+func mailNamesLive(t *testing.T, l *liveTest, admin *person, own, other *limitsAgent, second, accountID int64) {
+	l.exec("INSERT IGNORE INTO mail_domains(account_id,domain) VALUES (?,'zzroute.test')", accountID)
+	here, _ := l.account("zzhere")
+	l.exec("INSERT IGNORE INTO mail_domains(account_id,domain) VALUES (?,'zzhere.test')", here)
+	l.exec("DELETE FROM settings WHERE setting_key='mail.hostname'")
+	tls := func(host string) map[string]map[string]any {
+		return map[string]map[string]any{"mail.tls": {"hostname": host, "hostnamePublic": true, "main": map[string]any{"path": "/x.crt", "automatic": true, "coversHostname": true}}}
+	}
+	config := func(domain string) string {
+		w := httptest.NewRecorder()
+		l.s.mailAutoconfig(w, httptest.NewRequest("GET", "/mail/config-v1.1.xml?emailaddress=a@"+domain, nil))
+		if w.Code != 200 {
+			return strconv.Itoa(w.Code)
+		}
+		return w.Body.String()
+	}
+	mailTLSCache.Clear()
+	own.results, other.results = tls("panel.example"), nil
+	if got := config("zzroute.test"); got != "404" {
+		t.Errorf("a domain on a server without mail TLS got settings: %s", got)
+	}
+	mailTLSCache.Clear()
+	other.results = tls("two.example")
+	if got := config("zzroute.test"); !strings.Contains(got, "<hostname>two.example<") || strings.Contains(got, "panel.example") {
+		t.Errorf("a domain on the other server is told: %s", got)
+	}
+	if got := config("zzhere.test"); !strings.Contains(got, "<hostname>panel.example<") {
+		t.Errorf("a domain on the panel's server is told: %s", got)
+	}
+
+	path := "/api/mail/tls/hostname?node=" + security.Itoa(second)
+	jobs := "SELECT COUNT(*) FROM jobs WHERE type='ssl.hostname'"
+	if out := admin.want(200, "POST", path, nil); out["queued"] != false || l.count(jobs) != 0 {
+		t.Errorf("a server with a valid certificate: %v", out)
+	}
+	other.results = map[string]map[string]any{"mail.tls": {"hostname": "localhost.localdomain", "hostnamePublic": false}}
+	if out := admin.want(409, "POST", path, nil); !strings.Contains(toText(out), "hostnamectl") || l.count(jobs) != 0 {
+		t.Errorf("a server without a name: %v", out)
+	}
+	admin.want(202, "POST", "/api/mail/tls/hostname", nil)
+	admin.want(409, "POST", "/api/mail/tls/hostname", nil)
+	if l.count(jobs) != 1 {
+		t.Error("want one job for the panel's own certificate")
+	}
 }

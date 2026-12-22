@@ -103,6 +103,10 @@ func (s *Server) createMigrationBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "Choose 1 to 500 accounts")
 		return
 	}
+	if !s.localTakesAccounts() { // said before hours of copying
+		writeError(w, 409, "node_closed", importsHere)
+		return
+	}
 	seen := map[string]bool{}
 	for _, user := range body.Accounts {
 		if !batchUserRE.MatchString(user) || seen[user] {

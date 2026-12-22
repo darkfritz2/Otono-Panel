@@ -149,6 +149,10 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if body.AccountID == 0 {
+		if !s.localTakesAccounts() {
+			writeError(w, 409, "node_closed", importsHere)
+			return
+		}
 		if body.Username == "" {
 			body.Username = fmt.Sprint(result["username"])
 		}

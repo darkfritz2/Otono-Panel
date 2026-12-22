@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"otonopanel/v3/internal/worker"
 )
 
 // deleteMailbox marks a mailbox as deleting and queues its removal.
@@ -91,31 +93,31 @@ func (s *Server) mailQuotaProblem(accountID, mailboxID, alsoMB int64, quotaMB in
 	return ""
 }
 
-// getMailTLS: which certificates mail uses. They are picked by name from the panel's own
-// certificates (agent mail_tls.go); there is nothing to set.
-var mailTLSCache struct {
+// mailTLSCache: what each server's agent last said, by endpoint. Each entry has its own lock:
+// a server that does not answer must not hold up the others.
+var mailTLSCache sync.Map
+
+type mailTLSEntry struct {
 	sync.Mutex
 	at   time.Time
 	host string
 	on   bool
 }
 
-// mailTLSState: the name on mail's main certificate and whether mail has TLS at all, from the
-// agent, cached for 5 minutes (the autoconfig pages are public).
-func (s *Server) mailTLSState() (string, bool) {
-	mailTLSCache.Lock()
-	defer mailTLSCache.Unlock()
-	if time.Since(mailTLSCache.at) < 5*time.Minute {
-		return mailTLSCache.host, mailTLSCache.on
+// mailTLSState: the name on the main mail certificate of the server at endpoint and whether its
+// mail has TLS at all, from its agent, cached for 5 minutes (the autoconfig pages are public).
+func (s *Server) mailTLSState(endpoint string) (string, bool) {
+	entry, _ := mailTLSCache.LoadOrStore(endpoint, &mailTLSEntry{})
+	cached := entry.(*mailTLSEntry)
+	cached.Lock()
+	defer cached.Unlock()
+	if time.Since(cached.at) < 5*time.Minute {
+		return cached.host, cached.on
 	}
-	mailTLSCache.at = time.Now()
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		return mailTLSCache.host, mailTLSCache.on
-	}
+	cached.at = time.Now()
 	res, err := s.Agent.Call(endpoint, "mail.tls", map[string]any{})
 	if err != nil {
-		return mailTLSCache.host, mailTLSCache.on
+		return cached.host, cached.on
 	}
 	primary, _ := res["main"].(map[string]any)
 	path, _ := primary["path"].(string)
@@ -125,26 +127,44 @@ func (s *Server) mailTLSState() (string, bool) {
 	} else if names, _ := primary["names"].([]any); len(names) > 0 {
 		host, _ = names[0].(string)
 	}
-	mailTLSCache.host, mailTLSCache.on = host, path != ""
-	return mailTLSCache.host, mailTLSCache.on
+	cached.host, cached.on = host, path != ""
+	return cached.host, cached.on
 }
 
-// issueMailHostnameCert queues a certificate for the mail hostname from the SSL/TLS settings' CA.
+// issueMailHostnameCert queues a certificate for the mail hostname from the SSL/TLS settings' CA,
+// for the server of ?node=. Another server is asked for its name first, so that what is missing
+// is said at once and not by a failed job.
 func (s *Server) issueMailHostnameCert(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	var busy int
-	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='ssl.hostname' AND status IN ('queued','running')").Scan(&busy)
-	if busy > 0 {
-		writeError(w, 409, "busy", "A hostname certificate is already being issued")
+	c, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
-	if _, err := s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('ssl.hostname','queued','{}')"); err != nil {
+	var node int64 // 0: the panel's own
+	if !c.local {
+		node = c.id
+		host, valid, err := worker.ServerCertificate(s.Store, s.Agent, node)
+		if err != nil {
+			writeError(w, 409, "not_ready", err.Error())
+			return
+		}
+		if valid {
+			writeJSON(w, 200, map[string]any{"queued": false, "hostname": host})
+			return
+		}
+	}
+	queued, err := worker.QueueHostnameCertificate(s.Store, node)
+	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "ssl.hostname", "mail", "tls", nil)
+	if !queued {
+		writeError(w, 409, "busy", "A hostname certificate is already being issued")
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "ssl.hostname", "mail", "tls", onNode(r, nil))
 	writeJSON(w, 202, map[string]any{"queued": true})
 }
 

@@ -29,16 +29,24 @@ func (w *Worker) jobAutoSSLScan(j *job) {
 		result += ": " + message
 	}
 	_, _ = w.Store.DB.Exec("UPDATE ssl_settings SET last_run=UTC_TIMESTAMP(3), last_result=? WHERE id=1", result)
+	QueueServerCertificates(w.Store, w.Agent, "status='online'")
 	j.done()
 }
 
-// jobSSLHostname gets the certificate of the server's own host name.
+// jobSSLHostname gets the certificate of a server's own host name: the server the job names,
+// else the panel's own.
 func (w *Worker) jobSSLHostname(j *job) {
 	// The mail hostname's certificate, from the server-wide CA settings (mail_tls.go in the agent).
 	var endpoint, email string
 	var staging int
-	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
-		j.fail(err.Error())
+	node := j.payload.NodeID
+	if node == 0 {
+		if err := w.Store.ControlEndpoint(&endpoint); err != nil {
+			j.fail(err.Error())
+			return
+		}
+	} else if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=? AND status<>'joining'", node).Scan(&endpoint); err != nil {
+		j.fail("this server is not in the panel any more")
 		return
 	}
 	_ = w.Store.DB.QueryRow("SELECT email,staging FROM ssl_settings WHERE id=1").Scan(&email, &staging)
@@ -52,7 +60,10 @@ func (w *Worker) jobSSLHostname(j *job) {
 		j.fail(err.Error())
 		return
 	}
-	_ = w.Store.Audit(0, "system", "ssl.hostname.completed", "mail", "tls", map[string]any{"hostname": result["hostname"], "notAfter": result["notAfter"]})
+	if host, _ := result["hostname"].(string); node != 0 && serverNameRE.MatchString(host) { // the CA has checked it
+		_, _ = w.Store.DB.Exec("UPDATE nodes SET hostname=? WHERE id=?", host, node)
+	}
+	_ = w.Store.Audit(0, "system", "ssl.hostname.completed", "mail", "tls", map[string]any{"hostname": result["hostname"], "notAfter": result["notAfter"], "nodeId": node})
 	j.done()
 }
 

@@ -71,6 +71,7 @@ type Node struct {
 	IsLocal     bool       `json:"isLocal"`
 	LastSeenAt  *time.Time `json:"lastSeenAt,omitempty"`
 	Address     string     `json:"address"`
+	NewAccounts bool       `json:"newAccounts"` // whether new accounts may be placed on it
 	// JoinStep is what a joining server last reported; Accounts is how many accounts live on it.
 	JoinStep string `json:"joinStep,omitempty"`
 	Accounts int    `json:"accounts"`

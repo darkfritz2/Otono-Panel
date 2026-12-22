@@ -121,7 +121,7 @@ func (s *Server) resellerNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "forbidden", "Reseller profile required")
 		return
 	}
-	rows, err := s.Store.DB.Query("SELECT id,name FROM nodes WHERE status<>'joining' ORDER BY is_local DESC,id")
+	rows, err := s.Store.DB.Query("SELECT id,name FROM nodes WHERE status<>'joining' AND new_accounts=1 ORDER BY is_local DESC,id")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -204,10 +204,17 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 	var nodeID int64
 	var node store.Node
 	if body.NodeID == 0 {
-		body.NodeID, _ = s.Store.ControlNodeID()
+		if body.NodeID, _, err = s.defaultAccountNode(); err != nil {
+			writeError(w, 409, "node_closed", err.Error())
+			return
+		}
 	}
-	if err := s.Store.DB.QueryRow("SELECT id,address,is_local FROM nodes WHERE id=? AND status<>'joining'", body.NodeID).Scan(&nodeID, &node.Address, &node.IsLocal); err != nil {
+	if err := s.Store.DB.QueryRow("SELECT id,name,address,is_local,new_accounts FROM nodes WHERE id=? AND status<>'joining'", body.NodeID).Scan(&nodeID, &node.Name, &node.Address, &node.IsLocal, &node.NewAccounts); err != nil {
 		writeError(w, 400, "invalid_node", "Select a valid node")
+		return
+	}
+	if !node.NewAccounts {
+		writeError(w, 409, "node_closed", nodeClosed(node.Name))
 		return
 	}
 	addr, err := netip.ParseAddr(body.IPAddress)

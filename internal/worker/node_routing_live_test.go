@@ -245,4 +245,81 @@ func TestNodeRoutingLive(t *testing.T) {
 	if !strings.Contains(other, "snapshots/zzthere/1") || strings.Contains(other, "zzhere") {
 		t.Errorf("the other server was asked: %s", other)
 	}
+
+	// The certificate of the other server's own name: asked for once it has a public name that
+	// points at it, on that server, and not again within a day.
+	exec("DELETE FROM jobs")
+	exec("UPDATE ssl_settings SET enabled=1,staging=0 WHERE id=1")
+	exec("UPDATE nodes SET address='198.51.100.7' WHERE id=?", second)
+	pointsAt := "203.0.113.9"
+	lookupHost = func(string) ([]string, error) { return []string{pointsAt}, nil }
+	t.Cleanup(func() { lookupHost = net.LookupHost })
+	says := func(host string, public, valid bool) {
+		mu.Lock()
+		results["other mail.tls"] = map[string]any{"hostname": host, "hostnamePublic": public, "main": map[string]any{"automatic": valid, "coversHostname": valid}}
+		mu.Unlock()
+	}
+	wanted := func() (n int) {
+		QueueServerCertificates(st, w.Agent, "status='online'")
+		_ = st.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='ssl.hostname' AND JSON_VALUE(payload,'$.nodeId')=?", second).Scan(&n)
+		return n
+	}
+	says("localhost.localdomain", false, false)
+	if wanted() != 0 {
+		t.Error("a certificate was asked for a server without a public name")
+	}
+	says("new.two.example", true, false)
+	if wanted() != 0 {
+		t.Error("a certificate was asked for a name that points elsewhere")
+	}
+	named := func() (hostname string) {
+		_ = st.DB.QueryRow("SELECT hostname FROM nodes WHERE id=?", second).Scan(&hostname)
+		return hostname
+	}
+	if named() != "two.example" {
+		t.Errorf("a name that points elsewhere is stored: %q", named())
+	}
+	// Joined over an internal network: there is no address to compare the name with.
+	exec("UPDATE nodes SET address='10.0.0.5' WHERE id=?", second)
+	if _, _, err := ServerCertificate(st, w.Agent, second); err != nil {
+		t.Errorf("a server with an internal address: %v", err)
+	}
+	exec("UPDATE nodes SET address='198.51.100.7' WHERE id=?", second)
+	pointsAt = "198.51.100.7"
+	exec("UPDATE ssl_settings SET enabled=0 WHERE id=1")
+	if wanted() != 0 {
+		t.Error("a certificate was asked for while AutoSSL is off")
+	}
+	exec("UPDATE ssl_settings SET enabled=1 WHERE id=1")
+	says("new.two.example", true, true)
+	if wanted() != 0 {
+		t.Error("a certificate was asked for a server that has one")
+	}
+	says("new.two.example", true, false)
+	if wanted() != 1 || wanted() != 1 {
+		t.Error("want one job for the other server's certificate, also after a second scan")
+	}
+	if named() != "new.two.example" {
+		t.Errorf("the server's new name is not stored: %q", named())
+	}
+	took("", "")
+	if err := w.processOne(); err != nil {
+		t.Fatal(err)
+	}
+	there("the other server's certificate", "ssl.hostname", "")
+	if wanted() != 1 {
+		t.Error("the certificate was asked for again within a day")
+	}
+	if queued, err := QueueHostnameCertificate(st, 0); err != nil || !queued {
+		t.Errorf("the panel's own certificate: %v %v", queued, err)
+	}
+	if queued, _ := QueueHostnameCertificate(st, 0); queued {
+		t.Error("the panel's own certificate was queued twice")
+	}
+	if err := w.processOne(); err != nil {
+		t.Fatal(err)
+	}
+	if own, other := took("ssl.hostname", ""); own != 1 || other != 0 {
+		t.Errorf("the panel's own certificate: %d calls on its server, %d on the other, want 1 and 0", own, other)
+	}
 }

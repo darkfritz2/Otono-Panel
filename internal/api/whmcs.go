@@ -163,15 +163,19 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 			fail("weak password")
 			return
 		}
-		var packageID, nodeID int64
+		var packageID int64
 		packageName := field("package")
 		_ = s.Store.DB.QueryRow("SELECT id FROM packages WHERE name=?", packageName).Scan(&packageID)
 		if packageID == 0 {
 			_ = s.Store.DB.QueryRow("SELECT id FROM packages ORDER BY id LIMIT 1").Scan(&packageID)
 		}
-		nodeID, _ = s.Store.ControlNodeID()
-		if packageID == 0 || nodeID == 0 {
-			fail("package or node missing")
+		if packageID == 0 {
+			fail("package missing")
+			return
+		}
+		nodeID, address, err := s.defaultAccountNode()
+		if err != nil {
+			fail(err.Error())
 			return
 		}
 		if message := newAccountNameError(username, domain); message != "" {
@@ -209,7 +213,7 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 		if featureListID == 0 {
 			_ = tx.QueryRow("SELECT id FROM feature_lists WHERE name='default'").Scan(&featureListID)
 		}
-		res, err = tx.Exec("INSERT INTO accounts(user_id,package_id,node_id,feature_list_id,domain,username,home_dir,status,ip_address) VALUES (?,?,?,?,?,?,?,'pending',?)", userID, packageID, nodeID, featureListID, domain, username, home, s.serverIP())
+		res, err = tx.Exec("INSERT INTO accounts(user_id,package_id,node_id,feature_list_id,domain,username,home_dir,status,ip_address) VALUES (?,?,?,?,?,?,?,'pending',?)", userID, packageID, nodeID, featureListID, domain, username, home, address)
 		if err != nil {
 			fail("domain or username exists")
 			return

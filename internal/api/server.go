@@ -127,6 +127,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/nodes/{id}", s.updateNode)
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.deleteNode)
 	mux.HandleFunc("POST /api/nodes/{id}/test", s.testNode)
+	mux.HandleFunc("PUT /api/nodes/{id}/new-accounts", s.setNodeAccounts)
 	mux.HandleFunc("POST /api/nodes/{id}/enroll", s.enrollNode)
 	mux.HandleFunc("POST /api/nodes/{id}/rotate", s.enrollNode)
 	mux.HandleFunc("POST /api/nodes/join-command", s.nodeJoinCommand)

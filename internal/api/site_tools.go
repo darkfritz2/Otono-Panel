@@ -171,20 +171,33 @@ func (s *Server) mailCatchall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
-// mailHost is the name mail clients connect to: the mail.hostname setting, else the
-// name of the mail TLS certificate (so clients see a matching certificate).
-func (s *Server) mailHost(r *http.Request) string {
-	if host, _ := s.Store.Setting("mail.hostname", "").(string); host != "" {
-		return host
+// mailHost is the name mail clients of a domain connect to: on the panel's own server the
+// mail.hostname setting, else the name of the mail TLS certificate of the domain's server (so
+// clients see a matching certificate). ok is false when that server has no mail TLS.
+func (s *Server) mailHost(r *http.Request, domain string) (host string, ok bool) {
+	var endpoint string
+	local := true
+	if err := s.Store.DB.QueryRow("SELECT n.endpoint,n.is_local FROM mail_domains m JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id WHERE m.domain=?", domain).Scan(&endpoint, &local); err != nil {
+		return "", false
 	}
-	if host, _ := s.mailTLSState(); host != "" {
-		return host
+	host, on := s.mailTLSState(endpoint)
+	if !on {
+		return "", false // only TLS ports are advertised
 	}
-	host := r.Host
+	if !local {
+		return host, host != "" // the request's host below is the panel, not that server
+	}
+	if set, _ := s.Store.Setting("mail.hostname", "").(string); set != "" {
+		return set, true
+	}
+	if host != "" {
+		return host, true
+	}
+	host = r.Host
 	if i := strings.LastIndex(host, ":"); i > 0 {
 		host = host[:i]
 	}
-	return host
+	return host, true
 }
 
 // knownMailAddress returns the lower-cased address and domain when the domain is hosted here.
@@ -207,10 +220,6 @@ func xmlText(value string) string {
 
 // mailAutoconfig serves the Thunderbird autoconfig format: GET /mail/config-v1.1.xml?emailaddress=
 func (s *Server) mailAutoconfig(w http.ResponseWriter, r *http.Request) {
-	if _, on := s.mailTLSState(); !on {
-		http.NotFound(w, r)
-		return
-	} // only TLS ports are advertised
 	addr, domain, ok := s.knownMailAddress(r.URL.Query().Get("emailaddress"))
 	if !ok {
 		// Clients may omit the address; fall back to the autoconfig.<domain> host name.
@@ -226,7 +235,12 @@ func (s *Server) mailAutoconfig(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	host := xmlText(s.mailHost(r))
+	host, on := s.mailHost(r, domain)
+	if !on {
+		http.NotFound(w, r)
+		return
+	}
+	host = xmlText(host)
 	user := xmlText(addr)
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
@@ -244,20 +258,21 @@ func (s *Server) mailAutoconfig(w http.ResponseWriter, r *http.Request) {
 
 // mailAutodiscover serves the Outlook POX autodiscover format: POST /autodiscover/autodiscover.xml
 func (s *Server) mailAutodiscover(w http.ResponseWriter, r *http.Request) {
-	if _, on := s.mailTLSState(); !on {
-		http.NotFound(w, r)
-		return
-	}
 	var req struct {
 		Email string `xml:"Request>EMailAddress"`
 	}
 	_ = xml.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req)
-	addr, _, ok := s.knownMailAddress(req.Email)
+	addr, domain, ok := s.knownMailAddress(req.Email)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	host := xmlText(s.mailHost(r))
+	host, on := s.mailHost(r, domain)
+	if !on {
+		http.NotFound(w, r)
+		return
+	}
+	host = xmlText(host)
 	user := xmlText(addr)
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>

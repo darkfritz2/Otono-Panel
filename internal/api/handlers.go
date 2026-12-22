@@ -143,12 +143,16 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 	var node store.Node
 	// Before the address: an account on another server gets that server's address, not the
 	// panel's, or its DNS records would point at the wrong machine.
-	if err := s.Store.DB.QueryRow("SELECT id,name,status,address,is_local FROM nodes WHERE id=?", body.NodeID).Scan(&node.ID, &node.Name, &node.Status, &node.Address, &node.IsLocal); err != nil {
+	if err := s.Store.DB.QueryRow("SELECT id,name,status,address,is_local,new_accounts FROM nodes WHERE id=?", body.NodeID).Scan(&node.ID, &node.Name, &node.Status, &node.Address, &node.IsLocal, &node.NewAccounts); err != nil {
 		writeError(w, 400, "invalid_node", "Select a valid node")
 		return 0, false
 	}
 	if node.Status == "joining" {
 		writeError(w, 409, "node_joining", "The server "+node.Name+" has not finished joining the panel yet")
+		return 0, false
+	}
+	if !node.NewAccounts && restoreBackupID == 0 { // a backup can only be restored where it is
+		writeError(w, 409, "node_closed", nodeClosed(node.Name))
 		return 0, false
 	}
 	if node.Status == "offline" && !node.IsLocal { // the account would only end as "failed"
@@ -697,7 +701,7 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("ready") == "1" {
 		ready = " WHERE n.status<>'joining'"
 	}
-	rows, err := s.Store.DB.Query(`SELECT n.id,n.name,n.hostname,n.role,n.endpoint,n.fingerprint,n.status,n.is_local,n.last_seen_at,n.address,n.join_step,
+	rows, err := s.Store.DB.Query(`SELECT n.id,n.name,n.hostname,n.role,n.endpoint,n.fingerprint,n.status,n.is_local,n.last_seen_at,n.address,n.new_accounts,n.join_step,
 		(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id) FROM nodes n` + ready + ` ORDER BY n.is_local DESC,n.id`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
@@ -709,7 +713,7 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 		var n store.Node
 		var local int
 		var lastSeen sql.NullTime
-		if rows.Scan(&n.ID, &n.Name, &n.Hostname, &n.Role, &n.Endpoint, &n.Fingerprint, &n.Status, &local, &lastSeen, &n.Address, &n.JoinStep, &n.Accounts) == nil {
+		if rows.Scan(&n.ID, &n.Name, &n.Hostname, &n.Role, &n.Endpoint, &n.Fingerprint, &n.Status, &local, &lastSeen, &n.Address, &n.NewAccounts, &n.JoinStep, &n.Accounts) == nil {
 			n.IsLocal = local != 0
 			// Kept until the server answers: "the panel cannot reach port 7443" is the
 			// likeliest way a join ends, and it ends after the certificate.
