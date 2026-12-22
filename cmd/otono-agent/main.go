@@ -103,6 +103,10 @@ func main() {
 		updateApply(os.Args[2], os.Args[3], os.Args[4], os.Args[5])
 		return
 	}
+	if len(os.Args) == 6 && os.Args[1] == "update-apply-node" {
+		nodeUpdateApply(os.Args[2], os.Args[3], os.Args[4], os.Args[5])
+		return
+	}
 	// A MariaDB upgrade, also in a unit of its own (mariadb_upgrade_run.go).
 	if len(os.Args) == 2 && os.Args[1] == "mariadb-upgrade-apply" {
 		mariadbUpgradeApply()

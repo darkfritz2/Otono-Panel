@@ -39,6 +39,8 @@ import (
 
 	"otonopanel/v3/deploy"
 	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/selfupdate"
+	"otonopanel/v3/internal/updatesched"
 )
 
 // panelCertFor returns the certificate the panel presents for a server name ("" for a client
@@ -473,6 +475,41 @@ func (s *Server) nodeOnline(id int64, endpoint string) {
 	}
 }
 
+// nodeVersions: the version each other server's agent last answered with, by node id.
+// nodeUpdateTried: when the panel last asked each to update.
+var nodeVersions, nodeUpdateTried sync.Map
+
+// nodeVersion reads a server's agent version and, when the panel runs a newer one, has
+// the server install the panel's: the same signed release, from the same update URL. A
+// server that cannot (no way out to the URL, a failed start) is asked again each hour.
+// shortcut: a panel installed with deploy.sh (no release) updates no node; copy the agent
+// there by hand until releases are the only way to install.
+func (s *Server) nodeVersion(id int64, endpoint string) {
+	result, err := s.Agent.Call(endpoint, "panel.update.status", map[string]any{})
+	if err != nil {
+		return
+	}
+	version, _ := result["version"].(string)
+	nodeVersions.Store(id, version)
+	status, _ := result["status"].(map[string]any)
+	if version == "" || status["state"] == "applying" || !selfupdate.Newer(selfupdate.Version, version) {
+		return
+	}
+	if last, tried := nodeUpdateTried.Load(id); tried && time.Since(last.(time.Time)) < time.Hour {
+		return
+	}
+	nodeUpdateTried.Store(id, time.Now())
+	go func() { // the download takes minutes: the check of the servers goes on
+		_, err := s.Agent.Call(endpoint, "node.update", map[string]any{"url": updatesched.URL(s.Store), "version": selfupdate.Version})
+		meta := map[string]any{"from": version, "to": selfupdate.Version}
+		if err != nil {
+			meta["error"] = err.Error()
+			log.Printf("update of the agent on node %d (%s to %s): %v", id, version, selfupdate.Version, err)
+		}
+		_ = s.Store.Audit(0, "system", "node.update", "node", security.Itoa(id), meta)
+	}()
+}
+
 // WatchNodes asks every other server's agent each minute whether it answers and keeps
 // nodes.status and last_seen_at current, so the Servers page shows what is true now and not
 // what the last press of Test found.
@@ -526,6 +563,9 @@ func (s *Server) checkNodes(misses map[int64]int) {
 		go func() {
 			defer wait.Done()
 			_, err := s.Agent.Call(endpoint, "node.ping", map[string]any{})
+			if err == nil {
+				s.nodeVersion(id, endpoint)
+			}
 			mu.Lock()
 			answers[id] = err == nil
 			mu.Unlock()

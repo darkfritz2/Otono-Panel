@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/selfupdate"
 	"otonopanel/v3/internal/store"
 	"otonopanel/v3/internal/worker"
 )
@@ -714,10 +715,13 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 			if lastSeen.Valid {
 				n.LastSeenAt = &lastSeen.Time
 			}
+			if version, ok := nodeVersions.Load(n.ID); ok && !n.IsLocal {
+				n.Version, _ = version.(string)
+			}
 			items = append(items, n)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"items": items})
+	writeJSON(w, 200, map[string]any{"items": items, "panelVersion": selfupdate.Version})
 }
 
 // createNode: POST /api/nodes. Adds a remote server; enrollNode gives it certificates.

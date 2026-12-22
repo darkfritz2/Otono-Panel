@@ -2,8 +2,10 @@ package api
 
 import (
 	"testing"
+	"time"
 
 	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/selfupdate"
 )
 
 // With an account on a second server, what belongs to the account is asked of that server's
@@ -66,6 +68,31 @@ func TestLiveNodeRouting(t *testing.T) {
 	if other.took("dns.cluster.apply", "") != 0 {
 		t.Error("a server that stayed online got the DNS peers again")
 	}
+
+	// A server with an older agent is told to install the panel's version, once an hour.
+	old := selfupdate.Version
+	selfupdate.Version = "9.9.9"
+	t.Cleanup(func() { selfupdate.Version = old })
+	other.results = map[string]map[string]any{"panel.update.status": {"version": "9.9.8"}}
+	asked := func() int {
+		for range 50 {
+			if n := other.took("node.update", `"version":"9.9.9"`); n > 0 {
+				return n
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return 0
+	}
+	l.s.checkNodes(map[int64]int{})
+	if asked() != 1 {
+		t.Error("a server with an older agent was not asked to update")
+	}
+	l.s.checkNodes(map[int64]int{})
+	time.Sleep(200 * time.Millisecond)
+	if other.took("node.update", "") != 0 {
+		t.Error("the server was asked to update twice within the hour")
+	}
+	other.results = nil
 
 	// A site is on its account's server, whatever the request names.
 	var local int64

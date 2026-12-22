@@ -206,6 +206,8 @@ func dispatch(req request) (map[string]any, error) {
 		return skeletonOp(req.Payload)
 	case "panel.update":
 		return panelUpdate(req.Payload)
+	case "node.update":
+		return nodeUpdate(req.Payload)
 	case "panel.update.status":
 		return panelUpdateStatus(req.Payload)
 	case "panel.backup":

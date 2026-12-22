@@ -74,6 +74,8 @@ type Node struct {
 	// JoinStep is what a joining server last reported; Accounts is how many accounts live on it.
 	JoinStep string `json:"joinStep,omitempty"`
 	Accounts int    `json:"accounts"`
+	// Version is the agent's, as last answered ("" for the panel's own server or no answer yet).
+	Version string `json:"version,omitempty"`
 }
 
 type Account struct {
