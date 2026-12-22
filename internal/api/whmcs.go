@@ -215,7 +215,7 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		newAccountID, _ := res.LastInsertId()
-		if _, err := tx.Exec("INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status) VALUES (?,?,?,'main',?,'8.3',?,'pending')", newAccountID, nodeID, domain, home+"/public_html", s.defaultEngine()); err != nil {
+		if _, err := tx.Exec("INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status) VALUES (?,?,?,'main',?,'8.3',?,'pending')", newAccountID, nodeID, domain, home+"/public_html", s.defaultEngine(nodeID)); err != nil {
 			fail(err.Error())
 			return
 		}

@@ -66,12 +66,73 @@ const resellerPath = (path) =>
     ? `${path}${path.includes('?') ? '&' : '?'}accountId=${Number(state.resellerAccount?.id) || 0}`
     : path;
 
+// Which server a page is about (docs/REMOTE_NODES.md). serverPages: the pages that show one server
+// at a time and the requests that name it (?node=); everyServer: settings that all servers get;
+// panelOnly: pages about the panel's own server. The strip above the page says which one it is.
+const serverPages = {
+  services: /^\/api\/server\/(services|processes)\b/,
+  serverconfig: /^\/api\/server\/webstack$/,
+  phpstack: /^\/api\/php\/stack\b/,
+  software: /^\/api\/server\/software\b/,
+  mariadb: /^\/api\/server\/mariadb$/,
+  advisor: /^\/api\/server\/security-advisor$/,
+  waf: /^\/api\/server\/waf\b/,
+  redis: /^\/api\/server\/redis\b/,
+  firewall: /^\/api\/firewall\b/,
+  queries: /^\/api\/databases\/queries\b/,
+  mailqueue: /^\/api\/mail\/queue\b/,
+  mailtracking: /^\/api\/mail\/tracking\b/,
+  mailfilter: /^\/api\/(mailfilter|mail\/mailscanner)\b/,
+};
+const everyServer = ['php', 'mailserver'];
+const panelOnly = ['networking', 'csf', 'crs', 'ipaddresses', 'metrics', 'monitor'];
+const serverPath = (path) =>
+  state.server && state.user?.role === 'admin' && serverPages[state.route]?.test(path)
+    ? `${path}${path.includes('?') ? '&' : '?'}node=${state.server}`
+    : path;
+
+// serverStrip: the server choice above a page, or a line that says which servers it is about.
+// Nothing with one server. It is outside #content, which every page draws anew.
+async function serverStrip(route) {
+  const choice = Object.hasOwn(serverPages, route);
+  const shown = state.user.role === 'admin' && (choice || everyServer.includes(route) || panelOnly.includes(route));
+  const list = shown
+    ? ((await api('/api/nodes').catch(() => null))?.items || []).filter((n) => n.status !== 'joining')
+    : [];
+  if (state.route !== route) return; // the user went on meanwhile
+  document.getElementById('server-strip')?.remove();
+  // A server that was removed must not leave its number behind: the next page would ask for it.
+  if (shown && !list.some((n) => n.id === state.server && !n.isLocal)) state.server = 0;
+  if (list.length < 2) return;
+  const strip = document.createElement('div');
+  strip.id = 'server-strip';
+  strip.className = 'content server-strip small'; // content: the page's own side margins
+  if (choice) {
+    strip.innerHTML = `<label for="server-pick">Server</label><select id="server-pick">${list
+      .map((n) => {
+        const id = n.isLocal ? 0 : n.id;
+        const note = n.isLocal ? ' (the panel’s own)' : n.status === 'online' ? '' : ` (${n.status})`;
+        return `<option value="${id}" ${id === state.server ? 'selected' : ''}>${esc(n.name + note)}</option>`;
+      })
+      .join('')}</select><span class="muted">This page shows and changes the chosen server.</span>`;
+    strip.querySelector('select').onchange = (event) => {
+      state.server = Number(event.target.value);
+      modalClose();
+      renderPage();
+    };
+  } else
+    strip.textContent = everyServer.includes(route)
+      ? 'These settings apply to every server.'
+      : 'This page is about the panel’s own server.';
+  document.getElementById('content')?.before(strip);
+}
+
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   // Only requests that change something carry the CSRF token. It came with the login or /api/me
   // answer and lives in memory only.
   if (state.csrf && options.method && options.method !== 'GET') headers['X-CSRF-Token'] = state.csrf;
-  const res = await fetch(resellerPath(path), { credentials: 'same-origin', ...options, headers });
+  const res = await fetch(serverPath(resellerPath(path)), { credentials: 'same-origin', ...options, headers });
   let data = null;
   try {
     data = await res.json();
@@ -91,6 +152,8 @@ async function api(path, options = {}) {
     if (res.status === 503 && data?.error?.code === 'maintenance') location.reload();
     throw error;
   }
+  // Saved, but not every server took it (it gets the setting again when it comes back).
+  if (data?.otherServers?.length) toast(`Saved here. Not on every server: ${data.otherServers.join('; ')}`);
   // A change may have queued a job: the activity panel looks for it.
   if (options.method && options.method !== 'GET' && !path.startsWith('/api/activity')) activity.kick();
   return data;
@@ -112,6 +175,7 @@ const activityLabels = {
   'account.suspend': 'Suspend account',
   'account.unsuspend': 'Unsuspend account',
   'web.stack': 'Web server switch',
+  'node.php': 'Install PHP versions on a new server',
   'wordpress.install': 'Install WordPress',
   'wordpress.update': 'Update WordPress',
   'wordpress.staging': 'Copy WordPress site',
@@ -1550,6 +1614,8 @@ async function renderPage() {
   before.replaceWith(content);
   if (content.contains(focused)) focused.focus({ preventScroll: true });
   try {
+    await serverStrip(route);
+    if (state.route !== route) return;
     const off = moduleOffReason(route);
     if (off) content.innerHTML = `<div class="card"><h2>Not available</h2><p>${esc(off)}</p></div>`;
     else await renderRoute(route, content);
@@ -1593,6 +1659,7 @@ const extraUI = () => ({
   navigate,
   renderPage,
   renderSoon,
+  serverPath,
   state,
   selectSearch,
   addDestination,

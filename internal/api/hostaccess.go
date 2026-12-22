@@ -133,7 +133,7 @@ func (s *Server) hostAccess(w http.ResponseWriter, r *http.Request) {
 	for _, rule := range rules {
 		payload = append(payload, map[string]any{"service": rule.Service, "address": rule.Address, "action": rule.Action})
 	}
-	result, ok := s.serverCall(w, "security.hostaccess", map[string]any{"rules": payload})
+	result, ok := s.everyServer(w, "security.hostaccess", "security.hostaccess", map[string]any{"rules": payload})
 	if !ok {
 		return
 	}

@@ -152,6 +152,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"web.pages": (*Worker).jobWebPages,
 	"web.stack": (*Worker).jobWebStack,
+	"node.php":  (*Worker).jobNodePHP,
 
 	"webdisk.sync": (*Worker).jobWebDiskSync,
 
@@ -164,6 +165,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 // jobPayload is the union of the fields of every job type; each handler reads its own.
 type jobPayload struct {
+	NodeID         int64          `json:"nodeId"`
 	AccountID      int64          `json:"accountId"`
 	BackupID       int64          `json:"backupId"`
 	Recreate       bool           `json:"recreate"`

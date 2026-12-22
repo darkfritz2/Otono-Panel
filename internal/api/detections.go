@@ -403,7 +403,7 @@ func (s *Server) runDetectionAction(r *http.Request, f detectionFinding, action,
 		if panelServerAddr(s.Store.DB, addr) {
 			return nil, 400, errors.New("this is a server of the panel")
 		}
-		if reason := stackModulesOff(s.webStack())["ip_blocker"]; reason != "" {
+		if reason := stackModulesOff(s.nodeStack(s.accountNode(f.AccountID)))["ip_blocker"]; reason != "" {
 			return nil, 409, errors.New(reason)
 		}
 		if _, err := s.Store.DB.Exec("INSERT IGNORE INTO ip_blocks(account_id,cidr,note) VALUES (?,?,?)", f.AccountID, ip, fmt.Sprintf("Detection #%d", f.ID)); err != nil {

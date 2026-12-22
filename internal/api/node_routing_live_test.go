@@ -120,4 +120,6 @@ func TestLiveNodeRouting(t *testing.T) {
 	if shown() != "" {
 		t.Error("the reason is still shown for a server that answers")
 	}
+
+	serverPagesLive(t, l, admin, own, other, second, accountID)
 }

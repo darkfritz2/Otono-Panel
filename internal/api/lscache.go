@@ -90,7 +90,7 @@ func (s *Server) lscacheWordPress(sites []*lscacheSite, accountID int64) error {
 
 // lscacheList answers GET. withWordPress: the caller may also manage WordPress.
 func (s *Server) lscacheList(w http.ResponseWriter, accountID int64, withWordPress bool) {
-	stack := s.webStack()
+	stack := s.nodeStack(s.accountNode(accountID))
 	result := map[string]any{"stack": stack, "stackLabel": stackLabels[stack], "available": true, "wordpress": withWordPress}
 	if reason := stackModulesOff(stack)["lscache"]; reason != "" { // administrators only: see accountLSCache
 		result["available"], result["reason"], result["instead"] = false, reason, lscacheInstead(stack)
@@ -369,7 +369,7 @@ func (s *Server) serverLSCache(w http.ResponseWriter, r *http.Request) {
 		s.lscacheList(w, 0, true)
 		return
 	}
-	if !s.moduleOff(w, "lscache") {
+	if !s.moduleOff(w, 0, "lscache") {
 		s.lscacheSave(w, r, 0)
 	}
 }
@@ -379,7 +379,7 @@ func (s *Server) serverLSCachePurge(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	if !s.moduleOff(w, "lscache") {
+	if !s.moduleOff(w, 0, "lscache") {
 		s.lscachePurge(w, r, 0)
 	}
 }
@@ -389,7 +389,7 @@ func (s *Server) serverLSCachePlugin(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	if !s.moduleOff(w, "lscache") {
+	if !s.moduleOff(w, 0, "lscache") {
 		s.lscachePlugin(w, r, 0)
 	}
 }
@@ -397,7 +397,7 @@ func (s *Server) serverLSCachePlugin(w http.ResponseWriter, r *http.Request) {
 // accountLSCache: GET and PATCH /api/account/lscache, the caller's own sites.
 func (s *Server) accountLSCache(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := s.requireAccountFeature(w, r, "lscache")
-	if !ok || s.moduleOff(w, "lscache") {
+	if !ok || s.moduleOff(w, accountID, "lscache") {
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -416,7 +416,7 @@ func (s *Server) accountLSCache(w http.ResponseWriter, r *http.Request) {
 // accountLSCachePurge: POST /api/account/lscache/purge.
 func (s *Server) accountLSCachePurge(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := s.requireAccountFeature(w, r, "lscache")
-	if !ok || s.moduleOff(w, "lscache") {
+	if !ok || s.moduleOff(w, accountID, "lscache") {
 		return
 	}
 	s.lscachePurge(w, r, accountID)
@@ -429,7 +429,7 @@ func (s *Server) accountLSCachePlugin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, ok := s.requireAccountFeature(w, r, "lscache"); !ok || s.moduleOff(w, "lscache") {
+	if _, ok := s.requireAccountFeature(w, r, "lscache"); !ok || s.moduleOff(w, accountID, "lscache") {
 		return
 	}
 	s.lscachePlugin(w, r, accountID)

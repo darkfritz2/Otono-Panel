@@ -113,7 +113,7 @@ func (s *Server) accountFeatureList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	off := stackModulesOff(s.webStack())
+	off := stackModulesOff(s.nodeStack(s.accountNode(accountID)))
 	if !worker.ContainersOn(s.Store) {
 		off["containers"] = containersOffText
 	}

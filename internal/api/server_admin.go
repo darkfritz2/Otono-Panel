@@ -40,7 +40,7 @@ func (s *Server) adminServices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		result, ok := s.serverCall(w, "system.services", map[string]any{})
+		result, ok := s.chosenCall(w, r, "system.services", map[string]any{})
 		if ok {
 			writeJSON(w, 200, result)
 		}
@@ -50,7 +50,7 @@ func (s *Server) adminServices(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	result, ok := s.serverCall(w, "system.service", map[string]any{"unit": body.Unit, "action": body.Action})
+	result, ok := s.chosenCall(w, r, "system.service", map[string]any{"unit": body.Unit, "action": body.Action})
 	if ok {
 		writeJSON(w, 200, result)
 	}
@@ -62,7 +62,7 @@ func (s *Server) adminProcesses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		result, ok := s.serverCall(w, "system.processes", map[string]any{"limit": 100})
+		result, ok := s.chosenCall(w, r, "system.processes", map[string]any{"limit": 100})
 		if ok {
 			writeJSON(w, 200, result)
 		}
@@ -75,7 +75,7 @@ func (s *Server) adminProcesses(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	result, ok := s.serverCall(w, "system.kill", map[string]any{"pid": body.PID, "signal": body.Signal})
+	result, ok := s.chosenCall(w, r, "system.kill", map[string]any{"pid": body.PID, "signal": body.Signal})
 	if ok {
 		writeJSON(w, 200, result)
 	}

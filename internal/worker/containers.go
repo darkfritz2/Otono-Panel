@@ -443,6 +443,10 @@ func (w *Worker) restoreContainer(accountID int64, raw any) string {
 	}
 	if f.Domain != "" {
 		stack, _ := w.Store.Setting("web.stack", "").(string)
+		var nodeStack string // set for a server besides the panel's own
+		if w.Store.DB.QueryRow("SELECT n.web_stack FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=? AND n.is_local=0", accountID).Scan(&nodeStack) == nil {
+			stack = nodeStack
+		}
 		if err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM sites WHERE account_id=? AND domain=? AND site_type NOT IN ('redirect','alias')", accountID, f.Domain).Scan(&n); err != nil || n == 0 || stack == "lsws" {
 			f.Domain, note = "", label+" (its domain cannot serve it here: choose one)"
 		}

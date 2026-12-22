@@ -41,6 +41,7 @@ import (
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/selfupdate"
 	"otonopanel/v3/internal/updatesched"
+	"otonopanel/v3/internal/worker"
 )
 
 // panelCertFor returns the certificate the panel presents for a server name ("" for a client
@@ -466,11 +467,20 @@ func osMajor() string {
 // nodeOnline records that a server answered. The first time after it was away, or new, it
 // gets what every server of the panel has: the DNS peers.
 func (s *Server) nodeOnline(id int64, endpoint string) {
+	var before string
+	_ = s.Store.DB.QueryRow("SELECT status FROM nodes WHERE id=?", id).Scan(&before)
 	res, err := s.Store.DB.Exec("UPDATE nodes SET status='online', join_step='' WHERE id=? AND status NOT IN ('online','joining') OR id=? AND status='joining' AND joined_at IS NOT NULL", id, id)
 	_, _ = s.Store.DB.Exec("UPDATE nodes SET last_seen_at=UTC_TIMESTAMP(3) WHERE id=? AND status='online'", id)
 	if err == nil {
 		if back, _ := res.RowsAffected(); back > 0 {
+			s.readNodeStack(id, endpoint)
 			s.nodeDNS(endpoint)
+			go worker.ReplaySettings(s.Store, s.Agent, id)
+			if before == "joining" || before == "unknown" { // the first time: the panel's PHP versions
+				if _, err := s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('node.php','queued',JSON_OBJECT('nodeId',?))", id); err != nil {
+					log.Printf("PHP versions for node %d: %v", id, err)
+				}
+			}
 		}
 	}
 }

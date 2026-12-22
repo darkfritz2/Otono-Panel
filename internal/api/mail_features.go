@@ -449,6 +449,9 @@ func (s *Server) mailSMTPChecks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if r.Method == http.MethodPut {
+		s.toOtherServers(result, "mail.smtpchecks", "mail.smtpchecks", payload)
+	}
 	// Zones are not logged: a Spamhaus DQS zone carries the account key.
 	if r.Method == http.MethodPut {
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.smtpchecks", "server", "mail", map[string]any{"greylisting": payload["greylisting"], "blocklists": len(payload["rbls"].([]string)), "copy": payload["archive"] != "", "sendLimitPerHour": payload["sendLimitPerHour"], "spamRcptPerHour": payload["spamRcptPerHour"],
@@ -486,6 +489,9 @@ func (s *Server) mailRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPut {
+		s.toOtherServers(result, "mail.relay", "mail.relay", payload)
+	}
+	if r.Method == http.MethodPut {
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.relay", "server", "mail",
 			map[string]any{"enabled": payload["enabled"], "host": payload["host"], "port": payload["port"], "username": payload["username"], "passwordChanged": payload["password"] != ""})
 	}
@@ -505,7 +511,7 @@ func (s *Server) mailScannerEngine(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("view") == "config" {
 			payload = map[string]any{"action": "config", "ruleset": r.URL.Query().Get("ruleset")}
 		}
-		if result, ok := s.serverCall(w, "mail.mailscanner", payload); ok {
+		if result, ok := s.chosenCall(w, r, "mail.mailscanner", payload); ok {
 			writeJSON(w, 200, result)
 		}
 		return
@@ -529,11 +535,11 @@ func (s *Server) mailScannerEngine(w http.ResponseWriter, r *http.Request) {
 	if body.Changes != nil {
 		payload["changes"] = body.Changes
 	}
-	result, ok := s.serverCall(w, "mail.mailscanner", payload)
+	result, ok := s.chosenCall(w, r, "mail.mailscanner", payload)
 	if !ok {
 		return
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.mailscanner."+body.Action, "server", "mail", payload)
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.mailscanner."+body.Action, "server", "mail", onNode(r, payload))
 	writeJSON(w, 202, result)
 }
 

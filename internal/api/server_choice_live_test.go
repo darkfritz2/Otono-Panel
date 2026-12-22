@@ -1,0 +1,166 @@
+package api
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/worker"
+)
+
+// serverPagesLive is the part of TestLiveNodeRouting about the server pages: each one asks the
+// server of ?node= and no other, a setting reaches every server, and a site gets an engine
+// and a PHP version of its own server. second is on Apache while the panel runs another stack.
+func serverPagesLive(t *testing.T, l *liveTest, admin *person, own, other *limitsAgent, second, accountID int64) {
+	forget := func() { own.took("", ""); other.took("", "") }
+	node := "node=" + security.Itoa(second)
+	pages := []struct {
+		method, path, op string
+		body             any
+	}{
+		{"GET", "/api/server/services", "system.services", nil},
+		{"POST", "/api/server/services", "system.service", map[string]any{"name": "httpd", "action": "restart"}},
+		{"GET", "/api/server/processes", "system.processes", nil},
+		{"POST", "/api/server/processes", "system.kill", map[string]any{"pid": 4242, "signal": "TERM"}},
+		{"GET", "/api/server/software", "software.packages", nil},
+		{"GET", "/api/server/mariadb", "mariadb.tuning", nil},
+		{"GET", "/api/server/security-advisor", "security.advisor", nil},
+		{"GET", "/api/server/waf", "waf.hits", nil},
+		{"POST", "/api/server/waf", "waf.rule", map[string]any{"action": "off", "rule": 942100, "reason": "x"}},
+		{"GET", "/api/server/waf/rules", "waf.rules", nil},
+		{"POST", "/api/server/waf/rules", "waf.own", map[string]any{"action": "delete", "old": 1001}},
+		{"GET", "/api/server/redis", "redis.server", nil},
+		{"GET", "/api/server/webstack", "web.stack", nil},
+		{"GET", "/api/php/stack", "php.stack", nil},
+		{"GET", "/api/firewall", "firewall.status", nil},
+		{"POST", "/api/firewall/action", "firewall.port", map[string]any{"port": "8080/tcp", "action": "open"}},
+		{"GET", "/api/firewall/fail2ban", "fail2ban", nil},
+		{"GET", "/api/databases/queries", "database.queries", nil},
+		{"GET", "/api/mail/queue", "mail.queue", nil},
+		{"GET", "/api/mail/tracking", "mail.tracking", nil},
+		{"GET", "/api/mail/mailscanner", "mail.mailscanner", nil},
+		{"GET", "/api/mailfilter/config", "mail.scan", nil},
+		{"GET", "/api/mailfilter/stats", "mail.scan", nil},
+		{"GET", "/api/mailfilter/snapshots", "mail.scan", nil},
+		{"GET", "/api/mailfilter/bans", "mail.scan", nil},
+	}
+	joining := l.exec("INSERT INTO nodes(name,hostname,role,endpoint,status) VALUES ('zz-three','three.example','all',?,'joining')", other.endpoint)
+	for _, p := range pages {
+		forget()
+		admin.call(p.method, p.path+"?"+node, p.body)
+		if there, here := other.took(p.op, ""), own.took("", ""); there == 0 || here != 0 {
+			t.Errorf("%s %s of the other server: %d calls there, %d on the panel's", p.method, p.path, there, here)
+		}
+		forget()
+		admin.call(p.method, p.path, p.body)
+		if there, here := other.took("", ""), own.took(p.op, ""); there != 0 || here == 0 {
+			t.Errorf("%s %s without a choice: %d calls on the other server, %d on the panel's", p.method, p.path, there, here)
+		}
+		for _, bad := range []string{"999999", "x", security.Itoa(joining)} {
+			forget()
+			code, _ := admin.call(p.method, p.path+"?node="+bad, p.body)
+			if there, here := other.took("", ""), own.took("", ""); code < 400 || code >= 500 || there+here != 0 {
+				t.Errorf("%s %s with node=%s: answer %d and %d calls, want a refusal and none", p.method, p.path, bad, code, there+here)
+			}
+		}
+	}
+	if l.count("SELECT COUNT(*) FROM audit_logs WHERE action='security.waf.rule_off' AND metadata LIKE ?", `%"node"%`) != 1 {
+		t.Error("the audit log does not say on which server a rule was switched off")
+	}
+
+	// What would cut the other server off from the panel, or runs on the panel's server only.
+	forget()
+	for _, c := range []struct {
+		path string
+		body any
+	}{
+		{"/api/firewall/action", map[string]any{"ip": "127.0.0.1", "action": "deny"}},
+		{"/api/firewall/csf", map[string]any{"action": "enable"}},
+		{"/api/server/webstack", map[string]any{"stack": "lsws"}},
+	} {
+		if code, _ := admin.call("POST", c.path+"?"+node, c.body); code != 409 {
+			t.Errorf("%s on another server answered %d, want 409", c.path, code)
+		}
+	}
+	if other.took("firewall.ip", "") != 0 || other.took("csf", "") != 0 {
+		t.Error("a refused firewall change reached the other server")
+	}
+
+	// A setting for every server: sent to both, kept, and sent again when one comes back.
+	admin.want(200, "PUT", "/api/server/log-retention", map[string]any{"period": "weekly", "rotate": 7, "compress": true})
+	if own.took("logs.retention", `"rotate":7`) != 1 || other.took("logs.retention", `"rotate":7`) != 1 {
+		t.Error("the log retention did not reach both servers")
+	}
+	relay := map[string]any{"enabled": true, "host": "smtp.example.com", "port": 587, "username": "u", "password": "zz-relay-secret"}
+	admin.want(200, "PUT", "/api/mail/relay", relay)
+	relay["password"], relay["port"] = "", 25
+	forget()
+	admin.want(200, "PUT", "/api/mail/relay", relay)
+	if other.took("mail.relay", "zz-relay-secret") != 1 {
+		t.Error("a relay saved without its password reached the other server without one")
+	}
+	if security.TOTPKeyLoaded() && l.count("SELECT COUNT(*) FROM node_settings WHERE payload LIKE '%zz-relay-secret%'") != 0 {
+		t.Error("the relay's password is stored in clear")
+	}
+	other.broken = true
+	out := admin.want(200, "PUT", "/api/server/log-retention", map[string]any{"period": "daily", "rotate": 9, "compress": true})
+	other.broken = false
+	if said, _ := out["otherServers"].([]any); len(said) != 1 || !strings.HasPrefix(said[0].(string), "zz-two: ") {
+		t.Errorf("a server that refused a setting is not named: %v", out["otherServers"])
+	}
+	forget()
+	worker.ReplaySettings(l.s.Store, l.s.Agent, second)
+	if n := other.took("logs.retention", ""); n != 1 {
+		t.Errorf("a server that came back got the log retention %d times, want once, the last value", n)
+	}
+	worker.ReplaySettings(l.s.Store, l.s.Agent, second)
+	if other.took("logs.retention", `"rotate":9`) != 1 {
+		t.Error("a server that came back got an old value")
+	}
+	if own.took("logs.retention", "") != 0 {
+		t.Error("the replay went to the panel's own server too")
+	}
+
+	// The first time a server answers, it gets the panel's PHP versions.
+	l.exec("UPDATE nodes SET status='unknown' WHERE id=?", second)
+	l.s.checkNodes(map[int64]int{})
+	queued := func() int {
+		return l.count("SELECT COUNT(*) FROM jobs WHERE type='node.php' AND JSON_EXTRACT(payload,'$.nodeId')=?", second)
+	}
+	for range 50 {
+		if queued() > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if queued() == 0 {
+		t.Error("a new server was not given the panel's PHP versions")
+	}
+
+	// Engine and PHP version follow the account's server.
+	if err := l.s.Store.SetSetting("web.stack", "openlitespeed"); err != nil {
+		t.Fatal(err)
+	}
+	l.exec("UPDATE nodes SET web_stack='apache', php_runtimes='8.3/fpm' WHERE id=?", second)
+	if e := l.s.defaultEngine(second); e != "apache" {
+		t.Errorf("a site on an Apache server gets the engine %q", e)
+	}
+	if e := l.s.defaultEngine(0); e != "openlitespeed" {
+		t.Errorf("a site on the panel's server gets the engine %q", e)
+	}
+	if code, _ := admin.call("POST", "/api/sites", map[string]any{"accountId": accountID, "domain": "ols.zzroute.test", "engine": "openlitespeed"}); code != 400 {
+		t.Errorf("an engine the account's server does not run was answered with %d, want 400", code)
+	}
+	if has, known := l.s.nodeHasPHP(second, "8.3", "fpm"); !has || !known {
+		t.Error("PHP 8.3 is not seen on the other server")
+	}
+	if has, known := l.s.nodeHasPHP(second, "7.4", "fpm"); has || !known {
+		t.Error("PHP 7.4 is seen on a server without it")
+	}
+	// A server that was never asked must not have every version refused.
+	l.exec("UPDATE nodes SET php_runtimes='' WHERE id=?", second)
+	if _, known := l.s.nodeHasPHP(second, "8.3", "fpm"); known {
+		t.Error("a server whose PHP versions are not known counts as one without any")
+	}
+}

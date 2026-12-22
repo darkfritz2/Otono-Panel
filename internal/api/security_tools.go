@@ -105,7 +105,7 @@ func (s *Server) wafRules(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		q := r.URL.Query()
-		if result, ok := s.serverCall(w, "waf.hits", map[string]any{"site": q.Get("site"), "ip": q.Get("ip"), "rule": q.Get("rule")}); ok {
+		if result, ok := s.chosenCall(w, r, "waf.hits", map[string]any{"site": q.Get("site"), "ip": q.Get("ip"), "rule": q.Get("rule")}); ok {
 			writeJSON(w, 200, result)
 		}
 		return
@@ -124,11 +124,11 @@ func (s *Server) wafRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := currentUser(r)
-	result, ok := s.serverCall(w, "waf.rule", map[string]any{"action": body.Action, "rule": body.Rule, "site": body.Site, "reason": body.Reason, "by": user.Username})
+	result, ok := s.chosenCall(w, r, "waf.rule", map[string]any{"action": body.Action, "rule": body.Rule, "site": body.Site, "reason": body.Reason, "by": user.Username})
 	if !ok {
 		return
 	}
-	_ = s.Store.Audit(user.ID, user.Username, "security.waf.rule_"+body.Action, "server", "modsecurity", map[string]any{"rule": body.Rule, "site": result["site"], "reason": body.Reason})
+	_ = s.Store.Audit(user.ID, user.Username, "security.waf.rule_"+body.Action, "server", "modsecurity", onNode(r, map[string]any{"rule": body.Rule, "site": result["site"], "reason": body.Reason}))
 	writeJSON(w, 200, result)
 }
 
@@ -141,7 +141,7 @@ func (s *Server) wafRuleList(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		q := r.URL.Query()
-		if result, ok := s.serverCall(w, "waf.rules", map[string]any{"q": q.Get("q"), "vendor": q.Get("vendor"), "state": q.Get("state"), "page": q.Get("page"), "id": q.Get("id")}); ok {
+		if result, ok := s.chosenCall(w, r, "waf.rules", map[string]any{"q": q.Get("q"), "vendor": q.Get("vendor"), "state": q.Get("state"), "page": q.Get("page"), "id": q.Get("id")}); ok {
 			writeJSON(w, 200, result)
 		}
 		return
@@ -159,10 +159,10 @@ func (s *Server) wafRuleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := currentUser(r)
-	result, ok := s.serverCall(w, "waf.own", map[string]any{"action": body.Action, "old": body.Old, "text": body.Text, "by": user.Username})
+	result, ok := s.chosenCall(w, r, "waf.own", map[string]any{"action": body.Action, "old": body.Old, "text": body.Text, "by": user.Username})
 	if !ok {
 		return
 	}
-	_ = s.Store.Audit(user.ID, user.Username, "security.waf.own_"+body.Action, "server", "modsecurity", map[string]any{"rule": result["rule"], "old": body.Old, "text": body.Text})
+	_ = s.Store.Audit(user.ID, user.Username, "security.waf.own_"+body.Action, "server", "modsecurity", onNode(r, map[string]any{"rule": result["rule"], "old": body.Old, "text": body.Text}))
 	writeJSON(w, 200, result)
 }

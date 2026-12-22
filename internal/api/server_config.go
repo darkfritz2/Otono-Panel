@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"otonopanel/v3/internal/worker"
 )
 
 // adminAgent forwards one admin request body to an agent op on the panel's node and
@@ -182,6 +184,7 @@ func (s *Server) serverLogRetention(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPut {
+		s.toOtherServers(result, "logs.retention", "logs.retention", payload)
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "server.log_retention", "server", "logrotate", payload)
 	}
 	writeJSON(w, 200, result)
@@ -263,6 +266,13 @@ func (s *Server) serverPostfix(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// One record per key: a save changes only the keys it names.
+	for key, value := range settings {
+		worker.KeepSetting(s.Store, "config.postfix:"+key, "config.postfix", map[string]any{"action": "write", "settings": map[string]any{key: value}})
+	}
+	if problems := worker.SendToOthers(s.Store, s.Agent, "config.postfix", map[string]any{"action": "write", "settings": settings}); len(problems) > 0 {
+		result["otherServers"] = problems
+	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "config.postfix", "server", "", map[string]any{"settings": body.Settings})
 	writeJSON(w, 200, result)
 }
@@ -288,7 +298,7 @@ func (s *Server) phpFPMGlobal(w http.ResponseWriter, r *http.Request) {
 	for key, value := range body.Settings {
 		settings[key] = value
 	}
-	result, ok := s.serverCall(w, "php.fpm.global", map[string]any{"version": body.Version, "action": "write", "settings": settings})
+	result, ok := s.everyServer(w, "php.fpm.global:"+body.Version, "php.fpm.global", map[string]any{"version": body.Version, "action": "write", "settings": settings})
 	if !ok {
 		return
 	}

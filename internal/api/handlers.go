@@ -230,7 +230,7 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 	}
 	accountID, _ := res.LastInsertId()
 	if _, err := tx.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status) VALUES (?,?,?,'main',?, '8.3',?,'pending')`,
-		accountID, body.NodeID, body.Domain, home+"/public_html", s.defaultEngine()); err != nil {
+		accountID, body.NodeID, body.Domain, home+"/public_html", s.defaultEngine(body.NodeID)); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return 0, false
 	}
@@ -885,20 +885,20 @@ func (s *Server) createSite(w http.ResponseWriter, r *http.Request) {
 	if body.PHPVersion == "" {
 		body.PHPVersion = "8.3"
 	}
-	engine, ok := s.siteEngine(body.Engine)
-	if !ok {
-		s.engineRefused(w)
-		return
-	}
-	body.Engine = engine
-	if !s.phpAvailable(body.PHPVersion, body.Engine) {
-		writeError(w, 400, "validation_failed", phpUnavailableMessage(body.PHPVersion, body.Engine))
-		return
-	}
 	var home string
 	// A site is on its account's server, whatever the request names.
 	if err := s.Store.DB.QueryRow("SELECT home_dir,node_id FROM accounts WHERE id=?", body.AccountID).Scan(&home, &body.NodeID); err != nil {
 		writeError(w, 400, "invalid_account", "Account not found")
+		return
+	}
+	engine, ok := s.siteEngine(body.NodeID, body.Engine)
+	if !ok {
+		s.engineRefused(w, body.NodeID)
+		return
+	}
+	body.Engine = engine
+	if !s.phpAvailable(body.NodeID, body.PHPVersion, body.Engine) {
+		writeError(w, 400, "validation_failed", phpUnavailableMessage(body.PHPVersion, body.Engine))
 		return
 	}
 	root := home + "/" + body.Domain
@@ -947,8 +947,8 @@ func (s *Server) updateSite(w http.ResponseWriter, r *http.Request) {
 		// A site may keep an engine from before the stack (sending it back is no change).
 		var current string
 		_ = s.Store.DB.QueryRow("SELECT engine FROM sites WHERE id=?", id).Scan(&current)
-		if _, ok := s.siteEngine(body.Engine); !ok && body.Engine != current {
-			s.engineRefused(w)
+		if _, ok := s.siteEngine(s.siteNode(id), body.Engine); !ok && body.Engine != current {
+			s.engineRefused(w, s.siteNode(id))
 			return
 		}
 	}
@@ -965,7 +965,7 @@ func (s *Server) updateSite(w http.ResponseWriter, r *http.Request) {
 		if body.Engine != "" {
 			engine = body.Engine
 		}
-		if !s.phpAvailable(version, engine) {
+		if !s.phpAvailable(s.siteNode(id), version, engine) {
 			writeError(w, 400, "validation_failed", phpUnavailableMessage(version, engine))
 			return
 		}
@@ -1246,31 +1246,36 @@ func (s *Server) databaseStats(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query("SELECT name,engine FROM account_databases WHERE status='active'")
+	rows, err := s.Store.DB.Query("SELECT n.endpoint,d.name,d.engine FROM account_databases d JOIN accounts a ON a.id=d.account_id JOIN nodes n ON n.id=a.node_id WHERE d.status='active' ORDER BY n.is_local DESC,n.id")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	defer rows.Close()
-	databases := []map[string]any{}
+	endpoints, databases := []string{}, map[string][]map[string]any{}
 	for rows.Next() {
-		var name, engine string
-		if rows.Scan(&name, &engine) == nil {
-			databases = append(databases, map[string]any{"name": name, "engine": engine})
+		var endpoint, name, engine string
+		if rows.Scan(&endpoint, &name, &engine) == nil {
+			if databases[endpoint] == nil {
+				endpoints = append(endpoints, endpoint)
+			}
+			databases[endpoint] = append(databases[endpoint], map[string]any{"name": name, "engine": engine})
 		}
 	}
-	var endpoint string
-	_ = s.Store.ControlEndpoint(&endpoint)
-	if endpoint == "" {
-		writeJSON(w, 200, map[string]any{"sizes": map[string]any{}})
-		return
+	// Each server knows its own; one that does not answer leaves its sizes out.
+	sizes := map[string]any{}
+	for _, endpoint := range endpoints {
+		result, err := s.Agent.Call(endpoint, "database.stats", map[string]any{"databases": databases[endpoint]})
+		if err != nil {
+			log.Printf("database sizes: %v", err)
+			continue
+		}
+		part, _ := result["sizes"].(map[string]any)
+		for name, size := range part {
+			sizes[name] = size
+		}
 	}
-	result, err := s.Agent.Call(endpoint, "database.stats", map[string]any{"databases": databases})
-	if err != nil {
-		writeError(w, 502, "agent_error", err.Error())
-		return
-	}
-	writeJSON(w, 200, result)
+	writeJSON(w, 200, map[string]any{"sizes": sizes})
 }
 
 // databaseRemoteService: GET or PATCH /api/databases/remote-service. Whether MariaDB accepts

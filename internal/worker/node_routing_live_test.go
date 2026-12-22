@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"otonopanel/v3/internal/config"
 	"otonopanel/v3/internal/security"
@@ -121,6 +122,45 @@ func TestNodeRoutingLive(t *testing.T) {
 	there("FTP login removed", "ftp.delete", "zzroute_ftp")
 	run("mail.forwarder", `{"source":"info@zzroute.test","destination":"a@outside.example"}`)
 	there("forwarder removed", "mail.forwarder", "info@zzroute.test")
+
+	// A PHP setting reaches both servers; a server without that version is left out.
+	exec("UPDATE nodes SET php_runtimes='8.3/fpm' WHERE id=?", second)
+	run("php.configure", `{"version":"8.3","handler":"fpm","ini":{"memory_limit":"200M"}}`)
+	if own, other := took("php.configure", "200M"); own != 1 || other != 1 {
+		t.Errorf("php.configure: %d and %d calls, want 1 on each server", own, other)
+	}
+	run("php.configure", `{"version":"8.1","handler":"fpm","ini":{"memory_limit":"200M"}}`)
+	if own, other := took("php.configure", "200M"); own != 1 || other != 0 {
+		t.Errorf("php.configure of a version the other server lacks: %d and %d calls, want 1 and 0", own, other)
+	}
+
+	// A web stack switch of the other server changes that server and its sites only.
+	site := "INSERT INTO sites(account_id,node_id,domain,document_root,engine,php_version,status) SELECT ?,?,?,'/home/zzroute/public_html','apache','8.3','active'"
+	moved := exec(site, accountID, second, "zzroute.test")
+	var stackBefore string
+	_ = st.DB.QueryRow("SELECT COALESCE(MAX(setting_value),'') FROM settings WHERE setting_key='web.stack'").Scan(&stackBefore)
+	stackJob := exec("INSERT INTO jobs(type,status,payload) VALUES ('web.stack','queued',?)", `{"stack":"openlitespeed","nodeId":`+security.Itoa(second)+`}`)
+	if err := w.processOne(); err != nil {
+		t.Fatal(err)
+	}
+	status := ""
+	for range 60 { // it asks the agent every 3 seconds
+		if _ = st.DB.QueryRow("SELECT status FROM jobs WHERE id=?", stackJob).Scan(&status); status == "completed" || status == "failed" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	var nodeStack, engine, stackAfter string
+	_ = st.DB.QueryRow("SELECT web_stack FROM nodes WHERE id=?", second).Scan(&nodeStack)
+	_ = st.DB.QueryRow("SELECT engine FROM sites WHERE id=?", moved).Scan(&engine)
+	_ = st.DB.QueryRow("SELECT COALESCE(MAX(setting_value),'') FROM settings WHERE setting_key='web.stack'").Scan(&stackAfter)
+	if status != "completed" || nodeStack != "openlitespeed" || engine != "openlitespeed" || stackAfter != stackBefore {
+		t.Errorf("switch of the other server: job %s, its stack %q, its site %q, the panel's setting %q (was %q)", status, nodeStack, engine, stackAfter, stackBefore)
+	}
+	if own, other := took("web.stack", `"action":"switch"`); own != 0 || other != 1 {
+		t.Errorf("the switch: %d calls on the panel's server, %d on the other, want 0 and 1", own, other)
+	}
+	exec("DELETE FROM jobs WHERE status='queued'")
 
 	// Old backups of accounts that are gone: each server deletes its own.
 	exec("UPDATE backup_settings SET daily_keep=1 WHERE id=1")

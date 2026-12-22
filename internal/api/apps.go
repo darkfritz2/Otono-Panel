@@ -120,7 +120,7 @@ func (s *Server) appURL(r *http.Request, domain string, port int) string {
 
 // appDomainFree checks that domain is a site of the account that no other app serves.
 func (s *Server) appDomainFree(w http.ResponseWriter, accountID, appID int64, domain string) bool {
-	if s.webStack() == "lsws" {
+	if s.nodeStack(s.accountNode(accountID)) == "lsws" {
 		writeError(w, 409, "not_supported", "LiteSpeed Enterprise cannot serve an app on a domain: use the app's port")
 		return false
 	}

@@ -34,7 +34,7 @@ func (s *Server) saveAccountCache(w http.ResponseWriter, r *http.Request, accoun
 		writeError(w, 400, "validation_failed", "TTL must be 30..86400 seconds")
 		return
 	}
-	if body.Enabled && s.webStack() != "nginx_apache" {
+	if body.Enabled && s.nodeStack(s.accountNode(accountID)) != "nginx_apache" {
 		writeError(w, 409, "not_available", "The page cache needs the NGINX + Apache web stack")
 		return
 	}
@@ -102,7 +102,7 @@ func (s *Server) adminAccountCache(w http.ResponseWriter, r *http.Request) {
 
 // purgeAccountCache clears the NGINX page cache of every site of the account.
 func (s *Server) purgeAccountCache(w http.ResponseWriter, r *http.Request, accountID int64) {
-	if s.moduleOff(w, "nginx_cache") {
+	if s.moduleOff(w, accountID, "nginx_cache") {
 		return
 	}
 	rows, err := s.Store.DB.Query("SELECT s.domain,n.endpoint FROM sites s JOIN nodes n ON n.id=s.node_id WHERE s.account_id=?", accountID)
@@ -186,6 +186,7 @@ func (s *Server) serverNginx(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPut {
+		s.toOtherServers(res, "nginx.settings", "nginx.settings", payload)
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "nginx.settings", "server", "nginx", payload)
 	}
 	writeJSON(w, 200, res)
@@ -196,7 +197,7 @@ func (s *Server) serverNginxCachePurge(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	if s.moduleOff(w, "nginx_cache") {
+	if s.moduleOff(w, 0, "nginx_cache") {
 		return
 	}
 	endpoint, err := s.localEndpoint()

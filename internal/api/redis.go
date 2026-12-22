@@ -105,16 +105,16 @@ func (s *Server) accountRedis(w http.ResponseWriter, r *http.Request) {
 // serverRedis: GET /api/server/redis says whether the Redis server is installed and which
 // accounts use it; POST /api/server/redis/install installs it (valkey on EL10); POST
 // /api/server/redis/disable {"username"} turns one account's Redis off.
-// shortcut: this server's accounts only, add a node choice when accounts on other nodes use Redis.
+// ?node= picks the server.
 func (s *Server) serverRedis(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	var endpoint string
-	if err := s.Store.ControlEndpoint(&endpoint); err != nil {
-		writeError(w, 500, "internal_error", "This server's node could not be read")
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
+	endpoint := server.endpoint
 	payload := map[string]any{"action": "status"}
 	if r.Method == http.MethodPost {
 		payload["action"] = r.PathValue("action")
@@ -141,7 +141,7 @@ func (s *Server) serverRedis(w http.ResponseWriter, r *http.Request) {
 		if action == "disable" {
 			target = payload["username"].(string)
 		}
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "redis."+action, "server", target, nil)
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "redis."+action, "server", target, onNode(r, nil))
 	}
 	res["limitMb"] = s.Store.TweakInt("redis.memory_mb")
 	writeJSON(w, 200, res)

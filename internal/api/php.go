@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"otonopanel/v3/internal/phprt"
+	"otonopanel/v3/internal/worker"
 )
 
 // Every PHP version row belongs to a handler: "fpm" (Apache/NGINX sites) or "lsphp"
@@ -30,8 +32,12 @@ func phpHandlerParam(r *http.Request) string {
 	return phprt.FPM
 }
 
-// phpAvailable reports whether a version is installed for the handler an engine uses.
-func (s *Server) phpAvailable(version, engine string) bool {
+// phpAvailable reports whether a version is installed for the handler an engine uses, on
+// the server the site is on.
+func (s *Server) phpAvailable(nodeID int64, version, engine string) bool {
+	if has, known := s.nodeHasPHP(nodeID, version, phprt.HandlerFor(engine, version)); known {
+		return has
+	}
 	var n int
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM php_versions WHERE version=? AND handler=?", version, phprt.HandlerFor(engine, version)).Scan(&n)
 	return n > 0
@@ -278,13 +284,14 @@ func (s *Server) syncPHPRuntimes(status map[string]any) {
 	}
 	rows.Close()
 	for _, row := range stale {
-		if s.phpSitesUsing(row[0], row[1]) == 0 {
+		if s.phpSitesUsing(0, row[0], row[1]) == 0 {
 			_, _ = s.Store.DB.Exec("DELETE FROM php_versions WHERE version=? AND handler=?", row[0], row[1])
 		}
 	}
 }
 
-func (s *Server) phpSitesUsing(version, handler string) int {
+// phpSitesUsing counts the sites of a server (0: of all) that run on a runtime.
+func (s *Server) phpSitesUsing(nodeID int64, version, handler string) int {
 	marks, args := "", []any{version}
 	for _, engine := range []string{"apache", "nginx", "openlitespeed", "litespeed", "lsws"} {
 		if phprt.HandlerFor(engine, version) == handler {
@@ -295,7 +302,7 @@ func (s *Server) phpSitesUsing(version, handler string) int {
 		return 0
 	}
 	var n int
-	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM sites WHERE php_version=? AND engine IN ("+marks[1:]+")", args...).Scan(&n)
+	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM sites WHERE php_version=? AND engine IN ("+marks[1:]+") AND (?=0 OR node_id=?)", append(args, nodeID, nodeID)...).Scan(&n)
 	return n
 }
 
@@ -306,11 +313,17 @@ func (s *Server) phpStack(w http.ResponseWriter, r *http.Request) {
 	}
 	extendWriteDeadline(w, 12*time.Minute)
 	if r.Method == http.MethodGet {
-		status, ok := s.serverCall(w, "php.stack", map[string]any{"action": "status", "available": r.URL.Query().Get("available") == "1"})
+		status, ok := s.chosenCall(w, r, "php.stack", map[string]any{"action": "status", "available": r.URL.Query().Get("available") == "1"})
 		if !ok {
 			return
 		}
-		s.syncPHPRuntimes(status)
+		if server, ok := s.chosenServer(w, r); !ok {
+			return
+		} else if server.local {
+			s.syncPHPRuntimes(status)
+		} else {
+			worker.StoreNodePHP(s.Store, server.id, status)
+		}
 		writeJSON(w, 200, status)
 		return
 	}
@@ -327,13 +340,17 @@ func (s *Server) phpStack(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "Unknown action")
 		return
 	}
+	server, ok := s.chosenServer(w, r)
+	if !ok {
+		return
+	}
 	if body.Action == "install" || body.Action == "remove" {
 		if _, err := phprt.Get(body.Version, body.Handler); err != nil {
 			writeError(w, 400, "validation_failed", err.Error())
 			return
 		}
 		if body.Action == "remove" {
-			if n := s.phpSitesUsing(body.Version, body.Handler); n > 0 {
+			if n := s.phpSitesUsing(server.id, body.Version, body.Handler); n > 0 {
 				writeError(w, 409, "conflict", fmt.Sprintf("%d site(s) still use PHP %s (%s); move them first", n, body.Version, body.Handler))
 				return
 			}
@@ -343,15 +360,23 @@ func (s *Server) phpStack(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "confirm_required", "This installs or removes server packages; send confirm:true")
 		return
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "php.stack."+body.Action, "php", body.Version+"/"+body.Handler, nil)
-	result, ok := s.serverCall(w, "php.stack", map[string]any{"action": body.Action, "version": body.Version, "handler": body.Handler})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "php.stack."+body.Action, "php", body.Version+"/"+body.Handler, onNode(r, nil))
+	result, ok := s.chosenCall(w, r, "php.stack", map[string]any{"action": body.Action, "version": body.Version, "handler": body.Handler})
 	if !ok {
 		return
 	}
-	if endpoint, err := s.localEndpoint(); err == nil {
-		if status, err := s.Agent.Call(endpoint, "php.stack", map[string]any{"action": "status"}); err == nil {
+	if status, err := s.Agent.Call(server.endpoint, "php.stack", map[string]any{"action": "status"}); err == nil {
+		if server.local {
 			s.syncPHPRuntimes(status)
+		} else {
+			worker.StoreNodePHP(s.Store, server.id, status)
 		}
+	}
+	if !server.local && body.Action == "install" { // it runs what the panel shows for this version
+		if err := worker.ConfigureNodePHP(s.Store, s.Agent, server.endpoint, body.Version, body.Handler); err != nil {
+			log.Printf("settings of PHP %s on the server %s: %v", body.Version, server.name, err)
+		}
+		go worker.ReplaySettings(s.Store, s.Agent, server.id)
 	}
 	writeJSON(w, 200, result)
 }

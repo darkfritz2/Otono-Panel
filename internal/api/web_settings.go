@@ -260,7 +260,7 @@ func (s *Server) siteErrorPages(w http.ResponseWriter, r *http.Request) {
 	if engine == "openlitespeed" || engine == "litespeed" {
 		note = "On OpenLiteSpeed only the 502, 503 and 504 pages apply."
 	}
-	if s.webStack() == "openlitespeed" {
+	if s.nodeStack(s.siteNode(siteID)) == "openlitespeed" {
 		note = "The OpenLiteSpeed web stack does not apply custom error pages."
 	}
 	writeJSON(w, 200, map[string]any{"codes": codes, "note": note})

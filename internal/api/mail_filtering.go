@@ -19,19 +19,15 @@ var mailFilterIDRE = regexp.MustCompile(`^[0-9a-f]{24}$`)
 
 // mailFilterScope returns the agent endpoint and, for an account, its mail domains.
 // domains is nil for an admin (every domain).
-// shortcut: an admin sees the local node only; with mail on several nodes, ask each node.
+// An admin sees one server at a time (?node=, server_choice.go).
 func (s *Server) mailFilterScope(w http.ResponseWriter, r *http.Request) (endpoint string, domains []string, ok bool) {
 	scope, ok := s.accountScope(w, r, "mail_accounts")
 	if !ok {
 		return "", nil, false
 	}
 	if scope == 0 {
-		endpoint, err := s.localEndpoint()
-		if err != nil {
-			writeError(w, 500, "internal_error", err.Error())
-			return "", nil, false
-		}
-		return endpoint, nil, true
+		server, ok := s.chosenServer(w, r)
+		return server.endpoint, nil, ok
 	}
 	if err := s.Store.DB.QueryRow(`SELECT n.endpoint FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?`, scope).Scan(&endpoint); err != nil {
 		writeError(w, 404, "not_found", "Account not found")
@@ -102,6 +98,9 @@ func (s *Server) mailFilterAudit(r *http.Request, action, target string, meta ma
 		meta = map[string]any{}
 	}
 	meta["ip"] = clientIP(r)
+	if u.Role == "admin" {
+		meta = onNode(r, meta)
+	}
 	_ = s.Store.Audit(u.ID, u.Username, action, "mail_filter", target, meta)
 }
 
@@ -110,13 +109,12 @@ func (s *Server) mailFilterConfig(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
 	if r.Method == http.MethodGet {
-		if result, ok := s.mailFilterCall(w, endpoint, nil, "config.get", map[string]any{}); ok {
+		if result, ok := s.mailFilterCall(w, server.endpoint, nil, "config.get", map[string]any{}); ok {
 			writeJSON(w, 200, result)
 		}
 		return
@@ -125,7 +123,7 @@ func (s *Server) mailFilterConfig(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	result, ok := s.mailFilterCall(w, endpoint, nil, "config.set", map[string]any{"config": body})
+	result, ok := s.mailFilterCall(w, server.endpoint, nil, "config.set", map[string]any{"config": body})
 	if !ok {
 		return
 	}
@@ -272,12 +270,11 @@ func (s *Server) mailFilterDigest(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
-	result, ok := s.mailFilterCall(w, endpoint, nil, "digest.run", map[string]any{})
+	result, ok := s.mailFilterCall(w, server.endpoint, nil, "digest.run", map[string]any{})
 	if !ok {
 		return
 	}
@@ -290,12 +287,11 @@ func (s *Server) mailFilterBans(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
-	if result, ok := s.mailFilterCall(w, endpoint, nil, "bans", map[string]any{}); ok {
+	if result, ok := s.mailFilterCall(w, server.endpoint, nil, "bans", map[string]any{}); ok {
 		writeJSON(w, 200, result)
 	}
 }
@@ -322,13 +318,12 @@ func (s *Server) mailFilterDoctor(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
 	if r.Method == http.MethodGet {
-		if result, ok := s.mailFilterCall(w, endpoint, nil, "doctor", map[string]any{}); ok {
+		if result, ok := s.mailFilterCall(w, server.endpoint, nil, "doctor", map[string]any{}); ok {
 			writeJSON(w, 200, result)
 		}
 		return
@@ -337,7 +332,7 @@ func (s *Server) mailFilterDoctor(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	result, ok := s.mailFilterCall(w, endpoint, nil, "doctor.fix", map[string]any{"id": body.ID})
+	result, ok := s.mailFilterCall(w, server.endpoint, nil, "doctor.fix", map[string]any{"id": body.ID})
 	if !ok {
 		return
 	}
@@ -351,12 +346,11 @@ func (s *Server) mailFilterConfTest(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
-	if result, ok := s.mailFilterCall(w, endpoint, nil, "conftest", map[string]any{}); ok {
+	if result, ok := s.mailFilterCall(w, server.endpoint, nil, "conftest", map[string]any{}); ok {
 		writeJSON(w, 200, result)
 	}
 }
@@ -368,16 +362,15 @@ func (s *Server) mailFilterSimulate(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
 	var body struct{ Recipient, Sender, Sample, MessageB64 string }
 	if !decode(w, r, &body) {
 		return
 	}
-	result, ok := s.mailFilterCall(w, endpoint, nil, "simulate", map[string]any{"recipient": body.Recipient, "sender": body.Sender, "sample": body.Sample, "messageB64": body.MessageB64})
+	result, ok := s.mailFilterCall(w, server.endpoint, nil, "simulate", map[string]any{"recipient": body.Recipient, "sender": body.Sender, "sample": body.Sample, "messageB64": body.MessageB64})
 	if ok {
 		writeJSON(w, 200, result)
 	}
@@ -408,9 +401,9 @@ func (s *Server) mailFilterDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 // mailAuditDomains: the caller's mail domains with their ids and whether the panel serves their
-// DNS zone (then missing records can be added).
-func (s *Server) mailAuditDomains(scope int64) (map[string]map[string]any, []string, error) {
-	rows, err := s.Store.DB.Query(`SELECT m.id,m.domain,EXISTS(SELECT 1 FROM dns_zones z WHERE z.account_id=m.account_id AND z.domain=m.domain) FROM mail_domains m WHERE (?=0 OR m.account_id=?) ORDER BY m.domain`, scope, scope)
+// DNS zone (then missing records can be added). nodeID keeps the domains of one server (0: all).
+func (s *Server) mailAuditDomains(scope, nodeID int64) (map[string]map[string]any, []string, error) {
+	rows, err := s.Store.DB.Query(`SELECT m.id,m.domain,EXISTS(SELECT 1 FROM dns_zones z WHERE z.account_id=m.account_id AND z.domain=m.domain) FROM mail_domains m WHERE (?=0 OR m.account_id=?) AND (?=0 OR EXISTS(SELECT 1 FROM accounts a WHERE a.id=m.account_id AND a.node_id=?)) ORDER BY m.domain`, scope, scope, nodeID, nodeID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -440,7 +433,15 @@ func (s *Server) mailFilterDNSAudit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	info, names, err := s.mailAuditDomains(scope)
+	var nodeID int64
+	if scope == 0 { // an administrator: the domains whose mail is on the chosen server
+		server, ok := s.chosenServer(w, r)
+		if !ok {
+			return
+		}
+		nodeID = server.id
+	}
+	info, names, err := s.mailAuditDomains(scope, nodeID)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -474,7 +475,7 @@ func (s *Server) mailFilterDNSRepair(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	info, _, err := s.mailAuditDomains(scope)
+	info, _, err := s.mailAuditDomains(scope, 0)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -546,13 +547,12 @@ func (s *Server) mailFilterSARules(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
 	if r.Method == http.MethodGet {
-		if result, ok := s.mailFilterCall(w, endpoint, nil, "sa.get", map[string]any{"version": r.URL.Query().Get("version")}); ok {
+		if result, ok := s.mailFilterCall(w, server.endpoint, nil, "sa.get", map[string]any{"version": r.URL.Query().Get("version")}); ok {
 			writeJSON(w, 200, result)
 		}
 		return
@@ -566,7 +566,7 @@ func (s *Server) mailFilterSARules(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		action, payload = "sa.restore", map[string]any{"version": body.Version}
 	}
-	result, ok := s.mailFilterCall(w, endpoint, nil, action, payload)
+	result, ok := s.mailFilterCall(w, server.endpoint, nil, action, payload)
 	if !ok {
 		return
 	}
@@ -574,14 +574,13 @@ func (s *Server) mailFilterSARules(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
-// mailFilterAdmin runs an admin-only mail.scan action on the local node.
-func (s *Server) mailFilterAdmin(w http.ResponseWriter, action string, payload map[string]any) (map[string]any, bool) {
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+// mailFilterAdmin runs an admin-only mail.scan action on the chosen server.
+func (s *Server) mailFilterAdmin(w http.ResponseWriter, r *http.Request, action string, payload map[string]any) (map[string]any, bool) {
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return nil, false
 	}
-	return s.mailFilterCall(w, endpoint, nil, action, payload)
+	return s.mailFilterCall(w, server.endpoint, nil, action, payload)
 }
 
 var mailSnapIDRE = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[a-z-]{1,20}$`)
@@ -599,7 +598,7 @@ func (s *Server) mailFilterSnapshots(w http.ResponseWriter, r *http.Request) {
 	}
 	switch op := r.PathValue("op"); {
 	case r.Method == http.MethodGet && id != "":
-		result, ok := s.mailFilterAdmin(w, "snap.export", map[string]any{"id": id})
+		result, ok := s.mailFilterAdmin(w, r, "snap.export", map[string]any{"id": id})
 		if !ok {
 			return
 		}
@@ -612,11 +611,11 @@ func (s *Server) mailFilterSnapshots(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", `attachment; filename="mail-config-`+id+`.tar.gz"`)
 		_, _ = w.Write(raw)
 	case r.Method == http.MethodGet:
-		if result, ok := s.mailFilterAdmin(w, "snap.list", map[string]any{}); ok {
+		if result, ok := s.mailFilterAdmin(w, r, "snap.list", map[string]any{}); ok {
 			writeJSON(w, 200, result)
 		}
 	case r.Method == http.MethodDelete:
-		if result, ok := s.mailFilterAdmin(w, "snap.delete", map[string]any{"id": id}); ok {
+		if result, ok := s.mailFilterAdmin(w, r, "snap.delete", map[string]any{"id": id}); ok {
 			s.mailFilterAudit(r, "mailfilter.snapshot.delete", id, nil)
 			writeJSON(w, 200, result)
 		}
@@ -634,7 +633,7 @@ func (s *Server) mailFilterSnapshots(w http.ResponseWriter, r *http.Request) {
 		for _, f := range body.Files {
 			files = append(files, f)
 		}
-		result, ok := s.mailFilterAdmin(w, "snap."+op, map[string]any{"id": body.ID, "dataB64": body.DataB64, "files": files})
+		result, ok := s.mailFilterAdmin(w, r, "snap."+op, map[string]any{"id": body.ID, "dataB64": body.DataB64, "files": files})
 		if !ok {
 			return
 		}
@@ -643,7 +642,7 @@ func (s *Server) mailFilterSnapshots(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, result)
 	default:
-		result, ok := s.mailFilterAdmin(w, "snap.take", map[string]any{})
+		result, ok := s.mailFilterAdmin(w, r, "snap.take", map[string]any{})
 		if !ok {
 			return
 		}
@@ -686,7 +685,7 @@ func (s *Server) mailFilterMonitors(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case id == "" && r.Method == http.MethodGet:
-		if result, ok := s.mailFilterAdmin(w, "mon.list", map[string]any{}); ok {
+		if result, ok := s.mailFilterAdmin(w, r, "mon.list", map[string]any{}); ok {
 			writeJSON(w, 200, result)
 		}
 	case id == "":
@@ -694,24 +693,24 @@ func (s *Server) mailFilterMonitors(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &body) {
 			return
 		}
-		result, ok := s.mailFilterAdmin(w, "mon.save", map[string]any{"id": body["id"], "name": body["name"], "targets": body["targets"], "hours": body["hours"], "paused": body["paused"]})
+		result, ok := s.mailFilterAdmin(w, r, "mon.save", map[string]any{"id": body["id"], "name": body["name"], "targets": body["targets"], "hours": body["hours"], "paused": body["paused"]})
 		if !ok {
 			return
 		}
 		s.mailFilterAudit(r, "mailfilter.monitor.save", fmt.Sprint(body["name"]), map[string]any{"targets": body["targets"], "hours": body["hours"], "paused": body["paused"]})
 		writeJSON(w, 200, result)
 	case r.Method == http.MethodDelete:
-		if result, ok := s.mailFilterAdmin(w, "mon.delete", map[string]any{"id": id}); ok {
+		if result, ok := s.mailFilterAdmin(w, r, "mon.delete", map[string]any{"id": id}); ok {
 			s.mailFilterAudit(r, "mailfilter.monitor.delete", id, nil)
 			writeJSON(w, 200, result)
 		}
 	case r.Method == http.MethodGet && op == "history":
-		if result, ok := s.mailFilterAdmin(w, "mon.history", map[string]any{"id": id}); ok {
+		if result, ok := s.mailFilterAdmin(w, r, "mon.history", map[string]any{"id": id}); ok {
 			writeJSON(w, 200, result)
 		}
 	// Not by GET: a link could start a check, and GET has no CSRF token.
 	case r.Method == http.MethodPost && (op == "run" || op == "accept"):
-		if result, ok := s.mailFilterAdmin(w, "mon."+op, map[string]any{"id": id}); ok {
+		if result, ok := s.mailFilterAdmin(w, r, "mon."+op, map[string]any{"id": id}); ok {
 			s.mailFilterAudit(r, "mailfilter.monitor."+op, id, nil)
 			writeJSON(w, 200, result)
 		}
@@ -734,7 +733,7 @@ func (s *Server) mailFilterLookup(w http.ResponseWriter, r *http.Request) {
 	if body.Email != "" {
 		action, payload, target = "lookup.email", map[string]any{"email": body.Email}, body.Email
 	}
-	result, ok := s.mailFilterAdmin(w, action, payload)
+	result, ok := s.mailFilterAdmin(w, r, action, payload)
 	if !ok {
 		return
 	}
@@ -754,7 +753,7 @@ func (s *Server) mailFilterAnalyse(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	if result, ok := s.mailFilterAdmin(w, "analyse", map[string]any{"messageB64": body["messageB64"], "sender": body["sender"], "ip": body["ip"]}); ok {
+	if result, ok := s.mailFilterAdmin(w, r, "analyse", map[string]any{"messageB64": body["messageB64"], "sender": body["sender"], "ip": body["ip"]}); ok {
 		writeJSON(w, 200, result)
 	}
 }
@@ -768,7 +767,7 @@ func (s *Server) mailFilterDiag(w http.ResponseWriter, r *http.Request) {
 	extendWriteDeadline(w, 3*time.Minute)
 	switch {
 	case r.PathValue("token") != "":
-		if result, ok := s.mailFilterAdmin(w, "diag.get", map[string]any{"token": r.PathValue("token")}); ok {
+		if result, ok := s.mailFilterAdmin(w, r, "diag.get", map[string]any{"token": r.PathValue("token")}); ok {
 			writeJSON(w, 200, result)
 		}
 	case r.Method == http.MethodPost:
@@ -776,14 +775,14 @@ func (s *Server) mailFilterDiag(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &body) {
 			return
 		}
-		result, ok := s.mailFilterAdmin(w, "diag.create", map[string]any{"domain": body.Domain})
+		result, ok := s.mailFilterAdmin(w, r, "diag.create", map[string]any{"domain": body.Domain})
 		if !ok {
 			return
 		}
 		s.mailFilterAudit(r, "mailfilter.diag.create", strings.ToLower(body.Domain), map[string]any{"address": result["address"]})
 		writeJSON(w, 200, result)
 	default:
-		if result, ok := s.mailFilterAdmin(w, "diag.list", map[string]any{}); ok {
+		if result, ok := s.mailFilterAdmin(w, r, "diag.list", map[string]any{}); ok {
 			writeJSON(w, 200, result)
 		}
 	}
@@ -795,7 +794,7 @@ func (s *Server) mailFilterTestSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if tag := r.PathValue("tag"); tag != "" {
-		if result, ok := s.mailFilterAdmin(w, "testsend.status", map[string]any{"tag": tag}); ok {
+		if result, ok := s.mailFilterAdmin(w, r, "testsend.status", map[string]any{"tag": tag}); ok {
 			writeJSON(w, 200, result)
 		}
 		return
@@ -804,7 +803,7 @@ func (s *Server) mailFilterTestSend(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	result, ok := s.mailFilterAdmin(w, "testsend", map[string]any{"from": body.From, "to": body.To})
+	result, ok := s.mailFilterAdmin(w, r, "testsend", map[string]any{"from": body.From, "to": body.To})
 	if !ok {
 		return
 	}
@@ -817,16 +816,15 @@ func (s *Server) mailFilterUnban(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
 	var body struct{ IP string }
 	if !decode(w, r, &body) {
 		return
 	}
-	result, ok := s.mailFilterCall(w, endpoint, nil, "unban", map[string]any{"ip": body.IP})
+	result, ok := s.mailFilterCall(w, server.endpoint, nil, "unban", map[string]any{"ip": body.IP})
 	if !ok {
 		return
 	}
