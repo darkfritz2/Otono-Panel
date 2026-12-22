@@ -5340,12 +5340,13 @@ function addDestination(enabled) {
 
 // view 'config': schedule, destinations, create; 'restore': the stored backups with restore and download.
 async function renderBackups(content, view = 'config') {
-  const [data, accounts, settings, destinations, rebuild] = await Promise.all([
+  const [data, accounts, settings, destinations, rebuild, sealing] = await Promise.all([
     api('/api/backups'),
     api('/api/accounts'),
     api('/api/backups/settings'),
     api('/api/backup-destinations'),
     view === 'config' ? api('/api/server/panel-restore').catch(() => ({})) : {},
+    view === 'config' ? api('/api/server/panel-backup-key').catch(() => ({})) : {},
   ]);
   if (view === 'restore') {
     content.innerHTML = head(
@@ -5401,7 +5402,7 @@ async function renderBackups(content, view = 'config') {
         { value: 'restic', label: 'restic (deduplicated, faster for many files)' },
       ])}<div>${check('bk-compressed', 'Compress backup archive', settings.compressed)}<br>${check('bk-encrypt', 'Encrypt offsite archive (AES-256)', settings.encrypt)}</div></div>
       <h3 style="margin-top:14px">Files</h3>
-      <div>${check('bk-suspended', 'Back up suspended accounts', settings.includeSuspended)}<br>${check('bk-logs', "Back up access logs (each site's current and rotated logs; kept for download, not restored over live logs)", settings.includeLogs)}<br>${check('bk-system', '<b>Back up System Files</b>: send the daily panel backup (panel database and /etc/otono) to the destinations, recommended for rebuilding the server', settings.systemFiles)}<div class="small muted" style="margin-left:18px">The copy holds the database password, the 2FA key and the TLS keys, unencrypted: use only destinations you trust. Each destination keeps the newest 14.</div></div>
+      <div>${check('bk-suspended', 'Back up suspended accounts', settings.includeSuspended)}<br>${check('bk-logs', "Back up access logs (each site's current and rotated logs; kept for download, not restored over live logs)", settings.includeLogs)}<br>${check('bk-system', '<b>Back up System Files</b>: send the daily panel backup (panel database and /etc/otono) to the destinations, recommended for rebuilding the server', settings.systemFiles)}<div class="small muted" style="margin-left:18px">The copy holds the database password, the 2FA key and the TLS keys${sealing.encrypted ? '. It is encrypted: only your recovery key opens it.' : ', unencrypted: use only destinations you trust.'} Each destination keeps the newest 14.${sealing.encrypted === undefined ? '' : ` <button class="btn sm" id="bk-seal">${sealing.encrypted ? 'New recovery key' : 'Encrypt it'}</button>${sealing.encrypted ? ' <button class="btn sm" id="bk-unseal">Stop encrypting</button>' : ''}`}</div></div>
       <div class="field" style="margin-top:10px"><label>Accounts left out of scheduled backups</label><div>${excluded.map((a) => `<span class="badge" style="margin-right:6px">${esc(a.username)} <a href="#" data-bk-include="${a.id}" title="Back up again">✕</a></span>`).join('') || '<span class="small muted">None: every account is backed up.</span>'}</div>
         <div style="display:flex;gap:6px;margin-top:6px"><input id="bk-exclude-q" placeholder="Search accounts" style="max-width:200px"><select id="bk-exclude">${excludable.map((a) => `<option value="${a.id}">${esc(a.username)}${a.domain ? ` (${esc(a.domain)})` : ''}</option>`).join('')}</select><button class="btn sm" id="bk-exclude-go">Leave out</button></div></div>
       <div class="small muted" style="margin-top:10px">last run: ${settings.lastRun && settings.lastRun !== '0001-01-01T00:00:00Z' ? new Date(settings.lastRun).toLocaleString() : 'never'}<br>${esc(settings.lastResult || '')}</div>
@@ -5410,7 +5411,7 @@ async function renderBackups(content, view = 'config') {
     content.innerHTML += `<p class="small muted">${data.items.length} stored backup(s). <a href="/restore">Restore or download them</a>.</p>`;
   }
   if (view === 'restore')
-    content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Account</th><th>Kind</th><th>Status</th><th>Size</th><th>Offsite</th><th>Storage</th><th>Path</th><th>Checksum</th><th>Created</th><th></th></tr></thead><tbody>${data.items.map((b) => `<tr><td>${esc(b.account)}${b.accountId ? '' : `<div class="small muted">${esc(b.username)} · terminated</div>`}</td><td>${esc(b.kind || 'full')}</td><td>${badge(b.status)}</td><td>${b.sizeMb} MB</td><td>${b.uploads || 0}</td><td class="mono small">${b.encryptedPath ? '🔒 encrypted' : b.archiveFormat || 'plaintext'}</td><td class="mono small">${esc(b.archivePath || b.path)}</td><td class="mono small">${esc(b.checksum)}</td><td class="small">${new Date(b.createdAt).toLocaleString()}</td><td>${b.status === 'completed' ? `<a class="btn sm" href="/api/backups/${b.id}/download">Download</a> <button class="btn sm" data-backup-wizard="${b.id}">Wizard</button> ${b.accountId ? `<button class="btn sm" data-restore="${b.id}">Restore</button> ` : `<button class="btn sm" data-restore-account="${b.id}">Restore account</button> `}<button class="btn sm" data-archive="${b.id}">Archive</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No backups.</td></tr>'}</tbody></table></div>`;
+    content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Account</th><th>Kind</th><th>Status</th><th>Size</th><th>Offsite</th><th>Storage</th><th>Path</th><th>Checksum</th><th>Created</th><th></th></tr></thead><tbody>${data.items.map((b) => `<tr><td>${esc(b.account)}${b.accountId ? '' : `<div class="small muted">${esc(b.username)} · terminated</div>`}</td><td>${esc(b.kind || 'full')}</td><td>${badge(b.status)}${b.pinned ? ' <span class="badge">pinned</span>' : ''}</td><td>${b.sizeMb} MB</td><td>${b.uploads || 0}</td><td class="mono small">${b.encryptedPath ? '🔒 encrypted' : b.archiveFormat || 'plaintext'}</td><td class="mono small">${esc(b.archivePath || b.path)}</td><td class="mono small">${esc(b.checksum)}</td><td class="small">${new Date(b.createdAt).toLocaleString()}</td><td>${b.status === 'completed' ? `<a class="btn sm" href="/api/backups/${b.id}/download">Download</a> <button class="btn sm" data-backup-wizard="${b.id}">Wizard</button> ${b.accountId ? `<button class="btn sm" data-restore="${b.id}">Restore</button> ` : `<button class="btn sm" data-restore-account="${b.id}">Restore account</button> `}<button class="btn sm" data-archive="${b.id}">Archive</button> <button class="btn sm" data-pin="${b.id}" data-on="${b.pinned ? 1 : 0}" title="A pinned backup is never removed by retention">${b.pinned ? 'Unpin' : 'Pin'}</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No backups.</td></tr>'}</tbody></table></div>`;
   if (view === 'restore')
     document.getElementById('upload-backup').onclick = () =>
       openModal(
@@ -5457,6 +5458,50 @@ async function renderBackups(content, view = 'config') {
       toast('Backup schedule saved');
       renderPage();
     };
+    const sealButton = (id, action, title, text) => {
+      const button = document.getElementById(id);
+      if (button)
+        button.onclick = () =>
+          openModal(
+            title,
+            text,
+            field('password', 'Your password', '', 'password'),
+            async (v) => {
+              const r = await api('/api/server/panel-backup-key', {
+                method: 'POST',
+                body: JSON.stringify({ action, password: v.password }),
+              });
+              if (!r.key) {
+                toast('Panel backups are sent unencrypted from now on');
+                return renderPage();
+              }
+              openModal(
+                'Your recovery key',
+                'Write it down or print it, and keep it away from this server. It is shown only now. Without it nobody can open the encrypted panel backups, and a lost server cannot be rebuilt from them.',
+                `<p class="mono" style="font-size:1.15em;user-select:all;word-break:break-all">${esc(r.key)}</p><label class="small"><input type="checkbox" required> I have stored the recovery key</label>`,
+                async () => {},
+                'Done',
+              );
+              document.getElementById('cancel').remove(); // the key is in use already
+              renderPage();
+            },
+            title,
+          );
+    };
+    sealButton(
+      'bk-seal',
+      'create',
+      sealing.encrypted ? 'New recovery key' : 'Encrypt the panel backup',
+      sealing.encrypted
+        ? 'Copies sent from now on open with the new key only. Copies already at the destinations still need the old one: keep it until they are gone.'
+        : 'Makes a recovery key. Copies sent from now on are encrypted with it. Unencrypted copies already at the destinations stay until newer ones replace them.',
+    );
+    sealButton(
+      'bk-unseal',
+      'remove',
+      'Stop encrypting',
+      'Copies sent from now on are not encrypted. Copies already at the destinations still need the recovery key: keep it until they are gone.',
+    );
     const backupSwitch = async (id, enabled) => {
       await api(`/api/accounts/${id}/backup-enabled`, { method: 'PUT', body: JSON.stringify({ enabled }) });
       toast(enabled ? 'Account backed up again' : 'Account left out of scheduled backups');
@@ -5549,6 +5594,21 @@ async function renderBackups(content, view = 'config') {
         if (!confirm('Restore this backup over the account home and databases?')) return;
         await api(`/api/backups/${b.dataset.restore}/restore`, { method: 'POST' });
         toast('Restore queued');
+      }),
+  );
+  content.querySelectorAll('[data-pin]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        const pinned = b.dataset.on === '0';
+        if (!pinned && !confirm('Unpin this backup? The next clean-up removes it when newer backups fill its place.'))
+          return;
+        try {
+          await api(`/api/backups/${b.dataset.pin}/pin`, { method: 'PUT', body: JSON.stringify({ pinned }) });
+          toast(pinned ? 'Backup pinned: it stays until you unpin it' : 'Backup unpinned');
+          renderPage();
+        } catch (e) {
+          toast(e.message);
+        }
       }),
   );
   content.querySelectorAll('[data-archive]').forEach(

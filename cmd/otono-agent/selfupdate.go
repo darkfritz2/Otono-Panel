@@ -726,7 +726,8 @@ var panelBackupNameRE = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
 
 // panelBackupPack is the op panel.backup.pack: the complete copy <name> as one file,
 // <folder>/otono-panel-<name>.tar (panel.sql, config.tar.gz, manifest.json), for upload to
-// the backup destinations. Made once; the folder's pruning removes it with the copy.
+// the backup destinations, encrypted when there is a recovery key (backup_seal.go). Made once; the
+// folder's pruning removes it with the copy.
 func panelBackupPack(payload map[string]any) (map[string]any, error) {
 	name := str(payload, "name")
 	if !panelBackupNameRE.MatchString(name) {
@@ -739,19 +740,19 @@ func panelBackupPack(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("panel backup not found or not complete")
 	}
 	file := filepath.Join(dir, "otono-panel-"+name+".tar")
-	if _, err := os.Stat(file); err == nil {
-		return map[string]any{"path": file}, nil
-	}
-	tmp := file + ".part"
-	if out, err := exec.Command("tar", "-cf", tmp, "-C", dir, "panel.sql", "config.tar.gz", "manifest.json").CombinedOutput(); err != nil {
-		_ = os.Remove(tmp)
-		return nil, fmt.Errorf("pack: %s", lastLines(strings.TrimSpace(string(out)), 2))
-	}
-	_ = os.Chmod(tmp, 0600) // it holds the database password and the 2FA key
-	if err := os.Rename(tmp, file); err != nil {
+	path, err := sealPanelCopy(file, func() error {
+		tmp := file + ".part"
+		if out, err := exec.Command("tar", "-cf", tmp, "-C", dir, "panel.sql", "config.tar.gz", "manifest.json").CombinedOutput(); err != nil {
+			_ = os.Remove(tmp)
+			return fmt.Errorf("pack: %s", lastLines(strings.TrimSpace(string(out)), 2))
+		}
+		_ = os.Chmod(tmp, 0600) // it holds the database password and the 2FA key
+		return os.Rename(tmp, file)
+	})
+	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"path": file}, nil
+	return map[string]any{"path": path}, nil
 }
 
 // panelBackupList is the op panel.backups: the folders, newest first, with their size.

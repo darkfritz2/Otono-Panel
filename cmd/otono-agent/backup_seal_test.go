@@ -1,0 +1,230 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// useTestKeys points both keys at a temporary folder: a test must never make or read the server's.
+func useTestKeys(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldKey, oldSeal := backupKeyPath, panelSealKeyPath
+	backupKeyPath, panelSealKeyPath = filepath.Join(dir, "backup.key"), filepath.Join(dir, "panel-backup.key")
+	t.Cleanup(func() { backupKeyPath, panelSealKeyPath = oldKey, oldSeal })
+	return dir
+}
+
+// folderRemote serves the files of a local folder as a destination.
+func folderRemote(folder string) remoteDir {
+	return remoteDir{
+		list: func() ([]remoteFile, error) {
+			entries, err := os.ReadDir(folder)
+			files := []remoteFile{}
+			for _, e := range entries {
+				info, _ := e.Info()
+				files = append(files, remoteFile{e.Name(), info.Size()})
+			}
+			return files, err
+		},
+		copy: func(f remoteFile, to string) error {
+			raw, err := os.ReadFile(filepath.Join(folder, f.Name))
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(to, raw, 0600)
+		},
+	}
+}
+
+// The panel backup: sealed with the recovery key, opened again with it as a person types it, and
+// refused when anything about it is not as it was made.
+func TestSealedPanelBackup(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	dir := useTestKeys(t)
+	remote := filepath.Join(dir, "remote")
+	_ = os.Mkdir(remote, 0700)
+	oldPanel := panelRestoreDir
+	panelRestoreDir = filepath.Join(dir, "restore")
+	defer func() { panelRestoreDir = oldPanel }()
+	const stamp = "20261220T162729Z"
+	file, packed := filepath.Join(remote, "otono-panel-"+stamp+".tar"), 0
+	pack := func() error {
+		packed++
+		manifest := filepath.Join(dir, "manifest.json")
+		if err := os.WriteFile(manifest, []byte(`{"format":"otono-panel-backup","created":"`+stamp+`"}`), 0600); err != nil {
+			return err
+		}
+		out, err := exec.Command("tar", "-cf", file, "-C", dir, "manifest.json").CombinedOutput()
+		if err != nil {
+			return errors.New(string(out))
+		}
+		return nil
+	}
+	if got, err := sealPanelCopy(file, pack); err != nil || got != file || packed != 1 {
+		t.Fatalf("without a key the copy stays plain: %q, %v", got, err)
+	}
+	made, err := panelBackupKey(map[string]any{"action": "create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := made["key"].(string)
+	sealed, err := sealPanelCopy(file, pack)
+	if err != nil || sealed != file+".enc" || fileExists(file) || !fileExists(sealed+".hmac") {
+		t.Fatalf("sealed: %q, %v", sealed, err)
+	}
+	if _, err := sealPanelCopy(file, pack); err != nil || packed != 1 {
+		t.Errorf("a sealed copy was made again (%d), %v", packed, err)
+	}
+	fetch := func(name, typed string) (string, error) {
+		res, err := remoteAction("fetch", folderRemote(remote), map[string]any{"name": name, "recoveryKey": typed})
+		if err != nil {
+			return "", err
+		}
+		return res["path"].(string), nil
+	}
+	base := filepath.Base(sealed)
+	path, err := fetch(base, " "+strings.ToLower(strings.ReplaceAll(key, "-", " "))+"\n")
+	if err != nil || path != filepath.Join(panelRestoreDir, "otono-panel-"+stamp+".tar") || panelRestoreCheck(path) != nil {
+		t.Fatalf("open: %q, %v", path, err)
+	}
+	_ = os.Remove(path)
+	for _, typed := range []string{"", "not a key", strings.Repeat("ABCD", 8)} {
+		if _, err := fetch(base, typed); err == nil {
+			t.Errorf("opened with the key %q", typed)
+		}
+	}
+	// An older copy under a newer name, with its own valid MAC.
+	newer := "otono-panel-20261221T162729Z.tar.enc"
+	for _, ext := range []string{"", ".hmac"} {
+		raw, _ := os.ReadFile(sealed + ext)
+		_ = os.WriteFile(filepath.Join(remote, newer+ext), raw, 0600)
+	}
+	if _, err := fetch(newer, key); err == nil || !strings.Contains(err.Error(), "not when its name says") {
+		t.Errorf("a renamed old copy: %v", err)
+	}
+	raw, _ := os.ReadFile(sealed)
+	raw[len(raw)/2] ^= 1
+	_ = os.WriteFile(sealed, raw, 0600)
+	if _, err := fetch(base, key); err == nil {
+		t.Error("a changed copy was opened")
+	}
+	_ = os.Remove(sealed + ".hmac")
+	if _, err := fetch(base, key); err == nil || !strings.Contains(err.Error(), ".hmac") {
+		t.Errorf("a copy without its MAC: %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(panelRestoreDir, ".*")); len(left) != 0 {
+		t.Errorf("left behind (the typed key must not stay): %v", left)
+	}
+	// A new key: the copy is packed and sealed again, and the old key no longer opens it.
+	if _, err := panelBackupKey(map[string]any{"action": "create"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sealPanelCopy(file, pack); err != nil || packed != 2 {
+		t.Fatalf("after a new key: packed %d times, %v", packed, err)
+	}
+	if _, err := fetch(base, key); err == nil {
+		t.Error("the old key opens the new copy")
+	}
+}
+
+// An account's encrypted backup comes back from a destination on a server that has the backup key.
+func TestSealedAccountBackup(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	const user, stamp = "zzseal", "20261220T024100Z"
+	made := filepath.Join("/var/backups/otono/encrypted", user)
+	if fileExists(made) {
+		t.Fatal(made + " exists")
+	}
+	defer os.RemoveAll(made)
+	dir := useTestKeys(t)
+	oldDirs := migrationDirs
+	migrationDirs = []string{dir, filepath.Join(dir, "in")}
+	defer func() { migrationDirs = oldDirs }()
+	snapshot := filepath.Join(dir, stamp)
+	_ = os.MkdirAll(filepath.Join(snapshot, "homedir"), 0700)
+	_ = os.WriteFile(filepath.Join(snapshot, "manifest.json"), []byte(`{"format":"otono-backup","version":1,"account":"`+user+`","domain":"zz.test"}`), 0600)
+	_ = os.Symlink(stamp+"/x", filepath.Join(snapshot, "homedir", "link"))
+	sealed, _, err := encryptBackupSnapshot(snapshot, user, stamp)
+	if err != nil || filepath.Base(sealed) != "cpmove-"+user+"-"+stamp+".tar.gz.enc" {
+		t.Fatalf("%q, %v", sealed, err)
+	}
+	list, err := remoteAction("list", folderRemote(made), map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accounts := list["accounts"].([]map[string]any)
+	if len(accounts) != 1 || accounts[0]["username"] != user || accounts[0]["encrypted"] != true || list["other"] != 0 {
+		t.Fatalf("listed as %v", list)
+	}
+	payload := map[string]any{"name": filepath.Base(sealed)}
+	res, err := remoteAction("fetch", folderRemote(made), payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := res["path"].(string)
+	if filepath.Base(path) != "fetched-cpmove-"+user+"-"+stamp+".tar.gz" {
+		t.Errorf("fetched as %s", path)
+	}
+	if out, _ := exec.Command("tar", "-tvzf", path, "cpmove-"+user+"/homedir/link").Output(); !strings.HasSuffix(strings.TrimSpace(string(out)), "-> "+stamp+"/x") {
+		t.Errorf("the target of a symbolic link changed: %s", out)
+	}
+	if err := os.WriteFile(backupKeyPath, []byte("another server's\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remoteAction("fetch", folderRemote(made), payload); err == nil || !strings.Contains(err.Error(), "panel is restored") {
+		t.Errorf("another server's key: %v", err)
+	}
+}
+
+// The check after an upload: a copy that differs is an error, for a file and for a folder.
+func TestUploadVerified(t *testing.T) {
+	dir := t.TempDir()
+	local, there := filepath.Join(dir, "local"), filepath.Join(dir, "there")
+	for _, d := range []string{local, there} {
+		_ = os.MkdirAll(filepath.Join(d, "sub"), 0700)
+		_ = os.WriteFile(filepath.Join(d, "a.tar"), []byte("whole"), 0600)
+		_ = os.WriteFile(filepath.Join(d, "sub", "b"), []byte("b"), 0600)
+	}
+	_ = os.Symlink("a.tar", filepath.Join(local, "link"))
+	_ = os.Symlink("a.tar", filepath.Join(there, "link"))
+	conf := filepath.Join(dir, "rclone.conf")
+	_ = os.WriteFile(conf, []byte("[dest]\ntype = local\n"), 0600)
+	_, rcloneErr := exec.LookPath("rclone")
+	check := func(want bool) {
+		t.Helper()
+		got := map[string]error{
+			"rsync file":   verifyRsyncUpload(filepath.Join(local, "a.tar"), filepath.Join(there, "a.tar"), nil),
+			"rsync folder": verifyRsyncUpload(local+"/", there, nil),
+		}
+		if rcloneErr == nil {
+			var how string
+			how, got["rclone file"] = verifyRcloneUpload(conf, filepath.Join(local, "a.tar"), "dest:"+there)
+			if want && how != "checksum" {
+				t.Errorf("checked by %q", how)
+			}
+			_, got["rclone folder"] = verifyRcloneUpload(conf, local, "dest:"+there)
+		}
+		for name, err := range got {
+			if (err == nil) != want {
+				t.Errorf("%s: %v, want the same = %v", name, err, want)
+			}
+		}
+	}
+	check(true)
+	_ = os.WriteFile(filepath.Join(there, "a.tar"), []byte("wh0le"), 0600) // same size, other bytes
+	check(false)
+	_ = os.Remove(filepath.Join(there, "a.tar"))
+	check(false)
+}

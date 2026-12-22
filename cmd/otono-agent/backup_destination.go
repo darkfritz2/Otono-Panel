@@ -273,8 +273,11 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 			if out, err := exec.Command("rsync", append(slices.Clone(args), source, to)...).CombinedOutput(); err != nil {
 				return nil, fmt.Errorf("rsync upload: %s", strings.TrimSpace(string(out)))
 			}
+			if err := verifyRsyncUpload(source, to, sshOpts); err != nil {
+				return nil, err
+			}
 		}
-		return map[string]any{"remotePath": target + "/" + filepath.Base(local)}, nil
+		return map[string]any{"remotePath": target + "/" + filepath.Base(local), "verified": "checksum"}, nil
 	}
 	dir, err := os.MkdirTemp("/var/lib/otono-agent", "dest-")
 	if err != nil {
@@ -329,18 +332,52 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("local path is outside backup storage")
 	}
 	// copyto names the target file itself; copy takes a target folder.
-	remote = strings.TrimSuffix(remote, "/") + "/" + filepath.Base(local)
-	command := "copy"
+	folder := strings.TrimSuffix(remote, "/")
+	remote = folder + "/" + filepath.Base(local)
+	command, checkIn := "copy", remote
 	if info, err := os.Stat(local); err == nil && !info.IsDir() {
-		command = "copyto"
+		command, checkIn = "copyto", folder
 	}
 	if out, err := exec.Command("rclone", "--config", configPath, command, local, remote).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("rclone upload: %s", strings.TrimSpace(string(out)))
+	}
+	verified, err := verifyRcloneUpload(configPath, local, checkIn)
+	if err != nil {
+		return nil, err
 	}
 	if fileExists(backupMACPath(local)) {
 		if out, err := exec.Command("rclone", "--config", configPath, "copyto", backupMACPath(local), backupMACPath(remote)).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("rclone upload: %s", strings.TrimSpace(string(out)))
 		}
 	}
-	return map[string]any{"remotePath": remote}, nil
+	return map[string]any{"remotePath": remote, "verified": verified}, nil
+}
+
+// verifyRsyncUpload reads the copy at the destination again and compares every checksum: the upload's
+// own check ends before the other side has written the file to its disk.
+func verifyRsyncUpload(source, to string, sshOpts []string) error {
+	cmd := exec.Command("rsync", "-rlcn", "--out-format=%n", "-e", "ssh "+strings.Join(sshOpts, " "), source, to)
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("the copy at the destination could not be checked: %v", err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line != "" && !strings.HasPrefix(line, "skipping non-regular file") {
+			return errors.New("the copy at the destination differs from the backup: " + line)
+		}
+	}
+	return nil
+}
+
+// verifyRcloneUpload compares the copy in folder with local and says how: by checksum, or by size where
+// the destination has no checksums (FTP, most WebDAV servers).
+func verifyRcloneUpload(configPath, local, folder string) (string, error) {
+	out, err := exec.Command("rclone", "--config", configPath, "check", local, folder, "--one-way").CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("the copy at the destination differs from the backup: %s", lastLines(strings.TrimSpace(string(out)), 3))
+	}
+	if strings.Contains(string(out), "hashes could not be checked") {
+		return "size", nil
+	}
+	return "checksum", nil
 }

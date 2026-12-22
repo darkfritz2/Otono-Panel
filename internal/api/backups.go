@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"otonopanel/v3/internal/backupssched"
+	"otonopanel/v3/internal/security"
 )
 
 // getBackupSettings returns the schedule, retention and the last run.
@@ -115,6 +116,38 @@ func (s *Server) saveBackupSettings(w http.ResponseWriter, r *http.Request) {
 		"daily": body.DailyEnabled, "weekly": body.WeeklyEnabled, "monthly": body.MonthlyEnabled, "keep": []int{body.DailyKeep, body.WeeklyKeep, body.MonthlyKeep},
 		"suspended": body.IncludeSuspended, "logs": body.IncludeLogs, "systemFiles": body.SystemFiles})
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// pinBackup: PUT /api/backups/{id}/pin {pinned}. Retention leaves a pinned backup and its copies at the
+// destinations alone, and does not count it.
+func (s *Server) pinBackup(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	id, ok := parseID(r)
+	if !ok {
+		writeError(w, 400, "invalid_id", "Invalid backup")
+		return
+	}
+	var body struct{ Pinned *bool }
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Pinned == nil {
+		writeError(w, 400, "validation_failed", "Say whether the backup is pinned")
+		return
+	}
+	var username string
+	if err := s.Store.DB.QueryRow("SELECT username FROM backups WHERE id=? AND type<>'home' AND status='completed'", id).Scan(&username); err != nil {
+		writeError(w, 404, "not_found", "No finished backup of the server has this number")
+		return
+	}
+	if _, err := s.Store.DB.Exec("UPDATE backups SET pinned=? WHERE id=?", *body.Pinned, id); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "backup.pin", "backup", security.Itoa(id), map[string]any{"pinned": *body.Pinned, "account": username})
+	writeJSON(w, 200, map[string]any{"pinned": *body.Pinned})
 }
 
 // runBackupSchedule queues a scheduled backup run now, unless one is queued already.

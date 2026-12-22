@@ -20,8 +20,8 @@ import (
 )
 
 var (
-	remoteAccountRE = regexp.MustCompile(`^cpmove-([a-z][a-z0-9_]{0,31})-(\d{8}T\d{6}Z)\.tar(?:\.gz)?$`)
-	remotePanelRE   = regexp.MustCompile(`^otono-panel-(\d{8}T\d{6}Z)\.tar$`)
+	remoteAccountRE = regexp.MustCompile(`^cpmove-([a-z][a-z0-9_]{0,31})-(\d{8}T\d{6}Z)\.tar(?:\.gz)?(\.enc)?$`)
+	remotePanelRE   = regexp.MustCompile(`^otono-panel-(\d{8}T\d{6}Z)\.tar(\.enc)?$`)
 	// A line of rsync --list-only: mode, size, date, time, name. Only regular files.
 	rsyncListRE = regexp.MustCompile(`^-\S+\s+([\d,.]+)\s+\d{4}/\d\d/\d\d\s+\d\d:\d\d:\d\d\s+(.+)$`)
 )
@@ -131,7 +131,7 @@ func remoteAction(action string, dir remoteDir, payload map[string]any) (map[str
 	}
 	for _, f := range files {
 		if f.Name == name {
-			path, err := remoteFetch(dir, f)
+			path, err := remoteFetch(dir, files, f, str(payload, "recoveryKey"))
 			if err != nil {
 				return nil, err
 			}
@@ -142,19 +142,19 @@ func remoteAction(action string, dir remoteDir, payload map[string]any) (map[str
 }
 
 // remoteBackups sorts a listing into panel copies and account archives, newest first. other counts
-// what this page cannot restore: encrypted archives carry no account name.
+// what this page cannot restore: encrypted archives from before 2026-12-22 carry no account name.
 func remoteBackups(files []remoteFile) map[string]any {
 	panel, accounts := []map[string]any{}, []map[string]any{}
 	exists := map[string]bool{}
 	encrypted, other := 0, 0
 	for _, f := range files {
 		if m := remotePanelRE.FindStringSubmatch(f.Name); m != nil {
-			panel = append(panel, map[string]any{"name": f.Name, "stamp": m[1], "sizeBytes": f.Size})
+			panel = append(panel, map[string]any{"name": f.Name, "stamp": m[1], "sizeBytes": f.Size, "encrypted": m[2] != ""})
 		} else if m := remoteAccountRE.FindStringSubmatch(f.Name); m != nil {
 			if _, known := exists[m[1]]; !known {
 				exists[m[1]] = linuxUserExists(m[1])
 			}
-			accounts = append(accounts, map[string]any{"name": f.Name, "username": m[1], "stamp": m[2], "sizeBytes": f.Size, "userExists": exists[m[1]]})
+			accounts = append(accounts, map[string]any{"name": f.Name, "username": m[1], "stamp": m[2], "sizeBytes": f.Size, "userExists": exists[m[1]], "encrypted": m[3] != ""})
 		} else if strings.HasSuffix(f.Name, ".enc") {
 			encrypted++
 		} else if !strings.HasSuffix(f.Name, ".hmac") {
@@ -169,11 +169,18 @@ func remoteBackups(files []remoteFile) map[string]any {
 }
 
 // remoteFetch copies one file to this server: a panel copy into panelRestoreDir, an account archive
-// where a restore reads archives. The name appears only when the file is whole.
-func remoteFetch(dir remoteDir, f remoteFile) (string, error) {
-	folder, name := migrationDirs[1], remoteFetchedPrefix+f.Name
-	if remotePanelRE.MatchString(f.Name) {
-		folder, name = panelRestoreDir, f.Name
+// where a restore reads archives. The name appears only when the file is whole, and an encrypted copy is
+// there decrypted: an account's with this server's backup.key, the panel's with the recovery key.
+func remoteFetch(dir remoteDir, files []remoteFile, f remoteFile, typedKey string) (string, error) {
+	plain, sealed := strings.CutSuffix(f.Name, sealedSuffix)
+	folder, name := migrationDirs[1], remoteFetchedPrefix+plain
+	panel := remotePanelRE.FindStringSubmatch(f.Name)
+	if panel != nil {
+		folder, name = panelRestoreDir, plain
+	}
+	need := f.Size
+	if sealed {
+		need *= 2
 	}
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		return "", err
@@ -185,7 +192,7 @@ func remoteFetch(dir remoteDir, f remoteFile) (string, error) {
 	if err := syscall.Statfs(folder, &disk); err != nil {
 		return "", err
 	}
-	if int64(disk.Bavail)*int64(disk.Bsize)-1<<30 < f.Size {
+	if int64(disk.Bavail)*int64(disk.Bsize)-1<<30 < need {
 		return "", errors.New("not enough free disk space for " + f.Name)
 	}
 	part, final := filepath.Join(folder, "."+name+".part"), filepath.Join(folder, name)
@@ -197,6 +204,17 @@ func remoteFetch(dir remoteDir, f remoteFile) (string, error) {
 	if err != nil || !info.Mode().IsRegular() || info.Size() != f.Size {
 		return "", errors.New(f.Name + " did not arrive whole; try again")
 	}
+	if sealed {
+		if part, err = remoteOpen(dir, files, f, part, panel != nil, typedKey); err != nil {
+			return "", err
+		}
+		defer os.Remove(part)
+		if panel != nil {
+			if err := checkPanelStamp(part, panel[1]); err != nil {
+				return "", err
+			}
+		}
+	}
 	// The name is the destination's word: the archive itself must be this panel's, of that account.
 	if m := remoteAccountRE.FindStringSubmatch(f.Name); m != nil {
 		if _, own := otonoSnapshotArchive(part, m[1]); !own {
@@ -207,6 +225,38 @@ func remoteFetch(dir remoteDir, f remoteFile) (string, error) {
 		return "", err
 	}
 	return final, os.Rename(part, final)
+}
+
+// remoteOpen fetches the MAC of the encrypted copy at part and returns the decrypted file.
+func remoteOpen(dir remoteDir, files []remoteFile, f remoteFile, part string, panel bool, typedKey string) (string, error) {
+	key := backupKeyPath
+	if panel {
+		path, err := writeRecoveryKey(filepath.Dir(part), typedKey)
+		if err != nil {
+			return "", err
+		}
+		defer os.Remove(path)
+		key = path
+	} else if !fileExists(key) {
+		return "", errors.New("this server has no backup key: restore the panel first, its backup brings the key back")
+	}
+	i := slices.IndexFunc(files, func(m remoteFile) bool { return m.Name == backupMACPath(f.Name) })
+	if i < 0 || files[i].Size > 1024 {
+		return "", errors.New(f.Name + " has no .hmac file beside it: whether it was changed cannot be checked")
+	}
+	mac := backupMACPath(part)
+	defer os.Remove(mac)
+	if err := dir.copy(files[i], mac); err != nil {
+		return "", err
+	}
+	out := part + ".open"
+	if err := openSealed(part, out, key); err != nil {
+		if panel {
+			return "", fmt.Errorf("%s does not open with this recovery key, or it was changed (%w)", f.Name, err)
+		}
+		return "", fmt.Errorf("%s: %w. Another server's archive opens after its panel is restored here", f.Name, err)
+	}
+	return out, nil
 }
 
 // remoteDrop removes an archive that remoteFetch brought here, after its restore.

@@ -14,8 +14,8 @@ import (
 )
 
 var (
-	remoteArchiveRE  = regexp.MustCompile(`^cpmove-([a-z][a-z0-9_]{0,31})-\d{8}T\d{6}Z\.tar(?:\.gz)?$`)
-	remotePanelTarRE = regexp.MustCompile(`^otono-panel-\d{8}T\d{6}Z\.tar$`)
+	remoteArchiveRE  = regexp.MustCompile(`^cpmove-([a-z][a-z0-9_]{0,31})-\d{8}T\d{6}Z\.tar(?:\.gz)?(?:\.enc)?$`)
+	remotePanelTarRE = regexp.MustCompile(`^otono-panel-\d{8}T\d{6}Z\.tar(?:\.enc)?$`)
 )
 
 // destinationPayload reads a destination, with its login, for an agent call.
@@ -168,7 +168,7 @@ func (s *Server) restoreRemoteAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, map[string]any{"queued": len(body.Names)})
 }
 
-// restoreRemotePanel: POST /api/backup-destinations/{id}/restore-panel {name, password}. Replaces
+// restoreRemotePanel: POST /api/backup-destinations/{id}/restore-panel {name, password, recoveryKey}. Replaces
 // this panel's database and settings, users and passwords included, so it asks for a signed-in
 // administrator's password and works only while the panel has no accounts.
 func (s *Server) restoreRemotePanel(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +179,7 @@ func (s *Server) restoreRemotePanel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "forbidden", "Sign in to the panel to restore it")
 		return
 	}
-	var body struct{ Name, Password string }
+	var body struct{ Name, Password, RecoveryKey string }
 	if !decode(w, r, &body) {
 		return
 	}
@@ -207,12 +207,47 @@ func (s *Server) restoreRemotePanel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	payload["action"], payload["name"] = "start", body.Name
+	payload["action"], payload["name"], payload["recoveryKey"] = "start", body.Name, body.RecoveryKey
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "panel.restore", "backup_destination", destination, map[string]any{"name": body.Name, "ip": clientIP(r)})
 	extendWriteDeadline(w, 6*time.Hour) // the copy is fetched first
 	if result, ok := s.serverCall(w, "panel.restore", payload); ok {
 		writeJSON(w, 202, result)
 	}
+}
+
+// panelBackupKey: GET /api/server/panel-backup-key says whether the uploaded panel backups are encrypted;
+// POST {action: create|remove, password} changes it. The new recovery key is in this answer only: with it
+// and a copy the whole panel can be read, so it needs a signed-in administrator's password.
+func (s *Server) panelBackupKey(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	action := "status"
+	if r.Method == http.MethodPost {
+		if sessionFrom(r) == nil {
+			writeError(w, 403, "forbidden", "Sign in to the panel to change the encryption of its backup")
+			return
+		}
+		var body struct{ Action, Password string }
+		if !decode(w, r, &body) {
+			return
+		}
+		if action = body.Action; action != "create" && action != "remove" {
+			writeError(w, 400, "validation_failed", "Action must be create or remove")
+			return
+		}
+		if !s.confirmPassword(w, r, currentUser(r), body.Password) {
+			return
+		}
+	}
+	result, ok := s.serverCall(w, "panel.backup.key", map[string]any{"action": action})
+	if !ok {
+		return
+	}
+	if action != "status" {
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "panel.backup.key", "server", "", map[string]any{"action": action, "ip": clientIP(r)})
+	}
+	writeJSON(w, 200, result)
 }
 
 // panelRestore: GET /api/server/panel-restore is the state of the last run; POST runs the last step

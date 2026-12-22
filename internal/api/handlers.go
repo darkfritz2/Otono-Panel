@@ -1336,9 +1336,9 @@ func (s *Server) listBackups(w http.ResponseWriter, r *http.Request) {
 	}
 	// A terminated account's backups (account_id NULL) stay listed for the administrator
 	// until retention removes them; shortcut: one node, their node is the first one.
-	rows, err := s.Store.DB.Query(`SELECT b.id,COALESCE(b.account_id,0),COALESCE(a.domain,b.domain),b.username,b.type,b.kind,b.status,b.path,b.encrypted_path,b.archive_path,b.archive_format,b.size_mb,b.checksum,b.error,b.created_at,b.finished_at,
+	rows, err := s.Store.DB.Query(`SELECT b.id,COALESCE(b.account_id,0),COALESCE(a.domain,b.domain),b.username,b.type,b.kind,b.status,b.path,b.encrypted_path,b.archive_path,b.archive_format,b.size_mb,b.checksum,b.error,b.created_at,b.finished_at,b.pinned,
 		(SELECT COUNT(*) FROM backup_uploads u WHERE u.backup_id=b.id AND u.status='completed')
-		FROM backups b LEFT JOIN accounts a ON a.id=b.account_id WHERE (?=0 OR b.account_id=?) ORDER BY b.id DESC LIMIT 100`, scope, scope)
+		FROM backups b LEFT JOIN accounts a ON a.id=b.account_id WHERE (?=0 OR b.account_id=?) ORDER BY b.pinned DESC,b.id DESC LIMIT 100`, scope, scope)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -1348,7 +1348,7 @@ func (s *Server) listBackups(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var b store.Backup
 		var finished sql.NullTime
-		if rows.Scan(&b.ID, &b.AccountID, &b.Account, &b.Username, &b.Type, &b.Kind, &b.Status, &b.Path, &b.EncryptedPath, &b.ArchivePath, &b.ArchiveFormat, &b.SizeMB, &b.Checksum, &b.Error, &b.CreatedAt, &finished, &b.Uploads) == nil {
+		if rows.Scan(&b.ID, &b.AccountID, &b.Account, &b.Username, &b.Type, &b.Kind, &b.Status, &b.Path, &b.EncryptedPath, &b.ArchivePath, &b.ArchiveFormat, &b.SizeMB, &b.Checksum, &b.Error, &b.CreatedAt, &finished, &b.Pinned, &b.Uploads) == nil {
 			if finished.Valid {
 				b.FinishedAt = &finished.Time
 			}

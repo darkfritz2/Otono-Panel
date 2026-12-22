@@ -137,26 +137,26 @@ function drawBackups(box, ui, id, data, run) {
     .map(([username, list]) => {
       const s = state(username);
       const domain = data.known[username]?.domain || '';
-      return `<tr data-br-row="${esc(`${username} ${domain}`)}"><td><input type="checkbox" data-br-pick="${esc(username)}" aria-label="Restore ${esc(username)}" ${s.ok ? '' : 'disabled'} ${s.ok && s.missing && (data.known[username] || (fresh && !panelFirst)) ? 'checked' : ''}></td><td>${esc(username)}<div class="small muted">${esc(domain)}</div></td><td>${s.missing ? `<span class="badge warn">${esc(s.text)}</span>` : esc(s.text)}</td><td><select data-br-file="${esc(username)}" aria-label="Backup of ${esc(username)}">${list.map((a) => `<option value="${esc(a.name)}">${esc(when(a.stamp))} (${mb(a.sizeBytes)})</option>`).join('')}</select></td></tr>`;
+      return `<tr data-br-row="${esc(`${username} ${domain}`)}"><td><input type="checkbox" data-br-pick="${esc(username)}" aria-label="Restore ${esc(username)}" ${s.ok ? '' : 'disabled'} ${s.ok && s.missing && (data.known[username] || (fresh && !panelFirst)) ? 'checked' : ''}></td><td>${esc(username)}<div class="small muted">${esc(domain)}</div></td><td>${s.missing ? `<span class="badge warn">${esc(s.text)}</span>` : esc(s.text)}</td><td><select data-br-file="${esc(username)}" aria-label="Backup of ${esc(username)}">${list.map((a) => `<option value="${esc(a.name)}">${esc(when(a.stamp))} (${mb(a.sizeBytes)}${a.encrypted ? ', encrypted' : ''})</option>`).join('')}</select></td></tr>`;
     });
   const left = [
     data.cut ? `${data.cut} older account backups are not listed.` : '',
     data.encrypted
-      ? `${data.encrypted} encrypted backups are not listed: their names do not say whose they are. Decrypt them by hand (docs/BACKUPS.md, Encryption).`
+      ? `${data.encrypted} encrypted backups from before 2026-12-22 are not listed: their names do not say whose they are. Decrypt them by hand (docs/BACKUPS.md, Encryption).`
       : '',
     data.other ? `${data.other} other files are not listed.` : '',
   ].filter(Boolean);
   const panel = !data.panel.length
     ? '<p>No panel backup here. Without it, accounts are made again from their own backups with the default package. The old server sends panel backups only when <b>Back up System Files</b> is on.</p>'
     : fresh
-      ? `<p>Brings back accounts, packages, settings, DNS records, users and passwords of the old server. Do this before the accounts. Do not choose a backup made after the old server was lost.</p><div class="field" style="max-width:420px"><label for="br-panel">Panel backup</label><select id="br-panel">${data.panel.map((p) => `<option value="${esc(p.name)}">${esc(when(p.stamp))} (${mb(p.sizeBytes)})</option>`).join('')}</select></div><button class="btn primary" id="br-panel-go">Restore the panel</button>`
+      ? `<p>Brings back accounts, packages, settings, DNS records, users and passwords of the old server. Do this before the accounts. Do not choose a backup made after the old server was lost.</p><div class="field" style="max-width:420px"><label for="br-panel">Panel backup</label><select id="br-panel">${data.panel.map((p) => `<option value="${esc(p.name)}">${esc(when(p.stamp))} (${mb(p.sizeBytes)}${p.encrypted ? ', encrypted' : ''})</option>`).join('')}</select></div><button class="btn primary" id="br-panel-go">Restore the panel</button>`
       : `<p class="muted">Not needed: this panel has ${data.panelAccounts} account(s) already. ${data.panel.length} panel backup(s) here, the newest of ${esc(when(data.panel[0].stamp))}.</p>`;
   box.innerHTML =
     card('2. The panel', panel) +
     card(
       '3. Accounts',
       rows.length
-        ? `${panelFirst ? '<p role="note"><strong>Restore the panel first.</strong> Accounts restored before it are made new, with the default package.</p>' : ''}<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><input id="br-q" type="search" placeholder="Search accounts" aria-label="Search accounts" style="max-width:220px"><button class="btn sm" id="br-all">Select all shown</button><button class="btn sm" id="br-none">Select none</button><button class="btn primary" id="br-go">Restore selected</button><span class="small muted" id="br-count"></span></div><div class="table-wrap" style="max-height:480px;overflow:auto"><table><thead><tr><th></th><th>Account</th><th>Here</th><th>Backup</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+        ? `${!panelFirst && data.accounts.some((a) => a.encrypted) ? '<p class="small muted">Encrypted backups open with the backup key of the server that made them. On a new server the panel restore brings it back.</p>' : ''}${panelFirst ? '<p role="note"><strong>Restore the panel first.</strong> Accounts restored before it are made new, with the default package.</p>' : ''}<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><input id="br-q" type="search" placeholder="Search accounts" aria-label="Search accounts" style="max-width:220px"><button class="btn sm" id="br-all">Select all shown</button><button class="btn sm" id="br-none">Select none</button><button class="btn primary" id="br-go">Restore selected</button><span class="small muted" id="br-count"></span></div><div class="table-wrap" style="max-height:480px;overflow:auto"><table><thead><tr><th></th><th>Account</th><th>Here</th><th>Backup</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
         : '<p class="muted">No account backup of this panel here.</p>',
     ) +
     (left.length ? `<p class="small muted">${left.map(esc).join(' ')}</p>` : '');
@@ -220,11 +220,11 @@ function panelDialog(ui, id, copy) {
   ui.openModal(
     'Restore the panel',
     `Replaces everything in this panel with the backup of ${when(copy.stamp)}: accounts, settings, users and passwords. Use only a destination you trust.`,
-    `<ul class="small"><li>The panel stops for a minute or two and signs you out.</li><li>Sign in again with the user name and password of the <b>old</b> server, then come back to this page for the accounts.</li><li>If it fails, the panel from now is put back.</li></ul>${ui.field('password', 'Your password here, now', '', 'password')}`,
+    `<ul class="small"><li>The panel stops for a minute or two and signs you out.</li><li>Sign in again with the user name and password of the <b>old</b> server, then come back to this page for the accounts.</li><li>If it fails, the panel from now is put back.</li></ul>${ui.field('password', 'Your password here, now', '', 'password')}${copy.encrypted ? ui.field('recoveryKey', 'Recovery key of the panel backup') : ''}`,
     async (v) => {
       await ui.api(`/api/backup-destinations/${id}/restore-panel`, {
         method: 'POST',
-        body: JSON.stringify({ name: copy.name, password: v.password }),
+        body: JSON.stringify({ name: copy.name, password: v.password, recoveryKey: v.recoveryKey || '' }),
       });
       waitForPanel();
     },

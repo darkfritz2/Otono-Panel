@@ -35,6 +35,21 @@ func (s Schedule) TierFor(t time.Time) string {
 	return ""
 }
 
+// LongestGap is the most days between two backups of this schedule, 0 when it never makes one.
+func (s Schedule) LongestGap(from time.Time) int {
+	gap, last := 0, -1
+	for day := range 100 { // the longest is the 15th to the 15th, 31 days
+		if s.TierFor(from.AddDate(0, 0, day)) == "" {
+			continue
+		}
+		if last >= 0 {
+			gap = max(gap, day-last)
+		}
+		last = day
+	}
+	return gap
+}
+
 // Due is the tier to run now, or "": none before the run hour, none twice on one local
 // date (lastScheduled is "2006-01-02" or "").
 func (s Schedule) Due(now time.Time, lastScheduled string) string {

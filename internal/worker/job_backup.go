@@ -364,7 +364,7 @@ func (w *Worker) jobBackupRetention(j *job) {
 		return
 	}
 	keep["daily"], keep["weekly"], keep["monthly"] = daily, weekly, monthly
-	rows, err := w.Store.DB.Query(`SELECT id,COALESCE(account_id,0),username,tier,created_at,path,encrypted_path,archive_path FROM backups b WHERE status='completed' AND path LIKE '/var/backups/otono/snapshots/%'
+	rows, err := w.Store.DB.Query(`SELECT id,COALESCE(account_id,0),username,tier,created_at,path,encrypted_path,archive_path FROM backups b WHERE status='completed' AND pinned=0 AND path LIKE '/var/backups/otono/snapshots/%'
 			AND NOT EXISTS (SELECT 1 FROM backup_uploads u WHERE u.backup_id=b.id AND u.status IN ('queued','running'))
 			AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status IN ('queued','running') AND ((j.type='backup.restore' AND JSON_VALUE(j.payload,'$.backupId')=b.id) OR (j.type='account.provision' AND JSON_VALUE(j.payload,'$.restoreBackupId')=b.id)))
 			ORDER BY account_id,id DESC`)
@@ -614,6 +614,9 @@ func (w *Worker) jobBackupUpload(j *job) {
 		return
 	}
 	remote, _ := result["remotePath"].(string)
+	if how, _ := result["verified"].(string); how != "" {
+		j.log.step("the copy at the destination is the same (checked by %s)", how)
+	}
 	_, _ = w.Store.DB.Exec("UPDATE backup_uploads SET status='completed',remote_path=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", remote, j.payload.UploadID)
 	if j.payload.DropArchive {
 		// The upload is done either way; retention deletes the file later.

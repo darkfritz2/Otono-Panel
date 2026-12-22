@@ -210,6 +210,8 @@ func dispatch(req request) (map[string]any, error) {
 		return panelRestoreOp(req.Payload)
 	case "backup.sshkey":
 		return backupSSHKey(req.Payload)
+	case "panel.backup.key": // backup_seal.go
+		return panelBackupKey(req.Payload)
 	case "panel.backup.pack":
 		return panelBackupPack(req.Payload)
 	case "drift.facts":
@@ -503,6 +505,8 @@ func dispatch(req request) (map[string]any, error) {
 		return sslHostname(req.Payload)
 	case "ssl.selfsigned":
 		return sslSelfSigned(req.Payload)
+	case "ssl.info":
+		return sslInfo(req.Payload)
 	case "ssl.csr.create": // csr.go
 		return csrCreate(req.Payload)
 	case "ssl.csr.delete":

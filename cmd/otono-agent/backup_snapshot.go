@@ -280,7 +280,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 		// The restic repository is encrypted already; the off-site archive, when there is
 		// one, is encrypted as with rsync.
 		if archivePath != "" {
-			encrypted, encryptedSize, err := encryptFile(archivePath, username, stamp)
+			encrypted, encryptedSize, err := encryptFile(archivePath, username)
 			if err != nil {
 				return nil, err
 			}
@@ -321,7 +321,7 @@ func usablePrevious(previous, username string, restic bool) string {
 // copyHomeAsUser copies the home into the snapshot; rsync reads it as the account (see
 // backupSnapshot). unreadable names files the account itself cannot read.
 func copyHomeAsUser(payload map[string]any, username, home, snapshot, previous string) (unreadable string, err error) {
-	args := []string{"-a", "--delete"}
+	args := []string{"-a", "--delete", "--exclude=/" + homeBackupArchives}
 	if containerStoreOut() {
 		args = append(args, "--exclude=/"+containerStore+"/")
 	}
@@ -624,7 +624,7 @@ func backupPartial(payload map[string]any) (map[string]any, error) {
 	return map[string]any{"path": name, "components": components}, nil
 }
 
-const backupKeyPath = "/etc/otono/backup.key"
+var backupKeyPath = "/etc/otono/backup.key" // a var for tests
 
 // backupKey returns the path of the server's backup encryption key and creates the key on
 // first use. O_EXCL: two backups starting together must not each write a key; restic
@@ -728,9 +728,12 @@ func encryptBackupSnapshot(snapshot, username, stamp string) (string, float64, e
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return "", 0, err
 	}
-	target := filepath.Join(root, stamp+".tar.gz.enc")
+	// The name and the top folder say whose backup it is, as in the plain archive: a restore from a
+	// destination needs both. S: the targets of symbolic links stay as they are.
+	target := filepath.Join(root, "cpmove-"+username+"-"+stamp+".tar.gz"+sealedSuffix)
 	// Paths are constructed by the agent and contain no shell metacharacters.
-	command := fmt.Sprintf("tar -czf - -C %s . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:%s -out %s", snapshot, key, target)
+	command := fmt.Sprintf("tar -czf - -C %s --transform 's,^%s,cpmove-%s,S' %s | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:%s -out %s",
+		filepath.Dir(snapshot), filepath.Base(snapshot), username, filepath.Base(snapshot), key, target)
 	// pipefail: without it a failed tar still leaves a "good" but truncated encrypted file.
 	if out, err := exec.Command("bash", "-o", "pipefail", "-c", command).CombinedOutput(); err != nil {
 		_ = os.Remove(target)

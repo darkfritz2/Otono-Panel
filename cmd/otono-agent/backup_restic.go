@@ -211,9 +211,9 @@ func resticBackup(username, home string, paths []string, onStatus func(percent f
 	// the home (another disk, a jail bind mount) is not walked. The paths stay the same
 	// from one backup to the next (the stage is a fixed folder), so restic finds its
 	// previous snapshot and reads only changed files.
-	storeOut := ""
+	storeOut := `--exclude "$1/` + homeBackupArchives + `"`
 	if containerStoreOut() {
-		storeOut = `--exclude "$1/` + containerStore + `"`
+		storeOut += ` --exclude "$1/` + containerStore + `"`
 	}
 	script := `mount --bind "$1" "$1" && mount -o remount,bind,ro,nosymfollow "$1" && exec restic ` + resticNoPassword + ` backup --json --host ` + resticHost + ` --tag otono --one-file-system ` + storeOut + ` "$@"`
 	cmd := exec.Command("unshare", append([]string{"-m", "--propagation", "private", "sh", "-c", script, "sh", home}, paths...)...)
@@ -573,9 +573,9 @@ func createPortableArchiveRestic(snapshot, username string, ref *resticRef, comp
 	return archivePath, format, float64(info.Size()) / 1024 / 1024, nil
 }
 
-// encryptFile writes path AES-256-CBC encrypted (openssl enc, the server's backup key) to
-// /var/backups/otono/encrypted/<user>/<stamp>.tar.gz.enc, as encryptBackupSnapshot does.
-func encryptFile(path, username, stamp string) (string, float64, error) {
+// encryptFile writes an account's archive encrypted with the server's backup key to
+// /var/backups/otono/encrypted/<user>/<archive>.enc, as encryptBackupSnapshot does.
+func encryptFile(path, username string) (string, float64, error) {
 	key, err := backupKey()
 	if err != nil {
 		return "", 0, err
@@ -584,14 +584,8 @@ func encryptFile(path, username, stamp string) (string, float64, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return "", 0, err
 	}
-	target := filepath.Join(root, stamp+".tar.gz.enc")
-	if out, err := exec.Command("openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-salt", "-pass", "file:"+key, "-in", path, "-out", target).CombinedOutput(); err != nil {
-		_ = os.Remove(target)
-		return "", 0, fmt.Errorf("encrypt backup: %s", strings.TrimSpace(string(out)))
-	}
-	_ = os.Chmod(target, 0600)
-	if err := writeBackupMAC(target, key); err != nil {
-		_ = os.Remove(target)
+	target := filepath.Join(root, filepath.Base(path)+sealedSuffix)
+	if err := sealFile(path, target, key); err != nil {
 		return "", 0, err
 	}
 	info, err := os.Stat(target)

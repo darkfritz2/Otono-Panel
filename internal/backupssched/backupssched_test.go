@@ -47,3 +47,21 @@ func TestDue(t *testing.T) {
 		t.Errorf("already ran today: %q", got)
 	}
 }
+
+func TestLongestGap(t *testing.T) {
+	for _, c := range []struct {
+		s    Schedule
+		want int
+	}{
+		{Schedule{DailyOn: true, DailyDays: 127}, 1},
+		{Schedule{DailyOn: true, DailyDays: 0b0111110}, 3}, // Friday to Monday
+		{Schedule{WeeklyOn: true, WeeklyDay: 3}, 7},
+		{Schedule{MonthlyOn: true, MonthlyDays: 1}, 31},
+		{Schedule{DailyOn: true}, 0}, // no day chosen
+		{Schedule{}, 0},
+	} {
+		if got := c.s.LongestGap(day("2026-12-06", 0)); got != c.want {
+			t.Errorf("%+v: %d days, want %d", c.s, got, c.want)
+		}
+	}
+}

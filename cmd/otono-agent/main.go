@@ -98,6 +98,16 @@ func main() {
 		fmt.Println(note)
 		return
 	}
+	// Root over SSH: checks and decrypts a copy from a destination.
+	if len(os.Args) == 3 && os.Args[1] == "backup-open" {
+		out, err := openBackupCommand(os.Args[2], os.Stdin)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(out)
+		return
+	}
 	// A panel update runs this binary as a separate unit (see selfupdate.go).
 	if len(os.Args) == 6 && os.Args[1] == "update-apply" {
 		updateApply(os.Args[2], os.Args[3], os.Args[4], os.Args[5])

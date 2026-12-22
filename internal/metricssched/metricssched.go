@@ -222,6 +222,7 @@ func Start(ctx context.Context, db *sql.DB) {
 		defer ticker.Stop()
 		_ = Collect(db)
 		usageDue(db)
+		backupsDue(db, time.Now())
 		for {
 			select {
 			case <-ctx.Done():
@@ -229,6 +230,9 @@ func Start(ctx context.Context, db *sql.DB) {
 			case <-ticker.C:
 				_ = Collect(db)
 				usageDue(db)
+				if now := time.Now(); now.Minute() == 30 {
+					backupsDue(db, now)
+				}
 			}
 		}
 	}()

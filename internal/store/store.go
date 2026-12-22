@@ -339,6 +339,7 @@ type Backup struct {
 	Kind          string     `json:"kind"`
 	Status        string     `json:"status"`
 	Uploads       int        `json:"uploads"`
+	Pinned        bool       `json:"pinned"`
 	Path          string     `json:"path"`
 	EncryptedPath string     `json:"encryptedPath"`
 	ArchivePath   string     `json:"archivePath"`

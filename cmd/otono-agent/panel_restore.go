@@ -107,6 +107,9 @@ func panelRestoreOp(payload map[string]any) (map[string]any, error) {
 		if _, err := backupDestination(payload); err != nil {
 			return nil, err
 		}
+		// An encrypted copy is here decrypted now.
+		st.Name = strings.TrimSuffix(st.Name, sealedSuffix)
+		path = strings.TrimSuffix(path, sealedSuffix)
 	} else if !fileExists(path) {
 		return nil, errors.New("the panel backup is no longer on this server: use deploy/panel-restore.sh --finish with a copy of it")
 	}
