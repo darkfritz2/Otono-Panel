@@ -195,6 +195,7 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 			failMigration(err.Error())
 			return
 		}
+		notes = shortNotes(notes)
 		message := "restore completed"
 		if len(notes) > 0 {
 			message += "; not restored: " + strings.Join(notes, "; ")

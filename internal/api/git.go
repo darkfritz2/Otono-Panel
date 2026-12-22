@@ -59,6 +59,13 @@ func (s *Server) createGit(w http.ResponseWriter, r *http.Request, accountID int
 		writeError(w, 400, "validation_failed", "Invalid path")
 		return
 	}
+	if body.SiteID != 0 {
+		var own int
+		if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM sites WHERE id=? AND account_id=?", body.SiteID, accountID).Scan(&own); err != nil || own == 0 {
+			writeError(w, 404, "not_found", "Site not found")
+			return
+		}
+	}
 	status := "queued"
 	if body.Deploy != nil && !*body.Deploy {
 		status = "idle"

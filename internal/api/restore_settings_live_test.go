@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -97,7 +98,7 @@ func TestLiveRestoreSettings(t *testing.T) {
 	evil := account("zzevil")
 	many := []any{}
 	for i := 0; i < restoreSettingsMax+1; i++ {
-		many = append(many, map[string]any{"cidr": "192.0.2.1"})
+		many = append(many, map[string]any{"cidr": "not an address"})
 	}
 	notes := l.s.RestoreSettings(evil, map[string]any{
 		"sites":    []any{map[string]any{"domain": "zzto.test", "compression": map[string]any{"mode": "off"}}, map[string]any{"domain": "zzevil.test", "php": map[string]any{"settings": map[string]string{"extension_dir": "/tmp"}}}, 7},
@@ -106,8 +107,8 @@ func TestLiveRestoreSettings(t *testing.T) {
 		"git":      []any{map[string]any{"repoUrl": "ext::sh -c id", "path": "x"}, map[string]any{"repoUrl": "https://example.com/r", "path": "../../etc"}},
 		"mail":     map[string]any{"filters": []any{map[string]any{"mailbox": "info@zzto.test", "name": "x", "field": "any", "operator": "contains", "value": "a", "action": "redirect", "actionValue": "thief@example.com"}}},
 	})
-	if len(notes) != 5 {
-		t.Errorf("%d notes, want 5: %q", len(notes), notes)
+	if len(notes) != 7 {
+		t.Errorf("%d notes, want 7: %q", len(notes), notes)
 	}
 	if got := saved(evil); len(got) != 0 {
 		t.Errorf("taken from a changed archive: %v", got)
@@ -120,7 +121,7 @@ func TestLiveRestoreSettings(t *testing.T) {
 	l.exec("UPDATE feature_items SET enabled=0 WHERE feature_key='ip_blocker'")
 	few := []any{}
 	for i := 0; i < 20; i++ {
-		few = append(few, map[string]any{"cidr": "192.0.2.1"})
+		few = append(few, map[string]any{"cidr": fmt.Sprintf("192.0.2.%d", i)})
 	}
 	if notes = l.s.RestoreSettings(evil, map[string]any{"ipBlocks": few}); len(notes) != 6 || !strings.Contains(notes[5], "15 more") {
 		t.Errorf("feature off: %q", notes)
@@ -128,6 +129,27 @@ func TestLiveRestoreSettings(t *testing.T) {
 	blocked = "php.site"
 	if notes = l.s.RestoreSettings(evil, map[string]any{"sites": []any{map[string]any{"domain": "zzevil.test", "php": map[string]any{"on": []any{"redis"}}}}}); len(notes) != 1 || !strings.Contains(notes[0], "refused by the agent") {
 		t.Errorf("agent refuses: %q", notes)
+	}
+
+	// One target repeated queues its work once, and one mailbox takes a limited number of filters.
+	repeated, filters := []any{}, []any{}
+	for i := 0; i < 150; i++ {
+		repeated = append(repeated, map[string]any{"domain": "zzevil.test", "routing": "remote"}, map[string]any{"domain": "ZZevil.test", "routing": "remote"})
+		filters = append(filters, map[string]any{"mailbox": "info@zzevil.test", "name": fmt.Sprint(i), "field": "any", "operator": "contains", "value": "a", "action": "discard"})
+	}
+	l.exec("DELETE FROM jobs")
+	notes = l.s.RestoreSettings(evil, map[string]any{"mail": map[string]any{"domains": repeated, "filters": filters}})
+	if n := l.count("SELECT COUNT(*) FROM jobs WHERE type='mail.routing'"); n != 1 {
+		t.Errorf("%d routing jobs for one domain", n)
+	}
+	if n := l.count("SELECT COUNT(*) FROM jobs WHERE type='mail.sieve'"); n != restoreFiltersMax || len(notes) != 1 {
+		t.Errorf("%d filter jobs, notes %q", n, notes)
+	}
+
+	// The login in a repository's address does not travel in a backup, and a foreign site is refused.
+	l.exec("INSERT INTO git_deployments(account_id,repo_url,branch,path,status) VALUES (?,'https://zztoken@example.com/r.git','main','apps/x','active')", evil)
+	if raw, _ := json.Marshal(saved(evil)["git"]); strings.Contains(string(raw), "zztoken") || !strings.Contains(string(raw), `"login":true`) {
+		t.Errorf("Git address in the backup: %s", raw)
 	}
 
 	// The zone of another site of the account is made; a domain that is no site of it is not, and one

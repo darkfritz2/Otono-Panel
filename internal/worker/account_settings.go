@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 
 	"otonopanel/v3/internal/store"
 )
@@ -96,7 +97,13 @@ func AccountSettings(accountID int64, query func(string, ...any) *sql.Rows, fail
 	each("SELECT g.repo_url,g.branch,g.path,COALESCE(s.domain,'') FROM git_deployments g LEFT JOIN sites s ON s.id=g.site_id AND s.account_id=g.account_id WHERE g.account_id=? ORDER BY g.id", func(rows *sql.Rows) error {
 		var repo, branch, folder, site string
 		err := rows.Scan(&repo, &branch, &folder, &site)
-		add(out, "git", map[string]any{"repoUrl": repo, "branch": branch, "path": folder, "site": site})
+		item := map[string]any{"repoUrl": repo, "branch": branch, "path": folder, "site": site}
+		// A login in the address stays out of the archive, which leaves this server.
+		if u, perr := url.Parse(repo); perr == nil && u.User != nil && (u.Scheme == "https" || u.Scheme == "http") {
+			u.User = nil
+			item["repoUrl"], item["login"] = u.String(), true
+		}
+		add(out, "git", item)
 		return err
 	})
 

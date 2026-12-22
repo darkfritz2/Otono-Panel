@@ -29,9 +29,33 @@ func (w *Worker) restoreTerminatedAccount(jobID, accountID int64, username, home
 		finish("failed", err.Error())
 		return
 	}
+	notes = shortNotes(notes)
 	_ = w.Store.Audit(0, "system", "account.restored", "backup", strconv.FormatInt(backupID, 10), map[string]any{"account": username, "notRestored": notes})
 	log.Printf("backup.restore job %d: account %s built again from backup %d; not restored: %s", jobID, username, backupID, strings.Join(notes, "; "))
 	finish("completed", "")
+}
+
+// shortNotes makes the notes fit the audit log: names in them come from the archive, and one too long
+// or too many would lose the whole entry.
+func shortNotes(notes []string) []string {
+	const most, longest = 200, 300
+	out := []string{}
+	for i, note := range notes {
+		if i == most {
+			return append(out, fmt.Sprintf("%d more", len(notes)-most))
+		}
+		note = strings.Map(func(r rune) rune {
+			if r < ' ' || r == 0x7f {
+				return ' '
+			}
+			return r
+		}, note)
+		if r := []rune(note); len(r) > longest {
+			note = string(r[:longest]) + "…"
+		}
+		out = append(out, note)
+	}
+	return out
 }
 
 // restoreSnapshot does the work of restoreTerminatedAccount and of a restore from an
@@ -180,13 +204,21 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 	notes = append(notes, w.importCPanelParts(endpoint, accountID, domain, map[string]any{"mailboxes": boxes, "forwarders": panel["forwarders"]})...)
 	notes = append(notes, w.restoreCatchalls(accountID, endpoint, panel["catchall"])...)
 	if zones, ok := panel["dnsRecords"].(map[string]any); ok {
+		tried := 0
 		for zone, raw := range zones {
+			if tried++; tried > 1000 {
+				notes = append(notes, "DNS zones after the first 1000")
+				break
+			}
 			var zoneID int64
 			const own = "SELECT id FROM dns_zones WHERE account_id=? AND domain=?"
 			if w.Store.DB.QueryRow(own, accountID, zone).Scan(&zoneID) != nil {
 				// The zone of another site of the account: made as on the Zone editor's page, for a site only.
 				err := errors.New("the panel cannot make it")
-				if w.RestoreZone != nil {
+				if imported {
+					// Its owner may have edited an uploaded archive, and could not make this zone.
+					err = errors.New("not made from an uploaded or fetched archive: add the zone under DNS and check who owns the domain")
+				} else if w.RestoreZone != nil {
 					err = w.RestoreZone(accountID, zone)
 				}
 				if err == nil && w.Store.DB.QueryRow(own, accountID, zone).Scan(&zoneID) != nil {
