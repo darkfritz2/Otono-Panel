@@ -220,7 +220,7 @@ function panelDialog(ui, id, copy) {
   ui.openModal(
     'Restore the panel',
     `Replaces everything in this panel with the backup of ${when(copy.stamp)}: accounts, settings, users and passwords. Use only a destination you trust.`,
-    `<ul class="small"><li>The panel stops for a minute or two and signs you out.</li><li>Sign in again with the user name and password of the <b>old</b> server, then come back to this page for the accounts.</li><li>If it fails, the panel from now is put back.</li></ul>${ui.field('password', 'Your password here, now', '', 'password')}${copy.encrypted ? ui.field('recoveryKey', 'Recovery key of the panel backup') : ''}`,
+    `<ul class="small"><li>The panel stops for a minute or two and signs you out.</li><li>Sign in again with the user name and password of the <b>old</b> server, then come back to this page for the accounts.</li><li>If it fails, the panel from now is put back.</li></ul>${ui.field('password', 'Your password here, now', '', 'password')}${copy.encrypted ? ui.field('recoveryKey', 'Recovery key of the panel backup') : '<p role="alert"><b>This copy is not encrypted.</b> Nothing shows whether it was changed at the destination. If you had encryption on, do not use it.</p>'}`,
     async (v) => {
       await ui.api(`/api/backup-destinations/${id}/restore-panel`, {
         method: 'POST',

@@ -270,10 +270,13 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 			if i > 0 {
 				to = backupMACPath(to)
 			}
-			if out, err := exec.Command("rsync", append(slices.Clone(args), source, to)...).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("rsync upload: %s", strings.TrimSpace(string(out)))
-			}
-			if err := verifyRsyncUpload(source, to, sshOpts); err != nil {
+			err := uploadVerified(func(again ...string) error {
+				if out, err := exec.Command("rsync", append(append(slices.Clone(args), again...), source, to)...).CombinedOutput(); err != nil {
+					return fmt.Errorf("rsync upload: %s", strings.TrimSpace(string(out)))
+				}
+				return nil
+			}, func() error { return verifyRsyncUpload(source, to, sshOpts) })
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -338,12 +341,22 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 	if info, err := os.Stat(local); err == nil && !info.IsDir() {
 		command, checkIn = "copyto", folder
 	}
-	if out, err := exec.Command("rclone", "--config", configPath, command, local, remote).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("rclone upload: %s", strings.TrimSpace(string(out)))
-	}
-	verified, err := verifyRcloneUpload(configPath, local, checkIn)
+	verified := ""
+	err = uploadVerified(func(again ...string) error {
+		args := append([]string{"--config", configPath, command, local, remote}, again...)
+		if out, err := exec.Command("rclone", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("rclone upload: %s", strings.TrimSpace(string(out)))
+		}
+		return nil
+	}, func() (err error) {
+		verified, err = verifyRcloneUpload(configPath, local, checkIn)
+		return err
+	})
 	if err != nil {
 		return nil, err
+	}
+	if command == "copy" {
+		verified += "; files only, as rclone leaves out links and empty folders"
 	}
 	if fileExists(backupMACPath(local)) {
 		if out, err := exec.Command("rclone", "--config", configPath, "copyto", backupMACPath(local), backupMACPath(remote)).CombinedOutput(); err != nil {
@@ -351,6 +364,21 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	return map[string]any{"remotePath": remote, "verified": verified}, nil
+}
+
+// uploadVerified sends a copy and checks it. One that differs is sent once more in full: rsync and
+// rclone skip a file whose size and time match, so a damaged copy would fail every later try too.
+func uploadVerified(send func(again ...string) error, verify func() error) error {
+	if err := send(); err != nil {
+		return err
+	}
+	if verify() == nil {
+		return nil
+	}
+	if err := send("--ignore-times"); err != nil {
+		return err
+	}
+	return verify()
 }
 
 // verifyRsyncUpload reads the copy at the destination again and compares every checksum: the upload's

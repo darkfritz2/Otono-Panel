@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // useTestKeys points both keys at a temporary folder: a test must never make or read the server's.
@@ -154,7 +155,7 @@ func TestSealedAccountBackup(t *testing.T) {
 	defer func() { migrationDirs = oldDirs }()
 	snapshot := filepath.Join(dir, stamp)
 	_ = os.MkdirAll(filepath.Join(snapshot, "homedir"), 0700)
-	_ = os.WriteFile(filepath.Join(snapshot, "manifest.json"), []byte(`{"format":"otono-backup","version":1,"account":"`+user+`","domain":"zz.test"}`), 0600)
+	_ = os.WriteFile(filepath.Join(snapshot, "manifest.json"), []byte(`{"format":"otono-backup","version":1,"account":"`+user+`","domain":"zz.test","createdAt":"2026-12-20T02:55:00Z"}`), 0600)
 	_ = os.Symlink(stamp+"/x", filepath.Join(snapshot, "homedir", "link"))
 	sealed, _, err := encryptBackupSnapshot(snapshot, user, stamp)
 	if err != nil || filepath.Base(sealed) != "cpmove-"+user+"-"+stamp+".tar.gz.enc" {
@@ -180,11 +181,62 @@ func TestSealedAccountBackup(t *testing.T) {
 	if out, _ := exec.Command("tar", "-tvzf", path, "cpmove-"+user+"/homedir/link").Output(); !strings.HasSuffix(strings.TrimSpace(string(out)), "-> "+stamp+"/x") {
 		t.Errorf("the target of a symbolic link changed: %s", out)
 	}
+	// The same archive under a later copy's name, with its own valid MAC.
+	later := filepath.Join(made, "cpmove-"+user+"-20261225T024100Z.tar.gz.enc")
+	for _, ext := range []string{"", ".hmac"} {
+		raw, _ := os.ReadFile(sealed + ext)
+		_ = os.WriteFile(later+ext, raw, 0600)
+	}
+	if _, err := remoteAction("fetch", folderRemote(made), map[string]any{"name": filepath.Base(later)}); err == nil || !strings.Contains(err.Error(), "not when its name says") {
+		t.Errorf("a renamed old archive: %v", err)
+	}
 	if err := os.WriteFile(backupKeyPath, []byte("another server's\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := remoteAction("fetch", folderRemote(made), payload); err == nil || !strings.Contains(err.Error(), "panel is restored") {
 		t.Errorf("another server's key: %v", err)
+	}
+}
+
+// A damaged copy of the same size and time, which rsync alone skips, is sent again in full.
+func TestUploadHeals(t *testing.T) {
+	dir := t.TempDir()
+	local, there := filepath.Join(dir, "a.tar"), filepath.Join(dir, "b.tar")
+	when := time.Now().Add(-time.Hour)
+	for path, text := range map[string]string{local: "whole", there: "wh0le"} {
+		_ = os.WriteFile(path, []byte(text), 0600)
+		_ = os.Chtimes(path, when, when)
+	}
+	sent := 0
+	err := uploadVerified(func(again ...string) error {
+		sent++
+		return exec.Command("rsync", append(append([]string{"-az"}, again...), local, there)...).Run()
+	}, func() error { return verifyRsyncUpload(local, there, nil) })
+	if raw, _ := os.ReadFile(there); err != nil || sent != 2 || string(raw) != "whole" {
+		t.Errorf("sent %d times, %q, %v", sent, raw, err)
+	}
+}
+
+// What a fetch left when the agent was stopped goes; whole files stay.
+func TestDropCutFetches(t *testing.T) {
+	oldDirs, oldPanel := migrationDirs, panelRestoreDir
+	migrationDirs, panelRestoreDir = []string{t.TempDir(), t.TempDir()}, t.TempDir()
+	defer func() { migrationDirs, panelRestoreDir = oldDirs, oldPanel }()
+	left := []string{migrationDirs[1] + "/.fetched-cpmove-zz-x.tar.gz.part.open", panelRestoreDir + "/.otono-panel-x.tar.part", panelRestoreDir + "/.recovery-key"}
+	kept := []string{migrationDirs[1] + "/fetched-cpmove-zz-x.tar.gz", panelRestoreDir + "/state.json"}
+	for _, path := range append(left, kept...) {
+		_ = os.WriteFile(path, nil, 0600)
+	}
+	dropCutFetches()
+	for _, path := range left {
+		if fileExists(path) {
+			t.Errorf("%s stayed", path)
+		}
+	}
+	for _, path := range kept {
+		if !fileExists(path) {
+			t.Errorf("%s is gone", path)
+		}
 	}
 }
 

@@ -116,6 +116,12 @@ func panelRestoreOp(payload map[string]any) (map[string]any, error) {
 	if err := panelRestoreCheck(path); err != nil {
 		return nil, err
 	}
+	// The recovery key is not in the backup: with the typed one the new server goes on encrypting.
+	if key := recoveryKey(str(payload, "recoveryKey")); action == "start" && key != "" && !fileExists(panelSealKeyPath) {
+		if err := writeFileAtomic(panelSealKeyPath, []byte(key+"\n"), 0600); err != nil {
+			return nil, err
+		}
+	}
 	if err := writeFileAtomic(script, deploy.PanelRestore, 0700); err != nil {
 		return nil, err
 	}

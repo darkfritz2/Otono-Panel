@@ -51,10 +51,11 @@ func checkBackups(db *sql.DB, now time.Time) error {
 	if since, err := time.Parse(time.RFC3339, raw); err != nil || since.After(limit) {
 		return nil
 	}
+	// updated_at: an account unsuspended or put back into the backups gets its time too.
 	rows, err := db.Query(`SELECT a.node_id,a.username,MAX(b.finished_at) AS last FROM accounts a
 		LEFT JOIN backups b ON b.account_id=a.id AND b.type<>'home' AND b.status IN ('completed','restoring')
-		WHERE a.backup_enabled=1 AND (a.status='active' OR (? AND a.status='suspended')) AND a.created_at<?
-		GROUP BY a.id,a.node_id,a.username HAVING last IS NULL OR last<? ORDER BY a.username`, suspended, limit, limit)
+		WHERE a.backup_enabled=1 AND (a.status='active' OR (? AND a.status='suspended')) AND a.created_at<? AND a.updated_at<?
+		GROUP BY a.id,a.node_id,a.username HAVING last IS NULL OR last<? ORDER BY a.username`, suspended, limit, limit, limit)
 	if err != nil {
 		return err
 	}
@@ -85,6 +86,12 @@ func checkBackups(db *sql.DB, now time.Time) error {
 		message := fmt.Sprintf("%d account(s) without a finished backup for %d days. Last one: %s", len(names), days, strings.Join(names[:min(len(names), 8)], ", "))
 		if len(names) > 8 {
 			message += " and more"
+		}
+		// alert keeps quiet while an event is open: one account that always fails must not hide the next.
+		var open string
+		_ = db.QueryRow("SELECT message FROM monitor_events WHERE node_id=? AND kind='backup_missing' AND resolved_at IS NULL ORDER BY id DESC LIMIT 1", node).Scan(&open)
+		if open != "" && open != message {
+			resolve(db, node, "backup_missing")
 		}
 		alert(db, node, "backup_missing", "warning", message)
 	}

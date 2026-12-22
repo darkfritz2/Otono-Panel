@@ -103,7 +103,7 @@ func (s *Server) saveBackupSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	_, err := s.Store.DB.Exec(`UPDATE backup_settings SET enabled=?,mode=?,encrypt=?,compressed=?,database_mode=?,engine=?,
+	res, err := s.Store.DB.Exec(`UPDATE backup_settings SET enabled=?,mode=?,encrypt=?,compressed=?,database_mode=?,engine=?,
 		daily_enabled=?,daily_days=?,daily_keep=?,weekly_enabled=?,weekly_day=?,weekly_keep=?,monthly_enabled=?,monthly_days=?,monthly_keep=?,run_hour=?,
 		include_suspended=?,include_logs=?,system_files=? WHERE id=1`, body.Enabled, body.Mode, body.Encrypt, body.Compressed, body.DatabaseMode, body.Engine,
 		body.DailyEnabled, body.DailyDays, body.DailyKeep, body.WeeklyEnabled, body.WeeklyDay, body.WeeklyKeep, body.MonthlyEnabled, body.MonthlyDays, body.MonthlyKeep, body.RunHour,
@@ -111,6 +111,10 @@ func (s *Server) saveBackupSettings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		// Another schedule gets its time before an account counts as missed (metricssched checkBackups).
+		_, _ = s.Store.DB.Exec("DELETE FROM settings WHERE setting_key='backup.watch_since'")
 	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "backup.settings", "backup", "schedule", map[string]any{"enabled": body.Enabled, "mode": body.Mode, "engine": body.Engine,
 		"daily": body.DailyEnabled, "weekly": body.WeeklyEnabled, "monthly": body.MonthlyEnabled, "keep": []int{body.DailyKeep, body.WeeklyKeep, body.MonthlyKeep},
@@ -207,7 +211,7 @@ func (s *Server) accountBackupSwitch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "Account not found")
 		return
 	}
-	if _, err := s.Store.DB.Exec("UPDATE accounts SET backup_enabled=? WHERE id=?", body.Enabled, id); err != nil {
+	if _, err := s.Store.DB.Exec("UPDATE accounts SET updated_at=IF(backup_enabled<>?,UTC_TIMESTAMP(3),updated_at),backup_enabled=? WHERE id=?", body.Enabled, body.Enabled, id); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}

@@ -41,8 +41,8 @@ func TestBackupsDueLive(t *testing.T) {
 	// backup: days since the last finished one, -1 for none.
 	account := func(name, status string, enabled, age, backup int) {
 		user := exec("INSERT INTO users(username,email,password_hash,role,status) VALUES (?,?,'x','account','active')", name, name+"@outside.example")
-		id := exec("INSERT INTO accounts(user_id,package_id,node_id,domain,username,home_dir,status,backup_enabled,created_at) SELECT ?,(SELECT MIN(id) FROM packages),(SELECT MIN(id) FROM nodes),?,?,?,?,?,?",
-			user, name+".test", name, "/home/"+name, status, enabled, now.UTC().AddDate(0, 0, -age))
+		id := exec("INSERT INTO accounts(user_id,package_id,node_id,domain,username,home_dir,status,backup_enabled,created_at,updated_at) SELECT ?,(SELECT MIN(id) FROM packages),(SELECT MIN(id) FROM nodes),?,?,?,?,?,?,?",
+			user, name+".test", name, "/home/"+name, status, enabled, now.UTC().AddDate(0, 0, -age), now.UTC().AddDate(0, 0, -age))
 		if backup >= 0 {
 			exec("INSERT INTO backups(account_id,username,type,status,path,finished_at) VALUES (?,?,'full','completed','',?)", id, name, now.UTC().AddDate(0, 0, -backup))
 		}
@@ -73,6 +73,13 @@ func TestBackupsDueLive(t *testing.T) {
 	if !strings.HasPrefix(got, "2 account(s)") || !strings.Contains(got, "zznever (never)") || !strings.Contains(got, "zzold (20") {
 		t.Errorf("reported: %q", got)
 	}
+	// One more is reported although an event is open; one unsuspended just now is not.
+	account("zzthird", "active", 1, 90, -1)
+	exec("UPDATE accounts SET status='active',updated_at=? WHERE username='zzsusp'", now.UTC())
+	if got := open(); !strings.HasPrefix(got, "3 account(s)") || !strings.Contains(got, "zzthird") || strings.Contains(got, "zzsusp") {
+		t.Errorf("a new one beside an open event: %q", got)
+	}
+	exec("UPDATE accounts SET backup_enabled=0 WHERE username='zzthird'")
 	exec("UPDATE backups SET finished_at=? WHERE type='full' AND status='completed'", now.UTC())
 	exec("UPDATE accounts SET backup_enabled=0 WHERE username='zznever'")
 	if got := open(); got != "" {

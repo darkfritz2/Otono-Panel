@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -100,6 +101,7 @@ func main() {
 	}
 	// Root over SSH: checks and decrypts a copy from a destination.
 	if len(os.Args) == 3 && os.Args[1] == "backup-open" {
+		syscall.Umask(0077) // openssl writes the decrypted file, maybe in /tmp, before a chmod could close it
 		out, err := openBackupCommand(os.Args[2], os.Stdin)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -140,6 +142,7 @@ func main() {
 		log.Printf("totp key: %v", err)
 	}
 	recoverMariadbUpgrade()
+	dropCutFetches()      // backup_remote.go
 	restoreLiftedQuotas() // a restore cut off half way (quota_lift.go)
 	go func() {
 		for range time.Tick(10 * time.Minute) {

@@ -168,6 +168,32 @@ func remoteBackups(files []remoteFile) map[string]any {
 	return map[string]any{"panel": panel, "accounts": accounts[:len(accounts)-cut], "cut": cut, "encrypted": encrypted, "other": other}
 }
 
+// dropCutFetches removes what a fetch left when the agent was stopped during it: decrypted files and a
+// typed recovery key. Only at the agent's start, when no fetch runs.
+func dropCutFetches() {
+	for _, pattern := range []string{migrationDirs[1] + "/." + remoteFetchedPrefix + "*.part*", panelRestoreDir + "/.otono-panel-*.part*", panelRestoreDir + "/.recovery-key"} {
+		left, _ := filepath.Glob(pattern)
+		for _, path := range left {
+			_ = os.Remove(path)
+		}
+	}
+}
+
+// checkAccountStamp refuses an account's sealed archive under a later copy's name. The stamp is the
+// start of the backup, and the manifest is written during it.
+func checkAccountStamp(path, account, stamp string) error {
+	raw, _ := archiveMember(path, "cpmove-"+account+"/manifest.json", 64<<10, 0)
+	var m struct{ CreatedAt time.Time }
+	named, err := time.Parse("20060102T150405Z", stamp)
+	if err != nil || json.Unmarshal([]byte(raw), &m) != nil {
+		return errors.New("not a backup of this panel, or it is damaged")
+	}
+	if d := m.CreatedAt.Sub(named); d < -time.Minute || d > 48*time.Hour {
+		return fmt.Errorf("this copy was made at %s, not when its name says", m.CreatedAt.Format(time.RFC3339))
+	}
+	return nil
+}
+
 // remoteFetch copies one file to this server: a panel copy into panelRestoreDir, an account archive
 // where a restore reads archives. The name appears only when the file is whole, and an encrypted copy is
 // there decrypted: an account's with this server's backup.key, the panel's with the recovery key.
@@ -219,6 +245,11 @@ func remoteFetch(dir remoteDir, files []remoteFile, f remoteFile, typedKey strin
 	if m := remoteAccountRE.FindStringSubmatch(f.Name); m != nil {
 		if _, own := otonoSnapshotArchive(part, m[1]); !own {
 			return "", fmt.Errorf("%s is not a backup of %s made by this panel", f.Name, m[1])
+		}
+		if sealed { // the MAC does not cover the name
+			if err := checkAccountStamp(part, m[1], m[2]); err != nil {
+				return "", err
+			}
 		}
 	}
 	if err := os.Chmod(part, 0600); err != nil {

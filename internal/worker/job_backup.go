@@ -636,7 +636,14 @@ func (w *Worker) pruneBackups(endpoint string, remove []map[string]any) error {
 // pruneBackupsWith is pruneBackups with more fields for the agent's backup.prune.
 func (w *Worker) pruneBackupsWith(endpoint string, remove []map[string]any, extra map[string]any) error {
 	paths, leftover := []any{}, []string{}
+	removed := remove[:0:0]
 	for _, r := range remove {
+		// Pinned since retention chose it: deleting the copies before it may have taken minutes.
+		var pinned bool
+		if err := w.Store.DB.QueryRow("SELECT pinned FROM backups WHERE id=?", r["id"]).Scan(&pinned); err != nil || pinned {
+			continue
+		}
+		removed = append(removed, r)
 		paths = append(paths, r["path"])
 		if encrypted, _ := r["encrypted"].(string); encrypted != "" {
 			paths = append(paths, encrypted)
@@ -644,8 +651,6 @@ func (w *Worker) pruneBackupsWith(endpoint string, remove []map[string]any, extr
 		if archive, _ := r["archive"].(string); archive != "" {
 			paths = append(paths, archive)
 		}
-	}
-	for _, r := range remove {
 		backupID, _ := r["id"].(int64)
 		uploads, _ := w.Store.DB.Query(`SELECT u.remote_path,d.type,d.config,d.secret FROM backup_uploads u JOIN backup_destinations d ON d.id=u.destination_id WHERE u.backup_id=? AND u.remote_path<>''`, backupID)
 		if uploads != nil {
@@ -678,7 +683,7 @@ func (w *Worker) pruneBackupsWith(endpoint string, remove []map[string]any, extr
 	if _, err := w.Agent.Call(endpoint, "backup.prune", args); err != nil {
 		return err
 	}
-	for _, r := range remove {
+	for _, r := range removed {
 		_, _ = w.Store.DB.Exec("DELETE FROM backups WHERE id=?", r["id"])
 	}
 	if len(leftover) > 0 {

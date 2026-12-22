@@ -1338,7 +1338,9 @@ func (s *Server) listBackups(w http.ResponseWriter, r *http.Request) {
 	// until retention removes them; shortcut: one node, their node is the first one.
 	rows, err := s.Store.DB.Query(`SELECT b.id,COALESCE(b.account_id,0),COALESCE(a.domain,b.domain),b.username,b.type,b.kind,b.status,b.path,b.encrypted_path,b.archive_path,b.archive_format,b.size_mb,b.checksum,b.error,b.created_at,b.finished_at,b.pinned,
 		(SELECT COUNT(*) FROM backup_uploads u WHERE u.backup_id=b.id AND u.status='completed')
-		FROM backups b LEFT JOIN accounts a ON a.id=b.account_id WHERE (?=0 OR b.account_id=?) ORDER BY b.pinned DESC,b.id DESC LIMIT 100`, scope, scope)
+		FROM backups b LEFT JOIN accounts a ON a.id=b.account_id WHERE (?=0 OR b.account_id=?)
+		AND (b.pinned=1 OR b.id IN (SELECT id FROM (SELECT id FROM backups WHERE pinned=0 AND (?=0 OR account_id=?) ORDER BY id DESC LIMIT 100) newest))
+		ORDER BY b.pinned DESC,b.id DESC`, scope, scope, scope, scope)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
