@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -184,11 +185,15 @@ func subIDs(text, name string) (has bool, next int) {
 	return has, next
 }
 
+// subIDMu guards /etc/subuid and /etc/subgid. Its own lock: account.rename calls renameSubIDs
+// while it holds serverToolMu.
+var subIDMu sync.Mutex
+
 // ensureSubIDs gives the user the 65536 user and group numbers its containers use. useradd does it
 // for a new user; an older or imported one may have none.
 func ensureSubIDs(username string) error {
-	serverToolMu.Lock()
-	defer serverToolMu.Unlock()
+	subIDMu.Lock()
+	defer subIDMu.Unlock()
 	for _, f := range [][2]string{{"/etc/subuid", "--add-subuids"}, {"/etc/subgid", "--add-subgids"}} {
 		raw, err := os.ReadFile(f[0])
 		if err != nil && !os.IsNotExist(err) {
@@ -219,8 +224,8 @@ func renameSubIDText(text, oldName, newName string) string {
 // renameSubIDs follows a renamed account: usermod -l leaves both files alone, and a later account
 // of the old name would share the numbers.
 func renameSubIDs(oldName, newName string) error {
-	serverToolMu.Lock()
-	defer serverToolMu.Unlock()
+	subIDMu.Lock()
+	defer subIDMu.Unlock()
 	for _, path := range []string{"/etc/subuid", "/etc/subgid"} {
 		raw, err := os.ReadFile(path)
 		if os.IsNotExist(err) {

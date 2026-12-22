@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"otonopanel/v3/internal/containers"
 )
@@ -135,5 +136,22 @@ func TestContainerEnvTaken(t *testing.T) {
 	}
 	if containerEnvTaken(dir, "otono-app-bob-web", path) || containerEnvTaken(dir, "otono-app-alice-web", containerEnvDir+"/8.env") {
 		t.Error("its own file is refused")
+	}
+}
+
+// account.rename holds serverToolMu around renameSubIDs: taking it again hung every rename, and
+// after it every operation that needs the lock.
+func TestRenameSubIDsUnderServerLock(t *testing.T) {
+	serverToolMu.Lock()
+	defer serverToolMu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- renameSubIDs("zz_no_such_user", "zz_no_such_user2") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("renameSubIDs waits for a lock its caller holds")
 	}
 }
