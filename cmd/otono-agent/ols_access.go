@@ -15,8 +15,11 @@ package main
 //
 // Rules are merged down the folders as Apache does: a sub-folder keeps its parent's
 // password settings unless it sets its own, and its own Require lines replace the parent's.
-// What cannot be translated (Require group/host/env/expr, Satisfy any, <Limit>, <If>,
-// RequireAll/Any, host names) is named by olsAccessProblems: the stack switch refuses it.
+// <RequireAll> is translated where a context can say the same (a password and addresses must both fit
+// there), "Satisfy any" where its result is one rule (everyone, or only the password).
+// What cannot be translated (Require group/env/expr, an address or a password, <Limit>, <If>,
+// RequireAny/None) is named by olsAccessProblems: the stack switch refuses it. So are host names: Apache
+// looks up the client's name for each request, and OLS compares addresses only.
 // When such a rule appears while OLS already serves the site, the folder is denied to
 // everyone (fail closed) and the agent logs why. olsHtaccessWatch renders the blocks
 // again when a .htaccess changes.
@@ -30,6 +33,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -51,6 +55,8 @@ type htaccessRules struct {
 	allow, deny                  []string // client addresses (OLS accessControl lists)
 	files                        []fileRule
 	kind                         int // which Apache module's rules these are (byRequire, byAllow)
+	satisfyAny                   bool
+	open                         bool // Satisfy any with Allow from all: everyone, whatever a parent asks
 	problems                     []string
 }
 
@@ -99,6 +105,9 @@ func parseHtaccessAccess(text string) htaccessRules {
 	// without the second could be a denial. Per file, and for the folder.
 	var maybe, filesMaybeRead struct{ order, allowAll bool }
 	requires := 0
+	var all [][]string // the Require lines of a <RequireAll>
+	allBlocks := 0
+	sureCompat := true   // Apache reads every Order, Allow and Deny line here
 	plainCompat := false // Allow/Deny outside an <IfModule !mod_authz_core.c> (Apache 2.2 only) block
 	problem := func(s string) { r.problems = append(r.problems, s) }
 	inCompat := func() bool {
@@ -112,7 +121,7 @@ func parseHtaccessAccess(text string) htaccessRules {
 	// sure: Apache does read this line. An <IfVersion>, or an <IfModule> of another module, may be skipped.
 	sure := func() bool {
 		for _, sec := range stack {
-			if sec.name != "files" && sec.name != "filesmatch" && (sec.name != "ifmodule" || !htModuleRE.MatchString(sec.arg)) {
+			if sec.name != "files" && sec.name != "filesmatch" && sec.name != "requireall" && (sec.name != "ifmodule" || !htModuleRE.MatchString(sec.arg)) {
 				return false
 			}
 		}
@@ -126,6 +135,9 @@ func parseHtaccessAccess(text string) htaccessRules {
 			}
 		}
 		return false
+	}
+	inAll := func() bool {
+		return slices.ContainsFunc(stack, func(sec section) bool { return sec.name == "requireall" })
 	}
 	inFiles := func() *section {
 		for i := len(stack) - 1; i >= 0; i-- {
@@ -146,6 +158,12 @@ func parseHtaccessAccess(text string) htaccessRules {
 				if len(stack) > 0 {
 					top := stack[len(stack)-1]
 					stack = stack[:len(stack)-1]
+					if top.name == "requireall" && !inAll() {
+						for _, p := range r.requireAll(all) {
+							problem(p)
+						}
+						all = nil
+					}
 					if top.name == "files" || top.name == "filesmatch" {
 						filesOrder = filesOrder || filesMaybeRead.order && !filesMaybeRead.allowAll
 						if filesOrder && filesDeny&byAllow == 0 && filesOpen&byAllow == 0 {
@@ -185,6 +203,10 @@ func parseHtaccessAccess(text string) htaccessRules {
 				}
 				filesDeny, filesOpen, filesMaybe, filesOrder = 0, 0, 0, false
 				filesMaybeRead.order, filesMaybeRead.allowAll = false, false
+			case name == "requireall" && sure() && inFiles() == nil && !inAll():
+				allBlocks++
+				requires++
+				r.hasAuthz = true
 			case isAccessSection(name):
 				problem("<" + m[2] + " " + m[3] + ">")
 			}
@@ -230,6 +252,13 @@ func parseHtaccessAccess(text string) htaccessRules {
 			}
 			continue
 		}
+		if inAll() && key == "require" {
+			if !sure() {
+				problem("Require " + m[2] + " in a section that Apache may skip")
+			}
+			all = append(all, strings.Fields(m[2]))
+			continue
+		}
 		switch key {
 		case "authtype":
 			r.authType = strings.ToLower(value)
@@ -243,8 +272,11 @@ func parseHtaccessAccess(text string) htaccessRules {
 		case "authgroupfile", "authbasicprovider", "authdigestprovider":
 			problem(m[1])
 		case "satisfy":
-			if strings.Join(words, " ") != "all" {
+			switch r.satisfyAny = strings.Join(words, " ") == "any"; {
+			case !r.satisfyAny && strings.Join(words, " ") != "all":
 				problem("Satisfy " + m[2])
+			case r.satisfyAny && !sure():
+				problem("Satisfy any in a section that Apache may skip")
 			}
 		case "require":
 			if strings.Join(words, " ") == "all granted" && !sure() {
@@ -278,6 +310,7 @@ func parseHtaccessAccess(text string) htaccessRules {
 				problem("Require " + m[2])
 			}
 		case "order":
+			sureCompat = sureCompat && sure()
 			if !sure() {
 				maybe.order = maybe.order || !skipped() && strings.Join(words, "") == "allow,deny"
 				continue
@@ -290,6 +323,7 @@ func parseHtaccessAccess(text string) htaccessRules {
 			orderDenies = order == "allow,deny"
 			plainCompat = plainCompat || orderDenies
 		case "allow", "deny":
+			sureCompat = sureCompat && sure()
 			if key == "allow" && !sure() {
 				if strings.Join(words, " ") == "from all" {
 					maybe.allowAll = true
@@ -324,19 +358,40 @@ func parseHtaccessAccess(text string) htaccessRules {
 	if maybe.order && !maybe.allowAll && len(denyFrom) == 0 {
 		problem("Order allow,deny in a section that Apache may skip")
 	}
+	if allBlocks > 0 && requires > 1 {
+		problem("<RequireAll> beside other Require lines")
+	}
+	if r.satisfyAny {
+		// One of the two modules is enough. Only the cases with a single answer are translated.
+		everyone := len(denyFrom) == 0 && (contains(allowFrom, "ALL") || len(allowFrom) == 0 && order == "deny,allow")
+		nobody := len(allowFrom) == 0 && (contains(denyFrom, "ALL") || len(denyFrom) == 0 && orderDenies)
+		switch {
+		case !sureCompat || len(r.files) > 0:
+			problem("Satisfy any with <Files> blocks, or with lines that Apache may skip")
+		case everyone:
+			return htaccessRules{hasAuthz: true, satisfyAny: true, open: true, kind: byRequire | byAllow, problems: r.problems}
+		case nobody && requires > 0:
+			plainCompat = false // the Require lines alone decide
+		default:
+			problem("Satisfy any")
+		}
+	}
 	// Require (Apache 2.4) decides when present; Order/Allow/Deny is then the fallback for
 	// Apache 2.2 inside <IfModule !mod_authz_core.c>.
 	if requires > 0 {
 		r.kind = byRequire
+		if r.satisfyAny {
+			r.kind |= byAllow
+		}
 		if plainCompat {
 			// Apache 2.4 merges both kinds in ways that differ by module order: not guessed.
 			problem("Require together with Allow/Deny lines")
 		}
-		if (r.validUser || len(r.users) > 0) && len(r.allow) > 0 {
+		if (r.validUser || len(r.users) > 0) && len(r.allow) > 0 && allBlocks == 0 {
 			problem("Require ip together with a password (either one lets a client in on Apache)")
 		}
 		if r.denyAll {
-			r.validUser, r.users, r.allow = false, nil, nil // denied wins
+			r.validUser, r.users, r.allow, r.deny = false, nil, nil, nil // denied wins
 		}
 		return r
 	}
@@ -373,6 +428,60 @@ func parseHtaccessAccess(text string) htaccessRules {
 		r.deny = denyFrom
 	}
 	return r
+}
+
+// requireAll adds the lines of a <RequireAll>, which must all hold, and returns what a context cannot
+// say. One line's addresses or users are alternatives, so two such lines would be an intersection.
+func (r *htaccessRules) requireAll(lines [][]string) (problems []string) {
+	refuse := func(why string) { problems = append(problems, "<RequireAll> "+why) }
+	lets, logins, addresses := 0, 0, 0 // lines that let someone in
+	for _, line := range lines {
+		words := strings.Fields(strings.ToLower(strings.Join(line, " ")))
+		text := strings.Join(words, " ")
+		switch {
+		case text == "all granted":
+			lets++
+		case text == "all denied":
+			lets++
+			r.denyAll = true
+		case text == "valid-user":
+			logins++
+			r.validUser = true
+		case len(words) >= 2 && words[0] == "user":
+			logins++
+			for _, u := range line[1:] {
+				if !htUserRE.MatchString(u) {
+					refuse("Require user " + u)
+				}
+				r.users = append(r.users, u)
+			}
+		case len(words) >= 2 && words[0] == "ip", len(words) >= 3 && words[0] == "not" && words[1] == "ip":
+			list, from := &r.allow, words[1:]
+			if words[0] == "not" {
+				list, from = &r.deny, words[2:]
+			} else {
+				addresses++
+			}
+			for _, a := range from {
+				cidr := apacheAddress(a)
+				if cidr == "" {
+					refuse("Require " + text)
+				}
+				*list = append(*list, cidr)
+			}
+		default:
+			refuse("Require " + text)
+		}
+	}
+	switch {
+	case lets+logins+addresses == 0:
+		refuse("without a line that lets someone in")
+	case logins > 1 || addresses > 1:
+		refuse("with several user or ip lines")
+	case addresses > 0 && len(r.deny) > 0:
+		refuse("with Require ip and Require not ip")
+	}
+	return problems
 }
 
 func contains(list []string, v string) bool {
@@ -572,6 +681,17 @@ func olsAccessScan(root, home string) (folders []olsFolderAccess, problems []str
 			if eff.userFile == "" {
 				eff.userFile = p.userFile
 			}
+			if p.satisfyAny && (own.hasAuthz || own.satisfyAny) && !own.open {
+				problem := "access rules in a folder below one with Satisfy any"
+				problems = append(problems, filepath.Join(dir, ".htaccess")+": "+problem)
+				own.problems = append(own.problems, problem)
+			}
+			if own.open && (p.validUser || len(p.users) > 0) {
+				// An OLS context cannot drop the password of the one above: it keeps asking for it.
+				problems = append(problems, filepath.Join(dir, ".htaccess")+": Satisfy any that opens a folder below one with a password")
+				own.hasAuthz, own.open, own.satisfyAny = false, false, false
+				eff.open, eff.satisfyAny = false, false
+			}
 			restricts := p.denyAll || p.validUser || len(p.users)+len(p.allow)+len(p.deny) > 0
 			if own.hasAuthz && restricts && p.kind&^own.kind != 0 {
 				// The parent's rules are the other module's: they still count.
@@ -586,7 +706,7 @@ func olsAccessScan(root, home string) (folders []olsFolderAccess, problems []str
 				eff.kind |= p.kind // a file is open only when both modules open it
 			}
 			if !own.hasAuthz {
-				eff.kind = p.kind
+				eff.kind, eff.satisfyAny, eff.open = p.kind, p.satisfyAny, p.open
 				eff.hasAuthz, eff.validUser, eff.users, eff.denyAll, eff.allow, eff.deny = p.hasAuthz, p.validUser, p.users, p.denyAll, p.allow, p.deny
 			}
 			eff.problems = append(append([]string{}, p.problems...), own.problems...)
@@ -740,7 +860,7 @@ func olsAccessBlocks(site olsSite, folders []olsFolderAccess, front bool) (conte
 			}
 		}
 		needsAuth := r.validUser || len(r.users) > 0
-		if f.closedWhy == "" && !needsAuth && !r.denyAll && len(r.allow) == 0 && len(r.deny) == 0 {
+		if f.closedWhy == "" && !needsAuth && !r.open && !r.denyAll && len(r.allow) == 0 && len(r.deny) == 0 {
 			continue // only <Files> rules, or "Require all granted"
 		}
 		isClosed := f.closedWhy != "" || r.denyAll
@@ -794,6 +914,8 @@ func olsAccessBlocks(site olsSite, folders []olsFolderAccess, front bool) (conte
 				fmt.Fprintf(&c, "  accessControl  {\n    allow                 %s\n    deny                  ALL\n  }\n", strings.Join(r.allow, ", "))
 			} else if len(r.deny) > 0 {
 				fmt.Fprintf(&c, "  accessControl  {\n    allow                 ALL\n    deny                  %s\n  }\n", strings.Join(r.deny, ", "))
+			} else if r.open {
+				c.WriteString("  accessControl  {\n    allow                 ALL\n  }\n")
 			}
 		}
 		// No rewrite block here: the vhost's rules (proxy check, dotfiles) and the

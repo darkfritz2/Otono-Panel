@@ -127,14 +127,7 @@ func lswsVhostPHP(username string, rt *phprt.Runtime, opts phpSiteOpts, tmpDir s
 	if opts.ErrorLog != "" { // <document root>/error_log, as on cPanel (docs/PHP.md)
 		fmt.Fprintf(&b, "        php_value log_errors \"On\"\n        php_value error_log \"%s\"\n", opts.ErrorLog)
 	}
-	for _, line := range opts.Lines { // "kind key value", value checked by phpSiteOptions
-		kind, rest, _ := strings.Cut(line, " ")
-		key, value, _ := strings.Cut(rest, " ")
-		if !strings.HasPrefix(value, "\"") {
-			value = "\"" + value + "\""
-		}
-		fmt.Fprintf(&b, "        %s %s %s\n", kind, key, value)
-	}
+	b.WriteString(opts.vhostLines("        "))
 	b.WriteString("    </IfModule>\n")
 	return b.String()
 }

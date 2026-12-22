@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
-
-	"otonopanel/v3/internal/phprt"
 )
 
 // stackEngines lists the per-site engines of each stack; the first is the default.
@@ -98,27 +96,23 @@ func (s *Server) stackPreflight(target string) map[string]any {
 	}
 	// Sites whose own PHP choices the target does not apply (they stay stored and come back
 	// with a switch back). Named, because an extension a customer turned off is on again.
-	choices := func(column string) []string {
+	choices := func() []string {
 		names := []string{}
-		rows, err := s.Store.DB.Query("SELECT s.domain,s.php_version FROM site_php_settings p JOIN sites s ON s.id=p.site_id " + local + " JOIN accounts a ON a.id=s.account_id WHERE a.status='active' AND s.status NOT IN ('suspended','terminated') AND p." + column + " NOT IN ('','{}','[]','null') ORDER BY s.domain LIMIT 1000")
+		rows, err := s.Store.DB.Query("SELECT s.domain FROM site_php_settings p JOIN sites s ON s.id=p.site_id " + local + " JOIN accounts a ON a.id=s.account_id WHERE a.status='active' AND s.status NOT IN ('suspended','terminated') AND p.extensions NOT IN ('','{}','[]','null') ORDER BY s.domain LIMIT 1000")
 		if err != nil {
 			return names
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var d, version string
-			// A version without lsphp runs on PHP-FPM there and keeps its options.
-			if rows.Scan(&d, &version) == nil && !(column == "settings" && phprt.NoLSPHP(version)) {
+			var d string
+			if rows.Scan(&d) == nil {
 				names = append(names, d)
 			}
 		}
 		return names
 	}
-	if target == "openlitespeed" {
-		result["phpOptionSites"] = choices("settings")
-	}
 	if target == "lsws" {
-		result["phpExtensionSites"] = choices("extensions")
+		result["phpExtensionSites"] = choices()
 	}
 	if target == "apache" {
 		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1")

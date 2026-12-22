@@ -152,7 +152,11 @@ func metricsSnapshot(payload map[string]any) (map[string]any, error) {
 		err := exec.Command("systemctl", "is-active", "--quiet", service).Run()
 		services[service] = err == nil
 	}
-	return map[string]any{"cpuPct": cpuPct, "memoryUsedMb": memUsed, "memoryTotalMb": memTotal, "load1": load, "diskUsedPct": diskUsedPct, "diskFreeMb": diskFreeMB, "netRxMb": netRxMB, "netTxMb": netTxMB, "uptimeSeconds": uptime, "services": services, "accounts": readAccountMetrics(), "at": now.UTC()}, nil
+	problems := map[string]string{} // further conditions the monitoring alerts on, by event kind
+	if why := olsHtaccessFailure.Load(); why != nil {
+		problems["htaccess"] = *why
+	}
+	return map[string]any{"problems": problems, "cpuPct": cpuPct, "memoryUsedMb": memUsed, "memoryTotalMb": memTotal, "load1": load, "diskUsedPct": diskUsedPct, "diskFreeMb": diskFreeMB, "netRxMb": netRxMB, "netTxMb": netTxMB, "uptimeSeconds": uptime, "services": services, "accounts": readAccountMetrics(), "at": now.UTC()}, nil
 }
 
 // readAccountMetrics reads memory and CPU use per account uid from its cgroup: the one

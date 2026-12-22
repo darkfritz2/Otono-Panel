@@ -605,10 +605,6 @@ async function serverConfigPage(content, ui, section) {
         notes.push(
           `${o.phpExtensionSites.length} site(s) lose their own PHP extension choices (an extension they turned off is on again): ${named(o.phpExtensionSites)}`,
         );
-      if (!cur && o.phpOptionSites?.length)
-        notes.push(
-          `${o.phpOptionSites.length} site(s) have own PHP options (allow_url_fopen, open_basedir, session.save_path, ...) that lsphp does not apply: ${named(o.phpOptionSites)}`,
-        );
       // OpenLiteSpeed and LiteSpeed Enterprise both live in /usr/local/lsws: one blocks the other.
       // The switch to OpenLiteSpeed moves LiteSpeed Enterprise aside (licence kept); the way back
       // needs Enterprise's serial, so it goes through Apache and the licence under its row.
@@ -730,7 +726,7 @@ async function serverConfigPage(content, ui, section) {
   each(content, 'stack', async (v, el) => {
     const removesEnterprise = v === 'openlitespeed' && lsws?.installed;
     const target = (stack.options || []).find((o) => o.stack === v) || {};
-    const lost = (target.phpExtensionSites || []).length + (target.phpOptionSites || []).length;
+    const lost = (target.phpExtensionSites || []).length;
     if (
       !confirm(
         'Switch the web server for every site on this server? Sites are briefly unavailable while the servers restart.' +

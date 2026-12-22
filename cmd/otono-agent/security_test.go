@@ -325,25 +325,6 @@ func TestHtaccessFingerprint(t *testing.T) {
 	if htaccessFingerprint(root) == first {
 		t.Error("vendor/.htaccess was not detected")
 	}
-
-	// When a tick reloads: only for a change, with OLS running, after the pause. A change that
-	// has to wait stays a change (the caller keeps the old fingerprint).
-	for _, c := range []struct {
-		last, now string
-		running   bool
-		since     time.Duration
-		want      bool
-	}{
-		{"a", "b", true, time.Minute, true},
-		{"a", "a", true, time.Minute, false},
-		{"", "b", true, time.Minute, false},
-		{"a", "b", false, time.Minute, false},
-		{"a", "b", true, 5 * time.Second, false},
-	} {
-		if got := olsHtaccessDue(c.last, c.now, c.running, c.since); got != c.want {
-			t.Errorf("olsHtaccessDue(%q,%q,%v,%s) = %v", c.last, c.now, c.running, c.since, got)
-		}
-	}
 }
 
 func TestMailHomeLine(t *testing.T) {

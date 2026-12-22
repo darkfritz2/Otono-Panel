@@ -2,7 +2,8 @@ package main
 
 // Account PHP selector: per-site PHP options and extensions.
 //
-// Options that .user.ini cannot set, or must not set freely, go into the site's own PHP-FPM pool:
+// Options that .user.ini cannot set, or must not set freely, go into the site's own PHP-FPM pool, or
+// its virtual host where LiteSpeed runs lsphp:
 //
 //	allow_url_fopen, file_uploads   On / Off (PHP_INI_SYSTEM, so php_admin_value)
 //	include_path                    ".", folders in the home, /usr/share/pear, /usr/share/php
@@ -175,6 +176,17 @@ func phpSiteOptions(settings map[string]any, home, root, tmp string, domains []s
 	return o, nil
 }
 
+// vhostLines renders o.Lines as LiteSpeed's kind key "value" lines, each after indent.
+func (o phpSiteOpts) vhostLines(indent string) string {
+	var b strings.Builder
+	for _, l := range o.Lines {
+		kind, rest, _ := strings.Cut(l, " ")
+		key, value, _ := strings.Cut(rest, " ")
+		fmt.Fprintf(&b, "%s%s %s \"%s\"\n", indent, kind, key, strings.Trim(value, `"`))
+	}
+	return b.String()
+}
+
 // fpmLines renders o.Lines as PHP-FPM pool lines: kind[key] = value.
 func (o phpSiteOpts) fpmLines() string {
 	var b strings.Builder
@@ -208,20 +220,8 @@ func phpModules(rt phprt.Runtime) []phpModule {
 		if err != nil {
 			continue
 		}
-		for _, line := range strings.Split(string(raw), "\n") {
-			line = strings.TrimSpace(line)
-			v, ok := strings.CutPrefix(line, "extension=")
-			if !ok {
-				v, ok = strings.CutPrefix(line, "zend_extension=")
-			}
-			if !ok {
-				continue
-			}
-			ext := strings.TrimSuffix(filepath.Base(strings.Trim(strings.TrimSpace(v), `"`)), ".so")
-			if phpINIKeyRE.MatchString(ext) {
-				out = append(out, phpModule{Name: ext, File: name, Enabled: enabled})
-			}
-			break
+		if ext := phprt.INIExtension(string(raw)); phpINIKeyRE.MatchString(ext) {
+			out = append(out, phpModule{Name: ext, File: name, Enabled: enabled})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].File < out[j].File })
@@ -433,15 +433,16 @@ func phpSite(payload map[string]any) (map[string]any, error) {
 		if len(skipped) > 0 {
 			return nil, fmt.Errorf("not installed for PHP %s: %s", rt.Version, strings.Join(skipped, ", "))
 		}
-		// lsphp: only OpenLiteSpeed starts one PHP process per site (its own extprocessor);
-		// LiteSpeed Enterprise starts them per account and PHP handler. Options need a pool.
-		if rt.Handler != phprt.FPM {
+		// lsphp: OpenLiteSpeed starts one PHP process per site (its own extprocessor);
+		// LiteSpeed Enterprise starts them per account and PHP handler.
+		if rt.Handler != phprt.FPM && currentStack() != "openlitespeed" {
 			if len(settings) > 0 {
-				return nil, errors.New("allow_url_fopen, file_uploads, include_path, open_basedir, session.save_path and mail.force_extra_parameters per site need PHP-FPM (Apache or NGINX; on OpenLiteSpeed only PHP versions without lsphp). With lsphp, set values in .user.ini")
+				return nil, errors.New("allow_url_fopen, file_uploads, include_path, open_basedir, session.save_path and mail.force_extra_parameters per site need PHP-FPM or OpenLiteSpeed. With LiteSpeed Enterprise, set values in .user.ini")
 			}
-			if len(on)+len(off) > 0 && currentStack() != "openlitespeed" {
-				return nil, errors.New("LiteSpeed Enterprise loads one set of extensions per PHP version: extensions per site need PHP-FPM or OpenLiteSpeed")
+			if len(on)+len(off) == 0 {
+				return map[string]any{"ok": true, "on": on, "off": off}, nil
 			}
+			return nil, errors.New("LiteSpeed Enterprise loads one set of extensions per PHP version: extensions per site need PHP-FPM or OpenLiteSpeed")
 		}
 		if err := phpCheckChoices(rt, on, off); err != nil {
 			return nil, err

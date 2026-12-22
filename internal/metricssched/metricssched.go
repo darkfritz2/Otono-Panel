@@ -109,6 +109,14 @@ func Collect(db *sql.DB) error {
 				resolve(db, n.id, kind)
 			}
 		}
+		// Conditions the agent found itself; an agent from before leaves them out.
+		if problems, ok := metrics["problems"].(map[string]any); ok {
+			if why, _ := problems["htaccess"].(string); why != "" {
+				alert(db, n.id, "htaccess", "warning", string([]rune(why)[:min(500, len([]rune(why)))]))
+			} else {
+				resolve(db, n.id, "htaccess")
+			}
+		}
 		if accounts, ok := metrics["accounts"].([]any); ok {
 			for _, raw := range accounts {
 				entry, ok := raw.(map[string]any)

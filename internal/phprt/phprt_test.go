@@ -25,7 +25,7 @@ func TestINIExtension(t *testing.T) {
 		"; Enable redis extension module\nextension = redis.so\n": "redis",
 		"extension=redis\n": "redis",
 		"zend_extension=\"/usr/lib64/php/modules/opcache.so\"\n": "opcache",
-		";extension=ldap\nmemory_limit=1M\n":                    "",
+		";extension=ldap\nmemory_limit=1M\n":                     "",
 	} {
 		if got := INIExtension(text); got != want {
 			t.Errorf("INIExtension(%q) = %q, want %q", text, got, want)

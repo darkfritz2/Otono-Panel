@@ -685,6 +685,8 @@ type olsSite struct {
 	FPMSocket string
 	// Cache is the site's "module cache" block (lscache.go); empty behind NGINX.
 	Cache string
+	// PHP is the site's own PHP options (php_site.go), for lsphp; empty for the defaults.
+	PHP phpSiteOpts
 }
 
 // olsSites reads the registry: one vhost directory per site, its header naming the owner.
@@ -1169,10 +1171,16 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	}
 	// A running PHP trace (phptrace.go) prepends its stub, and its folder must be readable.
 	traceDir, traceLine := phptraceOLS(site.User + "-" + strings.ReplaceAll(site.Domain, ".", "_"))
-	fmt.Fprintf(&b, "php_admin_value open_basedir \"%s:%s%s\"\n", site.Root, tmp, traceDir)
-	for _, key := range []string{"upload_tmp_dir", "sys_temp_dir", "session.save_path"} {
+	basedir, sessions := site.Root+":"+tmp, tmp
+	if site.PHP.Basedir != "" {
+		basedir, sessions = site.PHP.Basedir, site.PHP.SessionPath
+	}
+	fmt.Fprintf(&b, "php_admin_value open_basedir \"%s%s\"\n", basedir, traceDir)
+	for _, key := range []string{"upload_tmp_dir", "sys_temp_dir"} {
 		fmt.Fprintf(&b, "php_admin_value %s \"%s\"\n", key, tmp)
 	}
+	fmt.Fprintf(&b, "php_admin_value session.save_path \"%s\"\n", sessions)
+	b.WriteString(site.PHP.vhostLines(""))
 	b.WriteString(traceLine)
 	// <document root>/error_log, as on cPanel (docs/PHP.md).
 	fmt.Fprintf(&b, "php_value log_errors \"On\"\nphp_value error_log \"%s\"\n", filepath.Join(site.Root, "error_log"))

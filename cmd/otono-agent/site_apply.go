@@ -146,6 +146,7 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 		// Per-site extensions: the vhost's own lsphp starts with the site's php.d
 		// (olsVhostConf adds PHP_INI_SCAN_DIR when the folder exists).
 		scanExisted := fileExists(olsScanDir(safe))
+		phpOpts := phpSiteOpts{}
 		if runtime != nil && runtime.Handler == phprt.FPM {
 			// No lsphp of this version: the site's PHP-FPM pool, as on Apache and NGINX.
 			pool, err := applySiteFPMPool(payload, *runtime, poolKey, siteFolders{username, domain, home, root, tmpDir}, children)
@@ -155,17 +156,18 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 			undos = append(undos, pool.undo)
 			poolSocket, keepPool = pool.socket, pool.path
 		} else if runtime != nil {
-			_, on, off, err := phpSitePool(payload, *runtime, username, domain, home, root, tmpDir, olsScanDir(safe))
+			opts, on, off, err := phpSitePool(payload, *runtime, username, domain, home, root, tmpDir, olsScanDir(safe))
 			if err != nil {
 				return nil, err
 			}
+			phpOpts = opts
 			if err := olsWriteScanDir(safe, *runtime, on, off); err != nil {
 				return nil, err
 			}
 		} else {
 			_ = os.RemoveAll(olsScanRoot(safe))
 		}
-		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, Children: children, AppPort: appPort, Cache: cacheLines, FPMSocket: poolSocket}, runtime)
+		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, Children: children, AppPort: appPort, Cache: cacheLines, FPMSocket: poolSocket, PHP: phpOpts}, runtime)
 		if err != nil {
 			if !scanExisted {
 				_ = os.RemoveAll(olsScanRoot(safe))
