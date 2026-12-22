@@ -156,7 +156,8 @@ func (s *Server) accountMailTracking(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows.Close()
-	endpoint, err := s.localEndpoint()
+	var endpoint string
+	err = s.Store.AccountEndpoint(accountID, &endpoint) // the mail log of the account's own server
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

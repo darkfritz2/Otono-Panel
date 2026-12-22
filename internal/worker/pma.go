@@ -29,9 +29,9 @@ func (w *Worker) accountPeople(accountID int64) ([]int64, error) {
 // endPMA closes the phpMyAdmin of panel users: it has a database user of its own, which outlives their
 // panel session. The text says what went wrong, "" when nothing did.
 func (w *Worker) endPMA(people []int64) string {
-	var endpoint string
-	failed := w.Store.ControlEndpoint(&endpoint)
-	if failed == nil {
+	// On every server, as the API does (api endPMA).
+	endpoints, failed := w.Store.NodeEndpoints()
+	for _, endpoint := range endpoints {
 		for _, id := range people { // one that fails does not keep the others open
 			if _, err := w.Agent.Call(endpoint, "pma.sso.end", map[string]any{"owner": fmt.Sprintf("u%d", id)}); err != nil {
 				failed = err

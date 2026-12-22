@@ -4,6 +4,8 @@ package api
 
 import (
 	"net/http"
+
+	"otonopanel/v3/internal/store"
 )
 
 // archiveBackup asks the agent to pack a completed snapshot. The path comes from the
@@ -18,7 +20,7 @@ func (s *Server) archiveBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var path, endpoint, status string
-	if err := s.Store.DB.QueryRow(`SELECT b.path,n.endpoint,b.status FROM backups b LEFT JOIN accounts a ON a.id=b.account_id JOIN nodes n ON n.id=COALESCE(a.node_id,(SELECT MIN(id) FROM nodes)) WHERE b.id=?`, id).Scan(&path, &endpoint, &status); err != nil {
+	if err := s.Store.DB.QueryRow(`SELECT b.path,n.endpoint,b.status FROM backups b LEFT JOIN accounts a ON a.id=b.account_id JOIN nodes n ON n.id=`+store.BackupNode+` WHERE b.id=?`, id).Scan(&path, &endpoint, &status); err != nil {
 		writeError(w, 404, "not_found", "Backup not found")
 		return
 	}

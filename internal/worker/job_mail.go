@@ -100,7 +100,11 @@ func (w *Worker) jobMailForwarder(j *job) {
 			return
 		}
 		source, destination = j.payload.Source, j.payload.Destination
-		_ = w.Store.ControlEndpoint(&endpoint)
+		// The forwarder's row is gone; its mail domain still names the server.
+		_ = w.Store.DB.QueryRow(`SELECT n.endpoint FROM mail_domains m JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id WHERE m.domain=SUBSTRING_INDEX(?,'@',-1)`, source).Scan(&endpoint)
+		if endpoint == "" {
+			_ = w.Store.ControlEndpoint(&endpoint)
+		}
 	}
 	if endpoint == "" {
 		j.fail("no node endpoint")

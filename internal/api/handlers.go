@@ -875,7 +875,8 @@ func (s *Server) createSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var home string
-	if err := s.Store.DB.QueryRow("SELECT home_dir FROM accounts WHERE id=?", body.AccountID).Scan(&home); err != nil {
+	// A site is on its account's server, whatever the request names.
+	if err := s.Store.DB.QueryRow("SELECT home_dir,node_id FROM accounts WHERE id=?", body.AccountID).Scan(&home, &body.NodeID); err != nil {
 		writeError(w, 400, "invalid_account", "Account not found")
 		return
 	}
@@ -1351,7 +1352,13 @@ func (s *Server) phpMyAdminSSO(w http.ResponseWriter, r *http.Request) {
 	if payload["serverId"] = server; scope != 0 {
 		payload["databases"] = there
 	}
-	endpoint, err := s.localEndpoint()
+	// An account's phpMyAdmin is the one on its own server, next to its databases.
+	var endpoint, nodeHost string
+	var remote bool
+	err = s.Store.AccountEndpoint(scope, &endpoint)
+	if err == nil && scope != 0 {
+		err = s.Store.DB.QueryRow("SELECT n.is_local=0,COALESCE(NULLIF(n.hostname,''),n.address) FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?", scope).Scan(&remote, &nodeHost)
+	}
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -1371,6 +1378,9 @@ func (s *Server) phpMyAdminSSO(w http.ResponseWriter, r *http.Request) {
 	host := r.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
+	}
+	if remote && nodeHost != "" {
+		host = nodeHost // the browser goes to the account's server, where the sign-on was made
 	}
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]" // IPv6

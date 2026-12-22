@@ -112,7 +112,8 @@ func (s *Server) lscacheList(w http.ResponseWriter, accountID int64, withWordPre
 			names = append(names, site.cacheSite)
 		}
 	}
-	endpoint, err := s.localEndpoint()
+	var endpoint string
+	err = s.Store.AccountEndpoint(accountID, &endpoint)
 	var status map[string]any
 	if err == nil {
 		status, err = s.Agent.Call(endpoint, "lscache", map[string]any{"action": "status", "domains": names})

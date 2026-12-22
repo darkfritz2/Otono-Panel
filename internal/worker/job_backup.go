@@ -14,6 +14,7 @@ import (
 
 	"otonopanel/v3/internal/notify"
 	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/store"
 )
 
 // releaseHomeBackups frees account backups whose job ended without updating them (a panel
@@ -168,6 +169,7 @@ type retentionItem struct {
 	username, tier           string
 	created                  time.Time
 	path, encrypted, archive string
+	endpoint                 string // the agent of the server its files are on
 }
 
 // retentionExpired picks the backups past their tier's count. items come newest first per
@@ -364,10 +366,11 @@ func (w *Worker) jobBackupRetention(j *job) {
 		return
 	}
 	keep["daily"], keep["weekly"], keep["monthly"] = daily, weekly, monthly
-	rows, err := w.Store.DB.Query(`SELECT id,COALESCE(account_id,0),username,tier,created_at,path,encrypted_path,archive_path FROM backups b WHERE status='completed' AND path LIKE '/var/backups/otono/snapshots/%'
+	rows, err := w.Store.DB.Query(`SELECT b.id,COALESCE(b.account_id,0),b.username,b.tier,b.created_at,b.path,b.encrypted_path,b.archive_path,n.endpoint
+			FROM backups b LEFT JOIN accounts a ON a.id=b.account_id JOIN nodes n ON n.id=` + store.BackupNode + ` WHERE b.status='completed' AND b.path LIKE '/var/backups/otono/snapshots/%'
 			AND NOT EXISTS (SELECT 1 FROM backup_uploads u WHERE u.backup_id=b.id AND u.status IN ('queued','running'))
 			AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status IN ('queued','running') AND ((j.type='backup.restore' AND JSON_VALUE(j.payload,'$.backupId')=b.id) OR (j.type='account.provision' AND JSON_VALUE(j.payload,'$.restoreBackupId')=b.id)))
-			ORDER BY account_id,id DESC`)
+			ORDER BY b.account_id,b.id DESC`)
 	if err != nil {
 		j.fail(err.Error())
 		return
@@ -375,29 +378,34 @@ func (w *Worker) jobBackupRetention(j *job) {
 	items := []retentionItem{}
 	for rows.Next() {
 		var it retentionItem
-		if rows.Scan(&it.id, &it.accountID, &it.username, &it.tier, &it.created, &it.path, &it.encrypted, &it.archive) == nil {
+		if rows.Scan(&it.id, &it.accountID, &it.username, &it.tier, &it.created, &it.path, &it.encrypted, &it.archive, &it.endpoint) == nil {
 			items = append(items, it)
 		}
 	}
 	rows.Close()
-	remove := []map[string]any{}
-	gone := map[string]bool{} // terminated accounts that lost a backup now
+	remove := map[string][]map[string]any{} // by server: each deletes its own files
+	gone := map[string]string{}             // terminated accounts that lost a backup now, and their server
 	for _, it := range retentionExpired(items, keep, time.Now()) {
-		remove = append(remove, map[string]any{"id": it.id, "path": it.path, "encrypted": it.encrypted, "archive": it.archive})
+		remove[it.endpoint] = append(remove[it.endpoint], map[string]any{"id": it.id, "path": it.path, "encrypted": it.encrypted, "archive": it.archive})
 		if it.accountID == 0 && it.username != "" {
-			gone[it.username] = true
+			gone[it.username] = it.endpoint
 		}
 	}
 	if len(remove) > 0 {
-		var endpoint string
-		_ = w.Store.ControlEndpoint(&endpoint)
-		if err := w.pruneBackups(endpoint, remove); err != nil {
-			j.fail(err.Error())
+		// One server that fails does not keep the others' old backups: the job fails at the end.
+		failed := ""
+		for endpoint, list := range remove {
+			if err := w.pruneBackups(endpoint, list); err != nil {
+				failed = err.Error()
+			}
+		}
+		if failed != "" {
+			j.fail(failed)
 			return
 		}
 		// A terminated account's last backup gone: its restic repository and snapshots
 		// folder go too, unless an account of that name exists again (it uses them).
-		for username := range gone {
+		for username, endpoint := range gone {
 			var left, live int
 			_ = w.Store.DB.QueryRow("SELECT COUNT(*) FROM backups WHERE username=? AND path LIKE '/var/backups/otono/snapshots/%'", username).Scan(&left)
 			_ = w.Store.DB.QueryRow("SELECT COUNT(*) FROM accounts WHERE username=?", username).Scan(&live)
@@ -481,6 +489,8 @@ func (w *Worker) jobBackupCreate(j *job) {
 		j.fail(err.Error())
 		return
 	}
+	// Where its files will be: read again after the account is gone (retention, download).
+	_, _ = w.Store.DB.Exec("UPDATE backups SET node_id=(SELECT node_id FROM accounts WHERE id=?) WHERE id=?", accountID, j.payload.BackupID)
 	// App databases (WordPress, staging, catalog) live on the app rows.
 	dbs, dbUsers, err := w.databasesWithUsers(accountID)
 	if err != nil {
@@ -587,14 +597,13 @@ func (w *Worker) jobBackupCreate(j *job) {
 // jobBackupUpload copies a finished backup to one destination.
 func (w *Worker) jobBackupUpload(j *job) {
 	var backupID int64
-	var backupPath, typ, name string
+	var backupPath, typ, name, endpoint string
 	var config, secret []byte
-	if err := w.Store.DB.QueryRow(`SELECT b.id,COALESCE(NULLIF(b.encrypted_path,''),NULLIF(b.archive_path,''),b.path),d.type,d.name,d.config,d.secret FROM backup_uploads u JOIN backups b ON b.id=u.backup_id JOIN backup_destinations d ON d.id=u.destination_id WHERE u.id=?`, j.payload.UploadID).Scan(&backupID, &backupPath, &typ, &name, &config, &secret); err != nil {
+	if err := w.Store.DB.QueryRow(`SELECT b.id,COALESCE(NULLIF(b.encrypted_path,''),NULLIF(b.archive_path,''),b.path),d.type,d.name,d.config,d.secret ,n.endpoint FROM backup_uploads u JOIN backups b ON b.id=u.backup_id JOIN backup_destinations d ON d.id=u.destination_id
+		LEFT JOIN accounts a ON a.id=b.account_id JOIN nodes n ON n.id=`+store.BackupNode+` WHERE u.id=?`, j.payload.UploadID).Scan(&backupID, &backupPath, &typ, &name, &config, &secret, &endpoint); err != nil {
 		j.fail(err.Error())
 		return
 	}
-	var endpoint string
-	_ = w.Store.ControlEndpoint(&endpoint)
 	var cfg map[string]any
 	_ = json.Unmarshal(config, &cfg)
 	sec, err := security.OpenDestination(secret)
