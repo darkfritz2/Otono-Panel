@@ -58,8 +58,14 @@ var olsRootRefused atomic.Pointer[string]
 // root back and forth then keeps one alert open instead of sending the administrator a mail each time.
 const olsRootSticky = 15 * time.Minute
 
-// olsRootSeen is when each refusal was last seen, by its text. Only the watch loop uses it.
-var olsRootSeen = map[string]time.Time{}
+// olsRefusal is one site OpenLiteSpeed refuses, and when that was last seen.
+type olsRefusal struct {
+	domain, user, why string
+	at                time.Time
+}
+
+// olsRootSeen is the refusals of the last olsRootSticky by domain. Only the watch loop uses it.
+var olsRootSeen = map[string]olsRefusal{}
 
 var htaccessCapped sync.Map // roots whose tree is over olsHtaccessMaxWalk, logged once
 
@@ -121,12 +127,12 @@ func olsHtaccessState(watch func(root string)) map[string]olsSiteState {
 		return nil
 	}
 	state := map[string]olsSiteState{}
-	refused := []string{}
+	refused := []olsRefusal{}
 	defer func() { olsRootRefused.Store(olsRefusedText(olsRootSeen, refused, time.Now())) }()
 	for _, site := range olsSites() {
 		why := olsRootProblem(site)
 		if why != "" {
-			refused = append(refused, site.Domain+" ("+why+")")
+			refused = append(refused, olsRefusal{domain: site.Domain, user: site.User, why: why})
 		}
 		// Resolve links in the path first: a document root (or a folder above it) swapped for a
 		// link must still lead into /home or /home2, or the site is not walked.
@@ -186,29 +192,38 @@ func olsRootProblem(site olsSite) string {
 	return ""
 }
 
-// olsRefusedText is the alert for the refused sites, the first ten by name: those found now and those
-// seen within olsRootSticky. "" when there is none.
-func olsRefusedText(seen map[string]time.Time, refused []string, now time.Time) *string {
-	for _, entry := range refused {
-		seen[entry] = now
+// olsRefusedText is the alert for the refused sites: those found now and those seen within
+// olsRootSticky; "" when there is none. It starts with their number and names the first five, one per
+// account before any account's second, each cut short: an account with many refused sites, or long
+// folder names, cannot push another account's site out of a text that is cut at 500 characters.
+func olsRefusedText(seen map[string]olsRefusal, refused []olsRefusal, now time.Time) *string {
+	for _, r := range refused {
+		r.at = now
+		seen[r.domain] = r
 	}
-	refused = refused[:0]
-	for entry, at := range seen {
-		if now.Sub(at) >= olsRootSticky {
-			delete(seen, entry)
+	refused = make([]olsRefusal, 0, len(seen)) // not the caller's: it is sorted below
+	for domain, r := range seen {
+		if now.Sub(r.at) >= olsRootSticky {
+			delete(seen, domain)
 			continue
 		}
-		refused = append(refused, entry)
+		refused = append(refused, r)
 	}
 	text := ""
 	if len(refused) > 0 {
-		slices.Sort(refused)
-		more := ""
-		if len(refused) > 10 {
-			more = fmt.Sprintf(" and %d more", len(refused)-10)
-			refused = refused[:10]
+		slices.SortFunc(refused, func(a, b olsRefusal) int { return strings.Compare(a.domain, b.domain) })
+		turn, perUser := map[string]int{}, map[string]int{} // a site's place among its account's
+		for _, r := range refused {
+			turn[r.domain] = perUser[r.user]
+			perUser[r.user]++
 		}
-		text = "OpenLiteSpeed does not serve: " + strings.Join(refused, ", ") + more
+		slices.SortStableFunc(refused, func(a, b olsRefusal) int { return turn[a.domain] - turn[b.domain] })
+		names := []string{}
+		for _, r := range refused[:min(5, len(refused))] {
+			entry := []rune(r.domain + " (" + r.why + ")")
+			names = append(names, string(entry[:min(80, len(entry))]))
+		}
+		text = fmt.Sprintf("OpenLiteSpeed does not serve %d site(s), first: %s", len(refused), strings.Join(names, ", "))
 	}
 	return &text
 }

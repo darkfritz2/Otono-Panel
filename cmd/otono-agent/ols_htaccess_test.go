@@ -181,22 +181,24 @@ func TestOLSRootProblem(t *testing.T) {
 		_ = os.Remove(swapped)
 		_ = os.Rename(aside, swapped)
 	}
-	// A refusal stays in the alert for olsRootSticky after it was last seen, then it goes.
-	seen, start := map[string]time.Time{}, time.Now()
+	// A refusal stays in the alert for olsRootSticky after it was last seen, then it goes. The number
+	// comes first, and one account's many sites do not push another account's site out.
+	seen, start := map[string]olsRefusal{}, time.Now()
 	if got := *olsRefusedText(seen, nil, start); got != "" {
 		t.Fatalf("nothing refused: %q", got)
 	}
-	many := []string{}
-	for i := range 12 {
-		many = append(many, fmt.Sprintf("s%02d.test (x)", i))
+	many := []olsRefusal{{domain: "zz-victim.test", user: "other", why: "x"}}
+	for i := range 11 {
+		many = append(many, olsRefusal{domain: fmt.Sprintf("a%02d.test", i), user: "loud", why: strings.Repeat("long ", 40)})
 	}
-	if got := *olsRefusedText(seen, many, start); !strings.Contains(got, "s09.test") || strings.Contains(got, "s10.test") || !strings.HasSuffix(got, "and 2 more") {
+	got := *olsRefusedText(seen, many, start)
+	if !strings.HasPrefix(got, "OpenLiteSpeed does not serve 12 site(s), first: a00.test (long ") || !strings.Contains(got, ", zz-victim.test (x), a01.test") || strings.Contains(got, "a04.test") || len(got) > 500 {
 		t.Fatalf("twelve refused: %q", got)
 	}
-	if got := *olsRefusedText(seen, []string{"s00.test (x)"}, start.Add(olsRootSticky-time.Second)); !strings.HasSuffix(got, "and 2 more") {
+	if got := *olsRefusedText(seen, many[:1], start.Add(olsRootSticky-time.Second)); !strings.Contains(got, " 12 site(s)") {
 		t.Fatalf("repaired a moment ago: %q", got)
 	}
-	if got := *olsRefusedText(seen, nil, start.Add(olsRootSticky)); got != "OpenLiteSpeed does not serve: s00.test (x)" {
+	if got := *olsRefusedText(seen, nil, start.Add(olsRootSticky)); got != "OpenLiteSpeed does not serve 1 site(s), first: zz-victim.test (x)" {
 		t.Fatalf("eleven repaired long ago: %q", got)
 	}
 	if got := *olsRefusedText(seen, nil, start.Add(3*olsRootSticky)); got != "" || len(seen) != 0 {

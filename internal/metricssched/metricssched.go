@@ -119,20 +119,10 @@ func Collect(db *sql.DB) error {
 			// docroot: the sites OpenLiteSpeed refuses for their document root (a link, another
 			// owner). The agent leaves the key out until it has looked: an alert then stays as it is.
 			if why, known := problems["docroot"].(string); known && why != "" {
-				if !alert(db, n.id, "docroot", "warning", short(why)) {
-					// Another site was refused while the alert was open (one account can keep it open):
-					// the event shows the sites of now, and the administrator hears of it.
-					if res, err := db.Exec("UPDATE monitor_events SET message=? WHERE node_id=? AND kind='docroot' AND resolved_at IS NULL AND message<>?", short(why), n.id, short(why)); err == nil {
-						// At most one such mail an hour for a server: the text also changes when one
-						// of several sites is repaired, and an account must not get to send mail at will.
-						if changed, _ := res.RowsAffected(); changed > 0 && time.Since(docrootMailed[n.id]) >= time.Hour {
-							docrootMailed[n.id] = time.Now()
-							sendNotification(db, "[warning] docroot", short(why))
-						}
-					}
-				}
+				docrootAlert(db, n.id, short(why))
 			} else if known {
 				resolve(db, n.id, "docroot")
+				delete(docrootUnsent, n.id)
 			}
 		}
 		if accounts, ok := metrics["accounts"].([]any); ok {
@@ -200,9 +190,37 @@ func alert(db *sql.DB, nodeID int64, kind, severity, message string) bool {
 	return count == 0
 }
 
-// docrootMailed is when the changed sites of an open docroot alert were last mailed, by node. Only
-// Collect uses it.
+// docrootMailed is when a docroot alert was last mailed, by node. Only Collect uses it.
 var docrootMailed = map[int64]time.Time{}
+
+// docrootUnsent: the node's open docroot alert changed since its last mail.
+var docrootUnsent = map[int64]bool{}
+
+// docrootAlert opens the docroot event, or gives the open one the sites of now: one account can keep
+// it open while another site is refused. A new or changed event is mailed at most once an hour for a
+// server, a later change after that hour: an account decides when its own root is refused, and must
+// not get to send mail at will.
+func docrootAlert(db *sql.DB, nodeID int64, message string) {
+	changed := int64(0)
+	if res, err := db.Exec("UPDATE monitor_events SET message=? WHERE node_id=? AND kind='docroot' AND resolved_at IS NULL AND message<>?", message, nodeID, message); err == nil {
+		changed, _ = res.RowsAffected()
+	}
+	var open int
+	_ = db.QueryRow("SELECT COUNT(*) FROM monitor_events WHERE node_id=? AND kind='docroot' AND resolved_at IS NULL", nodeID).Scan(&open)
+	if open == 0 {
+		_, _ = db.Exec("INSERT INTO monitor_events(node_id,severity,kind,message) VALUES (?,'warning','docroot',?)", nodeID, message)
+		changed = 1
+	}
+	// A change inside the hour waits for its turn and is then mailed with the text of that moment.
+	if changed > 0 {
+		docrootUnsent[nodeID] = true
+	}
+	if docrootUnsent[nodeID] && time.Since(docrootMailed[nodeID]) >= time.Hour {
+		docrootMailed[nodeID] = time.Now()
+		delete(docrootUnsent, nodeID)
+		sendNotification(db, "[warning] docroot", message)
+	}
+}
 
 // short cuts a message to what an event holds.
 func short(message string) string {
