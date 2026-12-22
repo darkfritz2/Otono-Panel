@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -48,6 +49,17 @@ var olsHtaccessStateFile = "/var/lib/otono-agent/ols-htaccess.state"
 // olsHtaccessFailure is why the last reload for a changed .htaccess failed, "" when it worked. The
 // monitoring reads it (metrics.snapshot) and tells the administrator.
 var olsHtaccessFailure atomic.Pointer[string]
+
+// olsRootRefused names the sites OpenLiteSpeed does not serve because of their document root, "" when
+// it serves all and nil before the first look (the monitoring then leaves an open alert alone).
+var olsRootRefused atomic.Pointer[string]
+
+// olsRootSticky: a refusal is reported this long after it was last seen. An account that swaps its
+// root back and forth then keeps one alert open instead of sending the administrator a mail each time.
+const olsRootSticky = 15 * time.Minute
+
+// olsRootSeen is when each refusal was last seen, by its text. Only the watch loop uses it.
+var olsRootSeen = map[string]time.Time{}
 
 var htaccessCapped sync.Map // roots whose tree is over olsHtaccessMaxWalk, logged once
 
@@ -109,7 +121,13 @@ func olsHtaccessState(watch func(root string)) map[string]olsSiteState {
 		return nil
 	}
 	state := map[string]olsSiteState{}
+	refused := []string{}
+	defer func() { olsRootRefused.Store(olsRefusedText(olsRootSeen, refused, time.Now())) }()
 	for _, site := range olsSites() {
+		why := olsRootProblem(site)
+		if why != "" {
+			refused = append(refused, site.Domain+" ("+why+")")
+		}
 		// Resolve links in the path first: a document root (or a folder above it) swapped for a
 		// link must still lead into /home or /home2, or the site is not walked.
 		root, err := filepath.EvalSymlinks(filepath.Clean(site.Root))
@@ -117,9 +135,82 @@ func olsHtaccessState(watch func(root string)) map[string]olsSiteState {
 			continue
 		}
 		watch(root)
-		state[site.Domain] = olsSiteState{site.User, htaccessFingerprint(root)}
+		// The reason is part of the state: OLS must load the site again when its root is refused, and
+		// again when it is repaired, also when no .htaccess changed with it. (A link that leads out of
+		// the homes left the state above: OLS refuses each request, and loads the site when it is back.)
+		state[site.Domain] = olsSiteState{site.User, htaccessFingerprint(root) + why}
 	}
 	return state
+}
+
+// olsRootProblem says why OpenLiteSpeed refuses a site's document root, "" when it does not. With
+// forceStrictOwnership (olsStrictOwnership) it answers 403, and 404 after its next reload, when the
+// root or a folder between it and the home is a link (an account that swapped its root for a link to
+// another account's files, docs/ISOLATION.md), or the root is not the account's (a restore or a chown
+// gone wrong). Only lstat: a link is reported, never followed.
+func olsRootProblem(site olsSite) string {
+	// Only sites in a home: a redirect-only site has a placeholder root and serves no files.
+	root := filepath.Clean(site.Root)
+	if site.Redirect != "" || (!strings.HasPrefix(root, "/home/") && !strings.HasPrefix(root, "/home2/")) {
+		return ""
+	}
+	account, err := user.Lookup(site.User)
+	if err != nil {
+		return ""
+	}
+	home := filepath.Clean(account.HomeDir)
+	rel, err := filepath.Rel(home, root)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		rel = "." // outside the home: only the root itself is looked at
+		home = root
+	}
+	path := home
+	for _, part := range strings.Split(rel, "/") {
+		path = filepath.Join(path, part)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return "" // a missing folder is not this check's business
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "a link in the place of " + strings.Map(printableRune, path)
+		}
+		if path != root {
+			continue
+		}
+		// OLS takes the owner of the root as the site's owner when it loads the site, and then refuses
+		// the account's own files: root as owner is refused too (tested on 1.9.6).
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && fmt.Sprint(st.Uid) != account.Uid {
+			return "its document root belongs to another user"
+		}
+	}
+	return ""
+}
+
+// olsRefusedText is the alert for the refused sites, the first ten by name: those found now and those
+// seen within olsRootSticky. "" when there is none.
+func olsRefusedText(seen map[string]time.Time, refused []string, now time.Time) *string {
+	for _, entry := range refused {
+		seen[entry] = now
+	}
+	refused = refused[:0]
+	for entry, at := range seen {
+		if now.Sub(at) >= olsRootSticky {
+			delete(seen, entry)
+			continue
+		}
+		refused = append(refused, entry)
+	}
+	text := ""
+	if len(refused) > 0 {
+		slices.Sort(refused)
+		more := ""
+		if len(refused) > 10 {
+			more = fmt.Sprintf(" and %d more", len(refused)-10)
+			refused = refused[:10]
+		}
+		text = "OpenLiteSpeed does not serve: " + strings.Join(refused, ", ") + more
+	}
+	return &text
 }
 
 // olsHtaccessStored reads the state file: the fingerprint per domain. A file written before there was
@@ -233,6 +324,8 @@ func olsHtaccessWatch() {
 					events = nil
 				}
 				olsHtaccessFailure.Store(nil)
+				clear(olsRootSeen)
+				olsRootRefused.Store(new(string)) // no OLS any more: an open alert is closed
 			}
 			continue
 		}

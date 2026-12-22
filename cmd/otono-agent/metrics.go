@@ -156,6 +156,9 @@ func metricsSnapshot(payload map[string]any) (map[string]any, error) {
 	if why := olsHtaccessFailure.Load(); why != nil {
 		problems["htaccess"] = *why
 	}
+	if why := olsRootRefused.Load(); why != nil {
+		problems["docroot"] = *why // "" closes the alert; left out until the sites were looked at
+	}
 	return map[string]any{"problems": problems, "cpuPct": cpuPct, "memoryUsedMb": memUsed, "memoryTotalMb": memTotal, "load1": load, "diskUsedPct": diskUsedPct, "diskFreeMb": diskFreeMB, "netRxMb": netRxMB, "netTxMb": netTxMB, "uptimeSeconds": uptime, "services": services, "accounts": readAccountMetrics(), "at": now.UTC()}, nil
 }
 

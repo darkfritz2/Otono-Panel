@@ -112,9 +112,27 @@ func Collect(db *sql.DB) error {
 		// Conditions the agent found itself; an agent from before leaves them out.
 		if problems, ok := metrics["problems"].(map[string]any); ok {
 			if why, _ := problems["htaccess"].(string); why != "" {
-				alert(db, n.id, "htaccess", "warning", string([]rune(why)[:min(500, len([]rune(why)))]))
+				alert(db, n.id, "htaccess", "warning", short(why))
 			} else {
 				resolve(db, n.id, "htaccess")
+			}
+			// docroot: the sites OpenLiteSpeed refuses for their document root (a link, another
+			// owner). The agent leaves the key out until it has looked: an alert then stays as it is.
+			if why, known := problems["docroot"].(string); known && why != "" {
+				if !alert(db, n.id, "docroot", "warning", short(why)) {
+					// Another site was refused while the alert was open (one account can keep it open):
+					// the event shows the sites of now, and the administrator hears of it.
+					if res, err := db.Exec("UPDATE monitor_events SET message=? WHERE node_id=? AND kind='docroot' AND resolved_at IS NULL AND message<>?", short(why), n.id, short(why)); err == nil {
+						// At most one such mail an hour for a server: the text also changes when one
+						// of several sites is repaired, and an account must not get to send mail at will.
+						if changed, _ := res.RowsAffected(); changed > 0 && time.Since(docrootMailed[n.id]) >= time.Hour {
+							docrootMailed[n.id] = time.Now()
+							sendNotification(db, "[warning] docroot", short(why))
+						}
+					}
+				}
+			} else if known {
+				resolve(db, n.id, "docroot")
 			}
 		}
 		if accounts, ok := metrics["accounts"].([]any); ok {
@@ -180,6 +198,15 @@ func alert(db *sql.DB, nodeID int64, kind, severity, message string) bool {
 		sendNotification(db, "["+severity+"] "+kind, message)
 	}
 	return count == 0
+}
+
+// docrootMailed is when the changed sites of an open docroot alert were last mailed, by node. Only
+// Collect uses it.
+var docrootMailed = map[int64]time.Time{}
+
+// short cuts a message to what an event holds.
+func short(message string) string {
+	return string([]rune(message)[:min(500, len([]rune(message)))])
 }
 
 // sendNotification sends a monitor message. The "monitor" event cannot be switched off.

@@ -1,8 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -120,5 +123,83 @@ func TestHtaccessEventParser(t *testing.T) {
 		if got := htaccessEvent(c.buf); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
 		}
+	}
+}
+
+// A document root OpenLiteSpeed refuses is named: a link in its place or above it, another owner.
+func TestOLSRootProblem(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: chown")
+	}
+	// nobody's home is /, so every folder down to the root is looked at.
+	base, err := os.MkdirTemp("/home", "zz-olsroot-") // only roots in a home are looked at
+	if err != nil {
+		t.Skip(err)
+	}
+	defer os.RemoveAll(base)
+	if why := olsRootProblem(olsSite{User: "nobody", Root: t.TempDir()}); why != "" {
+		t.Fatalf("a root outside the homes: %q", why)
+	}
+	root := filepath.Join(base, "site", "public")
+	if err := os.MkdirAll(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	site := olsSite{Domain: "zz.test", User: "nobody", Root: root}
+	account, err := user.Lookup("nobody")
+	if err != nil {
+		t.Skip("no user nobody")
+	}
+	uid, _ := strconv.Atoi(account.Uid)
+	for _, owner := range []int{0, 4242} {
+		if err := os.Chown(root, owner, owner); err != nil {
+			t.Fatal(err)
+		}
+		if why := olsRootProblem(site); !strings.Contains(why, "another user") {
+			t.Fatalf("owner %d: %q", owner, why)
+		}
+	}
+	if err := os.Chown(root, uid, uid); err != nil {
+		t.Fatal(err)
+	}
+	if why := olsRootProblem(site); why != "" {
+		t.Fatalf("the account's own folder: %q", why)
+	}
+	if why := olsRootProblem(olsSite{User: "nobody", Root: root, Redirect: "https://example.com/"}); why != "" {
+		t.Fatalf("a redirect serves no files: %q", why)
+	}
+	for _, swapped := range []string{root, filepath.Dir(root)} {
+		aside := swapped + ".aside"
+		if err := os.Rename(swapped, aside); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(aside, swapped); err != nil {
+			t.Fatal(err)
+		}
+		if why := olsRootProblem(site); !strings.Contains(why, "a link in the place of "+swapped) {
+			t.Fatalf("%s swapped for a link: %q", swapped, why)
+		}
+		_ = os.Remove(swapped)
+		_ = os.Rename(aside, swapped)
+	}
+	// A refusal stays in the alert for olsRootSticky after it was last seen, then it goes.
+	seen, start := map[string]time.Time{}, time.Now()
+	if got := *olsRefusedText(seen, nil, start); got != "" {
+		t.Fatalf("nothing refused: %q", got)
+	}
+	many := []string{}
+	for i := range 12 {
+		many = append(many, fmt.Sprintf("s%02d.test (x)", i))
+	}
+	if got := *olsRefusedText(seen, many, start); !strings.Contains(got, "s09.test") || strings.Contains(got, "s10.test") || !strings.HasSuffix(got, "and 2 more") {
+		t.Fatalf("twelve refused: %q", got)
+	}
+	if got := *olsRefusedText(seen, []string{"s00.test (x)"}, start.Add(olsRootSticky-time.Second)); !strings.HasSuffix(got, "and 2 more") {
+		t.Fatalf("repaired a moment ago: %q", got)
+	}
+	if got := *olsRefusedText(seen, nil, start.Add(olsRootSticky)); got != "OpenLiteSpeed does not serve: s00.test (x)" {
+		t.Fatalf("eleven repaired long ago: %q", got)
+	}
+	if got := *olsRefusedText(seen, nil, start.Add(3*olsRootSticky)); got != "" || len(seen) != 0 {
+		t.Fatalf("all repaired: %q, %d kept", got, len(seen))
 	}
 }
