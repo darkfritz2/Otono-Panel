@@ -124,10 +124,14 @@ func (s *Server) restoreRemoteAccounts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		seen[m[1]] = true
-		var status string
-		if s.Store.DB.QueryRow("SELECT status FROM accounts WHERE username=?", m[1]).Scan(&status) == nil {
+		var status, server, reached string
+		if s.Store.DB.QueryRow("SELECT a.status,n.name,n.status FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.username=?", m[1]).Scan(&status, &server, &reached) == nil {
 			if status != "active" {
 				writeError(w, 409, "account_inactive", "The account "+m[1]+" is "+status+": only an active account can be restored")
+				return
+			}
+			if reached == "offline" {
+				writeError(w, 503, "server_offline", server+", the server of "+m[1]+", does not answer. The panel tries it again every minute.")
 				return
 			}
 		} else if !checked { // a server must take new accounts: said before the archive is fetched

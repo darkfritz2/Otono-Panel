@@ -45,15 +45,31 @@ func (w *Worker) jobBackupFetch(j *job) {
 		return
 	}
 	_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=5,message='fetching the backup from the destination' WHERE id=?", id)
-	result, err := w.Agent.Call(endpoint, "backup.destination", map[string]any{"action": "fetch", "type": typ, "config": cfg, "secret": sec, "name": path.Base(name)})
-	if err != nil {
-		fail(err.Error())
-		return
+	call := map[string]any{"action": "fetch", "type": typ, "config": cfg, "secret": sec, "name": path.Base(name)}
+	var accountID, node int64 // node 0: the panel's own server
+	var domain, own string
+	known := w.Store.DB.QueryRow("SELECT a.id,a.domain,IF(n.is_local=1,0,n.id),n.endpoint FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.username=? AND a.status<>'terminated'", username).Scan(&accountID, &domain, &node, &own) == nil
+	var result map[string]any
+	if node != 0 {
+		// The account's server first: it encrypted the backup with its own key, and nothing has to
+		// be copied. A folder only the panel's server has, or a backup made there, is fetched below.
+		if result, err = w.Agent.Call(own, "backup.destination", call); err == nil {
+			endpoint = own
+		} else {
+			j.log.step("not fetched by the account's own server: %v", err)
+			// It may have finished although its answer was lost: no decrypted copy stays there.
+			w.dropFetched(own, fetchedPrefix+strings.TrimSuffix(path.Base(name), ".enc"))
+			node, result = 0, nil
+		}
+	}
+	if result == nil {
+		if result, err = w.Agent.Call(endpoint, "backup.destination", call); err != nil {
+			fail(err.Error())
+			return
+		}
 	}
 	archive, _ := result["path"].(string)
-	var accountID int64
-	var domain string
-	if w.Store.DB.QueryRow("SELECT id,domain FROM accounts WHERE username=? AND status<>'terminated'", username).Scan(&accountID, &domain) != nil {
+	if !known {
 		restore, err := w.RestoreNew(j.payload.RestoreAs, archive, 0, 0, j.payload.NodeID, nil)
 		if err != nil {
 			w.dropFetched(endpoint, archive)
@@ -65,9 +81,9 @@ func (w *Worker) jobBackupFetch(j *job) {
 		return
 	}
 	// The account has its panel records, as after a panel restore: the same restore as of an uploaded
-	// archive over an account (api createMigrationRestore), which copies it to the account's server. The
-	// agent checks whose archive it is.
-	_, err = w.Store.DB.Exec("UPDATE migrations SET status='queued',progress=20,message='fetched; waiting for the restore',archive_path=?,account_id=?,domain=? WHERE id=?", archive, accountID, domain, id)
+	// archive over an account (api createMigrationRestore), which copies it to the account's server when
+	// it is not there. The agent checks whose archive it is.
+	_, err = w.Store.DB.Exec("UPDATE migrations SET status='queued',progress=20,message='fetched; waiting for the restore',archive_path=?,account_id=?,domain=?,node_id=NULLIF(?,0) WHERE id=?", archive, accountID, domain, node, id)
 	if err == nil {
 		_, err = w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)", fmt.Sprintf(`{"migrationId":%d,"accountId":%d,"existing":true}`, id, accountID))
 	}

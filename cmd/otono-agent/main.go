@@ -413,8 +413,9 @@ func tcpPeerUID(conn net.Conn) (uint32, bool) {
 	return 0, false
 }
 
-// handle serves one request on the main agent socket (1 MiB at most).
-func handle(conn net.Conn) { serve(conn, nil, 1<<20) }
+// handle serves one request on the main agent socket (2 MiB at most: a file chunk of
+// fileChunkSize is a third longer in base64).
+func handle(conn net.Conn) { serve(conn, nil, 2<<20) }
 
 // serve answers one request; a non-nil allow limits the ops the listener accepts.
 func serve(conn net.Conn, allow map[string]bool, maxLine int) {

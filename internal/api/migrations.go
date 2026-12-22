@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -199,7 +200,11 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 	}
 	if body.AccountID == 0 {
 		if body.NodeID == 0 { // already on another server that takes accounts: no copy across
-			_ = s.Store.DB.QueryRow("SELECT id FROM nodes WHERE id=? AND is_local=0 AND new_accounts=1 AND status='online'", body.ArchiveNodeID).Scan(&body.NodeID)
+			control, _ := s.Store.ControlNodeID()
+			targets, _ := s.importTargets()
+			if body.ArchiveNodeID != control && slices.ContainsFunc(targets, func(t importTarget) bool { return t.id == body.ArchiveNodeID }) {
+				body.NodeID = body.ArchiveNodeID
+			}
 		}
 		target, ok := s.spreadImports(w, body.NodeID, 1)
 		if !ok {
@@ -501,7 +506,7 @@ func (s *Server) uploadMigrationArchive(w http.ResponseWriter, r *http.Request) 
 			_, _ = send(map[string]any{"abort": true}) // no half file left behind
 			writeError(w, 400, "upload_failed", message)
 		}
-		buf := make([]byte, 1<<20)
+		buf := make([]byte, 512<<10) // older agents take 1 MiB a request, in base64
 		offset := 0
 		for {
 			extendUploadDeadlines(w)

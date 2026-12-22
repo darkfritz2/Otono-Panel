@@ -135,7 +135,7 @@ func (w *Worker) copyArchive(j *job, from, to, archive, username string) (string
 	}
 	size, shown := int64(-1), -1
 	for offset := int64(0); offset != size; {
-		part, err := client.Call(from, "backup.read", map[string]any{"path": archive, "offset": offset, "limit": 1 << 20})
+		part, err := client.Call(from, "backup.read", map[string]any{"path": archive, "offset": offset, "limit": 512 << 10}) // older agents take 1 MiB a request, in base64
 		read, _ := part["read"].(float64)
 		total, _ := part["size"].(float64)
 		if err == nil && (read <= 0 || size >= 0 && int64(total) != size) {
@@ -161,6 +161,9 @@ func (w *Worker) copyArchive(j *job, from, to, archive, username string) (string
 		return "", fmt.Errorf("copy the archive to the account's server: %w", err)
 	}
 	path, _ := done["archivePath"].(string)
+	if path == "" {
+		return "", errors.New("the account's server did not say where it put the archive")
+	}
 	return path, nil
 }
 
@@ -212,9 +215,9 @@ func (w *Worker) jobMigrationRestore(j *job) {
 func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 	var archive, username, home, domain, endpoint, archiveEndpoint, accountStatus string
 	var accountID, nodeID, archiveNode int64
-	if err := w.Store.DB.QueryRow(`SELECT m.archive_path,a.username,a.home_dir,a.domain,n.endpoint,a.status,a.id,n.id,f.id,f.endpoint
+	if err := w.Store.DB.QueryRow(`SELECT m.archive_path,a.username,a.home_dir,a.domain,n.endpoint,a.status,a.id,n.id,COALESCE(f.id,0),COALESCE(f.endpoint,'')
 		FROM migrations m JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id
-		JOIN nodes f ON f.id=COALESCE(m.node_id,(SELECT id FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1))
+		LEFT JOIN nodes f ON f.id=COALESCE(m.node_id,(SELECT id FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1))
 		WHERE m.id=?`, j.payload.MigrationID).Scan(&archive, &username, &home, &domain, &endpoint, &accountStatus, &accountID, &nodeID, &archiveNode, &archiveEndpoint); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message='target account no longer exists',finished_at=UTC_TIMESTAMP(3) WHERE id=? AND status IN ('queued','running')", j.payload.MigrationID)
@@ -232,7 +235,15 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, j.payload.MigrationID)
 		j.fail(message)
 	}
+	if archiveNode == 0 {
+		failMigration("the server that holds the archive is no longer in the panel")
+		return
+	}
 	if archiveNode != nodeID {
+		if strings.HasSuffix(archive, ".settings.tar.gz") { // the agent knows it by this name only
+			failMigration("this archive holds only the settings of a direct copy: transfer the account again")
+			return
+		}
 		copied, err := w.copyArchive(j, archiveEndpoint, endpoint, archive, username)
 		if err != nil {
 			failMigration(err.Error())

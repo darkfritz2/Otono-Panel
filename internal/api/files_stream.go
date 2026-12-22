@@ -85,7 +85,7 @@ func (s *Server) streamUpload(w http.ResponseWriter, r *http.Request, accountID 
 			writeError(w, 400, "validation_failed", "Invalid upload path")
 			return
 		}
-		buf := make([]byte, 1<<20)
+		buf := make([]byte, 512<<10) // older agents take 1 MiB a request, in base64
 		offset := 0
 		for {
 			extendUploadDeadlines(w)
