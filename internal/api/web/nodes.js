@@ -22,8 +22,11 @@ export async function nodes(content, ui) {
             ? ''
             : `<div class="small" style="margin-top:6px"><strong>No host name yet:</strong> mail programs cannot send through this server. Point a name such as server2.example.com at ${esc(n.address || 'its address')}, run <code>hostnamectl set-hostname server2.example.com</code> on the server, then press Mail certificate.</div>`
         }`;
+    // The Mail Server page asks for the first other server's certificate then, not for the panel's.
     const buttons = n.isLocal
-      ? ''
+      ? n.role === 'panel'
+        ? `<button class="btn sm" data-cert="${n.id}" title="The certificate for this server's own name: the panel's sign-in page uses it. Port 80 must reach this server for that name.">Panel certificate</button>`
+        : ''
       : (joining
           ? `<button class="btn sm" data-join="${n.id}">New command</button> `
           : `<button class="btn sm" data-test="${n.id}">Test</button> <button class="btn sm" data-cert="${n.id}" title="The certificate for the server's own name, which mail programs need. The panel also gets it by itself.">Mail certificate</button> `) +

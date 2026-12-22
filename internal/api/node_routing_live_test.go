@@ -160,6 +160,11 @@ func panelOnlyLive(t *testing.T, l *liveTest, admin *person, own, other *limitsA
 	if out := admin.want(200, "POST", "/api/mail/tls/hostname", nil); out["queued"] != false || out["hostname"] != "two.example" {
 		t.Errorf("the certificate button: %v", out)
 	}
+	l.exec("UPDATE jobs SET status='completed' WHERE type='ssl.hostname'") // an earlier test's
+	admin.want(202, "POST", "/api/mail/tls/hostname?node="+security.Itoa(local), nil) // the panel's own card
+	if l.count("SELECT COUNT(*) FROM jobs WHERE type='ssl.hostname' AND status='queued' AND JSON_VALUE(payload,'$.nodeId')=0") != 1 {
+		t.Error("no job for the certificate of the panel's own server")
+	}
 	own.took("", "")
 	other.took("", "")
 	admin.want(200, "GET", "/api/mail/mailscanner", nil)
