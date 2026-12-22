@@ -25,6 +25,10 @@ type Worker struct {
 	RestoreNew func(adminID int64, archive string, packageID int64, remote map[string]any) (migrationID int64, err error)
 	// FeaturesChanged runs after a job changed what an account may use (api RedisSweepSoon).
 	FeaturesChanged func()
+	// RestoreSettings and RestoreZone put a backup's settings and a DNS zone on an account, through the
+	// API's own handlers (api restore_settings.go).
+	RestoreSettings func(accountID int64, settings map[string]any) []string
+	RestoreZone     func(accountID int64, domain string) error
 }
 
 // longJobSlots bounds the customer jobs that run beside the queue (module installs,

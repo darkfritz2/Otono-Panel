@@ -68,15 +68,21 @@ func (s *Server) createDNSZone(w http.ResponseWriter, r *http.Request) {
 	if scope != 0 {
 		body.AccountID = scope
 	}
+	s.makeDNSZone(w, *currentUser(r), scope, body.AccountID, body.Domain)
+}
+
+// makeDNSZone makes the zone for createDNSZone and for a restore (restore_settings.go). scope is the
+// account that asks, 0 for the administrator; an empty domain is the account's main domain.
+func (s *Server) makeDNSZone(w http.ResponseWriter, by store.User, scope, accountID int64, wanted string) {
 	var domain string
 	var nodeID int64
-	if err := s.Store.DB.QueryRow("SELECT domain,node_id FROM accounts WHERE id=? AND status<>'terminated'", body.AccountID).Scan(&domain, &nodeID); err != nil {
+	if err := s.Store.DB.QueryRow("SELECT domain,node_id FROM accounts WHERE id=? AND status<>'terminated'", accountID).Scan(&domain, &nodeID); err != nil {
 		writeError(w, 400, "invalid_account", "Account not found")
 		return
 	}
 	// Addon domains get their own zone; the domain must already belong to the account.
-	if requested := strings.ToLower(strings.TrimSpace(body.Domain)); requested != "" {
-		if !dnsDomainRE.MatchString(requested) || !s.accountOwnsDomain(body.AccountID, requested, scope == 0) {
+	if requested := strings.ToLower(strings.TrimSpace(wanted)); requested != "" {
+		if !dnsDomainRE.MatchString(requested) || !s.accountOwnsDomain(accountID, requested, scope == 0) {
 			writeError(w, 400, "invalid_domain", "Domain does not belong to the account")
 			return
 		}
@@ -94,7 +100,7 @@ func (s *Server) createDNSZone(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if existingOwner == 0 { // kept when its account was terminated: the new owner takes it as it is
-			if _, err := s.Store.DB.Exec("UPDATE dns_zones SET account_id=? WHERE id=? AND account_id IS NULL", body.AccountID, existing); err != nil {
+			if _, err := s.Store.DB.Exec("UPDATE dns_zones SET account_id=? WHERE id=? AND account_id IS NULL", accountID, existing); err != nil {
 				writeError(w, 500, "internal_error", err.Error())
 				return
 			}
@@ -103,18 +109,18 @@ func (s *Server) createDNSZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ns1, ns2 string // of the account's reseller, if it has one
-	_ = s.Store.DB.QueryRow("SELECT r.nameserver1,r.nameserver2 FROM accounts a JOIN resellers r ON r.id=a.reseller_id WHERE a.id=?", body.AccountID).Scan(&ns1, &ns2)
+	_ = s.Store.DB.QueryRow("SELECT r.nameserver1,r.nameserver2 FROM accounts a JOIN resellers r ON r.id=a.reseller_id WHERE a.id=?", accountID).Scan(&ns1, &ns2)
 	nameservers := s.zoneNameservers(domain, ns1, ns2)
 	primary := nameservers[0]
 	res, err := s.Store.DB.Exec(`INSERT INTO dns_zones(account_id,node_id,domain,primary_ns,admin_email,serial,status) VALUES (?,?,?,?,?,1,'pending')`,
-		body.AccountID, nodeID, domain, primary, "hostmaster@"+domain)
+		accountID, nodeID, domain, primary, "hostmaster@"+domain)
 	if err != nil {
 		writeError(w, 409, "conflict", "Zone exists")
 		return
 	}
 	zoneID, _ := res.LastInsertId()
 	var ip string
-	_ = s.Store.DB.QueryRow("SELECT ip_address FROM accounts WHERE id=?", body.AccountID).Scan(&ip)
+	_ = s.Store.DB.QueryRow("SELECT ip_address FROM accounts WHERE id=?", accountID).Scan(&ip)
 	if addr, err := netip.ParseAddr(ip); err != nil || addr.IsLoopback() {
 		ip = s.serverIP()
 	}
@@ -123,7 +129,7 @@ func (s *Server) createDNSZone(w http.ResponseWriter, r *http.Request) {
 			zoneID, record.Name, record.Type, record.Content, record.TTL, record.Priority)
 	}
 	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('dns.apply','queued',?)`, fmt.Sprintf(`{"zoneId":%d}`, zoneID))
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "dns.zone.create", "dns_zone", security.Itoa(zoneID), map[string]any{"domain": domain})
+	_ = s.Store.Audit(by.ID, by.Username, "dns.zone.create", "dns_zone", security.Itoa(zoneID), map[string]any{"domain": domain})
 	writeJSON(w, 202, map[string]any{"id": zoneID})
 }
 

@@ -1,0 +1,181 @@
+package api
+
+// The settings of an account that come back with a restore: worker restore.go hands over what the
+// backup's panel.json has (worker AccountSettings), and each goes through the same handler as when
+// the customer saves it, in the customer's name. So the feature list, the web stack and every check
+// hold, whatever an archive says. What an administrator sets for an account (feature list, shell
+// mode, resources) is not among them: an account can edit its archive.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	"otonopanel/v3/internal/store"
+)
+
+// restoreSettingsMax bounds each list: an archive must not queue work without end.
+const restoreSettingsMax = 1000
+
+// asUser is a request from the panel itself in the name of user.
+func asUser(user store.User) *http.Request {
+	r := (&http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/api/restore"}, Header: http.Header{}, Body: http.NoBody, RemoteAddr: "127.0.0.1:0"})
+	return r.WithContext(context.WithValue(context.Background(), userKey, user))
+}
+
+// replay runs a handler with a request of its own in the name of user, and returns its error message.
+func replay(user store.User, handler http.HandlerFunc, method string, query url.Values, id int64, body any) error {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	r := asUser(user)
+	r.Method, r.URL.RawQuery, r.Body = method, query.Encode(), io.NopCloser(bytes.NewReader(raw))
+	if id != 0 {
+		r.SetPathValue("id", strconv.FormatInt(id, 10))
+	}
+	w := &answer{header: http.Header{}, status: 200}
+	handler(w, r)
+	return w.refusal()
+}
+
+// refusal is the error message of what a handler answered, nil when it agreed.
+func (w *answer) refusal() error {
+	if w.status < 300 {
+		return nil
+	}
+	var reply struct{ Error struct{ Message string } }
+	if json.Unmarshal(w.body.Bytes(), &reply) != nil || reply.Error.Message == "" {
+		return fmt.Errorf("HTTP %d", w.status)
+	}
+	return errors.New(reply.Error.Message)
+}
+
+// RestoreZone makes the DNS zone of a domain that is a site of the account.
+func (s *Server) RestoreZone(accountID int64, domain string) error {
+	w := &answer{header: http.Header{}, status: 200}
+	s.makeDNSZone(w, store.User{Username: "system"}, 0, accountID, domain)
+	return w.refusal()
+}
+
+// RestoreSettings puts a backup's settings on the account and returns what did not come back.
+func (s *Server) RestoreSettings(accountID int64, settings map[string]any) []string {
+	if len(settings) == 0 {
+		return nil
+	}
+	notes := []string{}
+	var user store.User
+	if err := s.Store.DB.QueryRow("SELECT u.id,u.username,u.role,u.status FROM users u JOIN accounts a ON a.user_id=u.id WHERE a.id=? AND u.role='account'", accountID).Scan(&user.ID, &user.Username, &user.Role, &user.Status); err != nil {
+		return []string{"the account's settings (its user could not be read)"}
+	}
+	// The handlers work on the user's first account: with a second one the settings could land there.
+	if first, _, _, err := s.currentAccount(asUser(user)); err != nil || first != accountID {
+		return []string{"the account's settings (its user has another account too)"}
+	}
+	refused := map[string]int{}
+	try := func(what string, handler http.HandlerFunc, method string, query url.Values, id int64, body any) {
+		if err := replay(user, handler, method, query, id, body); err != nil {
+			if refused[err.Error()]++; refused[err.Error()] <= 5 { // a feature that is off refuses hundreds alike
+				notes = append(notes, what+" ("+err.Error()+")")
+			}
+		}
+	}
+	list := func(from map[string]any, key, what string) []map[string]any {
+		raw, _ := from[key].([]any)
+		if len(raw) > restoreSettingsMax {
+			notes = append(notes, fmt.Sprintf("%s (more than %d)", what, restoreSettingsMax))
+			return nil
+		}
+		out := []map[string]any{}
+		for _, item := range raw {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	// The row of a name in the backup, only when it is this account's.
+	find := func(query string, name any) int64 {
+		var id int64
+		_ = s.Store.DB.QueryRow(query, accountID, fmt.Sprint(name)).Scan(&id)
+		return id
+	}
+
+	for _, site := range list(settings, "sites", "the settings of the sites") {
+		domain := site["domain"]
+		id := find("SELECT id FROM sites WHERE account_id=? AND domain=? AND status<>'terminated'", domain)
+		if id == 0 {
+			continue // named already: the site itself did not come back
+		}
+		of := fmt.Sprintf(" of %v", domain)
+		if php, ok := site["php"].(map[string]any); ok {
+			try("PHP options and extensions"+of, s.phpSiteSettings, http.MethodPut, url.Values{"siteId": {strconv.FormatInt(id, 10)}}, 0, php)
+		}
+		if types, ok := site["types"].(map[string]any); ok {
+			try("MIME types and handlers"+of, s.siteMimeTypes, http.MethodPut, nil, id, types)
+		}
+		if compression, ok := site["compression"].(map[string]any); ok {
+			try("compression"+of, s.siteCompression, http.MethodPut, nil, id, compression)
+		}
+		if site["lscache"] == true {
+			try("LiteSpeed Cache"+of, s.accountLSCache, http.MethodPatch, nil, 0, map[string]any{"sites": []int64{id}, "enabled": true})
+		}
+	}
+	if cache, ok := settings["cache"].(map[string]any); ok {
+		try("the page cache", s.accountCache, http.MethodPatch, nil, 0, cache)
+	}
+	if waf, ok := settings["waf"].(map[string]any); ok {
+		try("the web application firewall", s.accountWAF, http.MethodPatch, nil, 0, waf)
+	}
+	for _, block := range list(settings, "ipBlocks", "blocked addresses") {
+		try(fmt.Sprintf("the block of %v", block["cidr"]), s.accountIPBlocks, http.MethodPost, nil, 0, block)
+	}
+	for _, folder := range list(settings, "leech", "leech protection") {
+		try(fmt.Sprintf("leech protection of %v", folder["path"]), s.accountLeech, http.MethodPut, nil, 0, folder)
+	}
+	for _, git := range list(settings, "git", "Git deployments") {
+		if site, ok := git["site"].(string); ok {
+			git["siteId"] = find("SELECT id FROM sites WHERE account_id=? AND domain=?", site)
+		}
+		git["deploy"] = false // the files are the backup's: the customer deploys when they want newer ones
+		try(fmt.Sprintf("the Git deployment in %v", git["path"]), s.accountGit, http.MethodPost, nil, 0, git)
+	}
+
+	mail, _ := settings["mail"].(map[string]any)
+	const mailbox = "SELECT b.id FROM mailboxes b JOIN mail_domains m ON m.id=b.domain_id WHERE m.account_id=? AND b.email=?"
+	const mailDomain = "SELECT id FROM mail_domains WHERE account_id=? AND domain=?"
+	for _, filter := range list(mail, "filters", "mail filters") {
+		if filter["mailboxId"] = find(mailbox, filter["mailbox"]); filter["mailboxId"] != int64(0) {
+			try(fmt.Sprintf("mail filter %q of %v", filter["name"], filter["mailbox"]), s.createFilter, http.MethodPost, nil, 0, filter)
+		}
+	}
+	for _, reply := range list(mail, "autoresponders", "autoresponders") {
+		if reply["mailboxId"] = find(mailbox, reply["mailbox"]); reply["mailboxId"] != int64(0) {
+			try(fmt.Sprintf("the autoresponder of %v", reply["mailbox"]), s.saveAutoresponder, http.MethodPost, nil, 0, reply)
+		}
+	}
+	for _, domain := range list(mail, "domains", "mail routing") {
+		id := find(mailDomain, domain["domain"])
+		if id == 0 {
+			continue
+		}
+		if mode, _ := domain["routing"].(string); mode != "" {
+			try(fmt.Sprintf("mail routing of %v", domain["domain"]), s.mailRouting, http.MethodPut, nil, id, map[string]any{"mode": mode})
+		}
+		if domain["boxTrapper"] == true {
+			try(fmt.Sprintf("BoxTrapper of %v", domain["domain"]), s.saveMailSecurity, http.MethodPatch, nil, 0, map[string]any{"domainId": id, "boxTrapper": true})
+		}
+	}
+	for reason, n := range refused {
+		if n > 5 {
+			notes = append(notes, fmt.Sprintf("%d more settings (%s)", n-5, reason))
+		}
+	}
+	return notes
+}

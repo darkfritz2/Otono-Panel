@@ -121,19 +121,22 @@ func (w *Worker) jobSSLCertificate(j *job) {
 		j.fail(err.Error())
 		return
 	}
-	var notAfter any
-	if raw, ok := result["notAfter"].(string); ok {
-		if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
-			notAfter = parsed.UTC()
-		}
-	}
 	_, _ = w.Store.DB.Exec(`UPDATE certificates SET status='active', error='', issuer=?, not_after=?, certificate_path=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?`,
-		result["issuer"], notAfter, result["certificatePath"], j.payload.CertificateID)
+		result["issuer"], certificateTime(result["notAfter"]), result["certificatePath"], j.payload.CertificateID)
 	if request.RequestID > 0 {
 		_, _ = w.Store.DB.Exec("UPDATE certificate_requests SET installed_at=UTC_TIMESTAMP(3) WHERE id=?", request.RequestID)
 	}
 	_ = w.Store.Audit(0, "system", j.kind+".completed", "certificate", strconv.FormatInt(j.payload.CertificateID, 10), map[string]any{"domain": domain})
 	j.done()
+}
+
+// certificateTime is the agent's expiry time for the database, NULL when it has none.
+func certificateTime(raw any) any {
+	text, _ := raw.(string)
+	if at, err := time.Parse(time.RFC3339, text); err == nil {
+		return at.UTC()
+	}
+	return nil
 }
 
 // selfSignedFallback (Tweak setting ssl.selfsigned_new_domains) gives a new site with no certificate

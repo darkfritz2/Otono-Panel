@@ -40,6 +40,7 @@ func (s *Server) createGit(w http.ResponseWriter, r *http.Request, accountID int
 	var body struct {
 		RepoURL, Branch, Path string
 		SiteID                int64
+		Deploy                *bool // false: only remember it (a restore); omitted: deploy now
 	}
 	if !decode(w, r, &body) {
 		return
@@ -58,14 +59,20 @@ func (s *Server) createGit(w http.ResponseWriter, r *http.Request, accountID int
 		writeError(w, 400, "validation_failed", "Invalid path")
 		return
 	}
-	res, err := s.Store.DB.Exec("INSERT INTO git_deployments(account_id,site_id,repo_url,branch,path,status) VALUES (?,?,?,?,?,'queued')", accountID, body.SiteID, body.RepoURL, body.Branch, body.Path)
+	status := "queued"
+	if body.Deploy != nil && !*body.Deploy {
+		status = "idle"
+	}
+	res, err := s.Store.DB.Exec("INSERT INTO git_deployments(account_id,site_id,repo_url,branch,path,status) VALUES (?,?,?,?,?,?)", accountID, body.SiteID, body.RepoURL, body.Branch, body.Path, status)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	id, _ := res.LastInsertId()
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('git.deploy','queued',?)`, fmt.Sprintf(`{"deploymentId":%d}`, id))
-	writeJSON(w, 201, map[string]any{"id": id, "status": "queued"})
+	if status == "queued" {
+		_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('git.deploy','queued',?)`, fmt.Sprintf(`{"deploymentId":%d}`, id))
+	}
+	writeJSON(w, 201, map[string]any{"id": id, "status": status})
 }
 
 // deployGit queues a new run of a deployment. accountID 0 (admin) skips the owner check.

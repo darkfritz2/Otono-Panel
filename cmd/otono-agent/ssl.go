@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -34,6 +35,29 @@ func certificateInfo(certPEM []byte) (string, time.Time, error) {
 		return "", time.Time{}, errors.New("invalid certificate")
 	}
 	return cert.Issuer.CommonName, cert.NotAfter.UTC(), nil
+}
+
+// sslInfo says what certificate a site has on this server. usable: an authority signed it and it has
+// not expired, so the panel lists it instead of ordering a new one.
+func sslInfo(payload map[string]any) (map[string]any, error) {
+	domain := strings.ToLower(str(payload, "domain"))
+	if !domainRE.MatchString(domain) {
+		return nil, errors.New("invalid domain")
+	}
+	path := filepath.Join(siteSSLDir, domain+".crt")
+	pair, err := tls.LoadX509KeyPair(path, filepath.Join(siteSSLDir, domain+".key"))
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]any{"domain": domain, "usable": false}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, err
+	}
+	usable := !bytes.Equal(leaf.RawIssuer, leaf.RawSubject) && time.Now().Before(leaf.NotAfter) && leaf.VerifyHostname(domain) == nil
+	return map[string]any{"domain": domain, "usable": usable, "issuer": leaf.Issuer.CommonName, "notAfter": leaf.NotAfter.UTC().Format(time.RFC3339), "certificatePath": path}, nil
 }
 
 // sslFilesMu orders certificate installs, so a self-signed fallback never overwrites a

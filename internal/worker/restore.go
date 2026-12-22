@@ -182,9 +182,20 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 	if zones, ok := panel["dnsRecords"].(map[string]any); ok {
 		for zone, raw := range zones {
 			var zoneID int64
-			if w.Store.DB.QueryRow("SELECT id FROM dns_zones WHERE account_id=? AND domain=?", accountID, zone).Scan(&zoneID) != nil {
-				notes = append(notes, "DNS zone "+zone+" (the account has no such zone)")
-				continue
+			const own = "SELECT id FROM dns_zones WHERE account_id=? AND domain=?"
+			if w.Store.DB.QueryRow(own, accountID, zone).Scan(&zoneID) != nil {
+				// The zone of another site of the account: made as on the Zone editor's page, for a site only.
+				err := errors.New("the panel cannot make it")
+				if w.RestoreZone != nil {
+					err = w.RestoreZone(accountID, zone)
+				}
+				if err == nil && w.Store.DB.QueryRow(own, accountID, zone).Scan(&zoneID) != nil {
+					err = errors.New("another account has it")
+				}
+				if err != nil {
+					notes = append(notes, "DNS zone "+zone+" ("+err.Error()+")")
+					continue
+				}
 			}
 			// The records pass the API's checks (dns.go addDNSRecord) and replace the defaults
 			// all together, or the zone keeps its defaults.
@@ -204,6 +215,15 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 		notes = append(notes, "FTP accounts (this backup has no FTP list: add them again)")
 	}
 	notes = append(notes, w.restoreContainers(accountID, panel["containers"])...)
+	kinds, _ := panel["certificates"].(map[string]any)
+	notes = append(notes, w.adoptCertificates(accountID, endpoint, kinds)...)
+	if settings, _ := panel["settings"].(map[string]any); len(settings) > 0 {
+		if w.RestoreSettings == nil {
+			notes = append(notes, "the account's settings")
+		} else {
+			notes = append(notes, w.RestoreSettings(accountID, settings)...)
+		}
+	}
 	// The certificates came back after the sites were made: write the sites again with them.
 	if _, err := w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',JSON_OBJECT('siteId',id) FROM sites WHERE account_id=? AND status='active'", accountID); err != nil {
 		notes = append(notes, "sites ("+err.Error()+")")
@@ -510,7 +530,19 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) (map[strin
 		failed = errors.Join(failed, rows.Err())
 		rows.Close()
 	}
-	return map[string]any{"version": 2, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "catchall": catchall, "ftp": ftp, "containers": w.backupContainers(accountID)}, failed
+	settings := AccountSettings(accountID, query, func(err error) { failed = errors.Join(failed, err) })
+	certificates := map[string]any{} // who ordered them; the files themselves are in the backup's ssl folder
+	if rows := query("SELECT domain,kind FROM certificates WHERE account_id=? AND status='active' ORDER BY id", accountID); rows != nil {
+		for rows.Next() {
+			var domain, kind string
+			if rows.Scan(&domain, &kind) == nil {
+				certificates[domain] = kind
+			}
+		}
+		failed = errors.Join(failed, rows.Err())
+		rows.Close()
+	}
+	return map[string]any{"version": 3, "settings": settings, "certificates": certificates, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "catchall": catchall, "ftp": ftp, "containers": w.backupContainers(accountID)}, failed
 }
 
 // catchallOf asks the server for a mail domain's catch-all destination, "" for none.

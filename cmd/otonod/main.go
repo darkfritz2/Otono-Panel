@@ -211,6 +211,7 @@ func main() {
 	apiServer := api.New(db, cfg)
 	queue.RestoreNew = apiServer.RestoreTransferred
 	queue.FeaturesChanged = api.RedisSweepSoon
+	queue.RestoreSettings, queue.RestoreZone = apiServer.RestoreSettings, apiServer.RestoreZone
 	queue.Start(ctx)
 	current.Store(box{rec.Wrap(apiServer.Handler())})
 	rec.SetDown(nil)
