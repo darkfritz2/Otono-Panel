@@ -1499,9 +1499,10 @@ func (s *Server) restoreAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var username, domain, status, path string
-	var account int64
+	var account, backupNode int64
 	var former sql.NullInt64
-	if err := s.Store.DB.QueryRow("SELECT username,domain,status,path,COALESCE(account_id,0),former_account_id FROM backups WHERE id=?", id).Scan(&username, &domain, &status, &path, &account, &former); err != nil {
+	if err := s.Store.DB.QueryRow(`SELECT b.username,b.domain,b.status,b.path,COALESCE(b.account_id,0),b.former_account_id,`+store.BackupNode+`
+		FROM backups b LEFT JOIN accounts a ON a.id=b.account_id WHERE b.id=?`, id).Scan(&username, &domain, &status, &path, &account, &former, &backupNode); err != nil {
 		writeError(w, 404, "not_found", "Backup not found")
 		return
 	}
@@ -1528,7 +1529,11 @@ func (s *Server) restoreAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	includeOlder := input.IncludeOlder != nil && *input.IncludeOlder
 	if input.NodeID == 0 {
-		input.NodeID, _ = s.Store.ControlNodeID()
+		input.NodeID = backupNode
+	}
+	if input.NodeID != backupNode {
+		writeError(w, 409, "not_available", "The backup is on another server: the account can be restored only there")
+		return
 	}
 	accountID, ok := s.createAccountFrom(w, r, accountForm{Domain: domain, Username: username, Email: input.Email, Password: input.Password, PackageID: input.PackageID, NodeID: input.NodeID}, accountRestore{BackupID: id, Former: former, IncludeOlder: includeOlder})
 	if !ok {

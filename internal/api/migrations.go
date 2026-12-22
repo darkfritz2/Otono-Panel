@@ -207,6 +207,12 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			writeError(w, 400, "invalid_node", "No node is available")
 			return
 		}
+		// The archive is on the panel's own server, and a restore reads it from there.
+		var local bool
+		if s.Store.DB.QueryRow("SELECT is_local FROM nodes WHERE id=?", body.NodeID).Scan(&local) != nil || !local {
+			writeError(w, 409, "not_available", "An archive can be restored only on the panel's own server so far")
+			return
+		}
 		var pkgName string
 		if err := s.Store.DB.QueryRow("SELECT name FROM packages WHERE id=?", body.PackageID).Scan(&pkgName); err != nil {
 			writeError(w, 400, "invalid_package", "Package not found")
@@ -322,8 +328,13 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var domain, username, home string
-	if err := s.Store.DB.QueryRow("SELECT domain,username,home_dir FROM accounts WHERE id=? AND status<>'terminated'", body.AccountID).Scan(&domain, &username, &home); err != nil {
+	var local bool
+	if err := s.Store.DB.QueryRow("SELECT a.domain,a.username,a.home_dir,n.is_local FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=? AND a.status<>'terminated'", body.AccountID).Scan(&domain, &username, &home, &local); err != nil {
 		writeError(w, 404, "account_not_found", "Target account not found")
+		return
+	}
+	if !local {
+		writeError(w, 409, "not_available", "The account "+username+" is on another server: an archive can be restored only on the panel's own server so far")
 		return
 	}
 	res, err := s.Store.DB.Exec("INSERT INTO migrations(kind,domain,username,status,progress,message,archive_path,account_id) VALUES ('restore',?,?,'queued',0,'',?,?)", domain, username, body.ArchivePath, body.AccountID)

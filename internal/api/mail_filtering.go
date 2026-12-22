@@ -139,7 +139,8 @@ func (s *Server) mailFilterDomains(w http.ResponseWriter, r *http.Request) {
 	}
 	names := domains
 	if names == nil {
-		rows, err := s.Store.DB.Query(`SELECT domain FROM mail_domains ORDER BY domain`)
+		rows, err := s.Store.DB.Query(`SELECT m.domain FROM mail_domains m JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id
+			WHERE n.endpoint=? ORDER BY m.domain`, endpoint)
 		if err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
@@ -166,7 +167,8 @@ func (s *Server) mailFilterDomainSet(w http.ResponseWriter, r *http.Request) {
 	}
 	domain := strings.ToLower(r.PathValue("domain"))
 	var exists int
-	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM mail_domains WHERE domain=?`, domain).Scan(&exists)
+	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM mail_domains m JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id
+		WHERE m.domain=? AND n.endpoint=?`, domain, endpoint).Scan(&exists)
 	if exists == 0 {
 		writeError(w, 404, "not_found", "Mail domain not found")
 		return

@@ -3,5 +3,5 @@
 -- agent when it answers (internal/api/node_stack.go); the panel's own server keeps using the
 -- setting web.stack and the table php_versions.
 ALTER TABLE nodes
-  ADD COLUMN web_stack VARCHAR(20) NOT NULL DEFAULT '',
-  ADD COLUMN php_runtimes VARCHAR(1000) NOT NULL DEFAULT '';
+  ADD COLUMN IF NOT EXISTS web_stack VARCHAR(20) NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS php_runtimes VARCHAR(1000) NOT NULL DEFAULT '';

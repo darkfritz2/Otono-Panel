@@ -247,6 +247,9 @@ func (s *Server) auditServe(mux *http.ServeMux) http.Handler {
 		if accountID := r.URL.Query().Get("accountId"); accountID != "" {
 			notes["accountId"] = firstRunes(accountID, 20)
 		}
+		if node := r.URL.Query().Get("node"); node != "" { // which server a server page acted on
+			notes["node"] = firstRunes(node, 20)
+		}
 		target, _, _ := strings.Cut(action, ".")
 		if err := s.Store.Audit(user.ID, user.Username, action, target, firstRunes(id, 40), notes); err != nil {
 			log.Printf("audit %s: %v", action, err)

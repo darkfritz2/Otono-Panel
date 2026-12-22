@@ -316,7 +316,7 @@ func (w *Worker) jobContainerDeploy(j *job) {
 
 // jobContainerInstall installs Podman on every server of the panel and turns containers on.
 func (w *Worker) jobContainerInstall(j *job) {
-	endpoints, err := w.column("SELECT endpoint FROM nodes ORDER BY id")
+	endpoints, err := w.column("SELECT endpoint FROM nodes WHERE status<>'joining' ORDER BY id")
 	if err != nil {
 		j.fail(err.Error())
 		return

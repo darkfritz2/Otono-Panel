@@ -22,9 +22,19 @@ func (s *Server) enrollNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_id", "Invalid node")
 		return
 	}
+	if sessionFrom(r) == nil { // the answer holds a key the panel trusts as root
+		writeError(w, 403, "forbidden", "Sign in to the panel for this")
+		return
+	}
 	var name, hostname string
-	if err := s.Store.DB.QueryRow("SELECT name,hostname FROM nodes WHERE id=?", id).Scan(&name, &hostname); err != nil {
+	var joined bool
+	if err := s.Store.DB.QueryRow("SELECT name,hostname,joined_at IS NOT NULL FROM nodes WHERE id=?", id).Scan(&name, &hostname, &joined); err != nil {
 		writeError(w, 404, "not_found", "Node not found")
+		return
+	}
+	// New keys here would not reach that server: the panel could not speak to it any more.
+	if joined {
+		writeError(w, 409, "conflict", "This server joined with the command and has its keys")
 		return
 	}
 	var localEndpoint string

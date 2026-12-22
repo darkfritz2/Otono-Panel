@@ -123,7 +123,7 @@ func TestNodeRoutingLive(t *testing.T) {
 	}
 
 	// The rows are gone when these jobs run: the account and the mail domain still name the server.
-	run("ftp.delete", `{"username":"zzroute_ftp","accountId":`+security.Itoa(accountID)+`}`)
+	run("ftp.delete", `{"username":"zzroute_ftp","nodeId":`+security.Itoa(second)+`}`)
 	there("FTP login removed", "ftp.delete", "zzroute_ftp")
 	run("mail.forwarder", `{"source":"info@zzroute.test","destination":"a@outside.example"}`)
 	there("forwarder removed", "mail.forwarder", "info@zzroute.test")

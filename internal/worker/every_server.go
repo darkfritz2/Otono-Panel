@@ -148,6 +148,10 @@ func (w *Worker) toOtherServers(j *job, name, op string, payload map[string]any)
 }
 
 func keepSetting(st *store.Store, name, op string, payload map[string]any) error {
+	if !security.TOTPKeyLoaded() && payload["password"] != nil { // it would lie in the database in clear
+		payload = maps.Clone(payload)
+		delete(payload, "password")
+	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err

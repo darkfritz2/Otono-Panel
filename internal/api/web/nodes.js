@@ -48,7 +48,7 @@ export async function nodes(content, ui) {
       `<div class="field"><label for="join-command">Command</label><textarea id="join-command" rows="5" class="mono" readonly>${esc(join.command)}</textarea></div>
        <p><button type="button" class="btn" id="join-copy">Copy the command</button></p>
        <p class="small" id="join-state" role="status">Waiting for the command to run on the new server</p>
-       <p class="small muted">The new server must be an empty AlmaLinux machine. It installs web, PHP, mail, DNS and MariaDB, then connects to this panel by itself. You can close this window: the Servers page shows the progress too.</p>`,
+       <p class="small muted">The new server must be an empty AlmaLinux machine. It installs web, PHP, mail, DNS and MariaDB, then connects to this panel by itself. It must be able to reach this panel's address and port. You can close this window: the Servers page shows the progress too.</p>`,
       async () => ui.renderSoon(0),
       'Close',
     );

@@ -148,17 +148,18 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		// Not for a server that holds accounts: a new certificate request would hand their
+		// Not for a server that holds accounts or backups: a new certificate request would hand their
 		// server to whoever runs the command.
 		res, err := s.Store.DB.Exec(`UPDATE nodes SET join_token_hash=?, join_expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 HOUR), joined_at=NULL, status='joining',
 			join_step='Waiting for the command to run on the new server'
-			WHERE id=? AND is_local=0 AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.node_id=nodes.id)`, hash, body.ID)
+			WHERE id=? AND is_local=0 AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.node_id=nodes.id)
+			AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.node_id=nodes.id)`, hash, body.ID)
 		if err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
-			writeError(w, 409, "conflict", "This server holds accounts or is the panel's own: it cannot join again")
+			writeError(w, 409, "conflict", "This server holds accounts or backups, or is the panel's own: it cannot join again")
 			return
 		}
 		_ = s.Store.DB.QueryRow("SELECT name FROM nodes WHERE id=?", body.ID).Scan(&nodeName)
@@ -176,6 +177,7 @@ type joining struct {
 	id     int64
 	name   string
 	joined bool
+	token  string // its hash: a newer command ends the older one also in the middle of a request
 }
 
 // joiningNode is the guard of the /join/ routes: the token in the Authorization header must
@@ -192,8 +194,9 @@ func (s *Server) joiningNode(w http.ResponseWriter, r *http.Request) (joining, b
 	}
 	if raw, err := hex.DecodeString(token); err == nil && len(raw) == 32 {
 		sum := sha256.Sum256([]byte(token))
+		node.token = hex.EncodeToString(sum[:])
 		err = s.Store.DB.QueryRow("SELECT id,name,joined_at IS NOT NULL FROM nodes WHERE join_token_hash=? AND join_expires_at>UTC_TIMESTAMP(3) AND is_local=0",
-			hex.EncodeToString(sum[:])).Scan(&node.id, &node.name, &node.joined)
+			node.token).Scan(&node.id, &node.name, &node.joined)
 		if err == nil {
 			return node, true
 		}
@@ -233,6 +236,8 @@ func (s *Server) joinBundle(w http.ResponseWriter, r *http.Request) {
 	for _, entry := range entries {
 		files["deploy/"+entry.Name()], _ = deploy.NodeFiles.ReadFile(entry.Name())
 	}
+	// join.sh waits ten minutes; the panel's usual limit for an answer is one.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
 	w.Header().Set("Content-Type", "application/gzip")
 	zip := gzip.NewWriter(w)
 	out := tar.NewWriter(zip)
@@ -268,7 +273,7 @@ func (s *Server) joinProgress(w http.ResponseWriter, r *http.Request) {
 	if step = strings.TrimSpace(step); len(step) > 200 {
 		step = step[:200]
 	}
-	_, _ = s.Store.DB.Exec("UPDATE nodes SET join_step=? WHERE id=?", strings.ToValidUTF8(step, ""), node.id)
+	_, _ = s.Store.DB.Exec("UPDATE nodes SET join_step=? WHERE id=? AND status<>'online'", strings.ToValidUTF8(step, ""), node.id)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -303,7 +308,7 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 		hostname = address
 	}
 	// One request per command: a second one would replace the key the panel trusts.
-	res, err := s.Store.DB.Exec("UPDATE nodes SET joined_at=UTC_TIMESTAMP(3) WHERE id=? AND joined_at IS NULL", node.id)
+	res, err := s.Store.DB.Exec("UPDATE nodes SET joined_at=UTC_TIMESTAMP(3) WHERE id=? AND joined_at IS NULL AND join_token_hash=?", node.id, node.token)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -313,7 +318,7 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail := func(status int, code, message string) {
-		_, _ = s.Store.DB.Exec("UPDATE nodes SET joined_at=NULL WHERE id=?", node.id)
+		_, _ = s.Store.DB.Exec("UPDATE nodes SET joined_at=NULL WHERE id=? AND join_token_hash=?", node.id, node.token)
 		writeError(w, status, code, message)
 	}
 	// One row per machine: otonod finds a node's key by its endpoint. A machine that was
@@ -371,11 +376,15 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 		}
 		s.forgetNode(oldName)
 	}
-	_, err = s.Store.DB.Exec(`UPDATE nodes SET agent_ca=?,agent_client_cert=?,agent_client_key=?,cert_fingerprint=?,cert_expires_at=?,
-		endpoint=?,hostname=?,address=?,status='unknown',join_step='Certificate issued; waiting for the server to answer' WHERE id=?`,
-		ca, clientCert, security.SealNodeKey(clientKey), fingerprint, expires.UTC(), nodeEndpoint, hostname, address, node.id)
+	res, err = s.Store.DB.Exec(`UPDATE nodes SET agent_ca=?,agent_client_cert=?,agent_client_key=?,cert_fingerprint=?,cert_expires_at=?,
+		endpoint=?,hostname=?,address=?,status='unknown',join_step='Certificate issued; waiting for the server to answer' WHERE id=? AND join_token_hash=?`,
+		ca, clientCert, security.SealNodeKey(clientKey), fingerprint, expires.UTC(), nodeEndpoint, hostname, address, node.id, node.token)
 	if err != nil {
 		fail(500, "internal_error", err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeError(w, 409, "conflict", "A newer command was made for this server meanwhile: use that one")
 		return
 	}
 	_ = s.Store.Audit(0, "node:"+node.name, "node.join", "node", fmt.Sprint(node.id), map[string]any{"name": node.name, "hostname": hostname, "ip": address, "fingerprint": fingerprint})
@@ -467,15 +476,17 @@ func osMajor() string {
 // nodeOnline records that a server answered. The first time after it was away, or new, it
 // gets what every server of the panel has: the DNS peers.
 func (s *Server) nodeOnline(id int64, endpoint string) {
-	var before string
-	_ = s.Store.DB.QueryRow("SELECT status FROM nodes WHERE id=?", id).Scan(&before)
+	// join_step is emptied by the first answer: a server that could not be reached at first and
+	// went to offline is still new.
+	var before, joinStep string
+	_ = s.Store.DB.QueryRow("SELECT status,join_step FROM nodes WHERE id=?", id).Scan(&before, &joinStep)
 	res, err := s.Store.DB.Exec("UPDATE nodes SET status='online', join_step='' WHERE id=? AND status NOT IN ('online','joining') OR id=? AND status='joining' AND joined_at IS NOT NULL", id, id)
 	_, _ = s.Store.DB.Exec("UPDATE nodes SET last_seen_at=UTC_TIMESTAMP(3) WHERE id=? AND status='online'", id)
 	if err == nil {
 		if back, _ := res.RowsAffected(); back > 0 {
 			s.readNodeStack(id, endpoint)
 			s.nodeDNS(endpoint)
-			if before != "joining" && before != "unknown" {
+			if before != "joining" && before != "unknown" && joinStep == "" {
 				go worker.ReplaySettings(s.Store, s.Agent, id)
 			} else { // the first time: the panel's PHP versions, then its settings
 				if _, err := s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('node.php','queued',JSON_OBJECT('nodeId',?))", id); err != nil {

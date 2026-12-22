@@ -196,7 +196,7 @@ func (s *Server) webPageChanged(w http.ResponseWriter, r *http.Request, owner in
 
 // setCatchAll writes (or with nil removes) the catch-all page on every server.
 func (s *Server) setCatchAll(w http.ResponseWriter, page any) bool {
-	rows, err := s.Store.DB.Query("SELECT endpoint FROM nodes ORDER BY id")
+	rows, err := s.Store.DB.Query("SELECT endpoint FROM nodes WHERE status<>'joining' ORDER BY id")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return false

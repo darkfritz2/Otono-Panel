@@ -42,13 +42,19 @@ const badge = (status) =>
 const fmt = (v) => Number(v || 0).toLocaleString();
 
 // toast: show a short message for 3 seconds. It sets textContent, so the message needs no escaping.
-function toast(message) {
-  toastEl.textContent = message;
+// A warning stays for 10 seconds, also when the page says "Saved" right after it.
+function toast(message, warning = '') {
+  if (warning) Object.assign(toast, { _warning: warning, _until: Date.now() + 10000 });
+  const kept = Date.now() < (toast._until || 0) ? toast._warning : '';
+  toastEl.textContent = [message, kept].filter(Boolean).join('. ');
   toastEl.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => {
-    toastEl.hidden = true;
-  }, 3000);
+  toast._t = setTimeout(
+    () => {
+      toastEl.hidden = true;
+    },
+    kept ? 10000 : 3000,
+  );
 }
 
 // A button handler that does not catch its own error would otherwise fail without a word.
@@ -158,7 +164,7 @@ async function api(path, options = {}) {
     throw error;
   }
   // Saved, but not every server took it (it gets the setting again when it comes back).
-  if (data?.otherServers?.length) toast(`Saved here. Not on every server: ${data.otherServers.join('; ')}`);
+  if (data?.otherServers?.length) toast('', `Not on every server: ${data.otherServers.join('; ')}`);
   // A change may have queued a job: the activity panel looks for it.
   if (options.method && options.method !== 'GET' && !path.startsWith('/api/activity')) activity.kick();
   return data;

@@ -40,9 +40,9 @@ func lscacheInstead(stack string) string {
 func (s *Server) lscacheSites(accountID int64) ([]*lscacheSite, error) {
 	rows, err := s.Store.DB.Query(`SELECT s.id,s.domain,s.account_id,a.username,s.document_root,`+store.LSCacheOnSQL+`,`+store.LSCacheSiteSQL+`,
 		EXISTS(SELECT 1 FROM app_services p WHERE p.account_id=s.account_id AND p.domain=s.domain AND p.runtime IN ('node','python','ruby','container') AND p.port>0)
-		FROM sites s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=s.node_id AND n.is_local=1
+		FROM sites s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=s.node_id AND (n.is_local=1 OR ?<>0)
 		WHERE a.status='active' AND s.status NOT IN ('suspended','terminated') AND s.site_type NOT IN ('redirect','alias') AND (?=0 OR s.account_id=?)
-		ORDER BY s.domain`, accountID, accountID)
+		ORDER BY s.domain`, accountID, accountID, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -312,13 +312,13 @@ func (s *Server) lscachePlugin(w http.ResponseWriter, r *http.Request, accountID
 		writeError(w, 400, "validation_failed", "Choose between 1 and 1000 WordPress sites")
 		return
 	}
-	marks, args := strings.TrimSuffix(strings.Repeat("?,", len(body.Apps)), ","), []any{accountID, accountID}
+	marks, args := strings.TrimSuffix(strings.Repeat("?,", len(body.Apps)), ","), []any{accountID, accountID, accountID}
 	wanted := map[int64]bool{}
 	for _, id := range body.Apps {
 		wanted[id] = true
 		args = append(args, id)
 	}
-	rows, err := s.Store.DB.Query(`SELECT p.id,p.account_id,a.username FROM app_services p JOIN accounts a ON a.id=p.account_id JOIN nodes n ON n.id=a.node_id AND n.is_local=1
+	rows, err := s.Store.DB.Query(`SELECT p.id,p.account_id,a.username FROM app_services p JOIN accounts a ON a.id=p.account_id JOIN nodes n ON n.id=a.node_id AND (n.is_local=1 OR ?<>0)
 		WHERE p.runtime='wordpress' AND p.status='active' AND a.status='active' AND (?=0 OR p.account_id=?) AND p.id IN (`+marks+`) ORDER BY p.account_id,p.app_root`, args...)
 	if err != nil {
 		writeError(w, 500, "internal_error", "The WordPress sites could not be read")

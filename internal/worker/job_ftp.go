@@ -8,12 +8,9 @@ import (
 
 // jobFTPDelete removes an FTP login.
 func (w *Worker) jobFTPDelete(j *job) {
-	// On the account's server; a job without an account (queued by an older panel) on the panel's.
+	// A job without a server (queued by an older panel) is for the panel's own.
 	var endpoint string
-	err := w.Store.DB.QueryRow("SELECT n.endpoint FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?", j.payload.AccountID).Scan(&endpoint)
-	if j.payload.AccountID == 0 {
-		err = w.Store.ControlEndpoint(&endpoint)
-	}
+	err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=? OR (?=0 AND is_local=1) ORDER BY id LIMIT 1", j.payload.NodeID, j.payload.NodeID).Scan(&endpoint)
 	if err != nil {
 		j.fail(err.Error())
 		return

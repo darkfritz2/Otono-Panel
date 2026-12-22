@@ -1,6 +1,8 @@
 package api
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,14 @@ import (
 // server of ?node= and no other, a setting reaches every server, and a site gets an engine
 // and a PHP version of its own server. second is on Apache while the panel runs another stack.
 func serverPagesLive(t *testing.T, l *liveTest, admin *person, own, other *limitsAgent, second, accountID int64) {
+	// With a key file, as on every installed panel: without one no password is kept.
+	key := filepath.Join(t.TempDir(), "totp.key")
+	if err := os.WriteFile(key, []byte(strings.Repeat("a", 64)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := security.LoadTOTPKey(key); err != nil {
+		t.Fatal(err)
+	}
 	forget := func() { own.took("", ""); other.took("", "") }
 	node := "node=" + security.Itoa(second)
 	pages := []struct {
@@ -195,6 +205,16 @@ func serverPagesLive(t *testing.T, l *liveTest, admin *person, own, other *limit
 	if queued() == 0 {
 		t.Error("a new server was not given the panel's PHP versions")
 	}
+	// Also one whose port was closed at first, so that it went to offline before it ever answered.
+	l.exec("DELETE FROM jobs WHERE type='node.php'")
+	l.exec("UPDATE nodes SET status='offline', join_step='Certificate issued; waiting for the server to answer' WHERE id=?", second)
+	l.s.nodeOnline(second, other.endpoint)
+	if queued() != 1 {
+		t.Error("a new server that was offline first was not given the panel's PHP versions")
+	}
+	// Its keys cannot be replaced from here: the server would not get them.
+	l.exec("UPDATE nodes SET joined_at=UTC_TIMESTAMP(3) WHERE id=?", second)
+	admin.want(409, "POST", "/api/nodes/"+security.Itoa(second)+"/enroll", nil)
 
 	// Engine and PHP version follow the account's server.
 	if err := l.s.Store.SetSetting("web.stack", "openlitespeed"); err != nil {

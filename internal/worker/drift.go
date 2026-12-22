@@ -19,7 +19,7 @@ func (w *Worker) queueDriftCheck() {
 // sites, DNS zones and mail domains that one side has and the other does not. Report only:
 // nothing is repaired, because either side may be the right one.
 func (w *Worker) checkDrift() (map[string]any, error) {
-	rows, err := w.Store.DB.Query("SELECT id,name,endpoint FROM nodes")
+	rows, err := w.Store.DB.Query("SELECT id,name,endpoint FROM nodes WHERE status<>'joining'")
 	if err != nil {
 		return nil, err
 	}

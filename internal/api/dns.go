@@ -94,10 +94,11 @@ func (s *Server) createDNSZone(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if existingOwner == 0 { // kept when its account was terminated: the new owner takes it as it is
-			if _, err := s.Store.DB.Exec("UPDATE dns_zones SET account_id=? WHERE id=? AND account_id IS NULL", body.AccountID, existing); err != nil {
+			if _, err := s.Store.DB.Exec("UPDATE dns_zones SET account_id=?,node_id=?,serial=serial+1 WHERE id=? AND account_id IS NULL", body.AccountID, nodeID, existing); err != nil {
 				writeError(w, 500, "internal_error", err.Error())
 				return
 			}
+			_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('dns.apply','queued',?)`, fmt.Sprintf(`{"zoneId":%d}`, existing))
 		}
 		writeJSON(w, 200, map[string]any{"id": existing, "existing": true})
 		return

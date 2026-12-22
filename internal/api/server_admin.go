@@ -5,6 +5,7 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -309,7 +310,11 @@ func (s *Server) adminDNSClusters(w http.ResponseWriter, r *http.Request) {
 		// lines of every server.
 		servers := []map[string]any{}
 		for _, n := range s.otherNodes() {
-			other, err := s.Agent.Call(n.endpoint, "dns.cluster.info", map[string]any{})
+			var other map[string]any
+			err := errors.New("offline")
+			if n.online {
+				other, err = s.Agent.Call(n.endpoint, "dns.cluster.info", map[string]any{})
+			}
 			server := map[string]any{"name": n.name, "public": other["public"], "setup": other["setup"]}
 			if err != nil {
 				server["error"] = "This server did not answer"
@@ -395,11 +400,14 @@ func (s *Server) dnsPeers(except int64) ([]string, error) {
 	return peers, rows.Err()
 }
 
-type otherNode struct{ name, endpoint string }
+type otherNode struct {
+	name, endpoint string
+	online         bool
+}
 
 // otherNodes are the servers besides the panel's own that have joined.
 func (s *Server) otherNodes() []otherNode {
-	rows, err := s.Store.DB.Query("SELECT name,endpoint FROM nodes WHERE is_local=0 AND status<>'joining' ORDER BY id")
+	rows, err := s.Store.DB.Query("SELECT name,endpoint,status='online' FROM nodes WHERE is_local=0 AND status<>'joining' ORDER BY id")
 	if err != nil {
 		return nil
 	}
@@ -407,7 +415,7 @@ func (s *Server) otherNodes() []otherNode {
 	var nodes []otherNode
 	for rows.Next() {
 		var n otherNode
-		if rows.Scan(&n.name, &n.endpoint) == nil {
+		if rows.Scan(&n.name, &n.endpoint, &n.online) == nil {
 			nodes = append(nodes, n)
 		}
 	}
@@ -428,6 +436,9 @@ func (s *Server) applyDNSCluster(w http.ResponseWriter, except int64) bool {
 		return false
 	}
 	for _, n := range s.otherNodes() {
+		if !n.online { // gets them when it answers again (nodeOnline)
+			continue
+		}
 		if _, err := s.Agent.Call(n.endpoint, "dns.cluster.apply", map[string]any{"peers": peers}); err != nil {
 			log.Printf("DNS peers on the server %s: %v", n.name, err)
 		}
@@ -467,6 +478,9 @@ func (s *Server) openDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, n := range s.otherNodes() { // the zones of their accounts are answered there
+		if !n.online {
+			continue
+		}
 		if _, err := s.Agent.Call(n.endpoint, "dns.public", map[string]any{}); err != nil {
 			log.Printf("open the name server on the server %s: %v", n.name, err)
 		}

@@ -384,11 +384,12 @@ func (w *Worker) jobBackupRetention(j *job) {
 	}
 	rows.Close()
 	remove := map[string][]map[string]any{} // by server: each deletes its own files
-	gone := map[string]string{}             // terminated accounts that lost a backup now, and their server
+	type goneAccount struct{ username, endpoint string }
+	gone := map[goneAccount]bool{} // terminated accounts that lost a backup now, and the server
 	for _, it := range retentionExpired(items, keep, time.Now()) {
 		remove[it.endpoint] = append(remove[it.endpoint], map[string]any{"id": it.id, "path": it.path, "encrypted": it.encrypted, "archive": it.archive})
 		if it.accountID == 0 && it.username != "" {
-			gone[it.username] = it.endpoint
+			gone[goneAccount{it.username, it.endpoint}] = true
 		}
 	}
 	if len(remove) > 0 {
@@ -405,13 +406,14 @@ func (w *Worker) jobBackupRetention(j *job) {
 		}
 		// A terminated account's last backup gone: its restic repository and snapshots
 		// folder go too, unless an account of that name exists again (it uses them).
-		for username, endpoint := range gone {
-			var left, live int
-			_ = w.Store.DB.QueryRow("SELECT COUNT(*) FROM backups WHERE username=? AND path LIKE '/var/backups/otono/snapshots/%'", username).Scan(&left)
-			_ = w.Store.DB.QueryRow("SELECT COUNT(*) FROM accounts WHERE username=?", username).Scan(&live)
+		for g := range gone {
+			left, live := 1, 1 // a count that fails must not delete a repository
+			_ = w.Store.DB.QueryRow(`SELECT COUNT(*) FROM backups b LEFT JOIN accounts a ON a.id=b.account_id JOIN nodes n ON n.id=`+store.BackupNode+`
+				WHERE b.username=? AND n.endpoint=? AND b.path LIKE '/var/backups/otono/snapshots/%'`, g.username, g.endpoint).Scan(&left)
+			_ = w.Store.DB.QueryRow("SELECT COUNT(*) FROM accounts WHERE username=?", g.username).Scan(&live)
 			if left == 0 && live == 0 {
-				if err := w.pruneBackupsWith(endpoint, nil, map[string]any{"terminate": true, "username": username}); err != nil {
-					log.Printf("retention: restic repository of %s: %v", username, err)
+				if err := w.pruneBackupsWith(g.endpoint, nil, map[string]any{"terminate": true, "username": g.username}); err != nil {
+					log.Printf("retention: restic repository of %s: %v", g.username, err)
 				}
 			}
 		}
