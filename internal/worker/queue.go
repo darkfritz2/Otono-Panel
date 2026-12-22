@@ -53,14 +53,15 @@ func (w *Worker) nextJobQuery() (string, error) {
 		` AND (q.type NOT IN ('backup.create','backup.upload') OR (SELECT COUNT(*) FROM jobs m WHERE m.type IN ('backup.create','backup.upload') AND m.status='running')<2)` +
 		// One archive on a server's disk at a time: two that start together would each find the room that only
 		// one of them has. A direct copy ("remote") unpacks no home.
-		` AND (q.type<>'migration.restore' OR JSON_CONTAINS_PATH(q.payload,'one','$.remote') OR NOT EXISTS (SELECT 1 FROM jobs m WHERE m.type='migration.restore' AND m.status='running' AND NOT JSON_CONTAINS_PATH(m.payload,'one','$.remote')))` +
+		` AND (q.type<>'migration.restore' OR JSON_CONTAINS_PATH(q.payload,'one','$.remote') OR NOT EXISTS (SELECT 1 FROM jobs m WHERE m.type='migration.restore' AND m.status='running' AND NOT JSON_CONTAINS_PATH(m.payload,'one','$.remote')
+			AND (SELECT node_id FROM accounts WHERE id=JSON_VALUE(m.payload,'$.accountId')) <=> (SELECT node_id FROM accounts WHERE id=JSON_VALUE(q.payload,'$.accountId'))))` +
 		// One archive from a destination at a time, and only when the one before it is restored: a whole
 		// server's archives do not fit on the disk beside the accounts.
 		` AND (q.type<>'backup.fetch' OR NOT EXISTS (SELECT 1 FROM jobs m WHERE (m.type='backup.fetch' AND m.status='running') OR (m.type IN ('migration.restore','account.provision') AND m.status IN ('queued','running'))))` +
 		// Retention counts the finished backups: it waits for the ones queued before it.
-		// A backup held by that limit keeps its place: the account's later jobs (a restore, a
+		// A backup or an archive held by these limits keeps its place: the account's later jobs (a restore, a
 		// terminate) do not overtake it.
-		` AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.status='queued' AND o.id<q.id AND o.type IN ('backup.create','backup.upload') AND ` +
+		` AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.status='queued' AND o.id<q.id AND o.type IN ('backup.create','backup.upload','migration.restore') AND ` +
 		JobAccountSQL("o.payload") + ` = ` + JobAccountSQL("q.payload") + `)` +
 		` AND (q.type<>'backup.retention' OR NOT EXISTS (SELECT 1 FROM jobs b WHERE b.type='backup.create' AND b.status IN ('queued','running') AND b.id<q.id))`
 	// A panel update restarts the panel, so it waits for the running long jobs; the short jobs

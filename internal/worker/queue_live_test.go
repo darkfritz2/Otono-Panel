@@ -137,4 +137,16 @@ func TestBackupQueueOrderLive(t *testing.T) {
 	if got := next(); got != restore {
 		t.Errorf("beside a direct copy job %d runs, want the restore %d", got, restore)
 	}
+	// An account's later jobs do not overtake its waiting archive, and each server unpacks its own.
+	exec("UPDATE jobs SET status='completed'")
+	exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','running',JSON_OBJECT('accountId',?))", one)
+	held := exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',JSON_OBJECT('accountId',?))", two)
+	exec("INSERT INTO jobs(type,status,payload) VALUES ('account.package','queued',JSON_OBJECT('accountId',?))", two)
+	if got := next(); got != 0 {
+		t.Errorf("job %d runs, want none before the archive %d of its account", got, held)
+	}
+	exec("UPDATE accounts SET node_id=? WHERE id=?", exec("INSERT INTO nodes(name,hostname,endpoint) VALUES ('zzq','zzq.example','tls://zzq.example:9443')"), two)
+	if got := next(); got != held {
+		t.Errorf("beside an archive on another server job %d runs, want %d", got, held)
+	}
 }

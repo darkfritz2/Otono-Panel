@@ -26,6 +26,8 @@ import (
 	"time"
 )
 
+const mailImportMax = 6 * time.Hour
+
 var mailImportBusy = struct {
 	sync.Mutex
 	m map[string]bool
@@ -92,7 +94,11 @@ func mailImport(payload map[string]any) (map[string]any, error) {
 	}()
 	before := mailboxMessages(email)
 	out := &cappedBuffer{limit: 64 << 10}
-	cmd := exec.Command("doveadm", "-o", "imapc_host=127.0.0.1", "-o", "imapc_port="+strconv.Itoa(listener.Addr().(*net.TCPAddr).Port),
+	// The customer names the other server: one that sends just enough to look busy must not hold one of
+	// the two import slots for days. The next run fetches only what is missing.
+	ctx, cancel := context.WithTimeout(context.Background(), mailImportMax)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "doveadm", "-o", "imapc_host=127.0.0.1", "-o", "imapc_port="+strconv.Itoa(listener.Addr().(*net.TCPAddr).Port),
 		"-o", "imapc_user=import", "-o", "imapc_password=x", "-o", "imapc_ssl=no", "-o", "imapc_features=rfc822.size fetch-headers",
 		"sync", "-1", "-R", "-x", `\All`, "-u", email, "imapc:")
 	cmd.Stdout, cmd.Stderr = out, out
@@ -107,6 +113,9 @@ func mailImport(payload map[string]any) (map[string]any, error) {
 	}
 	if left.Load() <= 0 {
 		return nil, fmt.Errorf("import stopped after %v new messages: the other mailbox is bigger than this one may be", result["imported"])
+	}
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("import stopped after %d hours and %v new messages: run it again for the rest", int(mailImportMax.Hours()), result["imported"])
 	}
 	if err != nil {
 		return nil, fmt.Errorf("import stopped after %v new messages: %s", result["imported"], lastLines(out.String()+"\n"+err.Error(), 2))
