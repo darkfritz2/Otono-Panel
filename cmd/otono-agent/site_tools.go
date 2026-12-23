@@ -601,7 +601,7 @@ server {
 	if oldErr == nil && string(old) == conf {
 		return nil
 	}
-	if err := os.WriteFile(autoconfigConf, []byte(conf), 0644); err != nil {
+	if err := writeFileSynced(autoconfigConf, []byte(conf), 0644); err != nil {
 		return err
 	}
 	if out, err := exec.Command("nginx", "-t").CombinedOutput(); err != nil {

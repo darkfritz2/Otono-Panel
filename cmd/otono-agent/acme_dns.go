@@ -164,7 +164,7 @@ func writeAcmeKey(domain, keyLine string) error {
 		_ = os.Remove(temp)
 		return err
 	}
-	if err := os.Rename(temp, path); err != nil {
+	if err := renameSynced(temp, path); err != nil {
 		_ = os.Remove(temp)
 		return err
 	}

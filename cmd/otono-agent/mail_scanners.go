@@ -397,7 +397,7 @@ func legacySpamCleanup() {
 			}
 			kept = append(kept, line)
 		}
-		_ = os.WriteFile("/etc/sysconfig/spamass-milter", []byte(strings.Join(kept, "\n")+"\n"), 0644)
+		_ = writeFileSynced("/etc/sysconfig/spamass-milter", []byte(strings.Join(kept, "\n")+"\n"), 0644)
 	}
 	_ = exec.Command("systemctl", "daemon-reload").Run()
 }

@@ -42,7 +42,7 @@ func writeZonesConf(data []byte) error {
 		return fail(fmt.Errorf("chown %s: %s", temp, strings.TrimSpace(string(out))))
 	}
 	_ = exec.Command("chcon", "-t", "named_conf_t", temp).Run() // fails only without SELinux
-	if err := os.Rename(temp, zonesConfPath); err != nil {
+	if err := renameSynced(temp, zonesConfPath); err != nil {
 		return fail(err)
 	}
 	return nil
@@ -253,7 +253,7 @@ func dnsApply(payload map[string]any) (map[string]any, error) {
 		_ = os.Remove(temporary)
 		return nil, fmt.Errorf("named-checkzone: %s (saved %s)", strings.TrimSpace(string(out)), failed)
 	}
-	if err := os.Rename(temporary, zonePath); err != nil {
+	if err := renameSynced(temporary, zonePath); err != nil {
 		return nil, err
 	}
 	// A dynamic-update journal can no longer be applied after replacing the
@@ -297,7 +297,7 @@ func dnsApply(payload map[string]any) (map[string]any, error) {
 	}
 	mainConfig, _ := os.ReadFile("/etc/named.conf")
 	if !strings.Contains(string(mainConfig), "otono-zones.conf") {
-		if err := os.WriteFile("/etc/named.conf", append(mainConfig, []byte("\ninclude \"/etc/named/otono-zones.conf\";\n")...), 0644); err != nil {
+		if err := writeFileSynced("/etc/named.conf", append(mainConfig, []byte("\ninclude \"/etc/named/otono-zones.conf\";\n")...), 0644); err != nil {
 			return nil, err
 		}
 		_ = exec.Command("chcon", "-t", "named_conf_t", "/etc/named.conf").Run()

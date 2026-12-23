@@ -132,7 +132,7 @@ RestartSec=1
 WantedBy=multi-user.target
 `
 	if old, err := os.ReadFile(path); err != nil || string(old) != unit {
-		if err := os.WriteFile(path, []byte(unit), 0644); err != nil {
+		if err := writeFileSynced(path, []byte(unit), 0644); err != nil {
 			return err
 		}
 		if out, err := runFor(30*time.Second, "systemctl", "daemon-reload"); err != nil {

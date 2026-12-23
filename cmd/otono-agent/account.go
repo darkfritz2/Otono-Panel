@@ -450,7 +450,7 @@ func accountIP(payload map[string]any) (map[string]any, error) {
 	if !changed {
 		return nil, errors.New("site config has no listen directive")
 	}
-	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
+	if err := writeFileSynced(configPath, []byte(config), 0644); err != nil {
 		return nil, err
 	}
 	if out, err := exec.Command("nginx", "-t").CombinedOutput(); err != nil {

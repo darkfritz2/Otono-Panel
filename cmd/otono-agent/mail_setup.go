@@ -302,7 +302,7 @@ service lmtp {
 	if !fileExists(mailSSOPassdb) {
 		_ = writeOwnedBy(mailSSOPassdb, nil, 0640, "dovecot")
 	}
-	if err := os.WriteFile("/etc/dovecot/conf.d/99-otono.conf", []byte(dovecot), 0644); err != nil {
+	if err := writeFileSynced("/etc/dovecot/conf.d/99-otono.conf", []byte(dovecot), 0644); err != nil {
 		return err
 	}
 	if err := ensureBoxtrapperTransport(); err != nil {

@@ -318,11 +318,51 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		_ = os.Remove(temp)
 		return err
 	} // the agent's umask is 0077: readers must never see a 0600 file
-	if err := os.Rename(temp, path); err != nil {
+	if err := renameSynced(temp, path); err != nil {
 		_ = os.Remove(temp)
 		return err
 	}
 	return nil
+}
+
+// renameSynced puts a finished temporary file in the place of path and has both on the disk before
+// it returns. A plain rename can reach the disk before the file's content does: after a power cut
+// the config is then empty, and its old content gone (OpenLiteSpeed, Postfix and the DKIM tables of
+// a server that was reset, 2026-12-23).
+func renameSynced(temp, path string) error {
+	if err := syncFile(temp); err != nil {
+		_ = os.Remove(temp)
+		return err
+	}
+	if err := os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
+		return err
+	}
+	// Best effort: the new content is safe already, at worst the old file comes back.
+	if dir, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = dir.Sync()
+		dir.Close()
+	}
+	return nil
+}
+
+// writeFileSynced is os.WriteFile, on the disk when it returns: for a config written in place, whose
+// owner and SELinux label must stay.
+// shortcut: a cut during the write itself still empties the file; for one that must survive that too,
+// writeKeepingOwner (it keeps the owner, not a label set by hand).
+func writeFileSynced(path string, data []byte, mode os.FileMode) error {
+	if err := os.WriteFile(path, data, mode); err != nil {
+		return err
+	}
+	return syncFile(path)
+}
+
+func syncFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
 }
 
 // containsLine reports whether a line of text equals value, ignoring surrounding spaces.
@@ -439,7 +479,7 @@ func configFile(payload map[string]any) (map[string]any, error) {
 			_ = os.WriteFile(target.path, old, 0644)
 		}
 	}
-	if err := os.WriteFile(target.path, []byte(content), 0644); err != nil {
+	if err := writeFileSynced(target.path, []byte(content), 0644); err != nil {
 		return nil, err
 	}
 	if out, err := runFor(30*time.Second, target.test[0], target.test[1:]...); err != nil {
@@ -506,7 +546,7 @@ func postfixSettings(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	restore := func() { _ = os.WriteFile(mainCF, backup, 0644) }
+	restore := func() { _ = writeFileSynced(mainCF, backup, 0644) }
 	for _, key := range keys {
 		if out, err := runFor(30*time.Second, "postconf", "-e", key+"="+raw[key].(string)); err != nil {
 			restore()
@@ -585,7 +625,7 @@ func fpmGlobal(payload map[string]any) (map[string]any, error) {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-	} else if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+	} else if err := writeFileSynced(path, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
 		return nil, err
 	}
 	if err := phpTest(rt); err != nil {

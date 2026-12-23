@@ -52,7 +52,7 @@ func mailDKIM(payload map[string]any) (map[string]any, error) {
 			return nil, fmt.Errorf("opendkim-genkey: %s", strings.TrimSpace(string(out)))
 		}
 		for _, name := range []string{selector + ".private", selector + ".txt"} {
-			if err := os.Rename(filepath.Join(fresh, name), filepath.Join(keyDir, name)); err != nil {
+			if err := renameSynced(filepath.Join(fresh, name), filepath.Join(keyDir, name)); err != nil {
 				return nil, err
 			}
 		}
@@ -70,7 +70,7 @@ func mailDKIM(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	trustedHosts := "127.0.0.1\nlocalhost\n"
-	_ = os.WriteFile(trusted, []byte(trustedHosts), 0644)
+	_ = writeFileSynced(trusted, []byte(trustedHosts), 0644)
 	_ = os.MkdirAll("/run/opendkim", 0775)
 	_ = exec.Command("chown", "opendkim:opendkim", "/run/opendkim").Run()
 	_ = exec.Command("usermod", "-aG", "opendkim", "postfix").Run()
@@ -88,7 +88,7 @@ SigningTable refile:/etc/opendkim/SigningTable
 ExternalIgnoreList refile:/etc/opendkim/TrustedHosts
 InternalHosts refile:/etc/opendkim/TrustedHosts
 `
-	if err := os.WriteFile("/etc/opendkim.conf", []byte(config), 0644); err != nil {
+	if err := writeFileSynced("/etc/opendkim.conf", []byte(config), 0644); err != nil {
 		return nil, err
 	}
 	_ = exec.Command("systemctl", "enable", "--now", "opendkim").Run()

@@ -268,7 +268,7 @@ func csfReplace(dir, have, version string) ([]string, error) {
 		return nil, fmt.Errorf("save the installed CSF: %s", lastLines(out, 2))
 	}
 	// Under its name only when it is whole: csfRecover puts back what it finds there.
-	if err := os.Rename(csfUndoFile+".new", csfUndoFile); err != nil {
+	if err := renameSynced(csfUndoFile+".new", csfUndoFile); err != nil {
 		return nil, err
 	}
 	err := csfRunInstaller(dir)

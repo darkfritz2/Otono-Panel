@@ -93,7 +93,7 @@ func writeACMEHooks(scripts map[string]string) error {
 		if err := os.WriteFile(path+".tmp", []byte(script), 0755); err != nil {
 			return err
 		}
-		if err := os.Rename(path+".tmp", path); err != nil {
+		if err := renameSynced(path+".tmp", path); err != nil {
 			_ = os.Remove(path + ".tmp")
 			return err
 		}

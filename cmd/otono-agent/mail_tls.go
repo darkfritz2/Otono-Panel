@@ -168,7 +168,7 @@ func mailTLSSync() error {
 			changed = changed || ch
 		}
 		if cert, _ := mailTLSFiles(); cert != mailHostCert {
-			if err := os.WriteFile("/etc/otono/mail/tls.conf", []byte("cert="+mailHostCert+"\nkey="+mailHostKey+"\n"), 0600); err != nil {
+			if err := writeFileSynced("/etc/otono/mail/tls.conf", []byte("cert="+mailHostCert+"\nkey="+mailHostKey+"\n"), 0600); err != nil {
 				return err
 			}
 			reconfigure = true

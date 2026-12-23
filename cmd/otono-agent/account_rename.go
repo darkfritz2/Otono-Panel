@@ -332,7 +332,7 @@ func renameAppUnit(unit, oldName, newName, home, newHome string) error {
 			lines[i] = "Group=" + newName
 		}
 	}
-	if err := os.WriteFile("/etc/systemd/system/"+name+".service", []byte(strings.Join(lines, "\n")), 0644); err != nil {
+	if err := writeFileSynced("/etc/systemd/system/"+name+".service", []byte(strings.Join(lines, "\n")), 0644); err != nil {
 		return err
 	}
 	_, enabled := runFor(10*time.Second, "systemctl", "is-enabled", "--quiet", unit)

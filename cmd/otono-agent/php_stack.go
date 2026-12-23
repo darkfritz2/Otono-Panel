@@ -948,7 +948,7 @@ func writeKeepingOwner(path string, data []byte) error {
 		os.Remove(temp)
 		return err
 	}
-	return os.Rename(temp, path)
+	return renameSynced(temp, path)
 }
 
 // olsStatus is the HTTP status OpenLiteSpeed gives for host, or -1 without an answer.
@@ -1289,7 +1289,7 @@ func olsWriteVhost(path string, site olsSite, rt *phprt.Runtime) error {
 	if site.ProxySecret, err = olsProxySecret(site.Domain); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, []byte(olsVhostConf(site, rt)), 0640); err != nil {
+	if err := writeFileSynced(path, []byte(olsVhostConf(site, rt)), 0640); err != nil {
 		return err
 	}
 	if uid, gid, owned := statOwner(info); owned {
@@ -1468,7 +1468,7 @@ func olsToolsVhost() error {
 	if err := os.MkdirAll(filepath.Dir(olsToolsConf), 0750); err != nil {
 		return err
 	}
-	if err := os.WriteFile(olsToolsConf, []byte(conf), 0640); err != nil {
+	if err := writeFileSynced(olsToolsConf, []byte(conf), 0640); err != nil {
 		return err
 	}
 	if info, err := os.Stat(olsConf); err == nil {

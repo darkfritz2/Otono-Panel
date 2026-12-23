@@ -213,7 +213,7 @@ func phpConfigure(payload map[string]any) (map[string]any, error) {
 	}
 	// Keep the old content for revert, then swap the new file in with a rename.
 	original, readErr := os.ReadFile(path)
-	if err := os.Rename(name, path); err != nil {
+	if err := renameSynced(name, path); err != nil {
 		return nil, err
 	}
 	revert := func() {

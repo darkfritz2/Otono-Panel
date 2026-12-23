@@ -260,7 +260,7 @@ func securitySMTP(payload map[string]any) (map[string]any, error) {
 	if checkOnly {
 		return map[string]any{"checked": true, "rules": rules}, nil
 	}
-	if err := os.Rename(temp, smtpRuleFile); err != nil {
+	if err := renameSynced(temp, smtpRuleFile); err != nil {
 		return nil, err
 	}
 	unit := fmt.Sprintf("[Unit]\nDescription=Otono Panel SMTP restriction\nAfter=network-pre.target firewalld.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/sbin/nft -f %s\nExecStop=/usr/sbin/nft delete table inet %s\n[Install]\nWantedBy=multi-user.target\n", smtpRuleFile, smtpTable)

@@ -305,7 +305,7 @@ func pmaSSOEnsure() error {
 		_ = os.Chown(tmp, int(st.Uid), int(st.Gid))
 	}
 	_ = os.Chmod(tmp, info.Mode().Perm())
-	if err := os.Rename(tmp, pmaConfig); err != nil {
+	if err := renameSynced(tmp, pmaConfig); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

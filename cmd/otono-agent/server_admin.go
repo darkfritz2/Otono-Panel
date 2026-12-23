@@ -324,7 +324,7 @@ func networkResolvers(payload map[string]any) (map[string]any, error) {
 		_ = os.Remove(name) // a full disk: keep the resolv.conf the server has
 		return nil, errors.Join(werr, cerr)
 	}
-	if err := os.Rename(name, "/etc/resolv.conf"); err != nil {
+	if err := renameSynced(name, "/etc/resolv.conf"); err != nil {
 		_ = os.Remove(name)
 		return nil, err
 	}
@@ -349,7 +349,7 @@ func networkNameservers(payload map[string]any) (map[string]any, error) {
 	if err := os.MkdirAll("/etc/otono", 0750); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile("/etc/otono/nameservers", []byte(strings.Join(servers, "\n")+"\n"), 0644); err != nil {
+	if err := writeFileSynced("/etc/otono/nameservers", []byte(strings.Join(servers, "\n")+"\n"), 0644); err != nil {
 		return nil, err
 	}
 	return map[string]any{"nameservers": servers}, nil

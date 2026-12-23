@@ -352,7 +352,7 @@ func pipeSet(username, path string) (string, error) {
 		return "", err
 	}
 	_ = os.Chmod(temp, 0644)
-	if err := os.Rename(temp, include); err != nil {
+	if err := renameSynced(temp, include); err != nil {
 		_ = os.Remove(temp)
 		return "", err
 	}

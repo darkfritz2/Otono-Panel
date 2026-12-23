@@ -137,7 +137,7 @@ func mailListOp(payload map[string]any) (map[string]any, error) {
 	if err := os.WriteFile(temp, raw, 0640); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(temp, mailListPath(address)); err != nil {
+	if err := renameSynced(temp, mailListPath(address)); err != nil {
 		return nil, err
 	}
 	// The value is never used for delivery: the content filter takes the mail first.

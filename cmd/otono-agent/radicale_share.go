@@ -312,7 +312,7 @@ func radicaleSharingEnable() error {
 	if out, err := runFor(2*time.Minute, "runuser", "-u", "radicale", "--", "/usr/local/bin/radicale", "--config", next, "--verify-sharing"); err != nil {
 		return fmt.Errorf("Radicale refuses the new settings, nothing changed: %s", lastLines(out, 2))
 	}
-	if err := os.Rename(next, radicaleConfig); err != nil {
+	if err := renameSynced(next, radicaleConfig); err != nil {
 		return err
 	}
 	restart := func() error {

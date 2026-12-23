@@ -78,7 +78,7 @@ func writeDNSCluster(c dnsCluster) error {
 	if err := os.WriteFile(temp, raw, 0600); err != nil {
 		return err
 	}
-	return os.Rename(temp, dnsClusterState)
+	return renameSynced(temp, dnsClusterState)
 }
 
 // clusterPeer reads "address" or "address:port" (port 53). Only an address: the name server
@@ -188,7 +188,7 @@ func writeCatalogZone(zones []string) error {
 		return err
 	}
 	_ = exec.Command("chcon", "-t", "named_zone_t", temp).Run()
-	return os.Rename(temp, catalogZoneFile)
+	return renameSynced(temp, catalogZoneFile)
 }
 
 // applyDNSCluster saves the state and writes it to the zone include. When named refuses it, the
@@ -393,7 +393,7 @@ func writeNamedConf(data []byte) error {
 		file.Close()
 		return err
 	}
-	return file.Close()
+	return errors.Join(file.Sync(), file.Close())
 }
 
 // dnsClusterTest asks a peer for the serial of this server's zones and compares it with ours.

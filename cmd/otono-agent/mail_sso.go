@@ -184,7 +184,7 @@ func writeOwnedBy(path string, data []byte, mode os.FileMode, owner string) erro
 		}
 	}
 	_, err = temp.Write(data)
-	err = errors.Join(err, temp.Chown(uid, gid), temp.Chmod(mode), temp.Close())
+	err = errors.Join(err, temp.Chown(uid, gid), temp.Chmod(mode), temp.Sync(), temp.Close())
 	if err == nil {
 		err = os.Rename(temp.Name(), path)
 	}

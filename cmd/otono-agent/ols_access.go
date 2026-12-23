@@ -1101,7 +1101,7 @@ func olsRefreshAccess(blocks map[string][2]string) (undo func()) {
 		if err != nil {
 			continue
 		}
-		if err := os.WriteFile(path, []byte(next), info.Mode().Perm()); err != nil {
+		if err := writeFileSynced(path, []byte(next), info.Mode().Perm()); err != nil {
 			log.Printf("ols access %s: %v", safe, err)
 			continue
 		}

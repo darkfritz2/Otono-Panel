@@ -213,7 +213,7 @@ func sslInstallLocked(payload map[string]any) (_ map[string]any, err error) {
 		return nil, errors.New("site config has no listen 80 line to add HTTPS to: apply the site again")
 	}
 	config = strings.Replace(config, "server {", fmt.Sprintf("server {\n    ssl_certificate %s;\n    ssl_certificate_key %s;", certPath, keyPath), 1)
-	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
+	if err := writeFileSynced(configPath, []byte(config), 0644); err != nil {
 		return nil, err
 	}
 	if out, err := exec.Command("nginx", "-t").CombinedOutput(); err != nil {

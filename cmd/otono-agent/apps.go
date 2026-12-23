@@ -157,7 +157,7 @@ RestartSec=3
 WantedBy=multi-user.target
 `, runtime, name, username, username, abs, port, host, execLine)
 	unitPath := "/etc/systemd/system/" + unit + ".service"
-	if err := os.WriteFile(unitPath, []byte(service), 0644); err != nil {
+	if err := writeFileSynced(unitPath, []byte(service), 0644); err != nil {
 		return nil, err
 	}
 	if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {

@@ -157,7 +157,7 @@ func writeCronFile(path, content, username string) error {
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := renameSynced(name, path); err != nil {
 		return err
 	}
 	if err := os.Chmod(path, 0600); err != nil {

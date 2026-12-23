@@ -182,7 +182,7 @@ func securityHostAccess(payload map[string]any) (map[string]any, error) {
 	if out, err := runFor(10*time.Second, "nft", "-c", "-f", temp); err != nil {
 		return nil, fmt.Errorf("nft check: %s", lastLines(out, 3))
 	}
-	if err := os.Rename(temp, hostAccessRuleFile); err != nil {
+	if err := renameSynced(temp, hostAccessRuleFile); err != nil {
 		return nil, err
 	}
 	// The file replaces the table in one nft transaction: no window without rules, which

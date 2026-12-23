@@ -102,7 +102,7 @@ func ftpTLSSync() error {
 			mode = "1"
 		}
 		text := strings.TrimRight(string(raw), "\n") + "\nCertFile " + ftpCertPath + "\nTLS " + mode + "\n"
-		if err := os.WriteFile(ftpConfigPath, []byte(text), 0644); err != nil {
+		if err := writeFileSynced(ftpConfigPath, []byte(text), 0644); err != nil {
 			return err
 		}
 		changed = true
@@ -151,7 +151,7 @@ func ensurePureFTP(settings map[string]string) error {
 	if err := os.Chmod(ftpBannerPath, 0644); err != nil {
 		return err
 	}
-	if err := os.WriteFile(ftpConfigPath, []byte(pureFTPConfig(settings)), 0644); err != nil {
+	if err := writeFileSynced(ftpConfigPath, []byte(pureFTPConfig(settings)), 0644); err != nil {
 		return err
 	}
 	return touchFTPPasswords()
@@ -308,7 +308,7 @@ func ftpSettings(payload map[string]any) (map[string]any, error) {
 	}
 	if err := exec.Command("systemctl", "restart", "pure-ftpd").Run(); err != nil {
 		if readErr == nil { // refused settings must not leave the server without FTP
-			_ = os.WriteFile(ftpConfigPath, previous, 0644)
+			_ = writeFileSynced(ftpConfigPath, previous, 0644)
 			_ = exec.Command("systemctl", "restart", "pure-ftpd").Run()
 		}
 		return nil, fmt.Errorf("pure-ftpd restart: %w", err)

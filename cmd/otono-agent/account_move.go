@@ -98,7 +98,7 @@ func (state *moveState) save() error {
 	if err := os.WriteFile(temp, raw, 0600); err != nil {
 		return err
 	}
-	return os.Rename(temp, moveStatePath(state.Username))
+	return renameSynced(temp, moveStatePath(state.Username))
 }
 
 // accountMove validates and starts a move; it returns at once.
@@ -337,7 +337,7 @@ func finishSwitch(state *moveState) {
 		if err != nil {
 			continue
 		}
-		if err := os.WriteFile(path, []byte(appUnitHome(string(raw), state.From, state.To)), 0644); err != nil {
+		if err := writeFileSynced(path, []byte(appUnitHome(string(raw), state.From, state.To)), 0644); err != nil {
 			warn("app unit %s: %v", unit, err)
 		}
 	}

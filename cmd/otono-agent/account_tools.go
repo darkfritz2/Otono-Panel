@@ -365,8 +365,9 @@ func mailDomainDelete(payload map[string]any) (map[string]any, error) {
 				}
 				lines = append(lines, line)
 			}
-			_ = os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0644)
-			_ = os.Chmod(path, 0644)
+			if err := writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+				return nil, err // it holds every domain's entries
+			}
 		}
 		_ = exec.Command("systemctl", "try-reload-or-restart", "opendkim").Run()
 	}

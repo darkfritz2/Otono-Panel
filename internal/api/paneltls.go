@@ -24,7 +24,7 @@ import (
 // ECDSA certificate for this host when they are missing.
 func selfSignedPair(dir, commonName string) (string, string, error) {
 	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
-	if _, err := os.Stat(certPath); err == nil {
+	if info, err := os.Stat(certPath); err == nil && info.Size() > 0 { // empty after a power cut: made again
 		return certPath, keyPath, nil
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {

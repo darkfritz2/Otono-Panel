@@ -112,7 +112,7 @@ func writeStackFile(stack string) error {
 	if err := os.MkdirAll(filepath.Dir(webStackPath), 0750); err != nil {
 		return err
 	}
-	return os.WriteFile(webStackPath, []byte(stack+"\n"), 0644)
+	return writeFileAtomic(webStackPath, []byte(stack+"\n"), 0644)
 }
 
 // reloadHTTPD reloads Apache unless a stack switch is rendering.
@@ -140,7 +140,7 @@ func renderApacheBase(stack string) error {
 	config := regexp.MustCompile(`(?m)^Listen `).ReplaceAllString(string(raw), "#otono-stack# Listen ")
 	config = strings.Replace(config, "ServerName www.example.com:80", "ServerName localhost:8080", 1)
 	if config != string(raw) {
-		if err := os.WriteFile(httpdConf, []byte(config), 0644); err != nil {
+		if err := writeFileSynced(httpdConf, []byte(config), 0644); err != nil {
 			return err
 		}
 	}
@@ -148,7 +148,7 @@ func renderApacheBase(stack string) error {
 	// Also written when the file is missing (older servers renamed it away): the next
 	// mod_ssl update would otherwise bring the stock one back.
 	if old, err := os.ReadFile(apacheSSLConf); (err == nil && string(old) != emptied) || (os.IsNotExist(err) && fileExists("/usr/lib64/httpd/modules/mod_ssl.so")) {
-		if err := os.WriteFile(apacheSSLConf, []byte(emptied), 0644); err != nil {
+		if err := writeFileSynced(apacheSSLConf, []byte(emptied), 0644); err != nil {
 			return err
 		}
 	}
@@ -535,7 +535,7 @@ func ensureNginxStack() (bool, error) {
 	}
 	restore := func() {
 		if oldErr == nil {
-			_ = os.WriteFile(nginxStackConf, old, 0644)
+			_ = writeFileSynced(nginxStackConf, old, 0644)
 		} else {
 			_ = os.Remove(nginxStackConf)
 		}
@@ -551,7 +551,7 @@ func ensureNginxStack() (bool, error) {
 			return false, err
 		}
 	}
-	if err := os.WriteFile(nginxStackConf, []byte(want), 0644); err != nil {
+	if err := writeFileSynced(nginxStackConf, []byte(want), 0644); err != nil {
 		restore()
 		return false, err
 	}
@@ -590,11 +590,11 @@ func ensureApacheACME() error {
 	if string(old) == want {
 		return nil
 	}
-	if err := os.WriteFile(apacheStackConf, []byte(want), 0644); err != nil {
+	if err := writeFileSynced(apacheStackConf, []byte(want), 0644); err != nil {
 		return err
 	}
 	if out, err := exec.Command("apachectl", "configtest").CombinedOutput(); err != nil {
-		_ = os.WriteFile(apacheStackConf, old, 0644)
+		_ = writeFileSynced(apacheStackConf, old, 0644)
 		return fmt.Errorf("apache config: %s", lastLines(string(out), 2))
 	}
 	return reloadHTTPD()
@@ -672,7 +672,7 @@ func writeApacheSite(path string, original []byte, config string) error {
 			_ = os.WriteFile(path, original, 0644)
 		}
 	}
-	if err := os.WriteFile(path, []byte(config), 0644); err != nil {
+	if err := writeFileSynced(path, []byte(config), 0644); err != nil {
 		return err
 	}
 	if out, err := exec.Command("httpd", "-t").CombinedOutput(); err != nil {
@@ -1065,7 +1065,7 @@ func switchWebStack(target string, sites []map[string]any) (notes []string, err 
 	notes = append(notes, "snapshot "+snapshot)
 	stackStep("configs saved in %s", snapshot)
 	// The marker lets a panic or an agent restart roll back too (recoverWebStack).
-	if err := os.WriteFile(webStackMarker, []byte(old+"\n"+snapshot+"\n"), 0600); err != nil {
+	if err := writeFileAtomic(webStackMarker, []byte(old+"\n"+snapshot+"\n"), 0600); err != nil {
 		return notes, err
 	}
 	rollback := func(cause error) ([]string, error) {
@@ -1387,7 +1387,7 @@ func restoreWebStack(old, snapshot string) error {
 func restoreNginxConf() {
 	const conf = "/etc/nginx/nginx.conf"
 	if saved, err := os.ReadFile(conf + ".rpmsave"); err == nil {
-		if os.WriteFile(conf, saved, 0644) == nil {
+		if writeFileSynced(conf, saved, 0644) == nil {
 			_ = os.Remove(conf + ".rpmsave")
 		}
 	}
@@ -1397,7 +1397,7 @@ func restoreNginxConf() {
 	}
 	stock := regexp.MustCompile(`(?s)\n    server \{\n        listen       80;\n.*?\n    \}\n`)
 	if loc := stock.FindStringIndex(string(raw)); loc != nil && strings.Contains(string(raw)[loc[0]:loc[1]], "server_name  _;") {
-		_ = os.WriteFile(conf, []byte(string(raw)[:loc[0]]+"\n    # stock default server disabled by Otono Panel\n"+string(raw)[loc[1]:]), 0644)
+		_ = writeFileSynced(conf, []byte(string(raw)[:loc[0]]+"\n    # stock default server disabled by Otono Panel\n"+string(raw)[loc[1]:]), 0644)
 	}
 }
 

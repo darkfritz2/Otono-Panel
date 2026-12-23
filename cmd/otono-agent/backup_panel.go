@@ -119,7 +119,7 @@ func ftpSetHash(username, hash string) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, pureFTPPasswd)
+	return renameSynced(tmp, pureFTPPasswd)
 }
 
 // dnsRecordNameRE is a record name dns.apply writes into a zone file: "@", "*" or labels,

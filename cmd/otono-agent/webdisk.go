@@ -164,7 +164,7 @@ func webdiskSync(payload map[string]any) (map[string]any, error) {
 	if err := os.Chmod(temp, 0640); err != nil {
 		return nil, err
 	} // the agent's umask strips group read
-	if err := os.Rename(temp, webdiskConfigPath(username)); err != nil {
+	if err := renameSynced(temp, webdiskConfigPath(username)); err != nil {
 		return nil, err
 	}
 

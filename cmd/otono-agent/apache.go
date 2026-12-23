@@ -92,14 +92,14 @@ func ensureRemoteIP() {
 	if readErr == nil && string(old) == remoteIPConf {
 		return
 	}
-	if err := os.WriteFile(remoteIPConfPath, []byte(remoteIPConf), 0644); err != nil {
+	if err := writeFileSynced(remoteIPConfPath, []byte(remoteIPConf), 0644); err != nil {
 		log.Printf("web hardening: %v", err)
 		return
 	}
 	if out, err := exec.Command("httpd", "-t").CombinedOutput(); err != nil {
 		log.Printf("web hardening: remoteip config refused, removed: %s", strings.TrimSpace(string(out)))
 		if readErr == nil {
-			_ = os.WriteFile(remoteIPConfPath, old, 0644)
+			_ = writeFileSynced(remoteIPConfPath, old, 0644)
 		} else {
 			_ = os.Remove(remoteIPConfPath)
 		}

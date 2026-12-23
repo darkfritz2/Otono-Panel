@@ -258,7 +258,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		if err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(apachePath, []byte(apacheVhost), 0644); err != nil {
+		if err := writeFileSynced(apachePath, []byte(apacheVhost), 0644); err != nil {
 			return nil, err
 		}
 		if out, err := exec.Command("httpd", "-t").CombinedOutput(); err != nil {
@@ -294,7 +294,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		// May hold the OpenLiteSpeed proxy secret; only the root master reads it. Narrow an
 		// existing file before the secret is written into it.
 		_ = os.Chmod(configPath, 0600)
-		if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		if err := writeFileSynced(configPath, []byte(config), 0600); err != nil {
 			return nil, err
 		}
 		if out, err := exec.Command("nginx", "-t").CombinedOutput(); err != nil {
@@ -468,7 +468,7 @@ func applyRedirectSite(batch *olsBatch, domain, redirectTo, listenHost string) (
 	config := fmt.Sprintf("server {\n    %s\n    server_name %s;\n    return 301 %s;\n}\n", listen, domain, redirectTo)
 	configPath := filepath.Join("/etc/nginx/conf.d", "otono-"+strings.ReplaceAll(domain, ".", "_")+".conf")
 	previous, readErr := os.ReadFile(configPath)
-	if err := os.WriteFile(configPath, []byte(config), 0644); err != nil {
+	if err := writeFileSynced(configPath, []byte(config), 0644); err != nil {
 		return nil, err
 	}
 	if out, err := exec.Command("nginx", "-t").CombinedOutput(); err != nil {

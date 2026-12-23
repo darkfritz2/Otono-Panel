@@ -82,7 +82,7 @@ func writeUpdateStatus(st updateStatus) error {
 	if err := os.WriteFile(tmp, raw, 0600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(updateRoot, "status.json"))
+	return renameSynced(tmp, filepath.Join(updateRoot, "status.json"))
 }
 
 // panelEnv reads the KEY=value lines of otonod's environment file.

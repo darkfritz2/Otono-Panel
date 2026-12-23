@@ -1323,7 +1323,7 @@ func dropLogDomain(path, domain string) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	return renameSynced(tmp, path)
 }
 
 // listReason hides server-wide list entries from an account: only its domain's own are named.
