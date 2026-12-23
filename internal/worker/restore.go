@@ -248,7 +248,15 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 	}
 	notes = append(notes, w.restoreContainers(accountID, panel["containers"])...)
 	kinds, _ := panel["certificates"].(map[string]any)
-	notes = append(notes, w.adoptCertificates(accountID, endpoint, kinds)...)
+	// Only an administrator chooses an authority (it may cost their credit): not from an archive
+	// someone uploaded.
+	var authorities map[string]any
+	if !imported {
+		authorities, _ = panel["certificateAuthorities"].(map[string]any)
+	}
+	notes = append(notes, w.adoptCertificates(accountID, func(domain any) (map[string]any, error) {
+		return w.Agent.Call(endpoint, "ssl.info", map[string]any{"domain": domain})
+	}, kinds, authorities)...)
 	if settings, _ := panel["settings"].(map[string]any); len(settings) > 0 {
 		if w.RestoreSettings == nil {
 			notes = append(notes, "the account's settings")
@@ -574,7 +582,24 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) (map[strin
 		failed = errors.Join(failed, rows.Err())
 		rows.Close()
 	}
-	return map[string]any{"version": 3, "settings": settings, "certificates": certificates, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "catchall": catchall, "ftp": ftp, "containers": w.backupContainers(accountID)}, failed
+	// The authority an administrator chose for a domain, by its address: an id means nothing on
+	// another panel. "" is Let's Encrypt; a domain on the AutoSSL default is left out.
+	authorities := map[string]any{}
+	// The domain's newest row, whatever became of it, as AutoSSL reads it (autossl.go): an older
+	// row keeps the choice the administrator has since changed.
+	if rows := query(`SELECT c.domain,COALESCE(a.directory,'') FROM certificates c LEFT JOIN acme_authorities a ON a.id=c.authority_id
+		WHERE c.id IN (SELECT MAX(id) FROM certificates WHERE account_id=? AND kind='acme' GROUP BY domain)
+		AND c.authority_id IS NOT NULL AND (c.authority_id=0 OR a.id IS NOT NULL)`, accountID); rows != nil {
+		for rows.Next() {
+			var domain, directory string
+			if rows.Scan(&domain, &directory) == nil {
+				authorities[domain] = directory
+			}
+		}
+		failed = errors.Join(failed, rows.Err())
+		rows.Close()
+	}
+	return map[string]any{"version": 3, "settings": settings, "certificates": certificates, "certificateAuthorities": authorities, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "catchall": catchall, "ftp": ftp, "containers": w.backupContainers(accountID)}, failed
 }
 
 // catchallOf asks the server for a mail domain's catch-all destination, "" for none.

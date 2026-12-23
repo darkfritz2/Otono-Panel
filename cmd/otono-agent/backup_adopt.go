@@ -202,25 +202,67 @@ func cleanCertPair(pair tls.Certificate) (crtPEM, keyPEM []byte, err error) {
 
 // keepLiveCert: the certificate the server has for the domain wins over the backup's.
 func keepLiveCert(livePair, backupPair [2]string) bool {
-	return betterCert(loadLeaf(livePair), loadLeaf(backupPair))
+	return betterCert(loadRanked(livePair), loadRanked(backupPair))
 }
 
-// loadLeaf reads the certificate of a pair whose key matches, else nil.
-func loadLeaf(files [2]string) *x509.Certificate {
+// How far a browser trusts a certificate.
+const (
+	rankNone    = iota // none, expired, or its key does not match
+	rankSelf           // self-signed
+	rankPrivate        // signed by an authority this server does not know
+	rankTrusted        // chains to a root this server trusts
+)
+
+type rankedCert struct {
+	rank     int
+	notAfter time.Time
+}
+
+// certRoots: the roots a certificate must chain to; nil is the system's. A var for tests.
+var certRoots *x509.CertPool
+
+// loadRanked ranks the certificate of a pair whose key matches.
+func loadRanked(files [2]string) rankedCert {
 	pair, err := tls.LoadX509KeyPair(files[0], files[1])
 	if err != nil {
-		return nil
+		return rankedCert{}
 	}
-	leaf, _ := x509.ParseCertificate(pair.Certificate[0])
-	return leaf
+	return rankCert(pair.Certificate)
 }
 
-// betterCert: live is a CA's and valid, and old is self-signed or ends sooner. An old backup must
-// not bring an expired certificate back, nor one that browsers refuse.
-func betterCert(live, old *x509.Certificate) bool {
-	selfSigned := func(c *x509.Certificate) bool { return bytes.Equal(c.RawIssuer, c.RawSubject) }
-	return live != nil && old != nil && !selfSigned(live) && time.Now().Before(live.NotAfter) &&
-		(selfSigned(old) || live.NotAfter.After(old.NotAfter))
+// rankCert ranks a chain, leaf first. The name is not looked at: the callers check it where it
+// matters.
+func rankCert(chain [][]byte) rankedCert {
+	if len(chain) == 0 {
+		return rankedCert{}
+	}
+	leaf, err := x509.ParseCertificate(chain[0])
+	if err != nil || time.Now().After(leaf.NotAfter) {
+		return rankedCert{}
+	}
+	ranked := rankedCert{rank: rankPrivate, notAfter: leaf.NotAfter}
+	if bytes.Equal(leaf.RawIssuer, leaf.RawSubject) {
+		ranked.rank = rankSelf
+		return ranked
+	}
+	inter := x509.NewCertPool()
+	for _, der := range chain[1:] {
+		if c, err := x509.ParseCertificate(der); err == nil {
+			inter.AddCert(c)
+		}
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: certRoots, Intermediates: inter}); err == nil {
+		ranked.rank = rankTrusted
+	}
+	return ranked
+}
+
+// betterCert: live is an authority's and valid, and old is trusted less or ends sooner. An old
+// backup must not bring an expired certificate back, nor one that browsers refuse: a certificate
+// from an authority of the account's own making, however long it lasts, does not replace one that
+// browsers accept.
+func betterCert(live, old rankedCert) bool {
+	return live.rank >= rankPrivate && (live.rank > old.rank || live.rank == old.rank && live.notAfter.After(old.notAfter))
 }
 
 // adoptClean makes the unpacked tree safe for the snapshot restore, which runs as root and

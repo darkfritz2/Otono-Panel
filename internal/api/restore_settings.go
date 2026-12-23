@@ -88,6 +88,15 @@ func (s *Server) RestoreSettings(accountID int64, settings map[string]any) []str
 		if err := replay(user, handler, method, query, id, body); err != nil {
 			if refused[err.Error()]++; refused[err.Error()] <= 5 { // a feature that is off refuses hundreds alike
 				notes = append(notes, what+" ("+err.Error()+")")
+				// One entry each, so a search of the log for the setting finds it. Five per reason,
+				// like the notes; the texts are cut, because an uploaded archive words them.
+				cut := func(text string) string {
+					if r := []rune(text); len(r) > 300 {
+						return string(r[:300])
+					}
+					return text
+				}
+				_ = s.Store.Audit(0, "system", "account.restore.setting_refused", "account", strconv.FormatInt(accountID, 10), map[string]any{"setting": cut(what), "reason": cut(err.Error())})
 			}
 		}
 	}

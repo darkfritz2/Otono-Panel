@@ -359,9 +359,20 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 	if command == "copy" {
 		verified += "; files only, as rclone leaves out links and empty folders"
 	}
-	if fileExists(backupMACPath(local)) {
-		if out, err := exec.Command("rclone", "--config", configPath, "copyto", backupMACPath(local), backupMACPath(remote)).CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("rclone upload: %s", strings.TrimSpace(string(out)))
+	if mac := backupMACPath(local); fileExists(mac) {
+		// Checked like the backup: without its MAC file an encrypted copy cannot be opened again.
+		err := uploadVerified(func(again ...string) error {
+			args := append([]string{"--config", configPath, "copyto", mac, backupMACPath(remote)}, again...)
+			if out, err := exec.Command("rclone", args...).CombinedOutput(); err != nil {
+				return fmt.Errorf("rclone upload: %s", strings.TrimSpace(string(out)))
+			}
+			return nil
+		}, func() error {
+			_, err := verifyRcloneUpload(clockOf(payload), configPath, mac, folder)
+			return err
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 	return map[string]any{"remotePath": remote, "verified": verified}, nil

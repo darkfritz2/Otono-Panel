@@ -998,7 +998,7 @@ func restoreSnapshotCertificates(parts string, owned map[string]bool) (skipped [
 			}
 			if keep[base] {
 				if strings.HasSuffix(entry.Name(), ".crt") {
-					skipped = append(skipped, "certificate of "+base+" (the one in use is newer)")
+					skipped = append(skipped, "certificate of "+base+" (the one in use is newer, or browsers trust it more)")
 				}
 				continue
 			}

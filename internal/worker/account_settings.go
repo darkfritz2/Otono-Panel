@@ -146,8 +146,11 @@ func AccountSettings(accountID int64, query func(string, ...any) *sql.Rows, fail
 
 // adoptCertificates writes the panel's rows for the certificates a restore put in place, or AutoSSL
 // would order each of them again. What a row says is read from the certificate itself; kinds, from
-// the backup, only tells whether the panel had ordered it.
-func (w *Worker) adoptCertificates(accountID int64, endpoint string, kinds map[string]any) []string {
+// the backup, only tells whether the panel had ordered it. authorities, from the backup too, is the
+// authority an administrator chose for a domain, by its address ("" is Let's Encrypt): AutoSSL
+// renews with the authority of the domain's last row. info asks the server about a domain's
+// certificate ("ssl.info").
+func (w *Worker) adoptCertificates(accountID int64, info func(domain any) (map[string]any, error), kinds, authorities map[string]any) []string {
 	notes := []string{}
 	for _, domain := range w.accountDomains(accountID) {
 		var rows int
@@ -157,20 +160,40 @@ func (w *Worker) adoptCertificates(accountID int64, endpoint string, kinds map[s
 		if rows > 0 {
 			continue
 		}
-		info, err := w.Agent.Call(endpoint, "ssl.info", map[string]any{"domain": domain})
+		info, err := info(domain)
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("the certificate entry of %v (%v)", domain, err))
 			continue
 		}
-		if info["usable"] != true {
-			continue // none, a self-signed one or an expired one: AutoSSL orders
+		ordered := kinds[fmt.Sprint(domain)] == "acme"
+		var authority any // NULL: the one of AutoSSL
+		if directory, chosen := authorities[fmt.Sprint(domain)].(string); chosen && ordered {
+			if directory == "" {
+				authority = 0
+			} else {
+				var id int64
+				if err := w.Store.DB.QueryRow("SELECT id FROM acme_authorities WHERE directory=? ORDER BY id LIMIT 1", directory).Scan(&id); err != nil {
+					notes = append(notes, fmt.Sprintf("the certificate authority of %v (not set up on this panel: AutoSSL uses its own)", domain))
+				} else {
+					authority = id
+				}
+			}
+		}
+		if info["usable"] != true { // none, a self-signed one or an expired one: AutoSSL orders
+			if authority != nil {
+				// A row that is not active keeps nothing from AutoSSL and hands it the authority.
+				if _, err := w.Store.DB.Exec(`INSERT INTO certificates(account_id,domain,kind,status,authority_id,error,finished_at) VALUES (?,?,'acme','failed',?,'Restored without a usable certificate.',UTC_TIMESTAMP(3))`, accountID, domain, authority); err != nil {
+					notes = append(notes, fmt.Sprintf("the certificate authority of %v (%v)", domain, err))
+				}
+			}
+			continue
 		}
 		kind := "imported"
-		if kinds[fmt.Sprint(domain)] == "acme" {
+		if ordered {
 			kind = "acme"
 		}
-		if _, err := w.Store.DB.Exec(`INSERT INTO certificates(account_id,domain,kind,status,issuer,not_after,certificate_path,finished_at) VALUES (?,?,?,'active',?,?,?,UTC_TIMESTAMP(3))`,
-			accountID, domain, kind, info["issuer"], certificateTime(info["notAfter"]), info["certificatePath"]); err != nil {
+		if _, err := w.Store.DB.Exec(`INSERT INTO certificates(account_id,domain,kind,status,authority_id,issuer,not_after,certificate_path,finished_at) VALUES (?,?,?,'active',?,?,?,?,UTC_TIMESTAMP(3))`,
+			accountID, domain, kind, authority, info["issuer"], certificateTime(info["notAfter"]), info["certificatePath"]); err != nil {
 			notes = append(notes, fmt.Sprintf("the certificate entry of %v (%v)", domain, err))
 		}
 	}

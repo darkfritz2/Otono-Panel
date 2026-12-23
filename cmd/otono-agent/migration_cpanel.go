@@ -212,7 +212,7 @@ func cpCertificates(source string, domains []string) (certs []map[string]any, sk
 			skipped = append(skipped, "certificate "+domain+" (expired or for another name)")
 			continue
 		}
-		if domainRE.MatchString(domain) && betterCert(loadLeaf([2]string{filepath.Join("/etc/otono/ssl", domain+".crt"), filepath.Join("/etc/otono/ssl", domain+".key")}), leaf) {
+		if domainRE.MatchString(domain) && betterCert(loadRanked([2]string{filepath.Join("/etc/otono/ssl", domain+".crt"), filepath.Join("/etc/otono/ssl", domain+".key")}), rankCert(pair.Certificate)) {
 			skipped = append(skipped, "certificate "+domain+" (this server has a better one)")
 			continue
 		}
