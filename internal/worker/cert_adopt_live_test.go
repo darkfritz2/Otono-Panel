@@ -42,21 +42,22 @@ func TestAdoptCertificatesLive(t *testing.T) {
 		exec("INSERT INTO sites(account_id,node_id,domain,document_root,site_type) SELECT id,node_id,?,?,'addon' FROM accounts WHERE id=?", domain, "/home/zzadopt/"+domain, account)
 		answers[domain] = map[string]any{"usable": usable, "trusted": trusted, "issuer": "zz", "notAfter": "2030-01-01T00:00:00Z", "certificatePath": "/etc/otono/ssl/" + domain + ".crt"}
 	}
-	site("own.zzadopt.test", true, true)      // the chosen authority, certificate back
-	site("le.zzadopt.test", true, true)       // Let's Encrypt chosen
-	site("default.zzadopt.test", true, true)  // no choice
-	site("gone.zzadopt.test", false, false)   // the chosen authority, no certificate
-	site("bought.zzadopt.test", true, false)  // the customer's own, from an unknown authority
-	site("unknown.zzadopt.test", true, true)  // an authority this panel does not have
-	site("imported.zzadopt.test", true, true) // not ordered: an authority in the backup is ignored
+	site("own.zzadopt.test", true, true)       // the chosen authority, certificate back
+	site("le.zzadopt.test", true, true)        // Let's Encrypt chosen
+	site("default.zzadopt.test", true, true)   // no choice
+	site("gone.zzadopt.test", false, false)    // the chosen authority, no certificate
+	site("bought.zzadopt.test", true, false)   // the customer's own, from an unknown authority
+	site("unknown.zzadopt.test", true, true)   // an authority this panel does not have
+	site("imported.zzadopt.test", true, true)  // not ordered: an authority in the backup is ignored
+	site("waiting.zzadopt.test", false, false) // chosen, its order had failed at the backup: no kind
 	kinds := map[string]any{"bought.zzadopt.test": "imported", "imported.zzadopt.test": "imported"}
 	for domain := range answers {
-		if kinds[domain] == nil {
+		if kinds[domain] == nil && domain != "waiting.zzadopt.test" {
 			kinds[domain] = "acme"
 		}
 	}
 	const own = "https://acme.zzadopt.test/directory"
-	authorities := map[string]any{"own.zzadopt.test": own, "le.zzadopt.test": "", "gone.zzadopt.test": own, "unknown.zzadopt.test": "https://elsewhere.test/directory", "imported.zzadopt.test": own}
+	authorities := map[string]any{"own.zzadopt.test": own, "le.zzadopt.test": "", "gone.zzadopt.test": own, "unknown.zzadopt.test": "https://elsewhere.test/directory", "imported.zzadopt.test": own, "waiting.zzadopt.test": own}
 	info := func(domain any) (map[string]any, error) { return answers[domain.(string)], nil }
 	notes := (&Worker{Store: st}).adoptCertificates(account, info, kinds, authorities)
 	if len(notes) != 1 || !strings.Contains(notes[0], "unknown.zzadopt.test") {
@@ -74,6 +75,7 @@ func TestAdoptCertificatesLive(t *testing.T) {
 		"bought.zzadopt.test":   {"imported", "active", nil},
 		"unknown.zzadopt.test":  {"acme", "active", nil},
 		"imported.zzadopt.test": {"imported", "active", nil},
+		"waiting.zzadopt.test":  {"acme", "failed", authority},
 	} {
 		var got row
 		var id sql.NullInt64

@@ -157,10 +157,10 @@ func (w *Worker) copyArchive(j *job, from, to, archive, username string) (string
 	}
 	// A large archive is tens of thousands of calls to another server: one that fails is asked
 	// again. The agent takes a chunk it has already as written, so a lost answer does no harm.
-	// The first error is the one reported: after "no disk space" the agent has dropped the
+	// The first error is reported with the last: after "no disk space" the agent has dropped the
 	// partial file, and the tries after it only say that it is gone.
 	patient := func(call func() (map[string]any, error)) (map[string]any, error) {
-		var first error
+		var first, last error
 		for try := 0; try < 4; try++ {
 			if try > 0 {
 				time.Sleep(time.Duration(try) * 5 * time.Second)
@@ -171,7 +171,12 @@ func (w *Worker) copyArchive(j *job, from, to, archive, username string) (string
 			}
 			if first == nil {
 				first = err
+			} else if err.Error() != first.Error() {
+				last = err
 			}
+		}
+		if last != nil {
+			return nil, fmt.Errorf("%w (then: %v)", first, last)
 		}
 		return nil, first
 	}

@@ -63,6 +63,10 @@ for name in "$@"; do
 		echo "this server has no panel of its own: otonod is not deployed here" >&2
 		exit 1
 	fi
+	if [ "$NODE" = 1 ] && [ "$name" = otono-agent ] && ! command -v python3 >/dev/null; then
+		echo "python3 is missing: the agent could not be asked whether it runs; nothing was changed" >&2
+		exit 1
+	fi
 	[ -n "${seen[$name]:-}" ] && continue
 	seen[$name]=1
 	names+=("$name")
@@ -109,7 +113,6 @@ healthy() {
 			if agent_ping && panel_port; then return 0; fi
 			sleep 2
 		done
-		command -v python3 >/dev/null || echo "python3 is missing: the agent could not be asked" >&2
 		echo "health check failed: the agent does not answer on $AGENT_SOCKET, or port 7443 is closed" >&2
 		return 1
 	fi
@@ -126,7 +129,8 @@ healthy() {
 panel_port() { [ ! -f "$ETC_DIR/agent-tls/server.crt" ] || ss -ltnH 'sport = :7443' | grep -q .; }
 
 agent_ping() {
-	python3 - "$AGENT_SOCKET" <<'EOF' 2>/dev/null
+	# -I: nothing from the folder this runs in may be loaded as a module, it runs as root.
+	python3 -I - "$AGENT_SOCKET" <<'EOF' 2>/dev/null
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(5)

@@ -167,7 +167,11 @@ func (w *Worker) adoptCertificates(accountID int64, info func(domain any) (map[s
 		}
 		ordered := kinds[fmt.Sprint(domain)] == "acme"
 		var authority any // NULL: the one of AutoSSL
-		if directory, chosen := authorities[fmt.Sprint(domain)].(string); chosen && ordered {
+		directory, chosen := authorities[fmt.Sprint(domain)].(string)
+		if chosen && kinds[fmt.Sprint(domain)] == nil {
+			ordered = true // chosen, but the order had failed or still waited at the backup: no active row then
+		}
+		if chosen && ordered {
 			if directory == "" {
 				authority = 0
 			} else {
