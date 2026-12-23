@@ -57,8 +57,9 @@ var zonePlaceholders = []map[string]string{
 var placeholderRE = regexp.MustCompile(`%?\{[^{}]*\}`)
 
 // renderZone fills the template in for one zone. With glue, a name server inside the domain gets
-// its address after the NS records: without it named-checkzone refuses the zone.
-func renderZone(template []zoneRecord, domain, ip string, nameservers []string, glue bool) []zoneRecord {
+// its address after the NS records: without it named-checkzone refuses the zone. The first name
+// server gets the first address of glue, and so on; they start again when there are fewer.
+func renderZone(template []zoneRecord, domain, ip string, nameservers, glue []string) []zoneRecord {
 	fill := func(text string) string {
 		if strings.Contains(ip, ":") {
 			text = strings.ReplaceAll(text, "ip4:{ip}", "ip6:{ip}")
@@ -101,7 +102,7 @@ func renderZone(template []zoneRecord, domain, ip string, nameservers []string, 
 			afterNS = len(out)
 		}
 	}
-	if !glue {
+	if len(glue) == 0 {
 		return out
 	}
 	missing := []zoneRecord{}
@@ -114,7 +115,8 @@ func renderZone(template []zoneRecord, domain, ip string, nameservers []string, 
 		if slices.ContainsFunc(out, has) || slices.ContainsFunc(missing, has) {
 			continue
 		}
-		missing = append(missing, zoneRecord{Name: name, Type: addressType(ip), Content: ip, TTL: store.DefaultDNSTTL})
+		address := glue[max(0, slices.Index(nameservers, ns.Content))%len(glue)]
+		missing = append(missing, zoneRecord{Name: name, Type: addressType(address), Content: address, TTL: store.DefaultDNSTTL})
 	}
 	out = slices.Insert(out, afterNS, missing...)
 	// A name server's name cannot be a CNAME: its address wins.
@@ -280,7 +282,7 @@ func checkZoneTemplate(template []zoneRecord) ([]zoneRecord, string) {
 	const domain = "example.com"
 	for _, ip := range []string{"192.0.2.10", "2001:db8::10"} {
 		for _, ns := range [][]string{{"ns1.example.net", "ns2.example.net"}, {"ns1." + domain, "ns2." + domain}} {
-			if problem := zoneProblem(domain, renderZone(out, domain, ip, ns, true)); problem != "" {
+			if problem := zoneProblem(domain, renderZone(out, domain, ip, ns, []string{ip})); problem != "" {
 				return nil, problem
 			}
 		}
@@ -310,12 +312,12 @@ func (s *Server) zoneTemplate() (template []zoneRecord, saved bool) {
 // dns.autoconfig_new_zones).
 func (s *Server) newZoneRecords(domain, ip string, nameservers []string) []zoneRecord {
 	template, saved := s.zoneTemplate()
-	records := renderZone(s.tweakedTemplate(template), domain, ip, nameservers, true)
+	records := renderZone(s.tweakedTemplate(template), domain, ip, nameservers, s.nameserverAddresses(ip))
 	if saved {
 		if problem := zoneProblem(domain, records); problem != "" {
 			// A zone with the standard records is better than one that is never published.
 			log.Printf("DNS zone template for %s: %s; the standard one is used", domain, problem)
-			return renderZone(s.tweakedTemplate(standardZoneTemplate), domain, ip, nameservers, true)
+			return renderZone(s.tweakedTemplate(standardZoneTemplate), domain, ip, nameservers, s.nameserverAddresses(ip))
 		}
 	}
 	return records
@@ -414,7 +416,7 @@ func (s *Server) previewZoneTemplate(w http.ResponseWriter, r *http.Request) {
 	if addr, err := netip.ParseAddr(ip); err != nil || addr.IsLoopback() {
 		ip = "192.0.2.10" // no server address is set yet: an example one
 	}
-	writeJSON(w, 200, map[string]any{"domain": domain, "records": renderZone(s.tweakedTemplate(template), domain, ip, s.zoneNameservers(domain, "", ""), true)})
+	writeJSON(w, 200, map[string]any{"domain": domain, "records": renderZone(s.tweakedTemplate(template), domain, ip, s.zoneNameservers(domain, "", ""), s.nameserverAddresses(ip))})
 }
 
 // missingZoneRecords picks the records of wanted that a zone lacks. The zone's own records always
@@ -540,7 +542,7 @@ func (s *Server) applyTemplateToZone(z chosenZone, template []zoneRecord, confir
 	if addr, perr := netip.ParseAddr(ip); perr != nil || addr.IsLoopback() {
 		ip = s.serverIP()
 	}
-	nameservers := s.zoneNameservers(z.Domain, z.NS1, z.NS2)
+	nameservers, nsAddresses := s.zoneNameservers(z.Domain, z.NS1, z.NS2), s.nameserverAddresses(ip)
 	tx, err := s.Store.DB.Begin()
 	if err != nil {
 		return nil, nil, err
@@ -555,7 +557,10 @@ func (s *Server) applyTemplateToZone(z chosenZone, template []zoneRecord, confir
 		return nil, nil, err
 	}
 	// The addresses of name servers come along only when the zone gets the NS records too.
-	glue := !slices.ContainsFunc(existing, func(r zoneRecord) bool { return r.Name == "@" && r.Type == "NS" })
+	var glue []string
+	if !slices.ContainsFunc(existing, func(r zoneRecord) bool { return r.Name == "@" && r.Type == "NS" }) {
+		glue = nsAddresses
+	}
 	add, skipped = missingZoneRecords(z.Domain, existing, renderZone(template, z.Domain, ip, nameservers, glue))
 	if !confirm || len(add) == 0 {
 		return add, skipped, nil

@@ -62,6 +62,8 @@ func (w *Worker) jobSSLHostname(j *job) {
 	}
 	if host, _ := result["hostname"].(string); node != 0 && serverNameRE.MatchString(host) { // the CA has checked it
 		_, _ = w.Store.DB.Exec("UPDATE nodes SET hostname=? WHERE id=?", host, node)
+	} else if node == 0 && ValidServerName(host) {
+		_ = w.Store.SetSetting(PublicHostKey, host) // links in mail then use the name (api panelHost)
 	}
 	_ = w.Store.Audit(0, "system", "ssl.hostname.completed", "mail", "tls", map[string]any{"hostname": result["hostname"], "notAfter": result["notAfter"], "nodeId": node})
 	j.done()

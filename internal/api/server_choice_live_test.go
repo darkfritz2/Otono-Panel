@@ -33,6 +33,9 @@ func serverPagesLive(t *testing.T, l *liveTest, admin *person, own, other *limit
 		{"POST", "/api/server/services", "system.service", map[string]any{"name": "httpd", "action": "restart"}},
 		{"GET", "/api/server/processes", "system.processes", nil},
 		{"POST", "/api/server/processes", "system.kill", map[string]any{"pid": 4242, "signal": "TERM"}},
+		{"GET", "/api/server/logs?source=mail", "server.logs", nil},
+		{"GET", "/api/server/mariadb-upgrade", "mariadb.upgrade.info", nil},
+		{"DELETE", "/api/server/mariadb-upgrade/copies", "mariadb.upgrade.clean", nil},
 		{"GET", "/api/server/software", "software.packages", nil},
 		{"GET", "/api/server/mariadb", "mariadb.tuning", nil},
 		{"GET", "/api/server/security-advisor", "security.advisor", nil},
@@ -57,8 +60,12 @@ func serverPagesLive(t *testing.T, l *liveTest, admin *person, own, other *limit
 	}
 	joining := l.exec("INSERT INTO nodes(name,hostname,role,endpoint,status) VALUES ('zz-three','three.example','all',?,'joining')", other.endpoint)
 	for _, p := range pages {
+		choice := p.path + "?"
+		if strings.Contains(p.path, "?") {
+			choice = p.path + "&"
+		}
 		forget()
-		admin.call(p.method, p.path+"?"+node, p.body)
+		admin.call(p.method, choice+node, p.body)
 		if there, here := other.took(p.op, ""), own.took("", ""); there == 0 || here != 0 {
 			t.Errorf("%s %s of the other server: %d calls there, %d on the panel's", p.method, p.path, there, here)
 		}
@@ -69,7 +76,7 @@ func serverPagesLive(t *testing.T, l *liveTest, admin *person, own, other *limit
 		}
 		for _, bad := range []string{"999999", "x", security.Itoa(joining)} {
 			forget()
-			code, _ := admin.call(p.method, p.path+"?node="+bad, p.body)
+			code, _ := admin.call(p.method, choice+"node="+bad, p.body)
 			if there, here := other.took("", ""), own.took("", ""); code < 400 || code >= 500 || there+here != 0 {
 				t.Errorf("%s %s with node=%s: answer %d and %d calls, want a refusal and none", p.method, p.path, bad, code, there+here)
 			}

@@ -71,6 +71,8 @@ func (j *job) writes() error {
 var jobHandlers = map[string]func(*Worker, *job){
 	"container.deploy":  (*Worker).jobContainerDeploy,
 	"container.install": (*Worker).jobContainerInstall,
+	"panel.setup":       offLoop((*Worker).jobPanelSetup),
+	"server.hosting":    offLoop((*Worker).jobServerHosting),
 	"account.convert":   (*Worker).jobAccountConvert,
 	"account.dblock":    (*Worker).jobAccountDBLock,
 	"account.ip":        (*Worker).jobAccountIP,
@@ -82,6 +84,11 @@ var jobHandlers = map[string]func(*Worker, *job){
 	"account.resources": (*Worker).jobAccountResources,
 	"account.suspend":   (*Worker).jobAccountState,
 	"account.terminate": (*Worker).jobAccountState,
+	"account.transfer":  offLoop((*Worker).jobAccountTransfer), // transfer.go
+
+	"account.transfer.clean": offLoop((*Worker).jobAccountTransferClean),
+	"account.transfer.undo":  offLoop((*Worker).jobAccountTransferUndo),
+
 	"account.unsuspend": (*Worker).jobAccountState,
 
 	"app.deploy": (*Worker).jobAppDeploy,
@@ -258,4 +265,5 @@ type jobPayload struct {
 	Name           string         `json:"name"`
 	Action         string         `json:"action"`
 	MoveID         int64          `json:"moveId"`
+	TransferID     int64          `json:"transferId"`
 }

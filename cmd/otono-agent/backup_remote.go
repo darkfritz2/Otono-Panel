@@ -180,6 +180,19 @@ func dropCutFetches() {
 	}
 }
 
+// dropOldFetches removes files that were fetched for one restore or move and that a restart of the panel
+// left: each is a whole account. A week, because a restore of one may be waiting or running.
+func dropOldFetches() {
+	for _, pattern := range []string{remoteFetchedPrefix + "*", ".upload-" + remoteFetchedPrefix + "*"} {
+		left, _ := filepath.Glob(filepath.Join(migrationDirs[1], pattern))
+		for _, path := range left {
+			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > 7*24*time.Hour {
+				_ = os.Remove(path)
+			}
+		}
+	}
+}
+
 // checkAccountStamp refuses an account's sealed archive under a later copy's name. The stamp is the
 // start of the backup, and the manifest is written during it.
 func checkAccountStamp(path, account, stamp string) error {
@@ -231,6 +244,10 @@ func remoteFetch(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFi
 	info, err := os.Lstat(part)
 	if err != nil || !info.Mode().IsRegular() || info.Size() != f.Size {
 		return "", errors.New(f.Name + " did not arrive whole; try again")
+	}
+	// The copy has the time of the original; dropOldFetches goes by the time it came here.
+	if now := time.Now(); os.Chtimes(part, now, now) != nil {
+		return "", errors.New("the time of " + f.Name + " cannot be set")
 	}
 	if sealed {
 		if part, err = remoteOpen(clock, dir, files, f, part, panel != nil, typedKey); err != nil {

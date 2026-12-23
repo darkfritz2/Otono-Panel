@@ -99,7 +99,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user store
 
 // signedIn is the answer of a sign-in, the same shape as GET /api/me.
 func (s *Server) signedIn(user store.User, csrf string) map[string]any {
-	out := map[string]any{"user": user, "csrf": csrf, "access": nil}
+	out := map[string]any{"user": user, "csrf": csrf, "access": nil, "setup": s.setupOpen(user.Role)}
 	if user.Role == "subuser" {
 		user.Role = "account"
 		grant, err := s.subuserGrant(user.ID)

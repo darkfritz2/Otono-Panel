@@ -100,7 +100,7 @@ func (s *Server) listMigrationArchives(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query("SELECT id,name,endpoint,is_local FROM nodes WHERE is_local=1 OR status='online' ORDER BY is_local DESC,id")
+	rows, err := s.Store.DB.Query("SELECT id,name,endpoint,is_local FROM nodes WHERE is_local=1 OR status='online' AND role<>'dns' ORDER BY is_local DESC,id")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

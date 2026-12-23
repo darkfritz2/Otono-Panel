@@ -45,7 +45,7 @@ func (n settingsNode) takes(op string, payload map[string]any) bool {
 }
 
 func otherServers(st *store.Store, where string, args ...any) ([]settingsNode, error) {
-	rows, err := st.DB.Query("SELECT id,name,endpoint,web_stack,php_runtimes FROM nodes WHERE is_local=0 AND "+where+" ORDER BY id", args...)
+	rows, err := st.DB.Query("SELECT id,name,endpoint,web_stack,php_runtimes FROM nodes WHERE is_local=0 AND role<>'dns' AND ("+where+") ORDER BY id", args...)
 	if err != nil {
 		return nil, err
 	}

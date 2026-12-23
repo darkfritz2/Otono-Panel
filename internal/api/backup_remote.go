@@ -295,6 +295,9 @@ func (s *Server) backupSSHKey(w http.ResponseWriter, r *http.Request) {
 	own, _ := result["publicKey"].(string)
 	keys, missing := []string{own}, []string{}
 	for _, n := range s.otherNodes() {
+		if n.dnsOnly {
+			continue
+		}
 		var key string
 		if n.online {
 			if other, err := s.Agent.Call(n.endpoint, "backup.sshkey", map[string]any{}); err == nil {

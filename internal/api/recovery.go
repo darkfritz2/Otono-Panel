@@ -55,11 +55,16 @@ type recoveryAdmin struct {
 	Hash     string `json:"hash"`
 	TOTP     string `json:"totp,omitempty"`  // the stored (sealed) secret when 2FA is on
 	TwoFA    bool   `json:"twoFA,omitempty"` // 2FA is on: a code is required even if TOTP is empty
+	From     string `json:"from,omitempty"`  // the addresses administrators may work from (admin_address.go)
 }
 
 // WriteRecoveryAdmins copies the active administrators' sign-in data to RecoveryAdminsFile
 // when it changed. A failed read leaves the last good copy.
 func WriteRecoveryAdmins(db *sql.DB) error {
+	from, err := adminAddressList(db)
+	if err != nil {
+		return err
+	}
 	rows, err := db.Query(`SELECT u.id,u.username,u.password_hash,IF(t.enabled=1,COALESCE(t.secret,''),''),COALESCE(t.enabled,0)=1
 		FROM users u LEFT JOIN user_totp t ON t.user_id=u.id WHERE u.role='admin' AND u.status='active' ORDER BY u.id`)
 	if err != nil {
@@ -72,6 +77,7 @@ func WriteRecoveryAdmins(db *sql.DB) error {
 		if err := rows.Scan(&a.ID, &a.Username, &a.Hash, &a.TOTP, &a.TwoFA); err != nil {
 			return err
 		}
+		a.From = from
 		admins = append(admins, a)
 	}
 	if err := rows.Err(); err != nil {
@@ -387,7 +393,7 @@ func (rc *Recovery) login(w http.ResponseWriter, r *http.Request) {
 	}
 	ok := security.VerifyPassword(body.Password, hash)
 	<-rc.argon
-	if !ok || admin.Hash == "" {
+	if !ok || admin.Hash == "" || !tokenIPAllowed(ip, admin.From) {
 		refuse("invalid_credentials", "Invalid username or password")
 		return
 	}

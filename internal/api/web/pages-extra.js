@@ -76,7 +76,11 @@ async function sitesFor(ui, scope) {
 
 // ---- Admin: security center ---------------------------------------------------------------
 async function securityCenter(content, ui) {
-  const [c, ha] = await Promise.all([ui.api('/api/security/center'), ui.api('/api/security/host-access')]);
+  const [c, ha, aa] = await Promise.all([
+    ui.api('/api/security/center'),
+    ui.api('/api/security/host-access'),
+    ui.api('/api/settings/admin-addresses'),
+  ]);
   const { esc } = ui;
   const actionBadge = (a) => `<span class="badge ${a === 'allow' ? 'ok' : 'danger'}">${esc(a)}</span>`;
   content.innerHTML = ui.head(
@@ -92,6 +96,14 @@ async function securityCenter(content, ui) {
     'smtp-restriction',
   )}
     ${card('Background process killer', `<p class="small">${c.processKiller.enabled ? 'On' : 'Off'}: kills listed process names run by accounts.</p><div class="field"><label>Process names (comma separated)</label><input id="pk-names" value="${esc((c.processKiller.names || []).join(', '))}"></div><label class="small"><input type="checkbox" id="pk-enabled" ${c.processKiller.enabled ? 'checked' : ''}> Enabled</label>`, '<button class="btn sm" id="pk-save">Save</button> <button class="btn sm" id="pk-run">Run now</button>')}</div>`;
+  content.innerHTML += card(
+    'Administrator sign-in',
+    `<p class="small">${aa.addresses.length ? 'Administrators may sign in only from the addresses below.' : 'Administrators may sign in from any address.'} Resellers and customers are not affected. An API token with its own address list follows that list. Your address: <span class="mono">${esc(aa.yours)}</span></p>
+    <div class="field"><label for="aa-list">Addresses or networks, one per line (empty: any address)</label><textarea id="aa-list" rows="4" class="mono">${esc(aa.addresses.join('\n'))}</textarea></div>
+    <p class="small muted">Locked out? Run this on the server as root: <code>otono api -X PUT settings/admin-addresses '{"addresses":[]}'</code></p>`,
+    '<button class="btn sm primary" id="aa-save">Save</button>',
+    'admin-addresses',
+  );
   content.innerHTML += card(
     'Host access control',
     `<p class="small muted">Ordered rules, first match wins; no match allows. Rules that would lock out your own address are refused.</p>${rows(ui, ha.rules, ['#', 'Service', 'Action', 'Address', 'Comment', ''], (r, i) => `<tr><td>${i + 1}</td><td>${esc(r.service)}</td><td>${actionBadge(r.action)}</td><td class="mono">${esc(r.address)}</td><td>${esc(r.comment)}</td><td><button class="btn sm danger" data-ha-del="${i}">Remove</button></td></tr>`, 'No rules: every address may connect.')}`,
@@ -150,6 +162,11 @@ async function securityCenter(content, ui) {
   on('pk-run', async () => {
     const r = await area('process-killer-run', {}, 'Done');
     ui.openModal('Process killer', 'Processes found and killed.', pre(ui, JSON.stringify(r, null, 2)), async () => {});
+  });
+  on('aa-save', async () => {
+    await ui.api('/api/settings/admin-addresses', { method: 'PUT', ...j({ addresses: lines('aa-list') }) });
+    ui.toast('Saved');
+    ui.renderPage();
   });
   const putRules = async (rules) => {
     await ui.api('/api/security/host-access', { method: 'PUT', ...j({ rules }) });
@@ -3469,6 +3486,7 @@ export const pages = {
   dnstemplate: async (content, ui) => (await import('./dns-certs.js')).dnsTemplate(content, ui),
   dnsttl: async (content, ui) => (await import('./dns-certs.js')).dnsTTL(content, ui),
   dbservers: async (content, ui) => (await import('./databases.js')).databaseServers(content, ui),
+  serverlogs: async (content, ui) => (await import('./server-logs.js')).serverLogs(content, ui),
   queries: async (content, ui) => (await import('./queries.js')).queries(content, ui),
   profile,
   users: async (content, ui) => (await import('./account-access.js')).users(content, ui),

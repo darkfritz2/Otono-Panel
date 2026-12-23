@@ -9,11 +9,13 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -108,6 +110,7 @@ var nodeHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0
 // names and addresses in the certificate come from the panel (payload dns and ips), never
 // from the request, so a server cannot ask for a certificate in another server's name.
 // The CA and otonod's client certificate are made here and kept under /etc/otono/nodes/<name>.
+// renew: the CA stays, because the server trusts it already; only the two certificates are new.
 func nodeSign(payload map[string]any) (map[string]any, error) {
 	name := strings.ToLower(strings.TrimSpace(str(payload, "name")))
 	if !nodeNameRE.MatchString(name) {
@@ -158,7 +161,12 @@ func nodeSign(payload map[string]any) (map[string]any, error) {
 	if err := os.MkdirAll(dir, 0750); err != nil {
 		return nil, err
 	}
-	caKey, caCert, caPEM, err := makeCA("Otono " + name + " CA")
+	renew, _ := payload["renew"].(bool)
+	readCA := func() (*rsa.PrivateKey, *x509.Certificate, []byte, error) { return makeCA("Otono " + name + " CA") }
+	if renew {
+		readCA = func() (*rsa.PrivateKey, *x509.Certificate, []byte, error) { return loadCA(dir) }
+	}
+	caKey, caCert, caPEM, err := readCA()
 	if err != nil {
 		return nil, err
 	}
@@ -170,9 +178,9 @@ func nodeSign(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	files := map[string][]byte{
-		"ca.crt": caPEM, "ca.key": pemBlock("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(caKey)),
-		"server.crt": serverCertPEM, "client.crt": clientCertPEM, "client.key": clientKeyPEM,
+	files := map[string][]byte{"server.crt": serverCertPEM, "client.crt": clientCertPEM, "client.key": clientKeyPEM}
+	if !renew {
+		files["ca.crt"], files["ca.key"] = caPEM, pemBlock("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(caKey))
 	}
 	for file, data := range files {
 		mode := os.FileMode(0644)
@@ -183,13 +191,27 @@ func nodeSign(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	// An earlier manual enrollment left the server's key here; this node keeps its own.
-	_ = os.Remove(filepath.Join(dir, "server.key"))
+	if !renew { // an earlier manual enrollment left the server's key here; this node keeps its own
+		_ = os.Remove(filepath.Join(dir, "server.key"))
+	}
 	return map[string]any{
 		"name": name, "caCert": string(caPEM), "serverCert": string(serverCertPEM),
 		"clientCert": string(clientCertPEM), "clientKey": string(clientKeyPEM),
 		"fingerprint": serverFP, "expiresAt": serverExpiry.UTC().Format(time.RFC3339),
 	}, nil
+}
+
+// loadCA reads the CA that made a server's certificates.
+func loadCA(dir string) (*rsa.PrivateKey, *x509.Certificate, []byte, error) {
+	pair, err := tls.LoadX509KeyPair(filepath.Join(dir, "ca.crt"), filepath.Join(dir, "ca.key"))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("the authority that made this server's certificate cannot be read (%s): %w", dir, err)
+	}
+	key, ok := pair.PrivateKey.(*rsa.PrivateKey)
+	if !ok || !pair.Leaf.IsCA || time.Now().AddDate(2, 0, 0).After(pair.Leaf.NotAfter) {
+		return nil, nil, nil, errors.New("the authority that made this server's certificate cannot sign for two more years")
+	}
+	return key, pair.Leaf, pemBlock("CERTIFICATE", pair.Certificate[0]), nil
 }
 
 // nodeForget removes what this agent keeps for a server that left the panel: with its CA key

@@ -84,8 +84,9 @@ Run the installer as root:
 sudo deploy/install.sh
 ```
 
-With `--panel-only` the server gets the panel without mailboxes, DNS and FTP; accounts then go to
-servers you add (docs/INSTALLATION.md).
+Then sign in with the address and password it prints: a setup wizard asks what this server is for,
+where DNS runs and how it is called, and installs the rest. `--all` or `--panel-only` with the other
+options skips the wizard (docs/INSTALLATION.md).
 
 It installs the service packages, creates the MariaDB database/user, creates
 the `otono` service account, builds the control plane, agent and mail filter (or

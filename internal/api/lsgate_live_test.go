@@ -13,7 +13,7 @@ import (
 )
 
 // TestLSGateLive proxies through the gate to the console on 127.0.0.1:7080 of the machine it
-// runs on (LSGATE_LIVE=1; WebAdmin must be turned on).
+// runs on (LSGATE_LIVE=1 and a scratch database; WebAdmin must be turned on).
 func TestLSGateLive(t *testing.T) {
 	if os.Getenv("LSGATE_LIVE") == "" {
 		t.Skip("LSGATE_LIVE not set")
@@ -21,7 +21,7 @@ func TestLSGateLive(t *testing.T) {
 	token := security.RandomToken(32)
 	lsGateSessions.Store(security.HashToken(token), &lsGateSession{expires: time.Now().Add(time.Minute), checkedAt: time.Now()})
 	defer lsGateSessions.Delete(security.HashToken(token))
-	h := (&Server{}).LSGateHandler()
+	h := newLive(t).s.LSGateHandler() // the gate reads the administrators' addresses
 
 	get := func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "https://gate.test:2089"+path, nil)

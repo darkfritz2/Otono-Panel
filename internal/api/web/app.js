@@ -77,10 +77,12 @@ const resellerPath = (path) =>
 // panelOnly: pages about the panel's own server. The strip above the page says which one it is.
 const serverPages = {
   services: /^\/api\/server\/(services|processes)\b/,
+  serverlogs: /^\/api\/server\/logs\b/,
   serverconfig: /^\/api\/server\/webstack$/,
   phpstack: /^\/api\/php\/stack\b/,
   software: /^\/api\/server\/software\b/,
   mariadb: /^\/api\/server\/mariadb$/,
+  dbservers: /^\/api\/server\/mariadb-upgrade\b/,
   advisor: /^\/api\/server\/security-advisor$/,
   waf: /^\/api\/server\/waf\b/,
   redis: /^\/api\/server\/redis\b/,
@@ -108,7 +110,7 @@ async function serverStrip(route) {
   const shown =
     state.user.role === 'admin' && (choice || Object.hasOwn(everyServer, route) || panelOnly.includes(route));
   // A failed list is an error of the page: without it the page would be about the wrong server.
-  const list = shown ? (await api('/api/nodes')).items.filter((n) => n.status !== 'joining') : [];
+  const list = shown ? (await api('/api/nodes')).items.filter((n) => n.status !== 'joining' && n.role !== 'dns') : [];
   if (state.route !== route) return; // the user went on meanwhile
   document.getElementById('server-strip')?.remove();
   // A server that was removed must not leave its number behind: the next page would ask for it.
@@ -201,8 +203,13 @@ const activityLabels = {
   'catalog.install': 'Install application',
   'container.deploy': 'Start container',
   'container.install': 'Install Podman',
+  'panel.setup': 'Set up this server',
+  'server.hosting': 'Install mail, DNS and FTP',
   'migration.restore': 'Restore archive',
   'migration.transfer': 'Transfer from another server',
+  'account.transfer': 'Move account to another server',
+  'account.transfer.undo': 'Return account to its old server',
+  'account.transfer.clean': 'Delete old copy of an account',
   'mail.domain': 'Mail domain',
   'mail.mailbox': 'Mailbox',
   'ssl.issue': 'Issue certificate',
@@ -793,6 +800,14 @@ function afterLogout() {
   renderLogin();
 }
 
+async function signOut() {
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } catch {}
+  state.user = null;
+  afterLogout();
+}
+
 // ---- Sign-in screens ------------------------------------------------------------------------
 // openPanel: a good login returns the user and a fresh CSRF token; drop what the previous user left
 // in state.
@@ -803,6 +818,7 @@ function openPanel(data) {
   state.user = data.user;
   state.csrf = data.csrf;
   state.access = data.access;
+  state.setup = data.setup;
   state.languageFor = null; // read the language and design again, also for the same user
   state.accountFeatures = null;
   state.accountUnavailable = null;
@@ -1100,6 +1116,7 @@ const NAV = {
         ['metrics', 'Metrics', 'cpu memory load disk health'],
         ['monitor', 'Monitor', 'php x-ray tracer slow scripts errors database queries bots probes'],
         ['nodes', 'Servers', 'nodes agents cluster'],
+        ['serverlogs', 'Server logs', 'journal messages errors maillog error_log syslog journalctl'],
         ['audit', 'Audit log', 'history events'],
         ['layout', 'Architecture', 'layout overview'],
       ],
@@ -1385,6 +1402,16 @@ async function renderShell() {
     await setLanguage(language.language);
   }
   applyDesign();
+  // A new panel: the first administrator says what the server is for.
+  if (state.setup)
+    return (await import('./setup.js')).setup(app, extraUI(), brandMark(), {
+      signOut,
+      open: (route) => {
+        state.setup = false;
+        history.replaceState(null, '', `/${route}`);
+        renderShell();
+      },
+    });
   activity.kick(); // jobs already running when the page opens
   // An account loads its feature list once. If that fails, every item stays visible.
   if (state.user.role === 'account' && !state.accountFeatures) {
@@ -1420,13 +1447,7 @@ async function renderShell() {
       <div class="crumbs" id="crumbs"></div>
       <div class="jump" id="jump-wrap"><label class="jump-box">${svg('search')}<input id="jump" type="search" placeholder="Find a tool or task…" autocomplete="off" aria-label="Find a tool or task" role="combobox" aria-expanded="false" aria-controls="jump-list"><kbd>Ctrl K</kbd></label><div class="jump-list" id="jump-list" role="listbox" hidden></div></div>
       <div class="top-actions"><button class="btn ghost icon-btn" id="design" aria-label="Choose a design" title="Choose a design">${svg('design')}</button><button class="btn ghost icon-btn" id="theme" aria-label="Toggle theme" title="Toggle theme">${svg('theme')}</button></div></header><section class="content" id="content"></section></main></div>`;
-  document.getElementById('logout').onclick = async () => {
-    try {
-      await api('/api/auth/logout', { method: 'POST' });
-    } catch {}
-    state.user = null;
-    afterLogout();
-  };
+  document.getElementById('logout').onclick = signOut;
   document.getElementById('theme').onclick = () => {
     const dark = document.documentElement.dataset.theme === 'dark';
     document.documentElement.dataset.theme = dark ? 'light' : 'dark';
@@ -1954,6 +1975,15 @@ async function renderAccounts(content) {
         terminate: () => terminateModal(a, 'Administrator action'),
         forcepw: () => forcePassword(a),
         outmail: () => outgoingMailModal(a),
+        transfer: async () => {
+          try {
+            await (
+              await import('./account-transfer.js')
+            ).accountTransfer(a, { api, esc, field, openModal, toast, activity, renderPage });
+          } catch (error) {
+            toast(error.message);
+          }
+        },
         cache: async () => {
           const c = await api(`/api/accounts/${a.id}/cache`);
           openModal(
@@ -2106,6 +2136,7 @@ const ACCOUNT_ACTIONS = [
   ['quota', 'Change quota'],
   ['logdays', 'Web log retention'],
   ['ip', 'Change IP'],
+  ['transfer', 'Move to another server'],
   ['features', 'Feature list'],
   ['cache', 'Page cache'],
   ['outmail', 'Outgoing mail'],
@@ -2151,7 +2182,7 @@ function closeAdminTerminal() {
 // routeChanged runs on every page change (link, quick-jump, back and forward).
 function routeChanged() {
   if (location.pathname !== '/terminal') closeAdminTerminal();
-  renderPage();
+  if (!state.setup) renderPage(); // the setup wizard has no pages of its own
 }
 
 // navigate opens a panel page by path (/dns?zone=1) without reloading the app.
@@ -6075,7 +6106,26 @@ async function renderServerAdmin(content, section = 'all') {
   if (want('networking'))
     content.innerHTML += `<div class="card" style="margin-top:14px"><h2>IP addresses</h2><div class="table-wrap"><table><thead><tr><th>Address</th><th>Interface</th><th></th></tr></thead><tbody>${(ips.items || []).map((i) => `<tr><td class="mono">${esc(i.address)}</td><td>${esc(i.interface)}</td><td><button class="btn sm danger" data-ip-delete="${i.id}">Remove</button></td></tr>`).join('') || '<tr><td colspan="3" class="muted">No managed IPs.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-ip" style="margin-top:8px">Add IP alias</button></div>`;
   if (want('dnscluster'))
-    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>DNS cluster</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Peer</th><th>Status</th><th></th></tr></thead><tbody>${(clusters.items || []).map((c) => `<tr><td>${esc(c.name)}</td><td class="mono small">${esc(c.peer)}</td><td>${badge(c.status)}${c.lastError ? `<div class="small muted">${esc(c.lastError)}</div>` : ''}</td><td><button class="btn sm" data-cluster-test="${c.id}">Test</button> <button class="btn sm danger" data-cluster-delete="${c.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No peers.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-cluster" style="margin-top:8px">Add peer</button>${clusters.public === false ? `<p class="small" style="margin-top:14px">The name server answers only this server now, so no peer can copy a zone and nobody can look one up.</p><button class="btn sm" id="dns-public">Answer the internet</button>` : ''}${clusters.setup ? `<h3 style="margin-top:14px">Set up a peer</h3><p class="small muted">Once per peer, in its named.conf (BIND 9.18 or later). New, changed and removed zones then follow by themselves. The key is a secret.</p><textarea class="mono small" rows="16" style="width:100%" readonly>${esc(clusters.setup)}</textarea>` : ''}${(clusters.servers || []).map((n) => `<h3 style="margin-top:14px">Set up a peer for the server ${esc(n.name)}</h3>${n.setup ? `<p class="small muted">The zones of the accounts on ${esc(n.name)} come from that server: a peer needs these lines too.</p><textarea class="mono small" rows="16" style="width:100%" readonly>${esc(n.setup)}</textarea>` : `<p class="small muted">${esc(n.error || 'No peers yet.')}</p>`}`).join('')}</div>`;
+    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>DNS cluster</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Peer</th><th>Status</th><th></th></tr></thead><tbody>${(clusters.items || []).map((c) => `<tr><td>${esc(c.name)}</td><td class="mono small">${esc(c.peer)}</td><td>${badge(c.status)}${c.lastError ? `<div class="small muted">${esc(c.lastError)}</div>` : ''}</td><td><button class="btn sm" data-cluster-test="${c.id}">Test</button> <button class="btn sm danger" data-cluster-delete="${c.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No peers.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-cluster" style="margin-top:8px">Add peer</button>${clusters.public === false ? `<p class="small" style="margin-top:14px">The name server answers only this server now, so no peer can copy a zone and nobody can look one up.</p><button class="btn sm" id="dns-public">Answer the internet</button>` : ''}${clusters.copies ? `<p class="small" style="margin-top:14px">The servers of this panel (Servers page) copy each other’s zones by themselves: each answers for every domain. They need no entry here.</p>${clusters.hidden?.length ? `<p class="small"><strong>Not copied:</strong> the zones on ${esc(clusters.hidden.join(', '))}. A server needs a public address before others can copy its zones.</p>` : ''}` : ''}${
+      (clusters.servers || []).some((n) => n.dnsOnly)
+        ? `<p class="small">For DNS only: ${esc(
+            clusters.servers
+              .filter((n) => n.dnsOnly)
+              .map((n) => n.name)
+              .join(', '),
+          )}.</p>`
+        : ''
+    }${clusters.setup && clusters.items.length ? `<h3 style="margin-top:14px">Set up a peer</h3><p class="small muted">Once per peer, in its named.conf (BIND 9.18 or later). New, changed and removed zones then follow by themselves. The key is a secret.</p><textarea class="mono small" rows="16" style="width:100%" readonly>${esc(clusters.setup)}</textarea>` : ''}${(clusters
+      .items?.length
+      ? clusters.servers || []
+      : []
+    )
+      .filter((n) => !n.dnsOnly)
+      .map(
+        (n) =>
+          `<h3 style="margin-top:14px">Set up a peer for the server ${esc(n.name)}</h3>${n.setup ? `<p class="small muted">The zones of the accounts on ${esc(n.name)} come from that server: a peer needs these lines too.</p><textarea class="mono small" rows="16" style="width:100%" readonly>${esc(n.setup)}</textarea>` : `<p class="small muted">${esc(n.error || 'No peers yet.')}</p>`}`,
+      )
+      .join('')}</div>`;
   if (want('bandwidth'))
     content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Use and limits</h2><p class="small muted">Counted every 6 hours. Bandwidth is the web traffic in the site logs; FTP and mail are not in it.</p><div class="table-wrap"><table><thead><tr><th>Account</th><th>Disk MB</th><th>Bandwidth MB</th><th>Limit MB</th><th>Usage</th><th></th></tr></thead><tbody>${(bandwidth.items || []).map((b) => `<tr><td>${esc(b.domain)}<div class="small muted">${b.countedAt ? esc(new Date(b.countedAt).toLocaleString()) : 'Not counted yet'}</div></td><td>${fmt(b.diskMb)} / ${b.diskLimitMb ? fmt(b.diskLimitMb) : '∞'}</td><td>${fmt(b.usedMb)}</td><td>${b.limitMb ? fmt(b.limitMb) : '∞'}${b.overrideMb ? ' (override)' : ''}</td><td>${b.percent}%</td><td><button class="btn sm" data-bw-limit="${b.id}" data-bw-value="${b.overrideMb || b.limitMb}">Set limit</button></td></tr>`).join('')}</tbody></table></div><button class="btn sm" id="recount-usage" style="margin-top:8px">Count now</button></div>`;
   document.querySelectorAll('[data-service-restart]').forEach(
@@ -6191,7 +6241,7 @@ async function renderServerAdmin(content, section = 'all') {
   (document.getElementById('dns-public') || {}).onclick = async () => {
     if (
       !confirm(
-        'Open the name server to the internet? It answers for the zones of this panel only; looking up other names stays limited to this server. Port 53 opens in the firewall.',
+        'Open the name server to the internet? It answers for the zones of this panel only; looking up other names stays limited to this server. Port 53 opens in the firewall. The servers of this panel then copy each other’s zones.',
       )
     )
       return;
@@ -7293,6 +7343,7 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
     state.user = me.user;
     state.csrf = me.csrf;
     state.access = me.access;
+    state.setup = me.setup;
     if (location.pathname === '/') history.replaceState(null, '', external ? '/identities' : '/dashboard');
     renderShell();
     if (signInMessages[external]) toast(signInMessages[external]);

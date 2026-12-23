@@ -324,6 +324,21 @@ func TestDropCutFetches(t *testing.T) {
 			t.Errorf("%s is gone", path)
 		}
 	}
+	// A whole file goes after a week, and only one that was fetched.
+	upload, own := migrationDirs[1]+"/.upload-fetched-cpmove-zz-y.tar.gz.part", migrationDirs[1]+"/cpmove-zz.tar.gz"
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	for _, path := range []string{upload, own} {
+		_ = os.WriteFile(path, nil, 0600)
+		_ = os.Chtimes(path, old, old)
+	}
+	dropOldFetches()
+	if !fileExists(kept[0]) || !fileExists(own) || fileExists(upload) {
+		t.Errorf("fresh %v, own %v, old upload %v", fileExists(kept[0]), fileExists(own), fileExists(upload))
+	}
+	_ = os.Chtimes(kept[0], old, old)
+	if dropOldFetches(); fileExists(kept[0]) {
+		t.Error("the old fetched archive stayed")
+	}
 }
 
 // The check after an upload: a copy that differs is an error, for a file and for a folder.

@@ -40,7 +40,7 @@ func (s *Server) RedisSweep() {
 	}
 	nodes := []node{}
 	// The panel's own server first: one that does not answer must not hold it up.
-	rows, err := s.Store.DB.Query("SELECT id,endpoint FROM nodes WHERE is_local=1 OR status='online' ORDER BY is_local DESC,id")
+	rows, err := s.Store.DB.Query("SELECT id,endpoint FROM nodes WHERE is_local=1 OR status='online' AND role<>'dns' ORDER BY is_local DESC,id")
 	if err != nil {
 		return
 	}

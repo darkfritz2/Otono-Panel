@@ -308,6 +308,14 @@
     "Days": "Zile",
     "Yes": "Da",
     "No": "Nu",
-    "None": "Niciunul"
+    "None": "Niciunul",
+    "Logs": "Jurnale",
+    "Server logs": "Jurnalele serverului",
+    "Move to another server": "Mută pe alt server",
+    "Move account": "Mută contul",
+    "Renew certificate": "Reînnoiește certificatul",
+    "Delete the old copy": "Șterge copia veche",
+    "Lines": "Linii",
+    "Log": "Jurnal"
   }
 }

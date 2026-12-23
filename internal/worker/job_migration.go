@@ -156,7 +156,8 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 // copyArchive copies an archive from one server to another through the panel, which is the only
 // one that reaches both. The copy has a fetched archive's name: dropFetched removes it after the
 // restore. An unfinished one is removed by the agent (migration.upload.chunk, migration.archives).
-func (w *Worker) copyArchive(j *job, from, to, archive, username string) (string, error) {
+// show gets each new step, and its percentage of the copy.
+func (w *Worker) copyArchive(from, to, archive, username string, show func(step string, percent int)) (string, error) {
 	ext := ".tar.gz"
 	if strings.HasSuffix(archive, ".tar") {
 		ext = ".tar"
@@ -210,12 +211,9 @@ func (w *Worker) copyArchive(j *job, from, to, archive, username string) (string
 			return "", fmt.Errorf("copy the archive to the account's server: %w", err)
 		}
 		offset, size = offset+int64(read), int64(total)
-		jobActive(j.id, 0)
-		if percent := int(offset * 20 / size); percent != shown {
+		if percent := int(offset * 100 / size); percent != shown {
 			shown = percent
-			step := fmt.Sprintf("copying the archive to the account's server: %d of %d MB", offset>>20, size>>20)
-			j.log.agentLines([]string{time.Now().Format("15:04:05") + " " + step}, percent)
-			_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=?,message=? WHERE id=?", percent, step+activityNote(0), j.payload.MigrationID)
+			show(fmt.Sprintf("copying the archive to the account's server: %d of %d MB", offset>>20, size>>20), percent)
 		}
 	}
 	done, err := send(map[string]any{"done": true})
@@ -311,7 +309,13 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 			failMigration("this archive holds only the settings of a direct copy: transfer the account again")
 			return
 		}
-		copied, err := w.copyArchive(j, archiveEndpoint, endpoint, archive, username)
+		copied, err := w.copyArchive(archiveEndpoint, endpoint, archive, username, func(step string, percent int) {
+			jobActive(j.id, 0)
+			if percent%5 == 0 { // the job's log has room for 500 lines
+				j.log.agentLines([]string{time.Now().Format("15:04:05") + " " + step}, percent/5)
+			}
+			_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=?,message=? WHERE id=?", percent/5, step+activityNote(0), j.payload.MigrationID)
+		})
 		if err != nil {
 			failMigration(err.Error())
 			return

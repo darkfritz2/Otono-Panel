@@ -6,7 +6,6 @@ package api
 import (
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 )
@@ -34,9 +33,8 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request, accountID int6
 // publicHost is the host name put into app URLs: the configured public URL, else the
 // Host header of this request without its port.
 func (s *Server) publicHost(r *http.Request) string {
-	base := s.Cfg.PublicURL
-	if u, err := url.Parse(base); err == nil && u.Hostname() != "" {
-		return u.Hostname()
+	if name := s.panelHost(); name != "" {
+		return name
 	}
 	host := r.Host
 	if i := strings.LastIndex(host, ":"); i > 0 {

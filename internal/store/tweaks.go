@@ -70,6 +70,7 @@ var Tweaks = []Tweak{
 	// Packages
 	{Key: "packages.default_disk_mb", Tab: "Packages", Kind: "int", Default: 10240, Min: 0, Max: 104857600, Unit: "MB", Public: true, Label: "Default disk quota for new packages", Help: "Prefilled in the New package form. 0 means unlimited.", Reader: "web new-package forms (admin, reseller)"},
 	{Key: "packages.default_bandwidth_mb", Tab: "Packages", Kind: "int", Default: 102400, Min: 0, Max: 104857600, Unit: "MB", Public: true, Label: "Default monthly bandwidth for new packages", Help: "Prefilled in the New package form. 0 means unlimited.", Reader: "web new-package forms (admin, reseller)"},
+	{Key: "accounts.suspend_over_bandwidth", Tab: "Packages", Kind: "bool", Default: false, Label: "Suspend an account that is over its monthly bandwidth", Help: "The traffic is counted every 6 hours. The account comes back by itself with the count after the month ends, after it gets a higher limit, or after this is switched off. An account you marked “prevent unsuspend” stays suspended. Off: the owner and you only get a notice.", Reader: "metricssched countUsage"},
 	{Key: "link.features", Tab: "Packages", Kind: "link", Route: "features", Label: "Feature lists (what each package may use)"},
 
 	// Security

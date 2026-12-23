@@ -1236,6 +1236,143 @@ pre {
   margin-bottom: 12px;
 }
 
+/* Setup wizard of a new panel (setup.js) */
+.setup-card {
+  width: min(640px, 100%);
+}
+.setup-top,
+.setup-buttons {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.setup-buttons {
+  margin-top: 24px;
+}
+.setup-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 22px 0 0;
+  padding: 0 0 0 1.2em;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.setup-steps li {
+  padding-right: 14px;
+}
+.setup-steps [aria-current] {
+  color: var(--ink);
+  font-weight: 650;
+}
+.setup-steps .past {
+  color: var(--ok-ink);
+}
+.setup-card .login-brand:focus {
+  outline: none;
+}
+.setup-choice {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.setup-choice:has(input:checked) {
+  border-color: var(--teal);
+  background: var(--accent-soft);
+}
+.setup-choice:has(input:focus-visible) {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+.setup-choice input {
+  margin-top: 3px;
+}
+.setup-choice small,
+.setup-progress small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.setup-review {
+  margin: 0;
+}
+.setup-review div {
+  display: grid;
+  grid-template-columns: 190px 1fr;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.setup-review dt {
+  color: var(--muted);
+}
+.setup-review dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.setup-progress,
+.setup-others {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.setup-progress li,
+.setup-others li {
+  display: flex;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.setup-others {
+  margin-top: 18px;
+}
+.setup-others li {
+  align-items: center;
+}
+.setup-others button {
+  margin-left: auto;
+}
+.setup-progress li > span {
+  flex: 0 0 1.2em;
+  text-align: center;
+}
+.setup-progress .waiting {
+  color: var(--muted);
+}
+.setup-progress .running {
+  font-weight: 650;
+}
+.setup-progress .done > span {
+  color: var(--ok-ink);
+}
+.setup-progress .failed > span,
+.setup-progress .failed small {
+  color: var(--danger-ink);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (max-width: 560px) {
+  .setup-review div {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}
+
 /* Toast */
 .toast {
   position: fixed;

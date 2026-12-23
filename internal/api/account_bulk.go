@@ -118,7 +118,7 @@ func resellerMayAct(reseller store.Reseller, owner int64, action string) *action
 func accountStateDenied(a *accountRow, action string) *actionError {
 	conflict := func(message string) *actionError { return &actionError{409, "conflict", message} }
 	switch {
-	case (a.Status == "terminated" && action != "terminate") || a.Status == "terminating" || a.Status == "suspending" || a.Status == "unsuspending":
+	case (a.Status == "terminated" && action != "terminate") || a.Status == "terminating" || a.Status == "suspending" || a.Status == "unsuspending" || a.Status == "transferring":
 		return conflict("Account operation is already in progress or terminated")
 	case action == "unsuspend" && a.Status != "suspended":
 		return conflict("Account is not suspended")

@@ -110,6 +110,14 @@ func accountSuspended(username string) bool {
 	return err == nil && kv["status"] == "suspended"
 }
 
+// closeSuspendedHome closes a home that was opened for a copy, unless the account was unsuspended
+// meanwhile: its sites would go down.
+func closeSuspendedHome(username, home string) {
+	if accountSuspended(username) {
+		_ = os.Chmod(home, 0)
+	}
+}
+
 // refreshClosedHomes rewrites the ACL of every closed (0710) active home, so a web
 // server user created since then gets through.
 func refreshClosedHomes() {

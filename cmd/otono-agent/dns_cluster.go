@@ -153,10 +153,12 @@ func clusterZonesConf(conf string, c dnsCluster) (string, []string) {
 	return strings.Join(lines, "\n") + "\n", zones
 }
 
-// catalogZone renders the catalog: one PTR per zone under a label made from its name.
+// catalogZone renders the catalog: one PTR per zone under a label made from its name. The two ext
+// lines are for BIND, others leave them out: a copy answers everybody, whatever the options of its
+// name server say, and nobody copies it from there, which BIND allows by default.
 func catalogZone(zones []string, serial int64) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "$TTL 300\n@ IN SOA invalid. invalid. ( %d 600 120 604800 300 )\n@ IN NS invalid.\nversion IN TXT \"2\"\n", serial)
+	fmt.Fprintf(&b, "$TTL 300\n@ IN SOA invalid. invalid. ( %d 600 120 604800 300 )\n@ IN NS invalid.\nversion IN TXT \"2\"\nallow-query.ext IN APL 1:0.0.0.0/0 2:::/0\nallow-transfer.ext IN APL !1:0.0.0.0/0 !2:::/0\n", serial)
 	for _, zone := range zones {
 		sum := sha1.Sum([]byte(zone))
 		fmt.Fprintf(&b, "%s.zones IN PTR %s.\n", hex.EncodeToString(sum[:]), zone)
@@ -255,7 +257,8 @@ func dnsClusterApply(payload map[string]any) (map[string]any, error) {
 	if err := applyDNSCluster(c); err != nil {
 		return nil, err
 	}
-	return map[string]any{"peers": len(peers)}, nil
+	// For the panel, which gives them to its other servers (dnsClusterFollow).
+	return map[string]any{"peers": len(peers), "catalog": c.Catalog, "secret": c.Secret}, nil
 }
 
 // dnsClusterInfo is the op dns.cluster.info: whether others can reach named, and the

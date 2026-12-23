@@ -213,9 +213,11 @@ func resticReady() error {
 // snapshot and returns its id, the bytes it read and a warning when some files could not
 // be read (restic exit 3: the snapshot exists). The caller holds resticLock.
 //
+// ownBackups: the account's own backups (homeBackupArchives) are copied too, for a move to another server.
+//
 // onStatus, when set, gets restic's progress (percent done, bytes done, bytes in total)
 // about every two seconds.
-func resticBackup(clock *copyClock, username, home string, paths []string, onStatus func(percent float64, done, total int64)) (id string, processed int64, warning string, err error) {
+func resticBackup(clock *copyClock, username, home string, paths []string, ownBackups bool, onStatus func(percent float64, done, total int64)) (id string, processed int64, warning string, err error) {
 	if err := resticInit(username); err != nil {
 		return "", 0, "", err
 	}
@@ -226,7 +228,10 @@ func resticBackup(clock *copyClock, username, home string, paths []string, onSta
 	// the home (another disk, a jail bind mount) is not walked. The paths stay the same
 	// from one backup to the next (the stage is a fixed folder), so restic finds its
 	// previous snapshot and reads only changed files.
-	storeOut := `--exclude "$1/` + homeBackupArchives + `"`
+	storeOut := ""
+	if !ownBackups {
+		storeOut = `--exclude "$1/` + homeBackupArchives + `"`
+	}
 	if containerStoreOut() {
 		storeOut += ` --exclude "$1/` + containerStore + `"`
 	}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/selfupdate"
+	"otonopanel/v3/internal/store"
 )
 
 // With an account on a second server, what belongs to the account is asked of that server's
@@ -129,6 +131,85 @@ func TestLiveNodeRouting(t *testing.T) {
 	newAccountsLive(t, l, admin, second)
 	importsLive(t, l, admin, own, other, second)
 	panelOnlyLive(t, l, admin, own, other, second)
+	dnsOnlyLive(t, l, admin, own, other)
+}
+
+// dnsOnlyLive: a server that only answers DNS gets no account and no setting of web, mail or
+// databases; it copies the zones, and new zones name it.
+func dnsOnlyLive(t *testing.T, l *liveTest, admin *person, own, other *limitsAgent) {
+	var local, second int64
+	if err := l.s.Store.DB.QueryRow("SELECT (SELECT id FROM nodes WHERE is_local=1),(SELECT id FROM nodes WHERE name='zz-two')").Scan(&local, &second); err != nil {
+		t.Fatal(err)
+	}
+	third := l.agent() // it takes every row
+	l.exec("UPDATE nodes SET endpoint=IF(id=?,?,?)", local, own.endpoint, other.endpoint)
+	if err := l.s.Store.SetSetting(store.PlannedDNSKey, []string{"198.51.100.20", "198.51.100.21"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.exec("DELETE FROM settings WHERE setting_key=?", store.PlannedDNSKey) })
+	waiting := func() string { return toText(admin.want(200, "GET", "/api/nodes", nil)["plannedDns"]) }
+	if got := waiting(); got != `["198.51.100.20","198.51.100.21"]` {
+		t.Errorf("planned DNS servers: %s", got)
+	}
+	id := l.exec("INSERT INTO nodes(name,hostname,role,endpoint,status,address,new_accounts) VALUES ('zz-dns','dns.example','dns',?,'online','198.51.100.20',0)", third.endpoint)
+	path := "/api/nodes/" + security.Itoa(id)
+	if got := waiting(); got != `["198.51.100.21"]` {
+		t.Errorf("planned after one joined: %s", got)
+	}
+	if code, out := admin.call("PUT", path+"/new-accounts", map[string]any{"enabled": true}); code != 409 || errorCode(out) != "no_hosting" {
+		t.Errorf("accounts on a DNS server: %d %v", code, out)
+	}
+	admin.want(200, "PATCH", path, map[string]any{"name": "zz-dns", "role": "edge", "endpoint": third.endpoint})
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND role='dns'", id) != 1 {
+		t.Error("an edit made a DNS server one for accounts")
+	}
+	if endpoints, err := l.s.Store.NodeEndpoints(); err != nil || slices.Contains(endpoints, third.endpoint) {
+		t.Errorf("the servers for accounts: %v %v", endpoints, err)
+	}
+	third.took("", "")
+	country := map[string]any{"refuse": []string{}, "junk": []string{}, "allow": []string{}}
+	admin.want(200, "PUT", "/api/mail/country-filter", country)
+	if n := third.took("mail.country", ""); n != 0 {
+		t.Error("a mail setting went to the DNS server")
+	}
+	// Coming online opens the name servers, and only the DNS server has nobody copying it.
+	public := map[string]any{"public": true}
+	own.results = map[string]map[string]any{"dns.cluster.info": public, "dns.cluster.apply": {"catalog": "one.otono-cluster", "secret": "s1"}}
+	other.results = map[string]map[string]any{"dns.cluster.info": public, "dns.cluster.apply": {"catalog": "two.otono-cluster", "secret": "s2"}}
+	l.exec("UPDATE nodes SET address='203.0.113.9' WHERE id=?", second)
+	if err := l.s.Store.SetSetting("server.ip", "203.0.113.8"); err != nil {
+		t.Fatal(err)
+	}
+	l.s.nodeDNS(third.endpoint)
+	third.mu.Lock()
+	calls := strings.Join(third.calls, "\n")
+	third.mu.Unlock()
+	if !strings.Contains(calls, "dns.public ") || !strings.Contains(calls, "two.otono-cluster") || strings.Contains(calls, "dns.cluster.apply ") {
+		t.Errorf("the DNS server was not opened, does not copy the zones, or was asked for zones of its own:\n%s", calls)
+	}
+	records := l.s.newZoneRecords("new.test", "203.0.113.5", l.s.zoneNameservers("new.test", "", ""))
+	for _, want := range []zoneRecord{{Name: "ns1", Type: "A", Content: "198.51.100.20", TTL: store.DefaultDNSTTL}, {Name: "ns2", Type: "A", Content: "198.51.100.21", TTL: store.DefaultDNSTTL}, {Name: "@", Type: "A", Content: "203.0.113.5", TTL: store.DefaultDNSTTL}} {
+		if !slices.Contains(records, want) {
+			t.Errorf("a new zone lacks %v: %v", want, records)
+		}
+	}
+	if err := l.s.replacePlannedDNS("198.51.100.20", "198.51.100.30"); err != nil {
+		t.Fatal(err)
+	}
+	if got := toText(l.s.plannedDNS()); got != `["198.51.100.30","198.51.100.21"]` {
+		t.Errorf("a planned server that joined from another address: %s", got)
+	}
+	if err := l.s.replacePlannedDNS("198.51.100.30", "198.51.100.20"); err != nil {
+		t.Fatal(err)
+	}
+	admin.want(200, "DELETE", "/api/nodes/planned-dns?address=198.51.100.21", nil)
+	if got := waiting(); got != "[]" {
+		t.Errorf("planned after it was removed: %s", got)
+	}
+	admin.want(200, "DELETE", path, nil)
+	if left := l.s.dnsOnlyAddresses(); len(left) != 0 {
+		t.Errorf("a removed DNS server is still named: %v", left)
+	}
 }
 
 // panelOnlyLive: a panel's server without mailboxes, DNS and FTP takes no accounts, and settings

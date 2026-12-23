@@ -7,7 +7,8 @@
 # What it does, each step reported to the panel so the administrator sees it there:
 #   1. checks that this server can be a node,
 #   2. fetches the installer and the agent program from the panel,
-#   3. installs web, PHP, mail, DNS, MariaDB and the agent (deploy/install.sh, node mode),
+#   3. installs web, PHP, mail, DNS, MariaDB and the agent (deploy/install.sh, node mode); for a
+#      server that only answers DNS, the name server and the agent,
 #   4. makes this server's key here and has the panel sign a certificate for it,
 #   5. lets the panel, and nobody else, reach the agent port, and waits for the panel to say
 #      that it reaches this server.
@@ -72,6 +73,16 @@ grep -qE '^(ID|ID_LIKE)=.*(rhel|almalinux|rocky)' /etc/os-release 2>/dev/null ||
   stop "this is not AlmaLinux" "Install AlmaLinux ${panel_os:-10} on this server, the same system as the panel's, and run the command again."
 [[ -z "$panel_os" || "$my_os" == "$panel_os" ]] ||
   stop "this server runs version ${my_os:-?} of its system, the panel version ${panel_os}" "Install AlmaLinux ${panel_os} on this server, the same as the panel's, and run the command again."
+# What the panel wants this server for: "dns" is a name server without accounts.
+role="$(panel -m 20 "$PANEL/join/status" 2>/dev/null | grep -o '"role":"[a-z]*"' | cut -d'"' -f4 || true)"
+[[ -n "$role" ]] || stop "the panel did not say what this server is for" "Run the command again."
+if [[ -f /etc/otono/role ]]; then # an earlier run or join
+  if [[ "$role" == dns && ! -f /etc/otono/dns-only ]]; then
+    stop "this server was installed for accounts, not for DNS only" "Use a new, empty server, or choose a server for accounts under Add server."
+  elif [[ "$role" != dns && -f /etc/otono/dns-only ]]; then
+    stop "this server was installed for DNS only" "Use a new, empty server, or choose DNS only under Add server."
+  fi
+fi
 free_mb="$(df -Pm / | awk 'NR==2 {print $4}')"
 [[ "${free_mb:-0}" -ge 5000 ]] || stop "less than 5 GB is free on /" "Give this server a larger disk."
 for tool in tar gzip openssl; do
@@ -86,8 +97,12 @@ tar -xzf "$WORK/bundle.tar.gz" -C "$WORK/src" --no-same-owner
 [[ -f "$WORK/src/deploy/install.sh" && -f "$WORK/src/bin/otono-agent" ]] || stop "the installer from the panel is incomplete" "Run the command again."
 
 # --- 3. install ---
-step "Installing web, PHP, mail, DNS, MariaDB and the agent (a few minutes)"
-OTONO_NODE=1 bash "$WORK/src/deploy/install.sh" || stop "the installer stopped" "The lines above say why. When it is fixed, run the same command again."
+if [[ "$role" == dns ]]; then
+  step "Installing the name server and the agent (a minute or two)"
+else
+  step "Installing web, PHP, mail, DNS, MariaDB and the agent (a few minutes)"
+fi
+OTONO_NODE=1 OTONO_DNS_ONLY="$([[ "$role" == dns ]] && echo 1 || echo 0)" bash "$WORK/src/deploy/install.sh" || stop "the installer stopped" "The lines above say why. When it is fixed, run the same command again."
 
 # --- 4. this server's key and certificate ---
 TLS=/etc/otono/agent-tls
@@ -156,7 +171,11 @@ for _ in $(seq 1 30); do
     trap - ERR
     echo
     say "Done. This server is now a node of ${PANEL}."
-    say "Go back to the panel: it is listed under Servers, and new accounts can be placed on it."
+    if [[ "$role" == dns ]]; then
+      say "Go back to the panel: it is listed under Servers, and copies the DNS zones of all accounts."
+    else
+      say "Go back to the panel: it is listed under Servers, and new accounts can be placed on it."
+    fi
     exit 0
   fi
   problem="$(jq -r '.problem // empty' "$WORK/status.json")"

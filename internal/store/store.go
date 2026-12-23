@@ -77,6 +77,8 @@ type Node struct {
 	Accounts int    `json:"accounts"`
 	// Version is the agent's, as last answered ("" for the panel's own server or no answer yet).
 	Version string `json:"version,omitempty"`
+	// CertExpiresAt is when the certificate between the panel and this server ends.
+	CertExpiresAt *time.Time `json:"certExpiresAt,omitempty"`
 }
 
 type Account struct {
@@ -516,6 +518,24 @@ func (s *Store) Seed(cfg config.Config) error {
 		if err != nil {
 			return err
 		}
+		first := map[string]any{}
+		if planned := addressList(cfg.DNSServers); len(planned) > 0 {
+			first[PlannedDNSKey] = planned
+		}
+		if planned := addressList(cfg.AccountServers); len(planned) > 0 {
+			first[PlannedAccountsKey] = planned
+		}
+		if cfg.OpenDNS {
+			first[OpenDNSKey] = true
+		}
+		if cfg.Setup {
+			first[SetupKey] = Setup{Status: SetupOpen, Choices: SetupChoices{AccountServers: []string{}, DNSServers: []string{}}, Steps: []SetupStep{}}
+		}
+		for key, value := range first {
+			if err := s.SetSetting(key, value); err != nil {
+				return err
+			}
+		}
 	}
 	if err := s.SeedFeatures(); err != nil {
 		return err
@@ -550,6 +570,13 @@ func (s *Store) ControlEndpoint(dst *string) error {
 	return nil
 }
 
+// DNSRole is nodes.role of a server that only answers DNS (docs/REMOTE_NODES.md): a name server and
+// the agent, no accounts. Every query for a server's web, mail or databases leaves it out.
+const DNSRole = "dns"
+
+// PlannedDNSKey is the setting with the addresses of the DNS servers that the installer was told of.
+const PlannedDNSKey = "dns.planned_servers"
+
 // panelRole is nodes.role of the panel's own server when it was installed for the panel only.
 const panelRole = "panel"
 
@@ -577,17 +604,17 @@ func (s *Store) SettingEndpoint(op string, payload map[string]any, dst *string) 
 	if !NeedsHosting(op, payload) || !s.PanelOnly() {
 		return s.ControlEndpoint(dst)
 	}
-	err := s.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=0 AND status<>'joining' ORDER BY id LIMIT 1").Scan(dst)
+	err := s.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=0 AND status<>'joining' AND role<>'dns' ORDER BY id LIMIT 1").Scan(dst)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNoHosting
 	}
 	return err
 }
 
-// NodeEndpoints lists the agents of every server that has joined, the panel's own first: for
+// NodeEndpoints lists the agents of every server for accounts that has joined, the panel's own first: for
 // what must be done wherever a user may have left something (an open phpMyAdmin).
 func (s *Store) NodeEndpoints() ([]string, error) {
-	rows, err := s.DB.Query("SELECT endpoint FROM nodes WHERE status<>'joining' ORDER BY is_local DESC,id")
+	rows, err := s.DB.Query("SELECT endpoint FROM nodes WHERE status<>'joining' AND role<>'dns' ORDER BY is_local DESC,id")
 	if err != nil {
 		return nil, err
 	}

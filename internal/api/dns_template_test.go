@@ -48,7 +48,7 @@ func TestStandardTemplateAsBefore(t *testing.T) {
 			for _, r := range starterRecords(d, ip, ns) {
 				want = append(want, zoneRecord{r[0].(string), r[1].(string), r[2].(string), store.DefaultDNSTTL, r[3].(int)})
 			}
-			got := renderZone(standardZoneTemplate, d, ip, ns, true)
+			got := renderZone(standardZoneTemplate, d, ip, ns, []string{ip})
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("%s %v:\n got %v\nwant %v", ip, ns, got, want)
 			}
@@ -80,7 +80,7 @@ func TestZoneTemplateChecks(t *testing.T) {
 			continue
 		}
 		for _, servers := range [][]string{{"ns1.example.com", "ns2.example.com"}, {"ns1.example.net"}} {
-			bindAccepts(t, name, renderZone(checked, "example.com", "192.0.2.10", servers, true))
+			bindAccepts(t, name, renderZone(checked, "example.com", "192.0.2.10", servers, []string{"192.0.2.10"}))
 		}
 	}
 	bad := map[string][]zoneRecord{
@@ -138,8 +138,22 @@ func bindAccepts(t *testing.T, name string, records []zoneRecord) {
 	}
 }
 
+// With servers that only answer DNS, ns1 and ns2 are those servers; the site stays where it is.
+func TestZoneWithSeparateNameServers(t *testing.T) {
+	got := map[string]string{}
+	for _, r := range renderZone(standardZoneTemplate, "example.com", "192.0.2.1", []string{"ns1.example.com", "ns2.example.com", "ns3.example.com"}, []string{"198.51.100.1", "2001:db8::2"}) {
+		if r.Type == "A" || r.Type == "AAAA" {
+			got[r.Name] = r.Type + " " + r.Content
+		}
+	}
+	want := map[string]string{"@": "A 192.0.2.1", "mail": "A 192.0.2.1", "ns1": "A 198.51.100.1", "ns2": "AAAA 2001:db8::2", "ns3": "A 198.51.100.1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v\nwant %v", got, want)
+	}
+}
+
 func TestMissingZoneRecords(t *testing.T) {
-	wanted := renderZone(standardZoneTemplate, "example.com", "192.0.2.1", []string{"ns1.host.net"}, false)
+	wanted := renderZone(standardZoneTemplate, "example.com", "192.0.2.1", []string{"ns1.host.net"}, nil)
 	existing := []zoneRecord{
 		{Name: "@", Type: "NS", Content: "ns9.other.net"},
 		{Name: "@", Type: "A", Content: "198.51.100.7"}, // the site is elsewhere

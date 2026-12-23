@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"otonopanel/v3/internal/phprt"
@@ -1055,6 +1057,7 @@ func olsCommitSites(probes []olsSite, undo func()) error {
 	if webStackSwitching.Load() {
 		return nil
 	} // the switch starts and checks the servers
+	olsLogFolder()
 	before := map[string]int{}
 	if olsRunning() {
 		for _, site := range probes {
@@ -1088,12 +1091,74 @@ func olsCommitSites(probes []olsSite, undo func()) error {
 	return nil
 }
 
+// olsLogFolder lets OpenLiteSpeed's workers into Apache's log folder: a worker opens the site logs
+// itself, in the group nobody, and without this none is written. The folder is root's alone again when
+// OpenLiteSpeed serves no site. Apache's package closes it at every boot (tmpfiles.d/httpd.conf), so the
+// agent calls this every few minutes too; a worker opens its logs without a reload.
+//
+// The logs in it are then for their owner alone: a customer who swaps a document root for a link to
+// /var/log gets files of root served that everybody may read (forceStrictOwnership lets those pass).
+func olsLogFolder() {
+	const folder = "/var/log/httpd"
+	gid, mode := 0, os.FileMode(0700)
+	if olsInUse() {
+		group, err := user.LookupGroup("nobody")
+		if err != nil {
+			log.Printf("OpenLiteSpeed writes no site logs: %v", err)
+			return
+		}
+		gid, _ = strconv.Atoi(group.Gid)
+		mode = 0710
+		if err := ownerOnlyFiles(folder); err != nil {
+			log.Printf("OpenLiteSpeed writes no site logs: rights in %s: %v", folder, err)
+			return
+		}
+	}
+	info, err := os.Lstat(folder)
+	if err != nil || !info.IsDir() {
+		return
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Gid) == gid && info.Mode().Perm() == mode {
+		return
+	}
+	if err := errors.Join(os.Lchown(folder, 0, gid), os.Chmod(folder, mode)); err != nil {
+		log.Printf("rights of %s: %v", folder, err)
+	}
+}
+
+// ownerOnlyFiles takes the rights of group and others from the files in a folder of root's, and from
+// every file made there later: that is a default ACL, written as the kernel keeps it because the
+// setfacl program is not on every server.
+func ownerOnlyFiles(folder string) error {
+	acl := []byte{2, 0, 0, 0}                                          // version
+	for _, entry := range [][2]byte{{0x01, 7}, {0x04, 0}, {0x20, 0}} { // owner, group, others
+		acl = append(acl, entry[0], 0, entry[1], 0, 0xff, 0xff, 0xff, 0xff)
+	}
+	if err := syscall.Setxattr(folder, "system.posix_acl_default", acl, 0); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 == 0 {
+			continue // rotated away meanwhile, or right already
+		}
+		if err := os.Chmod(filepath.Join(folder, entry.Name()), info.Mode().Perm()&0700); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
 // olsLogBlocks are the site's own logs, with the files and format of Apache's otonocombined: web
 // stats and leech detection read them.
 func olsLogBlocks(safe string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "errorlog /var/log/httpd/otono-%s-error.log {\n  useServer               0\n  logLevel                ERROR\n}\n\n", safe)
-	fmt.Fprintf(&b, "accesslog /var/log/httpd/otono-%s-access.log {\n  useServer               0\n  logFormat               \"%%h %%l %%u %%t \\\"%%r\\\" %%>s %%b \\\"%%{Referer}i\\\" \\\"%%{User-Agent}i\\\"\"\n}\n\n", safe)
+	fmt.Fprintf(&b, "accesslog /var/log/httpd/otono-%s-access.log {\n  useServer               0\n  logFormat               %%h %%l %%u %%t \"%%r\" %%>s %%b \"%%{Referer}i\" \"%%{User-Agent}i\"\n}\n\n", safe)
 	return b.String()
 }
 

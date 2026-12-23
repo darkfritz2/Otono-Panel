@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -434,6 +435,9 @@ func (w *Worker) jobBackupRestore(j *job) {
 		w.restoreTerminatedAccount(j.id, accountID, username, home, path, endpoint, j.payload.BackupID, j.finish)
 		return
 	}
+	if done := w.restoreFromOldServer(j, accountID, username, home, path, backupType, status); done {
+		return
+	}
 	// Only the account's current databases are restored (agent backup_home.go).
 	dbs, dbErr := w.accountDatabases(accountID)
 	if dbErr != nil {
@@ -483,6 +487,74 @@ func (w *Worker) jobBackupRestore(j *job) {
 	j.done()
 }
 
+// previousSnapshotSQL is an account's newest snapshot on the server it is on: the next one links the
+// files that did not change.
+const previousSnapshotSQL = `SELECT b.path FROM backups b JOIN accounts a ON a.id=b.account_id WHERE b.account_id=? AND b.status='completed' AND b.path LIKE '/var/backups/otono/snapshots/%'
+	AND (b.node_id IS NULL OR b.node_id=a.node_id) ORDER BY b.id DESC LIMIT 1`
+
+// backupRequest is what the agent needs for a backup of everything an account has (backup.create);
+// how the backup is made is added by the caller.
+func (w *Worker) backupRequest(accountID int64, endpoint, username, home string) (map[string]any, error) {
+	// App databases (WordPress, staging, catalog) live on the app rows.
+	dbs, dbUsers, err := w.databasesWithUsers(accountID)
+	if err != nil {
+		return nil, err
+	}
+	request := map[string]any{"username": username, "homeDir": home, "databases": dbs, "dbUsers": dbUsers, "snapshot": true}
+	for key, table := range map[string]string{"mailDomains": "mail_domains", "sslDomains": "sites", "dnsDomains": "dns_zones"} {
+		list, err := w.backupDomains("SELECT domain FROM "+table+" WHERE account_id=?", accountID)
+		if err != nil {
+			return nil, err
+		}
+		request[key] = list
+	}
+	if request["panel"], err = w.backupPanelRecords(accountID, endpoint); err != nil {
+		return nil, err
+	}
+	return request, nil
+}
+
+// restoreFromOldServer restores a backup that is on another server than its account, which has moved
+// since (transfer.go). It reports whether the job is done with.
+func (w *Worker) restoreFromOldServer(j *job, accountID int64, username, home, path, backupType, status string) bool {
+	var from, to, name string
+	if backupType == "home" || w.Store.DB.QueryRow(`SELECT f.endpoint,n.endpoint,f.name FROM backups b JOIN accounts a ON a.id=b.account_id JOIN nodes n ON n.id=a.node_id JOIN nodes f ON f.id=b.node_id
+		WHERE b.id=? AND b.node_id<>a.node_id`, j.payload.BackupID).Scan(&from, &to, &name) != nil {
+		return false
+	}
+	fail := func(message string) bool {
+		_, _ = w.Store.DB.Exec("UPDATE backups SET status='completed', error=? WHERE id=? AND status='restoring'", message, j.payload.BackupID)
+		j.fail(message)
+		return true
+	}
+	if status == "restoring" { // the account's own restore, of files and databases it chose
+		return fail("this backup is on the server the account was on before: ask the administrator to restore it")
+	}
+	made, err := w.Agent.Call(from, "backup.archive", map[string]any{"path": path})
+	if err != nil {
+		return fail(name + ": " + err.Error())
+	}
+	archive, _ := made["archive"].(string)
+	defer func() { _, _ = w.Agent.Call(from, "backup.prune", map[string]any{"paths": []any{archive}}) }()
+	copied, err := w.copyArchive(from, to, archive, username, func(step string, percent int) {
+		jobActive(j.id, 0)
+		if percent%5 == 0 {
+			j.log.agentLines([]string{time.Now().Format("15:04:05") + " " + step}, percent)
+		}
+	})
+	if err != nil {
+		return fail(err.Error())
+	}
+	defer w.dropFetched(to, copied)
+	notes, err := w.restoreArchive(accountID, username, home, copied, to, true)
+	if err != nil {
+		return fail(err.Error())
+	}
+	_ = w.Store.Audit(0, "system", "backup.restored", "backup", strconv.FormatInt(j.payload.BackupID, 10), map[string]any{"account": username, "notRestored": shortNotes(notes)})
+	j.finish("completed", strings.Join(shortNotes(notes), "; "))
+	return true
+}
+
 // jobBackupCreate backs up one account.
 func (w *Worker) jobBackupCreate(j *job) {
 	var username, home, endpoint string
@@ -493,10 +565,9 @@ func (w *Worker) jobBackupCreate(j *job) {
 	}
 	// Where its files will be: read again after the account is gone (retention, download).
 	_, _ = w.Store.DB.Exec("UPDATE backups SET node_id=(SELECT node_id FROM accounts WHERE id=?) WHERE id=?", accountID, j.payload.BackupID)
-	// App databases (WordPress, staging, catalog) live on the app rows.
-	dbs, dbUsers, err := w.databasesWithUsers(accountID)
+	request, err := w.backupRequest(accountID, endpoint, username, home)
 	if err != nil {
-		// A backup without some of the databases must not count as complete.
+		// A backup without some of the parts must not count as complete.
 		_, _ = w.Store.DB.Exec("UPDATE backups SET status='failed', error=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), j.payload.BackupID)
 		j.fail(err.Error())
 		return
@@ -510,7 +581,7 @@ func (w *Worker) jobBackupCreate(j *job) {
 		var mainDomain string
 		_ = w.Store.DB.QueryRow("SELECT p.disk_mb,a.domain FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?", accountID).Scan(&limitMB, &mainDomain)
 		_, _ = w.Store.DB.Exec("UPDATE backups SET status='running' WHERE id=?", j.payload.BackupID)
-		result, err := w.Agent.Call(endpoint, "backup.home", map[string]any{"username": username, "homeDir": home, "domain": mainDomain, "databases": dbs, "limitMb": limitMB, "ioPriority": w.Store.TweakString("system.background_io")})
+		result, err := w.Agent.Call(endpoint, "backup.home", map[string]any{"username": username, "homeDir": home, "domain": mainDomain, "databases": request["databases"], "limitMb": limitMB, "ioPriority": w.Store.TweakString("system.background_io")})
 		if err != nil {
 			_, _ = w.Store.DB.Exec("UPDATE backups SET status='failed', error=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), j.payload.BackupID)
 			j.fail(err.Error())
@@ -526,37 +597,19 @@ func (w *Worker) jobBackupCreate(j *job) {
 	_ = json.Unmarshal(j.raw, &raw)
 	incremental, _ := raw["incremental"].(bool)
 	previous := ""
-	_ = w.Store.DB.QueryRow(`SELECT path FROM backups WHERE account_id=? AND status='completed' AND path LIKE '/var/backups/otono/snapshots/%' ORDER BY id DESC LIMIT 1`, accountID).Scan(&previous)
-	var mailDomains, sslDomains, dnsDomains []any
-	for list, query := range map[*[]any]string{
-		&mailDomains: "SELECT domain FROM mail_domains WHERE account_id=?",
-		&sslDomains:  "SELECT domain FROM sites WHERE account_id=?",
-		&dnsDomains:  "SELECT domain FROM dns_zones WHERE account_id=?",
-	} {
-		if *list, err = w.backupDomains(query, accountID); err != nil {
-			// Like the databases: a backup without some of the parts must not count as complete.
-			_, _ = w.Store.DB.Exec("UPDATE backups SET status='failed', error=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), j.payload.BackupID)
-			j.fail(err.Error())
-			return
-		}
-	}
+	_ = w.Store.DB.QueryRow(previousSnapshotSQL, accountID).Scan(&previous)
 	var encrypt, compressed, destinations, includeLogs int
 	var databaseMode, engine string
 	_ = w.Store.DB.QueryRow("SELECT encrypt,compressed,database_mode,engine,include_logs FROM backup_settings WHERE id=1").Scan(&encrypt, &compressed, &databaseMode, &engine, &includeLogs)
 	logDomains := []any{}
 	if includeLogs != 0 {
-		logDomains = sslDomains // every site of the account has its own access log
+		logDomains, _ = request["sslDomains"].([]any) // every site of the account has its own access log
 	}
 	// restic makes the portable archive only when it will be uploaded (agent backup_restic.go).
 	_ = w.Store.DB.QueryRow("SELECT COUNT(*) FROM backup_destinations WHERE enabled=1").Scan(&destinations)
-	panel, err := w.backupPanelRecords(accountID, endpoint)
-	if err != nil {
-		_, _ = w.Store.DB.Exec("UPDATE backups SET status='failed', error=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), j.payload.BackupID)
-		j.fail(err.Error())
-		return
-	}
-	j.log.step("backing up %s (%d databases)", username, len(dbs))
-	result, err := w.Agent.Call(endpoint, "backup.create", map[string]any{"username": username, "homeDir": home, "databases": dbs, "dbUsers": dbUsers, "compressed": compressed != 0, "snapshot": true, "incremental": incremental, "previousPath": previous, "mailDomains": mailDomains, "sslDomains": sslDomains, "dnsDomains": dnsDomains, "logDomains": logDomains, "encrypt": encrypt != 0, "databaseMode": databaseMode, "engine": engine, "portable": destinations > 0, "ioPriority": w.Store.TweakString("system.background_io"), "panel": panel})
+	j.log.step("backing up %s (%d databases)", username, len(anyList(request["databases"])))
+	maps.Copy(request, map[string]any{"compressed": compressed != 0, "incremental": incremental, "previousPath": previous, "logDomains": logDomains, "encrypt": encrypt != 0, "databaseMode": databaseMode, "engine": engine, "portable": destinations > 0, "ioPriority": w.Store.TweakString("system.background_io")})
+	result, err := w.Agent.Call(endpoint, "backup.create", request)
 	if err != nil {
 		_, _ = w.Store.DB.Exec("UPDATE backups SET status='failed', error=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), j.payload.BackupID)
 		j.fail(err.Error())

@@ -25,7 +25,11 @@ type Config struct {
 	SessionDuration time.Duration
 	AdminPassword   string
 	AdminEmail      string
-	PanelOnly       bool // install.sh --panel-only: no mailboxes, DNS or FTP on this server
+	PanelOnly       bool   // install.sh --panel-only: no mailboxes, DNS or FTP on this server
+	DNSServers      string // install.sh --dns-servers: addresses of the servers that will answer DNS
+	AccountServers  string // install.sh --account-servers: addresses of the servers that will hold accounts
+	OpenDNS         bool   // install.sh --dns=local: the servers that hold accounts answer DNS on port 53
+	Setup           bool   // install.sh without a choice: the setup wizard asks at the first sign-in
 	Company         string
 	GeoIPPath       string
 }
@@ -66,6 +70,10 @@ func Load() Config {
 		AdminPassword:   env("OTONO_ADMIN_PASSWORD", ""),
 		AdminEmail:      env("OTONO_ADMIN_EMAIL", "admin@localhost"),
 		PanelOnly:       env("OTONO_PANEL_ONLY", "0") == "1",
+		DNSServers:      env("OTONO_DNS_SERVERS", ""),
+		AccountServers:  env("OTONO_ACCOUNT_SERVERS", ""),
+		OpenDNS:         env("OTONO_DNS_OPEN", "0") == "1",
+		Setup:           env("OTONO_SETUP", "") == "wizard",
 		Company:         env("OTONO_COMPANY", "Otono Hosting"),
 		GeoIPPath:       env("OTONO_GEOIP_DB", "/var/lib/otono/geoip/dbip-country-lite.mmdb"),
 	}

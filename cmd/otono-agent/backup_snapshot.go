@@ -105,7 +105,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 				_ = os.RemoveAll(snapshot)
 				return nil, err
 			}
-			defer os.Chmod(home, 0)
+			defer closeSuspendedHome(username, home)
 		}
 		var err error
 		if unreadable, err = copyHomeAsUser(payload, username, home, snapshot, previous); err != nil {
@@ -181,7 +181,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 		}
 		jobStep(payload, "saving files, mail and settings")
 		lastTenth := -1
-		id, processed, warning, err := resticBackup(clockOf(payload), username, home, paths, func(percent float64, done, total int64) {
+		id, processed, warning, err := resticBackup(clockOf(payload), username, home, paths, payload["ownBackups"] == true, func(percent float64, done, total int64) {
 			jobPercent(payload, int(percent*100))
 			if tenth := int(percent * 10); tenth > lastTenth && tenth < 10 {
 				lastTenth = tenth
@@ -321,7 +321,10 @@ func usablePrevious(previous, username string, restic bool) string {
 // copyHomeAsUser copies the home into the snapshot; rsync reads it as the account (see
 // backupSnapshot). unreadable names files the account itself cannot read.
 func copyHomeAsUser(payload map[string]any, username, home, snapshot, previous string) (unreadable string, err error) {
-	args := []string{"-a", "--delete", "--exclude=/" + homeBackupArchives}
+	args := []string{"-a", "--delete"}
+	if payload["ownBackups"] != true {
+		args = append(args, "--exclude=/"+homeBackupArchives)
+	}
 	if containerStoreOut() {
 		args = append(args, "--exclude=/"+containerStore+"/")
 	}
@@ -803,7 +806,7 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 		if err := os.Chmod(home, 0700); err != nil {
 			return nil, err
 		}
-		defer os.Chmod(home, 0)
+		defer closeSuspendedHome(username, home)
 	}
 	// recreate: the account was terminated and built again (worker backup.restore). Its
 	// databases do not exist: they are created first, and a name that exists now (another

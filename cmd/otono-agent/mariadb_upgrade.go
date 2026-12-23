@@ -57,6 +57,7 @@ type mariadbUpgradeStatus struct {
 type mariadbUpgrade struct {
 	data, conf, confDir, work, status string // work: the folder that holds one folder per upgrade
 	panelDB                           string
+	panel                             bool // the panel runs here: it is stopped meanwhile, and its data must be there
 	run                               func(timeout time.Duration, name string, args ...string) (string, error)
 	dump                              func(file string) error // every database, compressed
 	healthy                           func() bool             // the panel answers
@@ -71,7 +72,7 @@ func localMariadbUpgrade() *mariadbUpgrade {
 	db, _ := panelDBName()
 	return &mariadbUpgrade{
 		data: "/var/lib/mysql", conf: "/etc/my.cnf", confDir: "/etc/my.cnf.d", work: "/var/lib/otono-mariadb-upgrade", status: mariadbUpgradeFile,
-		panelDB: db, run: runFor, dump: dumpAllDatabases, panelLogin: panelDBLogin, sleep: time.Sleep,
+		panelDB: db, panel: !isNode(), run: runFor, dump: dumpAllDatabases, panelLogin: panelDBLogin, sleep: time.Sleep,
 		healthy: func() bool { return panelHealthy(selfupdate.Version, 3*time.Minute) },
 		free: func(dir string) uint64 {
 			var st syscall.Statfs_t
@@ -354,7 +355,7 @@ func (m *mariadbUpgrade) prepare(target string, step func(string)) (st mariadbUp
 	if err != nil {
 		return st, err
 	}
-	if m.panelDB == "" || tables[m.panelDB] == 0 {
+	if m.panel && (m.panelDB == "" || tables[m.panelDB] == 0) {
 		return st, errors.New("the panel's own database was not found on this server: nothing is upgraded before that is clear")
 	}
 	// 0711: MariaDB's own user reads the unpacked package in there. What is secret is 0600.
@@ -588,12 +589,12 @@ func (m *mariadbUpgrade) fetch(pkg, version, target, folder string) error {
 	if err != nil {
 		return errors.New("uname: " + arch)
 	}
-	get := func(dir string, want []string, options ...string) error {
+	get := func(dir string, want []string, dnf ...string) error {
 		path := filepath.Join(folder, dir)
 		if err := os.Mkdir(path, 0700); err != nil {
 			return err
 		}
-		args := append([]string{"-q", "-y", "download", "--arch=noarch," + arch, "--destdir=" + path}, options...)
+		args := append(append([]string{"-q", "-y"}, dnf...), "--destdir="+path)
 		if out, err := m.run(30*time.Minute, "dnf", append(args, want...)...); err != nil {
 			return errors.New(lastLines(out, 3))
 		}
@@ -609,10 +610,12 @@ func (m *mariadbUpgrade) fetch(pkg, version, target, folder string) error {
 		}
 		return nil
 	}
-	if err := get("old", old); err != nil {
+	if err := get("old", old, "download", "--arch=noarch,"+arch); err != nil {
 		return fmt.Errorf("the packages of the installed MariaDB %s are needed for the way back, and the repositories do not give them (%w). Install the system updates first, then try again", version, err)
 	}
-	if err := get("new", names, "--resolve"); err != nil {
+	// Not "download --resolve": that keeps the installed version in its sum, and the two conflict.
+	// This asks for the change itself, with whatever else the new version needs, and stops before it.
+	if err := get("new", names, "install", "--downloadonly", "--allowerasing"); err != nil {
 		return fmt.Errorf("packages of MariaDB %s: %w", target, err)
 	}
 	// rpm checks conflicts and disk space here, and changes nothing.

@@ -1135,6 +1135,7 @@ func switchWebStack(target string, sites []map[string]any) (notes []string, err 
 	}
 	webStackSwitching.Store(false)
 	logMark := lswsLogSize()
+	olsLogFolder()
 	stackStep("stopping %s, starting %s", old, target)
 	if err := startStack(target); err != nil {
 		return rollback(err)
@@ -1360,6 +1361,7 @@ func restoreWebStack(old, snapshot string) error {
 	if err := writeStackFile(old); err != nil {
 		return err
 	}
+	olsLogFolder()
 	for _, dir := range phprt.PoolDirs() { // pools put back: their units read them again
 		if pools, _ := filepath.Glob(filepath.Join(dir, "otono-*.conf")); len(pools) > 0 {
 			if err := fpmReload(phprt.ServiceForPoolDir(dir)); err != nil {

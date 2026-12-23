@@ -11,7 +11,7 @@ const size = (n) => {
   return `${Math.ceil(b / 1024)} KB`;
 };
 
-// ---- Administrator: database servers and the version of the panel's own (/dbservers) --------
+// ---- Administrator: database servers and the MariaDB version of each server (/dbservers) ----
 export async function databaseServers(content, ui) {
   const { esc } = ui;
   const { items } = await ui.api('/api/server/database-servers');
@@ -29,11 +29,8 @@ export async function databaseServers(content, ui) {
       '<button class="btn primary" id="dbs-add">Add server</button>',
     ) +
     `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Address</th><th>Administrator</th><th>Connection</th><th>Databases</th><th></th><th></th></tr></thead><tbody><tr><td><strong>This server</strong></td><td class="mono small">localhost</td><td></td><td></td><td></td><td>${own ? '<span class="badge">new databases</span>' : ''}</td><td>${own ? '' : '<button class="btn sm" data-dbs-default="0">Use for new databases</button>'}</td></tr>${rows}</tbody></table></div>
-    <p class="small muted">Databases that exist stay where they are. These work on this server only: MariaDB tuning, the Remote MySQL switch, the database part of the Monitor, and the version below.</p>` +
-    card(
-      'MariaDB version of this server',
-      '<div id="mdb-version"><p class="small muted">Reading the package list…</p></div>',
-    );
+    <p class="small muted">Databases that exist stay where they are. These work on this server only: the Remote MySQL switch and the database part of the Monitor. The version below is the one of the server chosen above.</p>` +
+    card('MariaDB version', '<div id="mdb-version"><p class="small muted">Reading the package list…</p></div>');
 
   const each = (key, fn) =>
     content.querySelectorAll(`[data-dbs-${key}]`).forEach((b) => {
@@ -129,7 +126,7 @@ async function versionCard(box, ui, refresh = false) {
     (d.version ? `<p>Installed: <strong>MariaDB ${esc(d.version)}</strong>, ${ends(d.supportEnds)}.</p>` : '') +
     (d.error ? `<p class="small">${esc(d.error)}</p>` : '') +
     (waiting || d.running
-      ? '<p class="small"><strong>An upgrade is being checked or runs.</strong> The panel goes away for some minutes and comes back by itself. <a href="/jobs">Jobs</a> shows the checks.</p>'
+      ? '<p class="small"><strong>An upgrade is being checked or runs.</strong> On the panel’s own server the panel goes away for some minutes and comes back by itself. <a href="/jobs">Jobs</a> shows the checks.</p>'
       : '') +
     (d.job && d.job.status === 'failed'
       ? `<p class="small"><strong>The last upgrade did not start:</strong> ${esc(d.job.error)}</p>`
@@ -152,7 +149,7 @@ async function versionCard(box, ui, refresh = false) {
     b.onclick = () =>
       ui.openModal(
         `Upgrade MariaDB to ${b.dataset.mdbUp}`,
-        `First the panel checks every table, the disk space, the settings and the packages. Then every site that uses a database on this server, and the panel itself, are offline for some minutes. Every database is dumped and the data folder copied before anything changes; if a step fails, the old version comes back. There is no way to an older version after a success.`,
+        `First the panel checks every table, the disk space, the settings and the packages. Then every site that uses a database on this server${d.panel ? ', and the panel itself,' : ''} is offline for some minutes${d.panel ? '' : ', and the jobs of the panel wait'}. Every database is dumped and the data folder copied before anything changes; if a step fails, the old version comes back. There is no way to an older version after a success.`,
         ui.field('confirm', `Type ${d.server} to confirm`, ''),
         async (v) => {
           await ui.api(

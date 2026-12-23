@@ -43,6 +43,10 @@ func dispatch(req request) (map[string]any, error) {
 		return nodeEnroll(req.Payload)
 	case "node.sign":
 		return nodeSign(req.Payload)
+	case "node.csr": // tls.go
+		return nodeCSR()
+	case "node.cert":
+		return nodeCert(req.Payload)
 	case "node.forget":
 		return nodeForget(req.Payload)
 	case "auth.events":
@@ -73,6 +77,8 @@ func dispatch(req request) (map[string]any, error) {
 		return networkInfo()
 	case "account.shell":
 		return accountShell(req.Payload)
+	case "server.hosting": // server_hosting.go
+		return serverHosting(req.Payload)
 	case "network.hostname":
 		return networkHostname(req.Payload)
 	case "network.resolvers":
@@ -105,6 +111,8 @@ func dispatch(req request) (map[string]any, error) {
 		return softwarePackages(req.Payload)
 	case "dns.cluster.apply":
 		return dnsClusterApply(req.Payload)
+	case "dns.cluster.follow": // dns_follow.go
+		return dnsClusterFollow(req.Payload)
 	case "dns.cluster.info":
 		return dnsClusterInfo(req.Payload)
 	case "dns.public":
@@ -383,6 +391,8 @@ func dispatch(req request) (map[string]any, error) {
 		return databaseRename(req.Payload)
 	case "database.repair":
 		return databaseRepair(req.Payload)
+	case "server.logs": // server_logs.go
+		return readServerLogs(req.Payload)
 	case "database.queries": // db_queries.go
 		return databaseQueries(req.Payload)
 	case "database.query.stop":
@@ -474,6 +484,18 @@ func dispatch(req request) (map[string]any, error) {
 		return mailTLSStatus()
 	case "mail.dkim":
 		return mailDKIM(req.Payload)
+	case "mail.dkim.export": // transfer.go
+		return mailDKIMExport(req.Payload)
+	case "mail.dkim.import":
+		return mailDKIMImport(req.Payload)
+	case "account.transfer.check": // transfer.go
+		return accountTransferCheck(req.Payload)
+	case "mail.spool.pack":
+		return mailSpoolPack(req.Payload)
+	case "mail.spool.unpack":
+		return mailSpoolUnpack(req.Payload)
+	case "mail.spool.drop":
+		return mailSpoolDrop(req.Payload)
 	case "acme.dns.prepare":
 		return acmeDNSPrepare(req.Payload)
 	case "mail.mailbox.delete":

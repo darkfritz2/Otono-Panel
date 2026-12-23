@@ -234,6 +234,9 @@ func (s *Server) whmcs(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// whmcsReason is accounts.suspend_reason of an account that WHMCS suspended.
+const whmcsReason = "Suspended by WHMCS"
+
 // whmcsAccountJob queues suspend, unsuspend or terminate with the status rules of
 // accountAction. It returns an error text, or "" (also when the account is already there:
 // WHMCS repeats its calls).
@@ -244,10 +247,17 @@ func (s *Server) whmcsAccountJob(r *http.Request, accountID int64, action string
 		return "account not found"
 	}
 	pending := map[string]string{"suspend": "suspending", "unsuspend": "unsuspending", "terminate": "terminating"}[action]
+	if action == "suspend" && (status == pending || status == "suspended") {
+		// Its own reason also on an account that is suspended already: one suspended for its bandwidth
+		// would else come back by itself (metricssched/bandwidth.go).
+		if _, err := s.Store.DB.Exec("UPDATE accounts SET suspend_reason=? WHERE id=?", whmcsReason, accountID); err != nil {
+			return err.Error()
+		}
+	}
 	switch {
 	case status == pending, action == "suspend" && status == "suspended", action == "unsuspend" && status == "active":
 		return ""
-	case status == "suspending", status == "unsuspending", status == "terminating":
+	case status == "suspending", status == "unsuspending", status == "terminating", status == "transferring":
 		return "another operation is running on the account"
 	case action == "suspend" && status != "active", action == "unsuspend" && status != "suspended":
 		return "the account is " + status
@@ -257,7 +267,7 @@ func (s *Server) whmcsAccountJob(r *http.Request, accountID int64, action string
 	if reason := s.preHook(r, "pre.account."+action, map[string]any{"accountId": accountID, "domain": domain, "username": username, "source": "whmcs"}); reason != "" {
 		return reason
 	}
-	if _, err := s.Store.DB.Exec("UPDATE accounts SET status=?, updated_at=UTC_TIMESTAMP(3) WHERE id=?", pending, accountID); err != nil {
+	if _, err := s.Store.DB.Exec("UPDATE accounts SET status=?, suspend_reason=IF(?='suspend',?,suspend_reason), updated_at=UTC_TIMESTAMP(3) WHERE id=?", pending, action, whmcsReason, accountID); err != nil {
 		return err.Error()
 	}
 	if err := s.queueAccountJob("account."+action, accountID, map[string]any{"accountId": accountID, "username": username, "homeDir": home, "domain": domain, "previousStatus": status}, false); err != nil {

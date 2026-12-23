@@ -728,7 +728,7 @@ func cronCount(field string, size int) int {
 // ---- Bots ----------------------------------------------------------------------
 
 var (
-	combinedRE = regexp.MustCompile(`^(\S+) \S+ \S+ \[[^\]]*\] "[^"]*" (\d{3}) \S+ "[^"]*" "([^"]*)"`)
+	combinedRE = regexp.MustCompile(`^"?(\S+) \S+ \S+ \[[^\]]*\] "[^"]*" (\d{3}) \S+ "[^"]*" "([^"]*)"`)
 	botRE      = regexp.MustCompile(`(?i)bot|crawl|spider|slurp|scrap|fetch|python-requests|curl/|wget|go-http|java/|headless|httpclient|okhttp|axios`)
 	botNameRE  = regexp.MustCompile(`(?i)([A-Za-z][A-Za-z0-9._-]{1,38}(?:bot|Bot|crawler|Crawler|spider|Spider))`)
 )

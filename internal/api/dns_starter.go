@@ -1,10 +1,18 @@
 package api
 
+import (
+	"fmt"
+	"slices"
+
+	"otonopanel/v3/internal/store"
+	"otonopanel/v3/internal/worker"
+)
+
 // The name servers of a new DNS zone. Its records come from the template (dns_template.go).
 
 // zoneNameservers are the name servers of a new zone: the reseller's own (reseller nil for an
 // administrator's account), else the server's (Server > Hostname & resolvers), else ns1 and ns2
-// of the domain itself.
+// of the domain itself, or as many as there are DNS-only servers.
 func (s *Server) zoneNameservers(domain, resellerNS1, resellerNS2 string) []string {
 	if resellerNS1 != "" || resellerNS2 != "" {
 		if resellerNS1 == "" {
@@ -18,7 +26,11 @@ func (s *Server) zoneNameservers(domain, resellerNS1, resellerNS2 string) []stri
 	if servers := s.serverNameservers(); len(servers) > 0 {
 		return servers
 	}
-	return []string{"ns1." + domain, "ns2." + domain}
+	names := []string{}
+	for i := range max(2, len(s.dnsOnlyAddresses())) {
+		names = append(names, fmt.Sprintf("ns%d.%s", i+1, domain))
+	}
+	return names
 }
 
 // serverNameservers reads the saved list. Before the panel kept it in its settings, only the
@@ -48,6 +60,33 @@ func (s *Server) serverNameservers() []string {
 		}
 	}
 	return out
+}
+
+// dnsOnlyAddresses are the servers that only answer DNS: those named in the installer, also before
+// they have joined, then the others.
+func (s *Server) dnsOnlyAddresses() []string {
+	out := s.plannedDNS()
+	rows, err := s.Store.DB.Query("SELECT address FROM nodes WHERE role=? AND status<>'joining' ORDER BY id", store.DNSRole)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var address string
+		if rows.Scan(&address) == nil && worker.PublicAddress(address) != "" && !slices.Contains(out, address) {
+			out = append(out, address)
+		}
+	}
+	return out
+}
+
+// nameserverAddresses are the addresses that name servers inside a new zone get, in order: the
+// DNS-only servers, else the account's own.
+func (s *Server) nameserverAddresses(ip string) []string {
+	if servers := s.dnsOnlyAddresses(); len(servers) > 0 {
+		return servers
+	}
+	return []string{ip}
 }
 
 const nameserversKey = "dns.nameservers"

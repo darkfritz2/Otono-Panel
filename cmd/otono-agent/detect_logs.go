@@ -217,7 +217,7 @@ func detectMail(payload map[string]any) (map[string]any, error) {
 
 // detectLogRe is accessLogRe (web_stats.go) with Apache's \" escapes allowed inside the
 // quoted fields: a quote in the URL must not hide the request from the checks.
-var detectLogRe = regexp.MustCompile(`^(\S+) \S+ \S+ \[([^\]]+)\] "((?:[^"\\]|\\.)*)" ([0-9]{3}) (\S+)`)
+var detectLogRe = regexp.MustCompile(`^"?(\S+) \S+ \S+ \[([^\]]+)\] "((?:[^"\\]|\\.)*)" ([0-9]{3}) (\S+)`)
 
 // normalPath decodes and tidies a request path the way the web server does before it
 // picks a file: %xx decoded, repeated and trailing slashes dropped. Case is kept: the

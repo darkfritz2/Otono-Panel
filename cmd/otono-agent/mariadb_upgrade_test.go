@@ -36,7 +36,7 @@ func newFakeServer(t *testing.T) *fakeServer {
 	root := t.TempDir()
 	f := &fakeServer{version: "10.11.19", active: true, healthy: true, fail: map[string]string{}, answer: map[string]string{}}
 	f.m = &mariadbUpgrade{data: filepath.Join(root, "mysql"), conf: filepath.Join(root, "my.cnf"), confDir: filepath.Join(root, "my.cnf.d"),
-		work: filepath.Join(root, "upgrade"), status: filepath.Join(root, "agent", "status.json"), panelDB: "otono_v3", run: f.run,
+		work: filepath.Join(root, "upgrade"), status: filepath.Join(root, "agent", "status.json"), panelDB: "otono_v3", panel: true, run: f.run,
 		sleep: func(time.Duration) {}, free: func(string) uint64 { return 1 << 40 }, healthy: func() bool { return f.healthy },
 		panelLogin: func(string) error { return f.loginErr },
 		dump:       func(file string) error { return os.WriteFile(file, []byte("dump"), 0600) }}
@@ -90,12 +90,12 @@ func (f *fakeServer) run(_ time.Duration, name string, args ...string) (string, 
 		return "x86_64", nil
 	case name == "rpmkeys":
 		return args[1] + ": digests signatures OK", nil
+	case name == "dnf" && has("--resolve"): // as dnf 4 answers when both versions are packages of the system
+		return "package mariadb11.8-common conflicts with mariadb-common-any provided by mariadb-common", no
 	case name == "dnf" && has("download"):
 		i := slices.IndexFunc(args, func(a string) bool { return strings.HasPrefix(a, "--destdir=") })
 		for _, pkg := range args[i+1:] {
-			if pkg != "--resolve" {
-				_ = os.WriteFile(filepath.Join(strings.TrimPrefix(args[i], "--destdir="), pkg+".rpm"), nil, 0600)
-			}
+			_ = os.WriteFile(filepath.Join(strings.TrimPrefix(args[i], "--destdir="), pkg+".rpm"), nil, 0600)
 		}
 	case name == "dnf" && has("tsflags=test"):
 		return "Installing:\n mariadb11.8 x86_64 3:11.8.9-1 @commandline 1 M\nRemoving dependent packages:\n mariadb x86_64 3:10.11.19-1 @appstream 1 M\n\nTransaction Summary", nil
@@ -290,6 +290,27 @@ func TestMariadbUpgradeGoesBack(t *testing.T) {
 				t.Errorf("folder kept: %v", fileExists(st.Folder))
 			}
 		})
+	}
+}
+
+// A server beside the panel's: no panel to stop, and no panel database to look for.
+func TestMariadbUpgradeOnAnotherServer(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		f := newFakeServer(t)
+		f.m.panel, f.m.panelDB, f.healthy = false, "", false
+		f.m.panelLogin = func(string) error { return errors.New("no panel here") }
+		st := f.prepared(t)
+		want := "ok"
+		if broken {
+			want, f.fail["mariadb-upgrade"] = "rolled_back", "FATAL"
+		}
+		f.m.apply()
+		if got, _ := f.m.readStatus(); got.State != want {
+			t.Errorf("%+v", got)
+		}
+		if f.did("systemctl stop otonod") != -1 || f.did("systemctl start otonod") != -1 || strings.Contains(strings.Join(f.m.manual(st), "\n"), "otonod") {
+			t.Error("it speaks of a panel this server does not have")
+		}
 	}
 }
 

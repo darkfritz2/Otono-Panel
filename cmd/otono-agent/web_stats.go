@@ -15,7 +15,8 @@ import (
 	"time"
 )
 
-var accessLogRe = regexp.MustCompile(`^(\S+) \S+ \S+ \[([^\]]+)\] "([^"]*)" ([0-9]{3}) (\S+) "([^"]*)" "([^"]*)"`)
+// The quote at the start: OpenLiteSpeed wrote one around each line with the panel's first configs.
+var accessLogRe = regexp.MustCompile(`^"?(\S+) \S+ \S+ \[([^\]]+)\] "([^"]*)" ([0-9]{3}) (\S+) "([^"]*)" "([^"]*)"`)
 
 // dailyStat is one day of a site's traffic.
 type dailyStat struct {

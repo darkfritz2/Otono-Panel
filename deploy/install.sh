@@ -3,10 +3,23 @@ set -euo pipefail
 # Otono Panel v3 installer for AlmaLinux 10.
 #
 # Usage:
-#   ./deploy/install.sh                 # full install
+#   ./deploy/install.sh                 # the panel alone; its setup wizard asks for the rest at
+#                                         # the first sign-in in the browser
 #   ./deploy/install.sh --check         # preflight only
-#   ./deploy/install.sh --panel-only    # the panel without mailboxes, DNS and FTP: accounts go to
-#                                         # other servers (Servers > Add server). First install only
+#
+# Without the wizard, on a first install (--all or --panel-only, the others as needed):
+#   --all                                 # everything on this server: web, mail, DNS, FTP, databases
+#   --panel-only                          # the panel without mailboxes, DNS and FTP: accounts go to
+#                                         # other servers (Servers > Add server)
+#   --account-servers=203.0.113.7,203.0.113.8  # with --panel-only: the Servers page then has a
+#                                         # command for each
+#   --dns=local                           # the servers that hold the accounts answer DNS: port 53 is
+#                                         # opened there
+#   --dns-servers=203.0.113.5,203.0.113.6 # DNS on these servers: the Servers page then has a command
+#                                         # for each
+#   --hostname=panel.example.com          # the server's name
+#   --email=admin@example.com             # the administrator's address
+#
 #   OTONO_INSTALL_PACKAGES=0 ./deploy/install.sh
 #   OTONO_RELEASE_URL=https://updates.example.com/otono ./deploy/install.sh
 #                                         # signed release binaries instead of a Go build
@@ -23,13 +36,24 @@ set -euo pipefail
 # administrator or database password is embedded in this script.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CHECK_ONLY=0 PANEL_ONLY=0
-case "${1:-}" in
-  "") ;;
-  --check) CHECK_ONLY=1 ;;
-  --panel-only) PANEL_ONLY=1 ;;
-  *) echo "usage: install.sh [--check | --panel-only]" >&2; exit 1 ;;
-esac
+CHECK_ONLY=0 PANEL_ONLY=0 ALL=0
+DNS_CHOSEN=0 DNS_SERVERS="" ACCOUNT_SERVERS="" NEW_HOSTNAME="" NEW_EMAIL=""
+usage="usage: install.sh [--check] [--all | --panel-only [--account-servers=IP,IP,...]]
+  [--dns=local | --dns-servers=IP,IP,...] [--hostname=NAME] [--email=ADDRESS]
+Without --all or --panel-only the setup wizard asks at the first sign-in."
+for option in "$@"; do
+  case "$option" in
+    --check) CHECK_ONLY=1 ;;
+    --all) ALL=1 ;;
+    --panel-only) PANEL_ONLY=1 ;;
+    --account-servers=?*) ACCOUNT_SERVERS="${option#*=}" ;;
+    --hostname=?*) NEW_HOSTNAME="${option#*=}" ;;
+    --email=?*) NEW_EMAIL="${option#*=}" ;;
+    --dns=local) DNS_CHOSEN=1 ;;
+    --dns-servers=?*) DNS_CHOSEN=1 DNS_SERVERS="${option#*=}" ;;
+    *) echo "$usage" >&2; exit 1 ;;
+  esac
+done
 
 log() { printf '\033[1;36m[otono]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[otono] error:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -43,7 +67,12 @@ die() { printf '\033[1;31m[otono] error:\033[0m %s\n' "$*" >&2; exit 1; }
 NODE="${OTONO_NODE:-0}"
 [[ "$NODE" == 1 || "$(cat /etc/otono/role 2>/dev/null)" != node ]] ||
   die "this server is a node of a panel on another machine: a panel cannot be installed over it"
+# OTONO_DNS_ONLY=1 (join.sh too): that server only answers DNS. A name server and the agent, no more.
+DNS_ONLY=0
+[[ "$NODE" != 1 ]] || DNS_ONLY="${OTONO_DNS_ONLY:-0}"
 if [[ "$NODE" == 1 ]]; then
+  [[ $DNS_CHOSEN -eq 0 ]] || die "where DNS runs is chosen in the panel for a server that joins one"
+  [[ $ALL -eq 0 && -z "$ACCOUNT_SERVERS$NEW_HOSTNAME$NEW_EMAIL" ]] || die "a server that joins a panel takes no options"
   [[ $PANEL_ONLY -eq 0 ]] || die "a server that joins a panel hosts accounts: leave out --panel-only"
   [[ ! -f /etc/otono/v3.env ]] || die "this server runs a panel of its own: it cannot join another one"
   [[ -f "${ROOT}/bin/otono-agent" ]] || die "the agent program is missing in ${ROOT}/bin: start again with the command from the panel"
@@ -57,7 +86,9 @@ USE_RELEASE=0
 if [[ $CHECK_ONLY -eq 1 ]]; then
   hosting="dovecot named"
   if grep -qs '^OTONO_PANEL_ONLY=1' /etc/otono/v3.env; then hosting=""; fi
-  for cmd in go mysql httpd php-fpm postfix $hosting rclone openssl rsync tar; do
+  programs="go mysql httpd php-fpm postfix $hosting rclone openssl rsync tar"
+  [[ ! -f /etc/otono/dns-only ]] || programs="named openssl rsync tar"
+  for cmd in $programs; do
     if command -v "$cmd" >/dev/null 2>&1; then log "ok: $cmd"; else log "missing: $cmd"; fi
   done
   exit 0
@@ -71,11 +102,32 @@ random() { openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | cut -c "1-$1"; }
 # The settings of an earlier run, so that the database keeps the password the panel knows.
 env_value() { [[ ! -f "$ENV_FILE" ]] || sed -n "s/^$1=//p" "$ENV_FILE" | head -n 1 | sed "s/^[\"']//; s/[\"']\$//"; }
 DSN="$(env_value OTONO_DB_DSN)"
-# Kept in v3.env: a later run without the option must not bring the other services in.
-ASKED_PANEL_ONLY=$PANEL_ONLY
-# The marker holds it until v3.env is written, for a run that stops while it installs packages.
-PANEL_ONLY_MARK=/etc/otono/panel-only
-if [[ "$(env_value OTONO_PANEL_ONLY)" == 1 || ("$NODE" != 1 && -z "$DSN" && -e "$PANEL_ONLY_MARK") ]]; then PANEL_ONLY=1; fi
+# --- what this server is for ---
+# WIZARD=1: only the panel is installed, as with --panel-only, and its setup wizard asks for the rest.
+[[ $ALL -eq 0 || $PANEL_ONLY -eq 0 ]] || die "--all and --panel-only exclude each other"
+[[ -z "$ACCOUNT_SERVERS" || $PANEL_ONLY -eq 1 ]] || die "--account-servers goes with --panel-only"
+[[ $DNS_CHOSEN -eq 0 || $((ALL + PANEL_ONLY)) -eq 1 || "$NODE" == 1 || -n "$DSN" ]] ||
+  die "say what this server is for as well: --all or --panel-only. Without any of these the setup wizard asks in the browser"
+ASKED_ALL=$ALL ASKED_PANEL_ONLY=$PANEL_ONLY WIZARD=0
+# Holds the choice until v3.env is written, for a run that stops while it installs packages.
+CHOICE_FILE=/etc/otono/install-choice
+if [[ "$NODE" != 1 ]]; then
+  if [[ -n "$DSN" ]]; then # v3.env keeps it: a later run without options must not bring other services in
+    PANEL_ONLY="$(env_value OTONO_PANEL_ONLY)" PANEL_ONLY="${PANEL_ONLY:-0}"
+    [[ "$(env_value OTONO_SETUP)" != wizard ]] || WIZARD=1
+  elif [[ $((ALL + PANEL_ONLY)) -eq 0 ]]; then
+    chosen() { [[ ! -f "$CHOICE_FILE" ]] || sed -n "s/^$1=//p" "$CHOICE_FILE"; }
+    case "$(chosen mode)" in
+      all) ;;
+      panel-only) PANEL_ONLY=1 ;;
+      *) WIZARD=1 PANEL_ONLY=1 ;;
+    esac
+    if [[ $WIZARD -eq 0 ]]; then
+      ACCOUNT_SERVERS="$(chosen account-servers)" DNS_SERVERS="$(chosen dns-servers)" DNS_CHOSEN="$(chosen dns)"
+    fi
+    NEW_EMAIL="${NEW_EMAIL:-$(chosen email)}"
+  fi
+fi
 if [[ -n "$DSN" ]]; then
   [[ "$DSN" =~ ^([A-Za-z0-9_]+):(.+)@tcp\((127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?\)/([A-Za-z0-9_]+)(\?.*)?$ ]] ||
     die "cannot read OTONO_DB_DSN in $ENV_FILE, or its database is on another server: this script installs a panel with a local one"
@@ -91,6 +143,24 @@ fi
 ADMIN_PASS="${OTONO_ADMIN_PASSWORD:-$(env_value OTONO_ADMIN_PASSWORD)}"
 ADMIN_PASS="${ADMIN_PASS:-$(random 24)}"
 ADMIN_EMAIL="${OTONO_ADMIN_EMAIL:-admin@$(hostname -f 2>/dev/null || hostname)}"
+if [[ -n "$NEW_EMAIL" ]]; then
+  [[ "$NEW_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die "--email: $NEW_EMAIL is not an e-mail address"
+  ADMIN_EMAIL="$NEW_EMAIL"
+fi
+if [[ -n "$NEW_HOSTNAME" ]]; then
+  NEW_HOSTNAME="${NEW_HOSTNAME,,}"
+  [[ ${#NEW_HOSTNAME} -le 253 && "$NEW_HOSTNAME" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$ ]] ||
+    die "--hostname must be a full name such as panel.example.com"
+  [[ -n "$NEW_EMAIL${OTONO_ADMIN_EMAIL:-}" ]] || ADMIN_EMAIL="admin@$NEW_HOSTNAME"
+fi
+# The same command again after a run that stopped half way is fine.
+if [[ -n "$DSN" ]]; then
+  [[ -z "$ACCOUNT_SERVERS" || "$ACCOUNT_SERVERS" == "$(env_value OTONO_ACCOUNT_SERVERS)" ]] &&
+    [[ -z "$NEW_HOSTNAME" || "$NEW_HOSTNAME" == "$(hostname -f 2>/dev/null || hostname)" ]] &&
+    [[ -z "$NEW_EMAIL" || "$NEW_EMAIL" == "$(env_value OTONO_ADMIN_EMAIL)" ]] ||
+    die "--account-servers, --hostname and --email are for a first install: change these in the panel"
+  NEW_HOSTNAME=""
+fi
 [[ ${#ADMIN_PASS} -ge 16 ]] || die "OTONO_ADMIN_PASSWORD must be at least 16 characters"
 # Both go into v3.env, the first into SQL as well.
 for value in "$DB_PASS" "$ADMIN_PASS"; do
@@ -103,12 +173,50 @@ PUBLIC_HOST="$(hostname -I | awk '{print $1}')"
 # The panel ports speak HTTPS (a self-signed certificate until one is installed).
 PUBLIC_URL="${OTONO_PUBLIC_URL:-https://${PUBLIC_HOST}:2087}"
 
+# --- where DNS runs ---
+# "local": this server answers for the domains. Separate servers: each gets one command from the
+# panel's Servers page and then copies the zones by itself.
+valid_ip() { # valid_ip ADDRESS [internal]: a public address, or with "internal" also a private one
+  local part groups
+  if [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+    for part in "${BASH_REMATCH[@]:1}"; do [[ $((10#$part)) -le 255 && ("$part" == 0 || "$part" != 0*) ]] || return 1; done
+    [[ ! "$1" =~ ^(0|127|169\.254|22[4-9]|2[3-5][0-9])\. ]] || return 1
+    [[ "${2:-}" == internal || ! "$1" =~ ^(10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\. ]]
+  else
+    # Not with getent: it knows no IPv6 address on a server that has none itself.
+    [[ "$1" =~ ^[0-9a-fA-F]{1,4}(::?[0-9a-fA-F]{1,4})*(::)?$ && "$1" != *::*::* && ! "$1" =~ ^[fF][eEfF] ]] || return 1
+    [[ "${2:-}" == internal || ! "$1" =~ ^[fF][cCdD] ]] || return 1
+    groups="${1//[^:]/}" # its colons
+    if [[ "$1" == *::* ]]; then [[ ${#groups} -le 7 ]]; else [[ ${#groups} -eq 7 ]]; fi
+  fi
+}
+# check_servers OPTION LIST TAKEN MAX [internal]: stops at an address that cannot be used.
+check_servers() {
+  local ip seen="$3" list
+  IFS=, read -r -a list <<<"$2"
+  [[ ${#list[@]} -le $4 ]] || die "$1: at most $4 servers"
+  for ip in "${list[@]}"; do
+    valid_ip "$ip" "${5:-}" || die "$1: $ip is not a$([[ "${5:-}" == internal ]] && echo "n" || echo " public") IP address"
+    [[ " $(hostname -I) " != *" $ip "* ]] || die "$1: $ip is this server"
+    [[ ",$seen," != *",$ip,"* ]] || die "$1: $ip is there twice"
+    seen+=",$ip"
+  done
+}
+if [[ -n "$DSN" ]]; then
+  [[ -z "$DNS_SERVERS" || "$DNS_SERVERS" == "$(env_value OTONO_DNS_SERVERS)" ]] ||
+    die "this panel is installed already: add a DNS server on its Servers page (Add server, DNS only)"
+  DNS_SERVERS="$(env_value OTONO_DNS_SERVERS)" # for a run that goes on after one that stopped
+  ACCOUNT_SERVERS="$(env_value OTONO_ACCOUNT_SERVERS)"
+fi
+[[ -z "$ACCOUNT_SERVERS" ]] || check_servers --account-servers "$ACCOUNT_SERVERS" "" 50 internal
+[[ -z "$DNS_SERVERS" ]] || check_servers --dns-servers "$DNS_SERVERS" "$ACCOUNT_SERVERS" 19
+
 PACKAGES=(
   curl jq tar rsync openssl ca-certificates policycoreutils policycoreutils-python-utils
   mariadb-server
   httpd mod_ssl nginx-filesystem php php-fpm php-cli php-mysqlnd php-mbstring php-gd php-xml php-zip php-json php-opcache php-intl php-bcmath
   postfix
-  bind-utils rclone certbot
+  bind-utils rclone certbot nfs-utils
   firewalld
 )
 # PHP stays on a server for the panel only: its versions and settings are the list the other servers follow.
@@ -116,6 +224,11 @@ HOSTING_SERVICES=()
 if [[ $PANEL_ONLY -eq 0 ]]; then
   PACKAGES+=(dovecot dovecot-pigeonhole bind pure-ftpd)
   HOSTING_SERVICES=(named dovecot pure-ftpd)
+fi
+BASE_SERVICES=(httpd php-fpm postfix)
+if [[ $DNS_ONLY -eq 1 ]]; then
+  PACKAGES=(curl jq tar rsync openssl ca-certificates policycoreutils policycoreutils-python-utils bind bind-utils firewalld)
+  BASE_SERVICES=() HOSTING_SERVICES=(named)
 fi
 [[ $USE_RELEASE -eq 1 || "$NODE" == 1 ]] || PACKAGES+=(go)
 
@@ -152,13 +265,31 @@ open_ssh_ports() {
 }
 
 # Before any package: a panel that works keeps the services it has.
-if [[ $ASKED_PANEL_ONLY -eq 1 && -n "$DSN" && "$(env_value OTONO_PANEL_ONLY)" != 1 ]]; then
+if [[ $ASKED_PANEL_ONLY -eq 1 && -n "$DSN" && $PANEL_ONLY -ne 1 ]]; then
   die "this server was installed with all services: --panel-only is for a new server. To keep accounts off this one, use the switch on the Servers page"
 fi
-if [[ $PANEL_ONLY -eq 1 && -z "$DSN" ]]; then
-  log "installing a server for the panel only; to have all services instead, remove $PANEL_ONLY_MARK and start again"
+if [[ $ASKED_ALL -eq 1 && -n "$DSN" && $PANEL_ONLY -eq 1 ]]; then
+  die "this server has the panel only: run this without --all, then use Servers > Host accounts here too (or the setup wizard, when it is still open)"
+fi
+if [[ "$NODE" != 1 && -z "$DSN" ]]; then
+  choice=all
+  [[ $PANEL_ONLY -eq 0 ]] || choice=panel-only
+  [[ $WIZARD -eq 0 ]] || choice=wizard
+  case "$choice" in
+    all) log "installing the panel and all services" ;;
+    panel-only) log "installing a server for the panel only" ;;
+    wizard) log "installing the panel; its setup wizard asks for the rest in the browser" ;;
+  esac
   install -d -m 0750 /etc/otono
-  touch "$PANEL_ONLY_MARK"
+  printf 'mode=%s\naccount-servers=%s\ndns=%s\ndns-servers=%s\nemail=%s\n' \
+    "$choice" "$ACCOUNT_SERVERS" "$DNS_CHOSEN" "$DNS_SERVERS" "$NEW_EMAIL" > "$CHOICE_FILE"
+fi
+
+if [[ -n "$NEW_HOSTNAME" ]]; then
+  hostnamectl set-hostname "$NEW_HOSTNAME"
+  # As the panel does it (network.hostname): the name maps to this server's address.
+  hosts="$(grep -v '# otono-hostname$' /etc/hosts || true)"
+  printf '%s\n%s %s %s # otono-hostname\n' "$hosts" "$PUBLIC_HOST" "$NEW_HOSTNAME" "${NEW_HOSTNAME%%.*}" > /etc/hosts
 fi
 
 if [[ "${OTONO_INSTALL_PACKAGES:-1}" == "1" ]]; then
@@ -176,7 +307,7 @@ if [[ "${OTONO_INSTALL_PACKAGES:-1}" == "1" ]]; then
   install_missing "${PACKAGES[@]}"
   # At once: the package turns firewalld on at the next boot, also when this run stops before that.
   [[ $FW_NEW -eq 0 ]] || open_ssh_ports
-  [[ $PANEL_ONLY -eq 1 ]] || install_missing opendkim opendkim-tools phpMyAdmin 2>/dev/null || \
+  [[ $PANEL_ONLY -eq 1 || $DNS_ONLY -eq 1 ]] || install_missing opendkim opendkim-tools phpMyAdmin 2>/dev/null || \
     log "warning: opendkim/phpMyAdmin not installed; mail DKIM or phpMyAdmin will be unavailable"
 fi
 
@@ -187,11 +318,11 @@ if [[ $USE_RELEASE -eq 0 && "$NODE" != 1 ]]; then
   log "Go: $("$GO_BIN" version | awk '{print $3}')"
 fi
 
-systemctl enable --now mariadb
+[[ $DNS_ONLY -eq 1 ]] || systemctl enable --now mariadb
 # A panel user exists only after otonod ran once: from then on this is an update.
 # Errors stop the script: a database that does not answer must not pass for an empty one.
 USERS=0
-if [[ "$(mysql -uroot -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_NAME}' AND table_name='users'")" != 0 ]]; then
+if [[ $DNS_ONLY -eq 0 && "$(mysql -uroot -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_NAME}' AND table_name='users'")" != 0 ]]; then
   USERS="$(mysql -uroot -N -B -e "SELECT COUNT(*) FROM \`${DB_NAME}\`.users")"
 fi
 INSTALLED=0
@@ -208,15 +339,19 @@ install -d -o root -g otono -m 0750 /opt/otono-v3 /etc/otono
 if [[ $INSTALLED -eq 0 ]]; then
   install -d -o root -g otono -m 0750 /etc/otono /etc/otono/accounts /etc/otono/nodes /etc/otono/mail /etc/otono/skeleton
   install -d -o root -g root -m 0700 /etc/otono/ssl
+  # The agent reads it when it starts (dns_only.go).
+  if [[ $DNS_ONLY -eq 1 ]]; then touch /etc/otono/dns-only; else rm -f /etc/otono/dns-only; fi
   # Web stack: Apache answers on 80/443 itself. NGINX + Apache can be chosen later under
   # Server configuration -> Web server. The agent renders the Listen lines and the
   # phpMyAdmin/webmail hosts when it starts.
-  [[ -f /etc/otono/web-stack ]] || echo apache > /etc/otono/web-stack
-  # Webmail answers on 2090 (Apache or NGINX): the web server domain may bind it.
-  semanage port -a -t http_port_t -p tcp 2090 2>/dev/null || true
   install -d -o root -g otono -m 0750 /run/otono /var/lib/otono /var/log/otono /var/backups
-  install -d -o root -g nginx -m 0750 /var/cache/nginx
-  install -d -o nginx -g nginx -m 0750 /var/cache/nginx/otono
+  if [[ $DNS_ONLY -eq 0 ]]; then
+    [[ -f /etc/otono/web-stack ]] || echo apache > /etc/otono/web-stack
+    # Webmail answers on 2090 (Apache or NGINX): the web server domain may bind it.
+    semanage port -a -t http_port_t -p tcp 2090 2>/dev/null || true
+    install -d -o root -g nginx -m 0750 /var/cache/nginx
+    install -d -o nginx -g nginx -m 0750 /var/cache/nginx/otono
+  fi
   install -d -o root -g otono -m 0750 /var/backups/otono
   install -d -o root -g otono -m 0750 /var/backups/otono/encrypted /var/backups/otono/archives /var/backups/otono/partials
   install -m 0644 "${ROOT}/deploy/otono-tmpfiles.conf" /etc/tmpfiles.d/otono.conf
@@ -239,6 +374,10 @@ OTONO_ADMIN_EMAIL=${ADMIN_EMAIL}
 OTONO_COMPANY=Otono Hosting
 OTONO_GEOIP_DB=/var/lib/otono/geoip/dbip-country-lite.mmdb
 OTONO_PANEL_ONLY=${PANEL_ONLY}
+OTONO_ACCOUNT_SERVERS=${ACCOUNT_SERVERS}
+OTONO_DNS_SERVERS=${DNS_SERVERS}
+OTONO_DNS_OPEN=$([[ $DNS_CHOSEN -eq 1 && -z "$DNS_SERVERS" ]] && echo 1 || echo 0)
+OTONO_SETUP=$([[ $WIZARD -eq 1 ]] && echo wizard || echo done)
 EOF
     )
   else
@@ -250,7 +389,7 @@ EOF
   chown root:otono "${ENV_FILE}.new"
   chmod 0640 "${ENV_FILE}.new"
   mv -f "${ENV_FILE}.new" "$ENV_FILE"
-  rm -f "$PANEL_ONLY_MARK"
+  rm -f "$CHOICE_FILE"
 
   log "creating database"
   mysql -uroot <<SQL
@@ -271,6 +410,12 @@ open_admin_ports() {
         fw --add-rich-rule="rule family=${family} source address=${src} port port=${port} protocol=tcp accept"
       done
     done
+    # The other servers fetch their installation from the panel.
+    for src in ${DNS_SERVERS//,/ } ${ACCOUNT_SERVERS//,/ }; do
+      family=ipv4
+      [[ "$src" == *:* ]] && family=ipv6
+      fw --add-rich-rule="rule family=${family} source address=${src} port port=2087 protocol=tcp accept"
+    done
     # An earlier run without OTONO_ADMIN_ALLOW opened them to everyone.
     for port in 2087 2089; do
       fw --remove-port=${port}/tcp 2>/dev/null || true
@@ -290,22 +435,26 @@ if [[ $INSTALLED -eq 0 ]]; then
   open_ssh_ports
   # The account panel (2083) is for customers anywhere. The administrator panel (2087) and the
   # LiteSpeed WebAdmin gate (2089) are opened only to OTONO_ADMIN_ALLOW when it is set.
-  fw --add-service=http
-  fw --add-service=https
+  if [[ $DNS_ONLY -eq 0 ]]; then
+    fw --add-service=http
+    fw --add-service=https
+  fi
   # The panels are on the panel's server; a node's agent port is opened by join.sh, to the
   # panel's address only.
   if [[ "$NODE" != 1 ]]; then
     fw --add-port=2083/tcp
     open_admin_ports
-  else
-    # Nobody opens a node's ports by hand: mail and FTP of its accounts must work. Only the
+  fi
+  if [[ $DNS_ONLY -eq 0 && $PANEL_ONLY -eq 0 ]]; then # port 53 of a DNS server is opened by the panel, once it has zones
+    # Nobody opens these by hand: mail and FTP of the accounts must work (the same list as
+    # hostingPorts, cmd/otono-agent/server_hosting.go). Only the
     # encrypted mailbox ports (993, 995); FTP takes TLS only. Postfix answers other machines
     # from the first mail domain on. 30000-30100: PassivePortRange (cmd/otono-agent/ftp.go).
     for port in 25 465 587 993 995 21 30000-30100; do fw --add-port="${port}/tcp"; done
   fi
 
   log "initializing services"
-  systemctl enable --now firewalld httpd php-fpm postfix "${HOSTING_SERVICES[@]}"
+  systemctl enable --now firewalld "${BASE_SERVICES[@]}" "${HOSTING_SERVICES[@]}"
 elif [[ -n "${OTONO_ADMIN_ALLOW:-}" ]]; then
   if [[ $FW_RUNNING -eq 1 ]]; then open_admin_ports; else log "warning: firewalld does not run; OTONO_ADMIN_ALLOW was not applied"; fi
 fi
@@ -424,6 +573,12 @@ curl -fsk "$HEALTH_URL" >/dev/null 2>&1 ||
   die "the panel did not answer (journalctl -u otonod). The administrator's password is OTONO_ADMIN_PASSWORD in $ENV_FILE; delete that line once you can sign in"
 [[ $INSTALLED -eq 1 ]] || sed -i '/^OTONO_ADMIN_PASSWORD=/d' "$ENV_FILE"
 
+# --dns=local on a server with accounts: its name server answers everybody (Zone cluster > Open).
+if [[ $INSTALLED -eq 0 && $PANEL_ONLY -eq 0 && "$(env_value OTONO_DNS_OPEN)" == 1 ]]; then
+  /usr/local/bin/otono api -X POST server/dns-public '{}' >/dev/null ||
+    log "warning: port 53 is not open yet: use the DNS page of the panel"
+fi
+
 # phpMyAdmin, webmail and the catch-all hosts come from the agent for every web stack
 # (00-otono-stack.conf in /etc/httpd/conf.d, and in /etc/nginx/conf.d with NGINX in front).
 
@@ -441,9 +596,18 @@ echo "Administrator:  admin"
 echo "Password:       ${ADMIN_PASS}   (shown once; not stored on the server)"
 echo "Certificate:    self-signed; set OTONO_TLS_CERT/OTONO_TLS_KEY in /etc/otono/v3.env for your own"
 echo
+if [[ $WIZARD -eq 1 && $INSTALLED -eq 0 ]]; then
+  echo "Sign in there: the setup wizard asks what this server is for and installs the rest."
+  exit 0
+fi
 echo "Post-install:"
-if [[ $PANEL_ONLY -eq 1 ]]; then
+if [[ $PANEL_ONLY -eq 1 && -n "$ACCOUNT_SERVERS" ]]; then
+  echo "  Servers for accounts ${ACCOUNT_SERVERS//,/, }: Servers in the panel shows each one with the command to paste into it"
+elif [[ $PANEL_ONLY -eq 1 ]]; then
   echo "  This server is for the panel only. Before the first account: Servers > Add server"
+fi
+if [[ -n "$DNS_SERVERS" ]]; then
+  echo "  DNS servers ${DNS_SERVERS//,/, }: Servers in the panel shows each one with the command to paste into it"
 fi
 echo "  1. configure mail/DNS/FTP modules from the panel or module docs"
 echo "  2. run deploy/install.sh --check on the node at any time"

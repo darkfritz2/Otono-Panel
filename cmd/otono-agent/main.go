@@ -144,6 +144,13 @@ func main() {
 	if err := ensureTOTPKey(); err != nil {
 		log.Printf("totp key: %v", err)
 	}
+	if dnsOnly() { // the rest of this function is about web, mail and databases
+		go startAgentTLS()
+		go csfRecover()
+		go watchdogLoop()
+		serveSocket()
+		return
+	}
 	recoverMariadbUpgrade()
 	dropCutFetches()      // backup_remote.go
 	restoreLiftedQuotas() // a restore cut off half way (quota_lift.go)
@@ -163,7 +170,10 @@ func main() {
 	// below.
 	ensureFPMRuntimeDirKept()
 	go func() {
-		for range time.Tick(5 * time.Minute) {
+		for {
+			olsLogFolder()
+			dropOldFetches()
+			time.Sleep(5 * time.Minute)
 			refreshUpdatedFPMs()
 		}
 	}()
@@ -273,15 +283,6 @@ func main() {
 		}
 	}()
 	resticCleanStart()
-	socket := os.Getenv("OTONO_AGENT_SOCKET")
-	if socket == "" {
-		socket = "/run/otono/agent.sock"
-	}
-	hostname, _ := os.Hostname()
-	_ = layout.Default().WriteNode(hostname, "control", "unix://"+socket)
-	if err := os.MkdirAll(filepath.Dir(socket), 0750); err != nil {
-		log.Fatal(err)
-	}
 	_ = os.MkdirAll("/var/spool/postfix/private", 0700)
 	filterSocket := "/var/spool/postfix/private/otono-filter"
 	_ = os.Remove(filterSocket)
@@ -327,6 +328,20 @@ func main() {
 			}
 		}
 	}()
+	serveSocket()
+}
+
+// serveSocket answers the panel on the Unix socket. It does not return.
+func serveSocket() {
+	socket := os.Getenv("OTONO_AGENT_SOCKET")
+	if socket == "" {
+		socket = "/run/otono/agent.sock"
+	}
+	hostname, _ := os.Hostname()
+	_ = layout.Default().WriteNode(hostname, "control", "unix://"+socket)
+	if err := os.MkdirAll(filepath.Dir(socket), 0750); err != nil {
+		log.Fatal(err)
+	}
 	_ = os.Remove(socket)
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
@@ -443,6 +458,10 @@ func serve(conn net.Conn, allow map[string]bool, maxLine int) {
 	}
 	if err := opDenied(denyOpsFile, req.Op); err != nil {
 		log.Printf("refused: %v", err)
+		write(conn, response{Error: err.Error()})
+		return
+	}
+	if err := dnsOnlyDenied(req.Op); err != nil {
 		write(conn, response{Error: err.Error()})
 		return
 	}

@@ -20,7 +20,7 @@ import (
 // Collect pulls authentication failures from every node agent and records them
 // in the same login_failures table used by panel authentication.
 func Collect(db *sql.DB) error {
-	rows, err := db.Query("SELECT endpoint FROM nodes WHERE status<>'joining'")
+	rows, err := db.Query("SELECT endpoint FROM nodes WHERE status<>'joining' AND role<>'dns'")
 	if err != nil {
 		return err
 	}
@@ -76,7 +76,7 @@ func KillProcesses(db *sql.DB) error {
 	if !setting("security.prockill.names", &names) || len(names) == 0 {
 		return nil
 	}
-	rows, err := db.Query("SELECT endpoint FROM nodes WHERE status<>'joining'")
+	rows, err := db.Query("SELECT endpoint FROM nodes WHERE status<>'joining' AND role<>'dns'")
 	if err != nil {
 		return err
 	}

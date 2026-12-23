@@ -18,7 +18,7 @@ func (s *Server) imunifyCard(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query("SELECT id,name,endpoint FROM nodes WHERE status<>'joining' ORDER BY is_local DESC,id")
+	rows, err := s.Store.DB.Query("SELECT id,name,endpoint FROM nodes WHERE status<>'joining' AND role<>'dns' ORDER BY is_local DESC,id")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

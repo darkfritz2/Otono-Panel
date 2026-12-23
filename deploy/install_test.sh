@@ -77,6 +77,7 @@ X
 echo 'echo port ${SSHPORT:-2222}; echo listenaddress 0.0.0.0:${SSHPORT:-2222}' >$S/sshd
 echo 'echo "$*" >>/state/dnf' >$S/dnf
 echo '[[ "$*" == *php-bcmath* ]] && exit 1; exit 0' >$S/rpm
+echo 'echo "hostnamectl $*" >>/state/calls' >$S/hostnamectl
 for n in semanage sleep ausearch systemd-tmpfiles ss; do echo : >$S/$n; done
 for f in $S/*; do head -c 2 "$f" | grep -q '#!' || sed -i '1i #!/bin/bash' "$f"; done
 chmod 755 $S/*
@@ -132,7 +133,8 @@ case "$url" in
 */join/status)
 	fp=""; [ -e /state/signed ] && fp="sha256:$(/usr/bin/openssl x509 -noout -fingerprint -sha256 -in /panel/out.crt | sed 's/.*=//; s/://g' | tr A-F a-f)"
 	st=joining; [ -e /state/joined ] && st=online
-	echo '{"status":"'$st'","problem":"connection refused","fingerprint":"'"$fp"'","os":"'"$(cat /state/os)"'"}' >"$out" ;;
+	role=hosting; [ -e /state/dns-role ] && role=dns
+	echo '{"status":"'$st'","role":"'$role'","problem":"connection refused","fingerprint":"'"$fp"'","os":"'"$(cat /state/os)"'"}' >"$out" ;;
 esac
 X
 # The copy's / is a small disk in memory and has no systemd of its own.
@@ -176,7 +178,19 @@ ok "mail and FTP are open, plain mailbox ports are not" bash -c "p=\$(/usr/bin/f
 ok "the agent port is open to the panel only" bash -c "fwhas() { /usr/bin/firewall-offline-cmd --list-all | grep -qE -- \"\$1\"; }; fwhas 'source address=\"192.0.2.1\" port port=\"7443\"' && fwhas 'family=\"ipv6\" source address=\"2001:db8::1\"' && ! fwhas 'ports:.*7443'"
 ok "the token is not left on disk" no grep -rqs "$TOK" /root /etc/otono /tmp
 bash /src/deploy/install.sh >/dev/null 2>&1; ok "a panel is not installed over a node by accident" test ! -e /etc/otono/v3.env
-# Back to a server without anything for the panel's own cases.
+# Back to a server without anything.
+rm -rf /etc/otono /opt/otono-v3 /usr/local/bin/otono* /var/lib/otono /var/backups/otono /etc/firewalld/zones/* /root/otono-* /state/calls /state/fwcalls /state/dnf /state/fw
+
+echo "== a server that only answers DNS"
+touch /state/dns-role; rm -f /state/signed; : >/state/calls; : >/state/dnf
+cp $S/rpm /state/rpm; printf '#!/bin/bash\nexit 1\n' >$S/rpm # nothing is installed yet
+join; ok "it joins" test $code -eq 0; show
+ok "with a name server and nothing of web, PHP, mail or databases" bash -c 'grep -qE "(^| )bind( |$)" /state/dnf && ! grep -qE "httpd|php|postfix|mariadb|dovecot|ftpd|opendkim|phpMyAdmin" /state/dnf'
+ok "only the name server is started" bash -c 'grep -qx "enable --now firewalld named" /state/calls && ! grep -qE "mariadb|httpd|postfix" /state/calls'
+ok "it is marked" test -e /etc/otono/dns-only -a "$(cat /etc/otono/role)" = node
+ok "no web or mail port is open" bash -c '! /usr/bin/firewall-offline-cmd --list-all | grep -qE "services:.*http|ports:.*(25|993|2087)"'
+rm /state/dns-role /state/signed; join; ok "it does not become a server for accounts" bash -c '[ $1 -ne 0 ] && grep -q "installed for DNS only" <<<"$0"' "$out" $code
+mv /state/rpm $S/rpm
 rm -rf /etc/otono /opt/otono-v3 /usr/local/bin/otono* /var/lib/otono /var/backups/otono /etc/firewalld/zones/* /root/otono-* /src/bin /state/calls /state/fwcalls /state/dnf /state/fw
 rm -f $S/df
 mv /state/curl.panel $S/curl
@@ -190,28 +204,66 @@ admin() { /usr/bin/mysql -N otono_v3 -e 'SELECT p FROM users'; }
 echo "== a server for the panel only (--panel-only)"
 cp $S/rpm /state/rpm; printf '#!/bin/bash\nexit 1\n' >$S/rpm # nothing is installed yet
 run --panel; ok "an option it does not know is refused" test $code -ne 0 -a ! -e /etc/otono
+for bad in 192.0.2.300 10.0.0.1 ns1.example.com 198.51.100.5,198.51.100.5 2001:db8:::1 ::1 '198.51.100.5;id'; do
+	run --all "--dns-servers=$bad"; ok "DNS servers $bad are refused" test $code -ne 0 -a ! -e /etc/otono
+done
+refused() { local what=$1; shift; run "$@"; ok "$what is refused" test $code -ne 0 -a ! -e /etc/otono; }
+refused "--all with --panel-only" --all --panel-only
+refused "DNS without what the server is for" --dns=local
+refused "servers for accounts without --panel-only" --all --account-servers=198.51.100.9
+refused "a server for accounts that is this machine" --panel-only --account-servers=127.0.0.1
+refused "one server for accounts and for DNS" --panel-only --account-servers=198.51.100.5 --dns-servers=198.51.100.5
+refused "a host name without a domain" --all --hostname=panel
+refused "a host name with a line break" --all "--hostname=panel.example.com
+x"
+refused "a bad e-mail address" --all --email=nobody
 OTONO_NODE=1 run --panel-only; ok "not for a server that joins a panel" test $code -ne 0 -a ! -e /etc/otono
 mv $S/dnf /state/dnf.ok; printf '#!/bin/bash\n[ "$1" != install ]\n' >$S/dnf; chmod 755 $S/dnf
-run --panel-only; ok "a run that stops at the packages" test $code -ne 0 -a ! -e /etc/otono/v3.env
+run --panel-only --account-servers=10.0.0.7 --dns-servers=198.51.100.5,2001:db8::5; ok "a run that stops at the packages" test $code -ne 0 -a ! -e /etc/otono/v3.env
 mv /state/dnf.ok $S/dnf
-touch /state/panel-broken; run; ok "the next one, without the option, stops half way" test $code -ne 0; rm /state/panel-broken
-ok "the choice is in v3.env by then" test "$(val OTONO_PANEL_ONLY)" = 1 -a ! -e /etc/otono/panel-only
+touch /state/panel-broken; OTONO_ADMIN_ALLOW=203.0.113.9 run --hostname=Panel.Example.com --email=me@example.com; ok "the next one, without the other options, stops half way" test $code -ne 0; rm /state/panel-broken
+ok "the choice is in v3.env by then" test "$(val OTONO_PANEL_ONLY)" = 1 -a ! -e /etc/otono/install-choice
 run; ok "goes on without the option" test $code -eq 0; show
 hosting() { grep -qE '(^| )(dovecot|bind|named|pure-ftpd|opendkim|phpMyAdmin)( |$)' "$1"; }
 ok "no mailbox, DNS, FTP or phpMyAdmin package" no hosting /state/dnf
 ok "and none of those services" no hosting /state/calls
 ok "the web server, PHP and Postfix are there" bash -c 'grep -qE "httpd.*php.*postfix" /state/dnf && grep -qx "enable --now firewalld httpd php-fpm postfix" /state/calls'
 ok "it is written down" test "$(val OTONO_PANEL_ONLY)" = 1
-ok "the next step is said" grep -q 'Add server' <<<"$out"
+ok "the wizard stays closed" test "$(val OTONO_SETUP)" = done
+ok "the server has its name" bash -c 'grep -qx "hostnamectl set-hostname panel.example.com" /state/calls && grep -q " panel.example.com panel # otono-hostname$" /etc/hosts && grep -q localhost /etc/hosts'
+ok "the administrator's address is kept" test "$(val OTONO_ADMIN_EMAIL)" = me@example.com
+ok "the servers for accounts are kept and named at the end" bash -c '[ "$1" = 10.0.0.7 ] && grep -q "Servers for accounts 10.0.0.7" <<<"$0"' "$out" "$(val OTONO_ACCOUNT_SERVERS)"
+ok "they may reach the panel" bash -c '/usr/bin/firewall-offline-cmd --list-all | grep -q "source address=\"10.0.0.7\" port port=\"2087\""'
+ok "no mail or FTP port is open" bash -c '! /usr/bin/firewall-offline-cmd --list-all | grep -qE "[ ](25|21|993)/tcp"'
+ok "the DNS servers are kept for the panel and named at the end" bash -c '[ "$1" = 198.51.100.5,2001:db8::5 ] && grep -q "DNS servers 198.51.100.5, 2001:db8::5" <<<"$0"' "$out" "$(val OTONO_DNS_SERVERS)"
+ok "they may reach the panel" bash -c '/usr/bin/firewall-offline-cmd --list-all | grep -q "source address=\"198.51.100.5\" port port=\"2087\""'
+run --all; ok "it does not get the other services by option" test $code -ne 0 -a "$(val OTONO_PANEL_ONLY)" = 1
+run --panel-only --account-servers=10.0.0.7 --dns-servers=198.51.100.5,2001:db8::5 --email=me@example.com; ok "the same command again is an update" test $code -eq 0
+run --hostname=other.example.com; ok "an installed panel does not take another name" test $code -ne 0
+run --dns-servers=198.51.100.7; ok "an installed panel does not take others" test $code -ne 0 -a "$(val OTONO_DNS_SERVERS)" = 198.51.100.5,2001:db8::5
+/usr/bin/sleep 1 # each update names its backup by the second
 : >/state/dnf; run; ok "an update brings nothing else in" bash -c 'exit $0' $code
 ok "no hosting package after the update" no hosting /state/dnf
 ok "webmail and calendars are refused there" no bash /src/deploy/email-suite.sh
 /usr/bin/mysql -e "DROP DATABASE otono_v3; DROP USER otono@localhost"
 rm -rf /etc/otono /opt/otono-v3 /usr/local/bin/otono* /var/lib/otono /var/backups/otono /etc/firewalld/zones/* /root/otono-* /state/calls /state/fwcalls /state/dnf /state/fw /state/up
+echo "== without options: the panel alone, its wizard asks for the rest"
+touch /state/mysql-broken; run; ok "a run that stops" test $code -ne 0; rm /state/mysql-broken
+ok "keeps that choice" grep -qx mode=wizard /etc/otono/install-choice
+run; ok "the next one ends well" test $code -eq 0; show
+ok "no mailbox, DNS, FTP or phpMyAdmin package or service" bash -c '! grep -qE "(^| )(dovecot|bind|named|pure-ftpd|opendkim|phpMyAdmin)( |$)" /state/dnf /state/calls'
+ok "the panel opens its wizard" bash -c '[ "$0" = wizard ] && [ "$1" = 1 ]' "$(val OTONO_SETUP)" "$(val OTONO_PANEL_ONLY)"
+ok "nothing was asked, and the wizard is named" grep -q 'setup wizard asks what this server is for' <<<"$out"
+ok "the password is shown" grep -q 'Password: ' <<<"$out"
+sed -i 's/^OTONO_PANEL_ONLY=1/OTONO_PANEL_ONLY=0/' /etc/otono/v3.env # as the agent leaves it (server_hosting.go)
+: >/state/dnf; run; ok "an update does not name the wizard again" no grep -q 'setup wizard asks what' <<<"$out"
+ok "after the wizard put everything here, an update keeps it" bash -c '[ $0 -eq 0 ] && grep -q dovecot /state/dnf' $code
+/usr/bin/mysql -e "DROP DATABASE otono_v3; DROP USER otono@localhost"
+rm -rf /etc/otono /opt/otono-v3 /usr/local/bin/otono* /var/lib/otono /var/backups/otono /etc/firewalld/zones/* /root/otono-* /state/calls /state/fwcalls /state/dnf /state/fw /state/up
 mv /state/rpm $S/rpm
 
 echo "== a first run that stops half way (the database goes away)"
-touch /state/mysql-broken; run; ok "it stops" test $code -ne 0
+touch /state/mysql-broken; run --all --dns=local; ok "it stops" test $code -ne 0
 rm /state/mysql-broken
 cat >/src/deploy/agent-tls-init.sh.bad <<<'exit 1'
 mv /src/deploy/agent-tls-init.sh /state/tls; cp /src/deploy/agent-tls-init.sh.bad /src/deploy/agent-tls-init.sh
@@ -234,6 +286,8 @@ ok "it is shown" grep -qF "$pass" <<<"$out"
 ok "and no longer on disk" no grep -q OTONO_ADMIN_PASSWORD /etc/otono/v3.env
 ok "own lines stay in v3.env" grep -q OTONO_COMPANY_NOTE=mine /etc/otono/v3.env
 ok "panel ports are open" fwhas '2087/tcp'
+ok "mail and FTP ports as well" bash -c "p=\$(/usr/bin/firewall-offline-cmd --list-ports); for w in 25 465 587 993 995 21 30000-30100; do [[ \" \$p \" == *\" \$w/tcp \"* ]] || exit 1; done"
+ok "all services, without the wizard" test "$(val OTONO_PANEL_ONLY)" = 0 -a "$(val OTONO_SETUP)" = done
 ok "only missing packages are installed" no grep -q mariadb-server /state/dnf
 ok "the missing one is" grep -q php-bcmath /state/dnf
 

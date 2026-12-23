@@ -4,14 +4,17 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/netip"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"otonopanel/v3/internal/agent"
 	"otonopanel/v3/internal/store"
@@ -21,6 +24,25 @@ var serverNameRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[
 
 // lookupHost is replaced in tests.
 var lookupHost = net.LookupHost
+
+// lookupDNS asks DNS only: the panel's own name is in /etc/hosts, which net.LookupHost reads first.
+var lookupDNS = func(host string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ips := []string{}
+	for _, kind := range []string{"A", "AAAA"} {
+		out, err := exec.CommandContext(ctx, "dig", "+short", "+time=3", "+tries=2", host, kind).Output()
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range strings.Fields(string(out)) {
+			if addr, err := netip.ParseAddr(line); err == nil { // the other lines are names of a CNAME
+				ips = append(ips, addr.String())
+			}
+		}
+	}
+	return ips, nil
+}
 
 // PublicAddress is a server's address as DNS may name it, or "" for an internal or unknown one.
 func PublicAddress(address string) string {
@@ -35,7 +57,7 @@ func PublicAddress(address string) string {
 // certificate for it. The error says, for the administrator, why none can be issued yet.
 func ServerCertificate(st *store.Store, a agent.Client, id int64) (host string, valid bool, err error) {
 	var name, endpoint, address, known string
-	if err := st.DB.QueryRow("SELECT name,endpoint,address,hostname FROM nodes WHERE id=? AND is_local=0 AND status<>'joining'", id).Scan(&name, &endpoint, &address, &known); err != nil {
+	if err := st.DB.QueryRow("SELECT name,endpoint,address,hostname FROM nodes WHERE id=? AND is_local=0 AND role<>'dns' AND status<>'joining'", id).Scan(&name, &endpoint, &address, &known); err != nil {
 		return "", false, errors.New("this server is not in the panel any more")
 	}
 	res, err := a.Call(endpoint, "mail.tls", map[string]any{})

@@ -83,14 +83,21 @@ func (w *Worker) jobAccountState(j *job) {
 		if keep.KeepHome {
 			op = "account.terminate.keephome" // refused by an agent that would delete the home
 		}
-		listErr := w.addTerminateScope(agentPayload, j.payload.AccountID, domain, keep.KeepDNS, keep.KeepHome)
+		// First: without the account nothing would know of the copy on its old server any more.
+		listErr := w.cleanOldCopy(j.payload.AccountID)
+		if listErr == nil {
+			listErr = w.addTerminateScope(agentPayload, j.payload.AccountID, domain, keep.KeepDNS, keep.KeepHome)
+		}
+		if listErr == nil && !keep.KeepDNS {
+			listErr = w.removeZonesElsewhere(j.payload.AccountID)
+		}
 		if listErr != nil {
 			restore := j.payload.PreviousStatus
 			if restore == "" {
 				restore = status
 			}
 			_, _ = w.Store.DB.Exec("UPDATE accounts SET status=? WHERE id=?", restore, j.payload.AccountID)
-			j.fail("nothing was removed: " + listErr.Error())
+			j.fail("the account is still there: " + listErr.Error())
 			return
 		}
 	}
@@ -118,7 +125,7 @@ func (w *Worker) jobAccountState(j *job) {
 		_, _ = w.Store.DB.Exec("UPDATE accounts SET status='suspended', suspended_at=UTC_TIMESTAMP(3) WHERE id=?", j.payload.AccountID)
 		_, _ = w.Store.DB.Exec("UPDATE sites SET status='suspended' WHERE account_id=?", j.payload.AccountID)
 	case "account.unsuspend":
-		_, _ = w.Store.DB.Exec("UPDATE accounts SET status='active', suspended_at=NULL, prevent_unsuspend=0 WHERE id=?", j.payload.AccountID)
+		_, _ = w.Store.DB.Exec("UPDATE accounts SET status='active', suspended_at=NULL, suspend_reason='', prevent_unsuspend=0 WHERE id=?", j.payload.AccountID)
 		_, _ = w.Store.DB.Exec("UPDATE sites SET status='active' WHERE account_id=?", j.payload.AccountID)
 		// site.apply skips suspended accounts, so changes made meanwhile are applied now.
 		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',CONCAT('{"siteId":',id,'}') FROM sites WHERE account_id=?`, j.payload.AccountID)
@@ -215,6 +222,34 @@ func (w *Worker) addTerminateScope(agentPayload map[string]any, accountID int64,
 	}
 	agentPayload["keepZone"], agentPayload["keepHome"] = keepDNS || kept > 0, keepHome
 	return listErr
+}
+
+// removeZonesElsewhere removes an account's zones that are on another server than the account: they
+// stay behind when it moves without them (transfer.go), and its own server does not know of them.
+func (w *Worker) removeZonesElsewhere(accountID int64) error {
+	rows, err := w.Store.DB.Query("SELECT z.domain,n.endpoint,n.name FROM dns_zones z JOIN accounts a ON a.id=z.account_id JOIN nodes n ON n.id=z.node_id WHERE a.id=? AND z.node_id<>a.node_id", accountID)
+	if err != nil {
+		return err
+	}
+	zones := [][3]string{}
+	for rows.Next() {
+		var z [3]string
+		if err := rows.Scan(&z[0], &z[1], &z[2]); err != nil {
+			rows.Close()
+			return err
+		}
+		zones = append(zones, z)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, z := range zones {
+		if _, err := w.Agent.Call(z[1], "dns.remove", map[string]any{"domain": z[0]}); err != nil {
+			return fmt.Errorf("DNS zone %s on %s: %w (or keep the DNS zones)", z[0], z[2], err)
+		}
+	}
+	return nil
 }
 
 // removeTerminatedRecords cleans up the services and panel rows of an account the agent has
@@ -383,48 +418,17 @@ func (w *Worker) jobAccountConvert(j *job) {
 
 // jobAccountProvision creates the account on the server: user, home, first site and zone.
 func (w *Worker) jobAccountProvision(j *job) {
-	var username, domain, home, endpoint, packageName, featureListID, ipAddress string
-	var diskMB, bandwidthMB, inodes int64
-	var siteID int64
-	var siteDomain, documentRoot, phpVersion, siteEngine string
-	var zoneID int64
-	var zoneDomain, primaryNS, adminEmail string
-	var serial int64
-	var dnssec bool // set when the account takes over a zone kept from an earlier one
-	var ddnsKey, ddnsSecret string
-	err := w.Store.DB.QueryRow(`SELECT a.username,a.domain,a.home_dir,a.feature_list_id,a.ip_address,n.endpoint,p.name,p.disk_mb,p.bandwidth_mb,p.max_inodes
-			FROM accounts a JOIN nodes n ON n.id=a.node_id JOIN packages p ON p.id=a.package_id WHERE a.id=?`, j.payload.AccountID).Scan(
-		&username, &domain, &home, &featureListID, &ipAddress, &endpoint, &packageName, &diskMB, &bandwidthMB, &inodes)
-	var resellerID int64
-	_ = w.Store.DB.QueryRow("SELECT COALESCE(reseller_id,0) FROM accounts WHERE id=?", j.payload.AccountID).Scan(&resellerID)
-	var entryProcesses int
-	_ = w.Store.DB.QueryRow("SELECT COALESCE(a.lim_entry_processes,p.entry_processes) FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?", j.payload.AccountID).Scan(&entryProcesses)
+	p, err := w.provisionPayload(j.payload.AccountID)
 	if err != nil {
 		j.fail(err.Error())
 		return
 	}
-	_ = w.Store.DB.QueryRow("SELECT id,domain,document_root,php_version,engine FROM sites WHERE account_id=? ORDER BY id LIMIT 1", j.payload.AccountID).Scan(&siteID, &siteDomain, &documentRoot, &phpVersion, &siteEngine)
-	_ = w.Store.DB.QueryRow("SELECT id,domain,primary_ns,admin_email,serial,dnssec_enabled,ddns_key_name,ddns_secret FROM dns_zones WHERE account_id=? ORDER BY id LIMIT 1", j.payload.AccountID).Scan(&zoneID, &zoneDomain, &primaryNS, &adminEmail, &serial, &dnssec, &ddnsKey, &ddnsSecret)
-	dnsRecords, recordsErr := w.zoneRecords(zoneID)
-	agentPayload := map[string]any{
-		"username": username, "domain": domain, "homeDir": home, "package": packageName,
-		"featureListId": featureListID, "diskMb": diskMB, "bandwidthMb": bandwidthMB, "inodes": inodes,
-		"phpVersion": phpVersion, "ipAddress": ipAddress,
-	}
-	if page, ok, _ := w.Store.WebPageFor(resellerID, webpages.NewSite); ok {
-		agentPayload["newSitePage"] = page
-	}
-	if siteID > 0 {
-		agentPayload["site"] = map[string]any{"domain": siteDomain, "documentRoot": documentRoot, "phpVersion": phpVersion, "engine": siteEngine, "ipAddress": ipAddress, "entryProcesses": entryProcesses}
-	}
-	if zoneID > 0 {
-		agentPayload["dns"] = map[string]any{"domain": zoneDomain, "primaryNs": primaryNS, "adminEmail": adminEmail, "serial": serial, "records": dnsRecords, "dnssec": dnssec, "ddnsKeyName": ddnsKey, "ddnsSecret": ddnsSecret}
-	}
-	if err = recordsErr; err == nil {
+	username, domain, home, packageName, endpoint, siteID := p.username, p.domain, p.home, p.packageName, p.endpoint, p.siteID
+	if err = p.recordsErr; err == nil {
 		err = w.nameReserved(j.payload.AccountID)
 	}
 	if err == nil {
-		_, err = w.Agent.Call(endpoint, "account.provision", agentPayload)
+		_, err = w.Agent.Call(endpoint, "account.provision", p.agent)
 	}
 	if err != nil && j.payload.Rebuild {
 		// The account keeps its status, so the restore can be started again.
@@ -474,6 +478,55 @@ func (w *Worker) jobAccountProvision(j *job) {
 	notify.Admin(w.Store.DB, "account_created", "account "+username+" created", "Account "+username+" ("+domain+") is ready on package "+packageName+".")
 	notify.AccountOwner(w.Store.DB, "account_welcome", j.payload.AccountID, "Your hosting account "+domain+" is ready", "Your hosting account for "+domain+" is ready.\n\nPanel login: "+username+"\nSign in with the password you were given; you will not receive it by e-mail.")
 	j.done()
+}
+
+// provision is what account.provision needs to set an account up on its server.
+type provision struct {
+	username, domain, home, packageName, endpoint string
+	siteID                                        int64
+	agent                                         map[string]any
+	recordsErr                                    error // the zone's records could not be read
+}
+
+// provisionPayload reads it from the panel's records.
+func (w *Worker) provisionPayload(accountID int64) (*provision, error) {
+	var username, domain, home, endpoint, packageName, featureListID, ipAddress string
+	var diskMB, bandwidthMB, inodes int64
+	var siteID int64
+	var siteDomain, documentRoot, phpVersion, siteEngine string
+	var zoneID int64
+	var zoneDomain, primaryNS, adminEmail string
+	var serial int64
+	var dnssec bool // set when the account takes over a zone kept from an earlier one
+	var ddnsKey, ddnsSecret string
+	err := w.Store.DB.QueryRow(`SELECT a.username,a.domain,a.home_dir,a.feature_list_id,a.ip_address,n.endpoint,p.name,p.disk_mb,p.bandwidth_mb,p.max_inodes
+			FROM accounts a JOIN nodes n ON n.id=a.node_id JOIN packages p ON p.id=a.package_id WHERE a.id=?`, accountID).Scan(
+		&username, &domain, &home, &featureListID, &ipAddress, &endpoint, &packageName, &diskMB, &bandwidthMB, &inodes)
+	var resellerID int64
+	_ = w.Store.DB.QueryRow("SELECT COALESCE(reseller_id,0) FROM accounts WHERE id=?", accountID).Scan(&resellerID)
+	var entryProcesses int
+	_ = w.Store.DB.QueryRow("SELECT COALESCE(a.lim_entry_processes,p.entry_processes) FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?", accountID).Scan(&entryProcesses)
+	if err != nil {
+		return nil, err
+	}
+	_ = w.Store.DB.QueryRow("SELECT id,domain,document_root,php_version,engine FROM sites WHERE account_id=? ORDER BY id LIMIT 1", accountID).Scan(&siteID, &siteDomain, &documentRoot, &phpVersion, &siteEngine)
+	_ = w.Store.DB.QueryRow("SELECT id,domain,primary_ns,admin_email,serial,dnssec_enabled,ddns_key_name,ddns_secret FROM dns_zones WHERE account_id=? ORDER BY id LIMIT 1", accountID).Scan(&zoneID, &zoneDomain, &primaryNS, &adminEmail, &serial, &dnssec, &ddnsKey, &ddnsSecret)
+	dnsRecords, recordsErr := w.zoneRecords(zoneID)
+	agentPayload := map[string]any{
+		"username": username, "domain": domain, "homeDir": home, "package": packageName,
+		"featureListId": featureListID, "diskMb": diskMB, "bandwidthMb": bandwidthMB, "inodes": inodes,
+		"phpVersion": phpVersion, "ipAddress": ipAddress,
+	}
+	if page, ok, _ := w.Store.WebPageFor(resellerID, webpages.NewSite); ok {
+		agentPayload["newSitePage"] = page
+	}
+	if siteID > 0 {
+		agentPayload["site"] = map[string]any{"domain": siteDomain, "documentRoot": documentRoot, "phpVersion": phpVersion, "engine": siteEngine, "ipAddress": ipAddress, "entryProcesses": entryProcesses}
+	}
+	if zoneID > 0 {
+		agentPayload["dns"] = map[string]any{"domain": zoneDomain, "primaryNs": primaryNS, "adminEmail": adminEmail, "serial": serial, "records": dnsRecords, "dnssec": dnssec, "ddnsKeyName": ddnsKey, "ddnsSecret": ddnsSecret}
+	}
+	return &provision{username, domain, home, packageName, endpoint, siteID, agentPayload, recordsErr}, nil
 }
 
 // pollMoves completes running account.move jobs: once the agent has switched the home,
@@ -662,20 +715,48 @@ func (w *Worker) applyResources(accountID int64, sites bool) error {
 // live outside the home directory and would otherwise keep working after termination.
 // Rows whose agent call fails are kept so an admin can retry; the errors are returned.
 func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
-	errs := []string{}
+	items, errs := w.accountServices(accountID)
+	kept := map[string]bool{} // main users that had rights on another database too
+	for _, it := range items {
+		result, err := w.Agent.Call(endpoint, it.Op, it.Payload)
+		if err != nil {
+			errs = append(errs, it.Op+": "+err.Error())
+			continue
+		}
+		if user, _ := result["userKept"].(string); user != "" {
+			kept[user] = true
+		}
+		_, _ = w.Store.DB.Exec(it.del, it.ID)
+	}
+	for user := range kept {
+		if _, err := w.Agent.Call(endpoint, "database.user.delete", map[string]any{"username": user, "account": w.Store.NameOfDatabaseUser(accountID, user)}); err != nil {
+			errs = append(errs, "database user "+user+": "+err.Error())
+		}
+	}
+	_, _ = w.Store.DB.Exec("DELETE FROM app_services WHERE account_id=? AND db_name=''", accountID) // units went with the user
+	w.queueSenderIPs(false)
+	return errs
+}
+
+// accountService is something of an account outside its home: how the agent removes it, and the
+// panel's record of it.
+type accountService struct {
+	ID      int64          `json:"-"`
+	Op      string         `json:"op"`
+	Payload map[string]any `json:"payload"`
+	del     string
+}
+
+// accountServices lists them; errs names the lists that could not be read.
+func (w *Worker) accountServices(accountID int64) (items []accountService, errs []string) {
+	errs = []string{}
 	// A list that breaks off counts as an error: the account's rows then stay.
 	listFailed := func(err error) {
 		if err != nil {
 			errs = append(errs, "list: "+err.Error())
 		}
 	}
-	type item struct {
-		id      int64
-		op      string
-		payload map[string]any
-		del     string
-	}
-	items := []item{}
+	items = []accountService{}
 	if rows, err := w.Store.DB.Query("SELECT id,username FROM ftp_accounts WHERE account_id=?", accountID); err == nil {
 		for rows.Next() {
 			var id int64
@@ -684,7 +765,7 @@ func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
 				listFailed(err)
 				continue
 			}
-			items = append(items, item{id, "ftp.delete", map[string]any{"username": u}, "DELETE FROM ftp_accounts WHERE id=?"})
+			items = append(items, accountService{id, "ftp.delete", map[string]any{"username": u}, "DELETE FROM ftp_accounts WHERE id=?"})
 		}
 		listFailed(rows.Err())
 		rows.Close()
@@ -702,7 +783,7 @@ func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
 			}
 			var hosts []string
 			_ = json.Unmarshal(remote, &hosts)
-			items = append(items, item{id, "database.delete", map[string]any{"name": name, "username": user, "engine": engine, "remoteHosts": hosts}, "DELETE FROM account_databases WHERE id=?"})
+			items = append(items, accountService{id, "database.delete", map[string]any{"name": name, "username": user, "engine": engine, "remoteHosts": hosts}, "DELETE FROM account_databases WHERE id=?"})
 		}
 		listFailed(rows.Err())
 		rows.Close()
@@ -717,7 +798,7 @@ func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
 				listFailed(err)
 				continue
 			}
-			items = append(items, item{id, "database.user.delete", map[string]any{"username": user, "account": w.Store.NameOfDatabaseUser(accountID, user)}, "DELETE FROM account_database_users WHERE id=?"})
+			items = append(items, accountService{id, "database.user.delete", map[string]any{"username": user, "account": w.Store.NameOfDatabaseUser(accountID, user)}, "DELETE FROM account_database_users WHERE id=?"})
 		}
 		listFailed(rows.Err())
 		rows.Close()
@@ -733,7 +814,7 @@ func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
 				listFailed(err)
 				continue
 			}
-			items = append(items, item{id, "database.delete", map[string]any{"name": name, "username": user, "engine": "mysql"}, "DELETE FROM app_services WHERE id=?"})
+			items = append(items, accountService{id, "database.delete", map[string]any{"name": name, "username": user, "engine": "mysql"}, "DELETE FROM app_services WHERE id=?"})
 		}
 		listFailed(rows.Err())
 		rows.Close()
@@ -749,31 +830,12 @@ func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
 				continue
 			}
 			// Terminate deletes the mail; the account's backups (kept, under retention) hold it.
-			items = append(items, item{id, "mail.domain.delete", map[string]any{"domain": d, "purge": true}, "DELETE FROM mail_domains WHERE id=?"})
+			items = append(items, accountService{id, "mail.domain.delete", map[string]any{"domain": d, "purge": true}, "DELETE FROM mail_domains WHERE id=?"})
 		}
 		listFailed(rows.Err())
 		rows.Close()
 	} else {
 		listFailed(err)
 	}
-	kept := map[string]bool{} // main users that had rights on another database too
-	for _, it := range items {
-		result, err := w.Agent.Call(endpoint, it.op, it.payload)
-		if err != nil {
-			errs = append(errs, it.op+": "+err.Error())
-			continue
-		}
-		if user, _ := result["userKept"].(string); user != "" {
-			kept[user] = true
-		}
-		_, _ = w.Store.DB.Exec(it.del, it.id)
-	}
-	for user := range kept {
-		if _, err := w.Agent.Call(endpoint, "database.user.delete", map[string]any{"username": user, "account": w.Store.NameOfDatabaseUser(accountID, user)}); err != nil {
-			errs = append(errs, "database user "+user+": "+err.Error())
-		}
-	}
-	_, _ = w.Store.DB.Exec("DELETE FROM app_services WHERE account_id=? AND db_name=''", accountID) // units went with the user
-	w.queueSenderIPs(false)
-	return errs
+	return items, errs
 }

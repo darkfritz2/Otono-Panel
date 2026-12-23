@@ -26,14 +26,39 @@ func (w *Worker) jobDNSApply(j *job) {
 	j.done()
 }
 
+// oldZoneServerSQL finds the server that a zone was on before its account moved with it.
+const oldZoneServerSQL = `SELECT f.endpoint FROM dns_zones z JOIN account_transfers t ON t.account_id=z.account_id AND t.to_node=z.node_id AND t.move_dns=1
+		AND t.status IN ('running','moved') JOIN nodes f ON f.id=JSON_VALUE(t.undo_state,CONCAT('$.zones."',z.id,'"')) WHERE z.id=? AND z.dnssec_enabled=0 ORDER BY t.id DESC LIMIT 1`
+
 // publishZone sends a zone with its current records to its server, which checks it
 // (named-checkzone) before named loads it.
 func (w *Worker) publishZone(zoneID int64) error {
+	if err := w.publishZoneAt(zoneID, ""); err != nil {
+		return err
+	}
+	// A zone that moved with its account: until the domain's name servers are changed and the old copy
+	// is deleted, the old server is asked too (transfer.go).
+	var old string
+	err := w.Store.DB.QueryRow(oldZoneServerSQL, zoneID).Scan(&old)
+	if err == nil {
+		err = w.publishZoneAt(zoneID, old)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		log.Printf("zone %d on the server it was on before: %v", zoneID, err)
+	}
+	return nil
+}
+
+// publishZoneAt sends it to another server than the zone's own; an empty at is its own.
+func (w *Worker) publishZoneAt(zoneID int64, at string) error {
 	var domain, primaryNS, adminEmail, endpoint, keyName, keySecret string
 	var serial int64
 	var dnssec, ddns int
 	if err := w.Store.DB.QueryRow(`SELECT z.domain,z.primary_ns,z.admin_email,z.serial,n.endpoint,z.dnssec_enabled,z.ddns_enabled,z.ddns_key_name,z.ddns_secret FROM dns_zones z JOIN nodes n ON n.id=z.node_id WHERE z.id=?`, zoneID).Scan(&domain, &primaryNS, &adminEmail, &serial, &endpoint, &dnssec, &ddns, &keyName, &keySecret); err != nil {
 		return err
+	}
+	if at != "" {
+		endpoint = at
 	}
 	records, err := w.zoneRecords(zoneID)
 	if err != nil {

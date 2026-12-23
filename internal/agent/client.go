@@ -37,7 +37,8 @@ type Client struct {
 
 // Credentials are the per-node mTLS material stored in the nodes table.
 type Credentials struct {
-	CACert, ClientCert, ClientKey, Fingerprint string
+	CACert, ClientCert, ClientKey string
+	Fingerprint                   string // or two with a comma: the old and the new one while a certificate is renewed
 }
 
 // credentialResolver is set once at start-up, before the first call. Empty Credentials mean
@@ -102,17 +103,18 @@ func tlsAgentConfig(serverName, endpoint string) (*tls.Config, error) {
 	}
 	config := &tls.Config{Certificates: []tls.Certificate{cert}, RootCAs: pool, ServerName: serverName, MinVersion: tls.VersionTLS13}
 	if creds.Fingerprint != "" {
-		expected := strings.TrimPrefix(creds.Fingerprint, "sha256:")
 		config.VerifyConnection = func(state tls.ConnectionState) error {
 			if len(state.PeerCertificates) == 0 {
 				return fmt.Errorf("agent presented no certificate")
 			}
 			sum := sha256.Sum256(state.PeerCertificates[0].Raw)
 			actual := hex.EncodeToString(sum[:])
-			if subtle.ConstantTimeCompare([]byte(strings.ToLower(actual)), []byte(strings.ToLower(expected))) != 1 {
-				return fmt.Errorf("agent certificate fingerprint mismatch")
+			for expected := range strings.SplitSeq(strings.ToLower(creds.Fingerprint), ",") {
+				if subtle.ConstantTimeCompare([]byte(actual), []byte(strings.TrimPrefix(expected, "sha256:"))) == 1 {
+					return nil
+				}
 			}
-			return nil
+			return fmt.Errorf("agent certificate fingerprint mismatch")
 		}
 	}
 	return config, nil
@@ -182,6 +184,7 @@ var longOps = map[string]bool{
 	"backup.prune": true, "backup.engine": true, // restic forget --prune, the restic install
 	// Detections that walk whole homes, many databases or many sites (docs/DETECTIONS.md).
 	"detect.files": true, "detect.wpverify": true, "detect.wphash": true, "detect.db": true, "detect.weblog": true, "detect.cloak": true,
+	"server.hosting":     true, // dnf installs mail, DNS, FTP and phpMyAdmin
 	"site.apply.many":    true, // up to ten sites, each with its folder rights and pools
 	"mariadb.upgrade":    true, // every table is checked before anything changes
 	"account.measure":    true, // du of a large home

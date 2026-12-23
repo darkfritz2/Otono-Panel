@@ -520,7 +520,8 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 		// Only a panel account: a regular uid whose passwd home is the account home
 		// (vmail, nobody or a login user adopted under another home are refused).
 		uid, err := strconv.Atoi(account.Uid)
-		if err != nil || uid < 1000 || uid > 60000 || filepath.Clean(account.HomeDir) != home {
+		// A person's login can have a home of the same form: the account's folder tells them apart.
+		if err != nil || uid < 1000 || uid > 60000 || filepath.Clean(account.HomeDir) != home || !panelAccount(username) {
 			return nil, errors.New("refusing to terminate a user that is not this panel account")
 		}
 	}

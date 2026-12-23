@@ -87,14 +87,16 @@ func (w *Worker) updateSettled() bool {
 
 // requeueInterrupted puts jobs that a restart cut off back in the queue, up to 3 starts in all, when
 // running them twice is safe: store.RetryableJobs, and an import until it begins to write
-// (job.writes).
+// (job.writes). An upgrade of MariaDB on another server goes on without the panel: its job follows it
+// again (remoteMariadbUpgrade).
 func (w *Worker) requeueInterrupted() {
 	safe := []string{"'database.rename'"} // the agent finishes or repeats it safely
 	for jobType := range store.RetryableJobs {
 		safe = append(safe, "'"+jobType+"'") // constants from store, not input
 	}
 	res, err := w.Store.DB.Exec(`UPDATE jobs SET status='queued', started_at=NULL, error=NULL WHERE status='running' AND attempts < 3
-		AND (type IN (` + strings.Join(safe, ",") + `) OR type IN ('migration.transfer','migration.restore') AND JSON_VALUE(payload,'$.writes') IS NULL)`)
+		AND (type IN (` + strings.Join(safe, ",") + `) OR type IN ('migration.transfer','migration.restore') AND JSON_VALUE(payload,'$.writes') IS NULL
+		OR type='mariadb.upgrade' AND JSON_VALUE(payload,'$.nodeId') IN (SELECT id FROM nodes WHERE is_local=0))`)
 	if err != nil {
 		log.Printf("job worker: interrupted jobs: %v", err)
 		return
@@ -118,6 +120,7 @@ func (w *Worker) Start(ctx context.Context) {
 		}
 	}
 	w.releaseHomeBackups()
+	w.releaseTransfers()
 	w.releaseIPMoves()
 	_, _ = w.Store.DB.Exec(`UPDATE account_databases SET status='active' WHERE status='renaming' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.type='database.rename' AND j.status='queued' AND JSON_VALUE(j.payload,'$.databaseId')=account_databases.id)`)
 	// The restore of an archive that had begun to write is not repeated by itself: a second one skips
@@ -177,7 +180,7 @@ func (w *Worker) Start(ctx context.Context) {
 		w.syncDatabaseServers() // before the first job: it must know on which server a database is
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
-		var lastMovePoll time.Time
+		var lastMovePoll, lastHeldMail time.Time
 		for {
 			select {
 			case <-ctx.Done():
@@ -193,6 +196,13 @@ func (w *Worker) Start(ctx context.Context) {
 					w.queueDriftCheck()
 					w.pruneJobLogs()
 					w.pruneSiteLogs()
+				}
+				if time.Since(lastHeldMail) >= heldMailEvery {
+					lastHeldMail = time.Now()
+					if heldMailMu.TryLock() { // a long run is still at it otherwise
+						heldMailMu.Unlock()
+						go w.forwardHeldMail()
+					}
 				}
 			}
 		}
@@ -254,5 +264,6 @@ func (w *Worker) reapStuck() {
 		notify.Admin(w.Store.DB, "job_failed", fmt.Sprintf("job %d (%s) timed out", j.id, j.typ), fmt.Sprintf("Job %d (%s) showed no activity for 6 hours and was marked failed. See the Jobs page.", j.id, j.typ))
 	}
 	w.releaseHomeBackups()
+	w.releaseTransfers()
 	w.releaseIPMoves()
 }

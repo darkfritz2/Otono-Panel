@@ -119,7 +119,7 @@ func countUsage(db *sql.DB, accountID int64) error {
 			notify.AccountOwner(db, "account_over_limit", accountID, "Your hosting account "+domain+" reached its limit", "Your hosting account "+message+". Remove what you no longer need, or ask your provider for a larger package.")
 		}
 	}
-	return nil
+	return applyBandwidth(db, accountID, bandwidthLimit > 0 && bandwidth >= bandwidthLimit)
 }
 
 // usageSince is the first day to read again: the day before the last one counted, so a day cut

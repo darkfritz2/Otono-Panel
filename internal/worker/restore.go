@@ -74,7 +74,7 @@ func shortNotes(notes []string) []string {
 func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoint string, existing bool) ([]string, error) {
 	var status, domain string
 	_ = w.Store.DB.QueryRow("SELECT status,domain FROM accounts WHERE id=?", accountID).Scan(&status, &domain)
-	if status != "active" {
+	if status != "active" && status != "transferring" { // transfer.go
 		return nil, errors.New("account is not active (" + status + "): nothing was restored")
 	}
 	owned, err := w.accountDatabases(accountID)

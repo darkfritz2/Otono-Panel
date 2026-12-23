@@ -284,7 +284,7 @@ func (s *Server) LSGateHandler() http.Handler {
 				g = raw.(*lsGateSession)
 			}
 		}
-		if g == nil || !s.lsGateValid(g) {
+		if g == nil || !s.lsGateValid(g) || !s.adminAddressOK(clientIP(r)) {
 			if g != nil {
 				lsGateSessions.Delete(security.HashToken(c.Value))
 			}

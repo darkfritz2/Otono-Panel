@@ -109,7 +109,7 @@ func (s *Server) userBase() string {
 	base := strings.TrimRight(s.Cfg.PublicURL, "/")
 	if u, err := url.Parse(base); err == nil && u.Hostname() != "" && s.Cfg.UserAddr != "" {
 		if _, port, err := net.SplitHostPort(s.Cfg.UserAddr); err == nil && port != "" {
-			u.Host, u.Path = net.JoinHostPort(u.Hostname(), port), ""
+			u.Host, u.Path = net.JoinHostPort(s.panelHost(), port), ""
 			base = strings.TrimRight(u.String(), "/")
 		}
 	}

@@ -244,7 +244,7 @@ func (s *Server) accountSnapshot(w http.ResponseWriter, r *http.Request, account
 		return "", "", "", false
 	}
 	var username, endpoint, path string
-	if err := s.Store.DB.QueryRow(`SELECT a.username,n.endpoint,b.path FROM backups b JOIN accounts a ON a.id=b.account_id JOIN nodes n ON n.id=a.node_id
+	if err := s.Store.DB.QueryRow(`SELECT a.username,n.endpoint,b.path FROM backups b JOIN accounts a ON a.id=b.account_id JOIN nodes n ON n.id=COALESCE(b.node_id,a.node_id)
 		WHERE b.id=? AND b.account_id=? AND b.type='account' AND b.status='completed' AND b.path LIKE '/var/backups/otono/snapshots/%'`, id, accountID).Scan(&username, &endpoint, &path); err != nil {
 		writeError(w, 404, "not_found", "Backup not found")
 		return "", "", "", false

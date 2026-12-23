@@ -15,12 +15,12 @@ import (
 )
 
 // longJobTypesSQL are the job types that take a long-job slot (processOne).
-const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','wordpress.lscache','lscache.purge','catalog.install','container.deploy','container.install','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import','backup.create','backup.fetch','backup.restore','backup.upload','mail.home.move','panel.backup.upload'`
+const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','wordpress.lscache','lscache.purge','catalog.install','container.deploy','container.install','panel.setup','server.hosting','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import','backup.create','backup.fetch','backup.restore','backup.upload','mail.home.move','panel.backup.upload','account.transfer','account.transfer.undo','account.transfer.clean'`
 
 // importBlocksSQL are the jobs of an account that wait for its running mailbox import. The import
 // can take an hour, and the customer picks the server it reads from, so the account's other jobs
 // (its suspension too) do not.
-const importBlocksSQL = `'mail.import','mail.mailbox.delete','mail.home.move','account.terminate','account.rename','account.move','account.convert','backup.restore','migration.restore'`
+const importBlocksSQL = `'mail.import','mail.mailbox.delete','mail.home.move','account.terminate','account.rename','account.move','account.convert','account.transfer','backup.restore','migration.restore'`
 
 // JobAccountSQL is the account a job's payload concerns, from whichever id it carries, or
 // NULL (server-wide jobs, which are never held back). col is a trusted column name.
@@ -33,6 +33,8 @@ func JobAccountSQL(col string) string {
 		(SELECT account_id FROM dns_zones WHERE id=` + v("zoneId") + `),
 		(SELECT account_id FROM mail_domains WHERE id=` + v("mailDomainId") + `),
 		(SELECT d.account_id FROM mailboxes b JOIN mail_domains d ON d.id=b.domain_id WHERE b.id=` + v("mailboxId") + `),
+		(SELECT d.account_id FROM mail_forwarders f JOIN mail_domains d ON d.id=f.domain_id WHERE f.id=` + v("forwarderId") + `),
+		(SELECT account_id FROM mailing_lists WHERE id=` + v("listId") + `),
 		(SELECT account_id FROM app_services WHERE id=` + v("appId") + `),
 		(SELECT account_id FROM git_deployments WHERE id=` + v("deploymentId") + `))`
 }

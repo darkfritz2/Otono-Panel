@@ -32,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ import (
 	"otonopanel/v3/deploy"
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/selfupdate"
+	"otonopanel/v3/internal/store"
 	"otonopanel/v3/internal/updatesched"
 	"otonopanel/v3/internal/worker"
 )
@@ -73,9 +75,10 @@ func certPin(pair *tls.Certificate) (string, error) {
 	return "sha256//" + base64.StdEncoding.EncodeToString(sum[:]), nil
 }
 
-// nodeJoinCommand: POST /api/nodes/join-command {id}. Makes the command for a new server (no
-// id) or a new one for a server that has no accounts yet (a join that stopped half way, a
-// server that was installed again).
+// nodeJoinCommand: POST /api/nodes/join-command {id, role, address}. Makes the command for a new
+// server (no id) or a new one for a server that has no accounts yet (a join that stopped half way, a
+// server that was installed again). role "dns" is a server that only answers DNS; address is the one
+// the installer was told of, so that its entry takes the place of the planned one.
 func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -86,9 +89,21 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ID int64 `json:"id"`
+		ID            int64 `json:"id"`
+		Role, Address string
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body)
+	if body.Role != store.DNSRole {
+		body.Role = "edge"
+	}
+	waiting := s.waitingAccounts()
+	if body.Role == store.DNSRole {
+		waiting = s.waitingDNS()
+	}
+	if body.Address != "" && !slices.Contains(waiting, body.Address) {
+		writeError(w, 400, "validation_failed", "This address is not one of the servers that are still to be added")
+		return
+	}
 	host := r.Host
 	if !joinPanelHostRE.MatchString(host) {
 		writeError(w, 400, "validation_failed", "Open the panel by its host name or address, then try again")
@@ -136,10 +151,17 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 		_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes").Scan(&count)
 		for try := 1; ; try++ {
 			nodeName = fmt.Sprintf("node-%d", count+try)
-			res, err := s.Store.DB.Exec(`INSERT INTO nodes(name,hostname,role,endpoint,fingerprint,hmac_key,status,is_local,join_token_hash,join_expires_at,join_step)
-				VALUES (?,'','edge',?,'','','joining',0,?,DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 HOUR),'Waiting for the command to run on the new server')`, nodeName, "joining://"+nodeName, hash)
+			res, err := s.Store.DB.Exec(`INSERT INTO nodes(name,hostname,role,address,new_accounts,endpoint,fingerprint,hmac_key,status,is_local,join_token_hash,join_expires_at,join_step)
+				VALUES (?,'',?,?,?,?,'','','joining',0,?,DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 HOUR),'Waiting for the command to run on the new server')`, nodeName, body.Role, body.Address, body.Role != store.DNSRole, "joining://"+nodeName, hash)
 			if err == nil {
 				body.ID, _ = res.LastInsertId()
+				// Its entry takes the place of the planned one. A DNS server stays on its list: new zones name it.
+				if body.Role != store.DNSRole {
+					err = s.dropPlannedAccounts(body.Address)
+				}
+				if err != nil {
+					log.Printf("planned server %s: %v", body.Address, err)
+				}
 				break
 			}
 			if !isUnique(err) || try > 50 {
@@ -376,6 +398,8 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 		}
 		s.forgetNode(oldName)
 	}
+	var before string
+	_ = s.Store.DB.QueryRow("SELECT address FROM nodes WHERE id=? AND role=?", node.id, store.DNSRole).Scan(&before)
 	res, err = s.Store.DB.Exec(`UPDATE nodes SET agent_ca=?,agent_client_cert=?,agent_client_key=?,cert_fingerprint=?,cert_expires_at=?,
 		endpoint=?,hostname=?,address=?,status='unknown',join_step='Certificate issued; waiting for the server to answer' WHERE id=? AND join_token_hash=?`,
 		ca, clientCert, security.SealNodeKey(clientKey), fingerprint, expires.UTC(), nodeEndpoint, hostname, address, node.id, node.token)
@@ -386,6 +410,9 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		writeError(w, 409, "conflict", "A newer command was made for this server meanwhile: use that one")
 		return
+	}
+	if err := s.replacePlannedDNS(before, address); err != nil {
+		log.Printf("planned DNS server %s, now %s: %v", before, address, err)
 	}
 	_ = s.Store.Audit(0, "node:"+node.name, "node.join", "node", fmt.Sprint(node.id), map[string]any{"name": node.name, "hostname": hostname, "ip": address, "fingerprint": fingerprint})
 	// The addresses the node lets in on its agent port: the one this request arrived on and
@@ -435,8 +462,8 @@ func (s *Server) joinStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var status, endpoint, fingerprint string
-	if err := s.Store.DB.QueryRow("SELECT status,endpoint,COALESCE(cert_fingerprint,'') FROM nodes WHERE id=?", node.id).Scan(&status, &endpoint, &fingerprint); err != nil {
+	var status, endpoint, fingerprint, role string
+	if err := s.Store.DB.QueryRow("SELECT status,endpoint,COALESCE(cert_fingerprint,''),role FROM nodes WHERE id=?", node.id).Scan(&status, &endpoint, &fingerprint, &role); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
@@ -453,10 +480,14 @@ func (s *Server) joinStatus(w http.ResponseWriter, r *http.Request) {
 	// goes on with what it has. os: the panel's AlmaLinux version, for the server's check.
 	// fingerprint: of the certificate this command got, so that the server can tell it from
 	// one an earlier join left on its disk.
+	// role: what to install there (join.sh).
 	if !node.joined {
 		fingerprint = ""
 	}
-	writeJSON(w, 200, map[string]any{"status": status, "problem": problem, "certificate": node.joined, "fingerprint": fingerprint, "os": osMajor()})
+	if role != store.DNSRole {
+		role = "hosting"
+	}
+	writeJSON(w, 200, map[string]any{"status": status, "problem": problem, "certificate": node.joined, "fingerprint": fingerprint, "os": osMajor(), "role": role})
 }
 
 // osMajor is the major version of this server's system ("10"), or "" when it cannot be read.
@@ -478,12 +509,16 @@ func osMajor() string {
 func (s *Server) nodeOnline(id int64, endpoint string) {
 	// join_step is emptied by the first answer: a server that could not be reached at first and
 	// went to offline is still new.
-	var before, joinStep string
-	_ = s.Store.DB.QueryRow("SELECT status,join_step FROM nodes WHERE id=?", id).Scan(&before, &joinStep)
+	var before, joinStep, role string
+	_ = s.Store.DB.QueryRow("SELECT status,join_step,role FROM nodes WHERE id=?", id).Scan(&before, &joinStep, &role)
 	res, err := s.Store.DB.Exec("UPDATE nodes SET status='online', join_step='' WHERE id=? AND status NOT IN ('online','joining') OR id=? AND status='joining' AND joined_at IS NOT NULL", id, id)
 	_, _ = s.Store.DB.Exec("UPDATE nodes SET last_seen_at=UTC_TIMESTAMP(3) WHERE id=? AND status='online'", id)
 	if err == nil {
 		if back, _ := res.RowsAffected(); back > 0 {
+			if role == store.DNSRole { // no web server, PHP or mail to set up
+				s.nodeDNS(endpoint)
+				return
+			}
 			s.readNodeStack(id, endpoint)
 			s.nodeDNS(endpoint)
 			if before != "joining" && before != "unknown" && joinStep == "" {
@@ -598,6 +633,7 @@ func (s *Server) checkNodes(misses map[int64]int) {
 		if answered {
 			delete(misses, id)
 			s.nodeOnline(id, endpoints[id])
+			go s.renewDue(id)
 		} else if misses[id]++; misses[id] >= nodeMisses {
 			_, _ = s.Store.DB.Exec("UPDATE nodes SET status='offline' WHERE id=? AND status<>'joining'", id)
 		}

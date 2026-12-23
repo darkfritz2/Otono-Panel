@@ -130,7 +130,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/nodes/{id}/new-accounts", s.setNodeAccounts)
 	mux.HandleFunc("POST /api/nodes/{id}/enroll", s.enrollNode)
 	mux.HandleFunc("POST /api/nodes/{id}/rotate", s.enrollNode)
+	mux.HandleFunc("POST /api/nodes/{id}/renew", s.renewNode)
 	mux.HandleFunc("POST /api/nodes/join-command", s.nodeJoinCommand)
+	mux.HandleFunc("DELETE /api/nodes/planned-dns", s.forgetPlannedDNS)
+	mux.HandleFunc("POST /api/nodes/{id}/hosting", s.hostAccountsHere)
+	mux.HandleFunc("GET /api/setup", s.getSetup)
+	mux.HandleFunc("POST /api/setup", s.startSetup)
 	// A joining server has no panel user: its token is the guard (node_join.go).
 	mux.HandleFunc("GET /join/join.sh", s.joinScriptFile)
 	mux.HandleFunc("GET /join/bundle", s.joinBundle)
@@ -461,6 +466,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/server/services", s.adminServices)
 	mux.HandleFunc("POST /api/server/services", s.adminServices)
 	mux.HandleFunc("GET /api/server/processes", s.adminProcesses)
+	mux.HandleFunc("GET /api/server/logs", s.serverLogs)
 	mux.HandleFunc("POST /api/server/processes", s.adminProcesses)
 	mux.HandleFunc("GET /api/server/network", s.adminNetwork)
 	mux.HandleFunc("PATCH /api/server/network", s.adminNetwork)
@@ -683,6 +689,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/security/isolation", s.securityIsolation)
 	mux.HandleFunc("POST /api/security/isolation", s.securityIsolation)
 	mux.HandleFunc("GET /api/security/host-access", s.hostAccess)
+	mux.HandleFunc("GET /api/settings/admin-addresses", s.adminAddresses)
+	mux.HandleFunc("PUT /api/settings/admin-addresses", s.adminAddresses)
 	mux.HandleFunc("PUT /api/security/host-access", s.hostAccess)
 	mux.HandleFunc("GET /api/accounts/{id}/resources", s.accountResourceUsage)
 	mux.HandleFunc("GET /api/account/resources", s.myResourceUsage)
@@ -698,6 +706,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/webhooks/{id}/deliveries", s.webhookDeliveries)
 	mux.HandleFunc("PATCH /api/accounts/{id}/owner", s.changeAccountOwner)
 	mux.HandleFunc("POST /api/accounts/{id}/move", s.moveAccount)
+	mux.HandleFunc("GET /api/accounts/{id}/transfer", s.accountTransfer)
+	mux.HandleFunc("POST /api/accounts/{id}/transfer", s.startAccountTransfer)
+	mux.HandleFunc("DELETE /api/accounts/{id}/transfer", s.deleteOldCopy)
 	mux.HandleFunc("POST /api/accounts/{id}/rename", s.renameAccount)
 	mux.HandleFunc("POST /api/accounts/{id}/main-domain", s.setMainDomain)
 	mux.HandleFunc("GET /api/accounts/{id}/convert-addon", s.convertAddonInfo)
@@ -839,7 +850,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		// CSF's frame is sandboxed, so no cookie reaches it: the key in its address signs it in.
 		if strings.HasPrefix(r.URL.Path, csfFramePrefix) {
 			sess := s.csfFrameSession(r)
-			if sess == nil || sess.User.Role != "admin" {
+			if sess == nil || sess.User.Role != "admin" || !s.adminAddressOK(clientIP(r)) {
 				writeError(w, http.StatusForbidden, "forbidden", "Open CSF from the panel's CSF page")
 				return
 			}
@@ -882,6 +893,11 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 					sess.User.Role = "account"
 					r = withGrant(r, sess.User, grant)
 				}
+			}
+			// An administrator's API token was checked against the same list, or its own (tokenUser).
+			if sess := sessionFrom(r); sess != nil && sess.User.Role == "admin" && !s.adminAddressOK(clientIP(r)) {
+				writeError(w, http.StatusUnauthorized, "admin_address", "Administrators may not work from this address")
+				return
 			}
 			// The same rule for an admin session or admin API token that reaches the account port.
 			if u := currentUser(r); u != nil && u.Role == "admin" && s.onUserPort(r) {
@@ -1021,6 +1037,10 @@ func (s *Server) tokenUser(r *http.Request) (store.User, string, bool) {
 	if !tokenIPAllowed(clientIP(r), ipAllowlist) {
 		return store.User{}, "", false
 	}
+	// A token with addresses of its own follows those; without any, the administrators' list.
+	if user.Role == "admin" && strings.TrimSpace(ipAllowlist) == "" && !s.adminAddressOK(clientIP(r)) {
+		return store.User{}, "", false
+	}
 	if lastLogin.Valid {
 		user.LastLoginAt = &lastLogin.Time
 	}
@@ -1145,6 +1165,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
 		return
 	}
+	// The same answer for an administrator at an address that is not on the list.
+	if err == nil && user.Role == "admin" && !s.adminAddressOK(ip) {
+		if passwordOK {
+			_ = s.Store.Audit(user.ID, user.Username, "auth.address_refused", "user", security.Itoa(user.ID), map[string]any{"ip": ip})
+		}
+		time.Sleep(250 * time.Millisecond)
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
+		return
+	}
 	if err != nil || user.Status != "active" || !passwordOK {
 		time.Sleep(250 * time.Millisecond)
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password")
@@ -1201,7 +1230,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Sign in required")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": sess.User, "csrf": sess.CSRF, "access": accessView(grantOf(r))})
+	writeJSON(w, http.StatusOK, map[string]any{"user": sess.User, "csrf": sess.CSRF, "access": accessView(grantOf(r)), "setup": s.setupOpen(sess.User.Role)})
 }
 
 // dashboard: GET /api/dashboard. Server-wide counts and the latest jobs.
@@ -1268,7 +1297,7 @@ var adminOnlyPrefixes = []string{
 	"/api/apps", "/api/audit", "/api/backup-destinations", "/api/cron", "/api/dashboard", "/api/domains",
 	"/api/feature-lists", "/api/firewall", "/api/geoip", "/api/git", "/api/ip-blocker", "/api/jobs",
 	"/api/metrics", "/api/migrations", "/api/monitoring", "/api/nodes", "/api/notifications", "/api/packages",
-	"/api/reseller-ips", "/api/resellers", "/api/server", "/api/settings", "/api/ssl", "/api/stats",
+	"/api/reseller-ips", "/api/resellers", "/api/server", "/api/settings", "/api/setup", "/api/ssl", "/api/stats",
 	"/api/system", "/api/tokens", "/api/webhooks", "/api/wordpress",
 }
 

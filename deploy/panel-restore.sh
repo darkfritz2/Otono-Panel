@@ -143,7 +143,7 @@ OLD_STACK=$(stack_of "$WORK/new")
 
 # Accounts of a panel that also hosts cannot come back on a server without mail, DNS and FTP.
 only() { grep -qs '^OTONO_PANEL_ONLY=1' "$1/etc/otono/v3.env"; }
-! only "" || only "$WORK/new" || die "this server was installed for the panel only, the old one with all services: install the panel here without --panel-only (on a new system), then run this again"
+! only "" || only "$WORK/new" || die "this server was installed for the panel only, the old one with all services: choose Everything on this server in the setup wizard (install.sh --all on a new system), or Servers > Host accounts here too, then run this again"
 
 KEEP=/root/otono-panel-before-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir "$KEEP"

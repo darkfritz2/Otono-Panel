@@ -83,7 +83,7 @@ func (s *Server) saveBackupSettings(w http.ResponseWriter, r *http.Request) {
 	if body.Engine == "restic" {
 		// Every node backs up with it: each installs restic now, so a missing package fails
 		// here instead of in the night's backups.
-		rows, err := s.Store.DB.Query("SELECT endpoint FROM nodes WHERE status<>'joining'")
+		rows, err := s.Store.DB.Query("SELECT endpoint FROM nodes WHERE status<>'joining' AND role<>'dns'")
 		if err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return

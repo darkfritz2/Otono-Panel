@@ -44,14 +44,19 @@ var errMariadbOpen = errors.New("MariaDB was open to the sites already")
 // manual is the way back by hand, in the order of rollback.
 func (m *mariadbUpgrade) manual(st mariadbUpgradeStatus) []string {
 	file, _ := m.isolated()
-	steps := []string{"systemctl stop otonod mariadb", "rm -f " + file}
+	stop, start := "systemctl stop otonod mariadb", []string{"systemctl start otonod"}
+	if !m.panel {
+		stop, start = "systemctl stop mariadb", nil
+	}
+	steps := []string{stop, "rm -f " + file}
 	if st.Step == mariadbOpening {
-		steps = []string{
+		steps = append([]string{
 			"# First try to keep the new version: journalctl -u mariadb says what is wrong. When that is repaired:",
-			"rm -f " + file, "systemctl restart mariadb", "systemctl start otonod",
-			"# Only when it cannot be repaired, go back. Everything the sites saved since " + st.Opened + " is then only in " + st.Folder + "/data-failed: keep that folder.",
-			"systemctl stop otonod mariadb",
-		}
+			"rm -f " + file, "systemctl restart mariadb",
+		}, start...)
+		steps = append(steps,
+			"# Only when it cannot be repaired, go back. Everything the sites saved since "+st.Opened+" is then only in "+st.Folder+"/data-failed: keep that folder.",
+			stop)
 	}
 	if fileExists(filepath.Join(st.Folder, "data")) { // otherwise the data folder is still the old one
 		steps = append(steps,
@@ -61,7 +66,7 @@ func (m *mariadbUpgrade) manual(st mariadbUpgradeStatus) []string {
 			"cp -a "+st.Folder+"/my.cnf "+m.conf,
 			"cp -a "+st.Folder+"/my.cnf.d/. "+m.confDir+"/")
 	}
-	steps = append(steps, "systemctl enable --now mariadb", "systemctl start otonod")
+	steps = append(append(steps, "systemctl enable --now mariadb"), start...)
 	if fileExists(filepath.Join(st.Folder, "all.sql.gz")) {
 		steps = append(steps, "# if MariaDB does not start with that folder, every database is also in the dump "+st.Folder+"/all.sql.gz (docs/RECOVERY.md)")
 	}
@@ -91,6 +96,9 @@ func (m *mariadbUpgrade) apply() {
 	}
 	// The panel comes back whatever happened: without MariaDB it shows its recovery page.
 	panel := func() string {
+		if !m.panel {
+			return ""
+		}
 		if out, err := m.run(2*time.Minute, "systemctl", "start", "otonod"); err != nil {
 			return "; the panel did not start (journalctl -u otonod): " + lastLines(out, 2)
 		}
@@ -99,7 +107,7 @@ func (m *mariadbUpgrade) apply() {
 	stopped, changed, err := m.change(st, step, func() { st.Opened = time.Now().UTC().Format(time.RFC3339) })
 	if err == nil {
 		note := panel()
-		if note == "" && !m.healthy() {
+		if m.panel && note == "" && !m.healthy() {
 			note = "; the panel does not answer yet (journalctl -u otonod)"
 		}
 		state := "ok"
@@ -135,14 +143,16 @@ func (m *mariadbUpgrade) apply() {
 // stopped. changed: the packages or the data may be different. opening runs just before the sites
 // can write; every error after it is an errMariadbOpen.
 func (m *mariadbUpgrade) change(st mariadbUpgradeStatus, step func(string), opening func()) (stopped, changed bool, err error) {
-	step("stopping the panel")
-	if out, err := m.run(3*time.Minute, "systemctl", "stop", "otonod"); err != nil {
-		return false, false, errors.New("stop the panel: " + lastLines(out, 2))
-	}
-	// A job may have started since the checks.
-	rows, err := m.sql("", "SELECT COUNT(*) FROM `"+m.panelDB+"`.jobs WHERE status='running' AND type<>'mariadb.upgrade'")
-	if err != nil || len(rows) != 1 || rows[0] != "0" {
-		return false, false, errors.New("a job of the panel was still running: try again when it is over")
+	if m.panel { // on another server, the panel holds its jobs back itself (worker, jobMariadbUpgrade)
+		step("stopping the panel")
+		if out, err := m.run(3*time.Minute, "systemctl", "stop", "otonod"); err != nil {
+			return false, false, errors.New("stop the panel: " + lastLines(out, 2))
+		}
+		// A job may have started since the checks.
+		rows, err := m.sql("", "SELECT COUNT(*) FROM `"+m.panelDB+"`.jobs WHERE status='running' AND type<>'mariadb.upgrade'")
+		if err != nil || len(rows) != 1 || rows[0] != "0" {
+			return false, false, errors.New("a job of the panel was still running: try again when it is over")
+		}
 	}
 	if err := m.copying(); err != nil {
 		return false, false, err
@@ -207,7 +217,11 @@ func (m *mariadbUpgrade) change(st mariadbUpgradeStatus, step func(string), open
 		return true, true, errors.New("mariadb-upgrade: " + lastLines(out, 4))
 	}
 	step("checking the new server")
-	if err := errors.Join(m.verify(socket, st.To, tables), m.panelLogin(socket)); err != nil {
+	err = m.verify(socket, st.To, tables)
+	if err == nil && m.panel {
+		err = m.panelLogin(socket)
+	}
+	if err != nil {
 		return true, true, err
 	}
 	if err := m.stop(); err != nil {

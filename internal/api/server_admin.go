@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/store"
+	"otonopanel/v3/internal/worker"
 )
 
 // serverCall runs an agent operation on the panel's own node. On failure it writes the
@@ -314,8 +316,19 @@ func (s *Server) adminDNSClusters(w http.ResponseWriter, r *http.Request) {
 		}
 		// Each further server sends its own zones, with a key of its own: a peer needs the
 		// lines of every server.
-		servers := []map[string]any{}
+		servers, hidden := []map[string]any{}, []string{} // hidden: without a public address nobody can copy their zones
+		ownDNS := info != nil
 		for _, n := range s.otherNodes() {
+			if n.dnsOnly {
+				servers = append(servers, map[string]any{"name": n.name, "dnsOnly": true})
+				continue
+			}
+			if worker.PublicAddress(n.address) == "" {
+				hidden = append(hidden, n.name)
+			}
+			if n.endpoint == endpoint {
+				ownDNS = false
+			}
 			if info != nil && n.endpoint == endpoint { // it answered above, for a panel without DNS of its own
 				continue
 			}
@@ -330,7 +343,10 @@ func (s *Server) adminDNSClusters(w http.ResponseWriter, r *http.Request) {
 			}
 			servers = append(servers, server)
 		}
-		writeJSON(w, 200, map[string]any{"items": items, "public": info["public"], "setup": info["setup"], "servers": servers})
+		if ownDNS && worker.PublicAddress(s.serverIP()) == "" {
+			hidden = append(hidden, "the panel's own server")
+		}
+		writeJSON(w, 200, map[string]any{"items": items, "hidden": hidden, "public": info["public"], "setup": info["setup"], "servers": servers, "copies": info["public"] == true && len(servers) > 0})
 	case http.MethodPost:
 		var body struct{ Name, Peer string }
 		if !decode(w, r, &body) {
@@ -410,13 +426,14 @@ func (s *Server) dnsPeers(except int64) ([]string, error) {
 }
 
 type otherNode struct {
-	name, endpoint string
-	online         bool
+	name, endpoint, address string
+	online                  bool
+	dnsOnly                 bool // answers DNS and has no accounts, so no zones of its own
 }
 
 // otherNodes are the servers besides the panel's own that have joined.
 func (s *Server) otherNodes() []otherNode {
-	rows, err := s.Store.DB.Query("SELECT name,endpoint,status='online' FROM nodes WHERE is_local=0 AND status<>'joining' ORDER BY id")
+	rows, err := s.Store.DB.Query("SELECT name,endpoint,address,status='online',role='dns' FROM nodes WHERE is_local=0 AND status<>'joining' ORDER BY id")
 	if err != nil {
 		return nil
 	}
@@ -424,7 +441,7 @@ func (s *Server) otherNodes() []otherNode {
 	var nodes []otherNode
 	for rows.Next() {
 		var n otherNode
-		if rows.Scan(&n.name, &n.endpoint, &n.online) == nil {
+		if rows.Scan(&n.name, &n.endpoint, &n.address, &n.online, &n.dnsOnly) == nil {
 			nodes = append(nodes, n)
 		}
 	}
@@ -441,40 +458,144 @@ func (s *Server) applyDNSCluster(w http.ResponseWriter, except int64) bool {
 		writeError(w, 500, "internal_error", err.Error())
 		return false
 	}
-	if _, ok := s.serverCall(w, "dns.cluster.apply", map[string]any{"peers": peers}); !ok {
+	servers := s.dnsServers()
+	own, ok := s.serverCall(w, "dns.cluster.apply", map[string]any{"peers": servers.peersOf("", peers)})
+	if !ok {
 		return false
 	}
+	s.shareZones(servers, peers, own)
+	return true
+}
+
+// dnsServer is a server of the panel whose name server answers the internet.
+type dnsServer struct {
+	otherNode
+	own bool // the one whose name server the panel's own zones are on
+}
+
+type dnsServerList []dnsServer
+
+// dnsServers are the servers that copy each other's zones: all of them, once the name server answers
+// the internet (openDNS). Before that none could reach another.
+func (s *Server) dnsServers() dnsServerList {
+	var endpoint string
+	if s.Store.SettingEndpoint("dns.cluster.info", nil, &endpoint) != nil {
+		return nil
+	}
+	info, err := s.Agent.Call(endpoint, "dns.cluster.info", map[string]any{})
+	if err != nil || info["public"] != true {
+		return nil
+	}
+	list, first := dnsServerList{}, dnsServer{otherNode{"", endpoint, worker.PublicAddress(s.serverIP()), true, false}, true}
 	for _, n := range s.otherNodes() {
-		if !n.online { // gets them when it answers again (nodeOnline)
-			continue
-		}
-		if _, err := s.Agent.Call(n.endpoint, "dns.cluster.apply", map[string]any{"peers": peers}); err != nil {
-			log.Printf("DNS peers on the server %s: %v", n.name, err)
+		n.address = worker.PublicAddress(n.address)
+		if n.endpoint == endpoint { // a panel without a name server of its own
+			first.otherNode = n
+		} else {
+			list = append(list, dnsServer{n, false})
 		}
 	}
-	return true
+	return append(dnsServerList{first}, list...)
+}
+
+// peersOf adds the other servers to the peers that the administrator entered. An empty endpoint is
+// the first server.
+func (l dnsServerList) peersOf(endpoint string, manual []string) []string {
+	peers := slices.Clone(manual)
+	for _, n := range l {
+		if n.address != "" && n.endpoint != endpoint && !(endpoint == "" && n.own) && !slices.Contains(peers, n.address) {
+			peers = append(peers, n.address)
+		}
+	}
+	return peers
+}
+
+// shareZones gives every further server its peers, and all of them the keys to copy each other's
+// zones. own is what the first server answered to its list.
+func (s *Server) shareZones(servers dnsServerList, manual []string, own map[string]any) {
+	keys := map[string]map[string]any{} // by endpoint
+	key := func(n dnsServer, answer map[string]any) {
+		// An agent of before gives none: its zones are not copied until it is updated.
+		if answer["catalog"] != nil && n.address != "" {
+			keys[n.endpoint] = map[string]any{"catalog": answer["catalog"], "secret": answer["secret"], "address": n.address}
+		}
+	}
+	if len(servers) > 0 {
+		key(servers[0], own)
+	}
+	for _, n := range s.otherNodes() {
+		if n.dnsOnly { // no zones of its own to send
+			continue
+		}
+		if !n.online || len(servers) > 0 && servers[0].endpoint == n.endpoint { // gets them when it answers again (nodeOnline)
+			continue
+		}
+		answer, err := s.Agent.Call(n.endpoint, "dns.cluster.apply", map[string]any{"peers": servers.peersOf(n.endpoint, manual)})
+		if err != nil {
+			log.Printf("DNS peers on the server %s: %v", n.name, err)
+			continue
+		}
+		for _, d := range servers {
+			if d.endpoint == n.endpoint {
+				key(d, answer)
+			}
+		}
+	}
+	for _, n := range servers {
+		if !n.online {
+			continue
+		}
+		sources, partial := []any{}, false
+		for _, other := range servers {
+			if other.endpoint == n.endpoint || other.dnsOnly {
+				continue
+			}
+			if keys[other.endpoint] != nil {
+				sources = append(sources, keys[other.endpoint])
+			} else if other.address != "" { // away, or its agent is older: the copies of its zones stay
+				partial = true
+			}
+		}
+		if _, err := s.Agent.Call(n.endpoint, "dns.cluster.follow", map[string]any{"sources": sources, "partial": partial}); err != nil {
+			log.Printf("copies of the other servers' zones on %s: %v", n.endpoint, err)
+		}
+	}
 }
 
 // nodeDNS gives another server the DNS peers, and opens its name server to the internet
 // when the panel's own is open: the zones of its accounts must be answered like the others.
 func (s *Server) nodeDNS(endpoint string) {
-	peers, err := s.dnsPeers(0)
-	if err == nil {
-		_, err = s.Agent.Call(endpoint, "dns.cluster.apply", map[string]any{"peers": peers})
-	}
-	if err != nil {
-		log.Printf("DNS peers on %s: %v", endpoint, err)
-		return
-	}
-	var own string
-	if s.Store.SettingEndpoint("dns.cluster.info", nil, &own) != nil {
-		return
-	}
-	if info, err := s.Agent.Call(own, "dns.cluster.info", map[string]any{}); err == nil && info["public"] == true {
+	if open, _ := s.Store.Setting(store.OpenDNSKey, false).(bool); open || len(s.dnsServers()) > 0 {
 		if _, err := s.Agent.Call(endpoint, "dns.public", map[string]any{}); err != nil {
 			log.Printf("open the name server on %s: %v", endpoint, err)
 		}
+	} else if slices.ContainsFunc(s.otherNodes(), func(n otherNode) bool { return n.dnsOnly }) {
+		s.openNameServers() // a server that only answers DNS is of no use before that
 	}
+	if err := s.syncDNSCluster(); err != nil {
+		log.Printf("DNS peers after %s came: %v", endpoint, err)
+	}
+}
+
+// syncDNSCluster gives every server its peers and the others' zones again: one came, went or opened.
+func (s *Server) syncDNSCluster() error {
+	dnsClusterMu.Lock()
+	defer dnsClusterMu.Unlock()
+	peers, err := s.dnsPeers(0)
+	if err != nil {
+		return err
+	}
+	var endpoint string
+	if err := s.Store.SettingEndpoint("dns.cluster.apply", nil, &endpoint); err != nil {
+		return err
+	}
+	servers := s.dnsServers()
+	own, err := s.Agent.Call(endpoint, "dns.cluster.apply", map[string]any{"peers": servers.peersOf("", peers)})
+	if err != nil {
+		return err
+	}
+	s.shareZones(servers, peers, own)
+	return nil
 }
 
 // openDNS: POST /api/server/dns-public. The name server answers the internet for the panel's zones.
@@ -486,13 +607,9 @@ func (s *Server) openDNS(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	for _, n := range s.otherNodes() { // the zones of their accounts are answered there
-		if !n.online {
-			continue
-		}
-		if _, err := s.Agent.Call(n.endpoint, "dns.public", map[string]any{}); err != nil {
-			log.Printf("open the name server on the server %s: %v", n.name, err)
-		}
+	s.openOtherNameServers("")
+	if err := s.syncDNSCluster(); err != nil {
+		log.Printf("DNS copies between the servers: %v", err)
 	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "dns.public", "server", "dns", map[string]any{"ip": clientIP(r)})
 	writeJSON(w, 200, result)

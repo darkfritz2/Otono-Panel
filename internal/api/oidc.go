@@ -292,6 +292,8 @@ func (s *Server) identityUser(r *http.Request, identity int64, issuer string) (s
 		reason = "disabled"
 	case user.Role == "admin" && s.onUserPort(r):
 		reason = "admin on the account port"
+	case user.Role == "admin" && !s.adminAddressOK(ip):
+		reason = "address not allowed for administrators"
 	case !s.maySignIn(user):
 		reason = "account not active"
 	default:

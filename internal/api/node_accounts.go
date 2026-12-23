@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 
+	"otonopanel/v3/internal/store"
 	"otonopanel/v3/internal/worker"
 )
 
@@ -151,14 +152,18 @@ func (s *Server) setNodeAccounts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "enabled is required")
 		return
 	}
-	var name string
+	var name, role string
 	var local bool
-	if err := s.Store.DB.QueryRow("SELECT name,is_local FROM nodes WHERE id=?", id).Scan(&name, &local); err != nil {
+	if err := s.Store.DB.QueryRow("SELECT name,is_local,role FROM nodes WHERE id=?", id).Scan(&name, &local, &role); err != nil {
 		writeError(w, 404, "not_found", "Node not found")
 		return
 	}
 	if *body.Enabled && local && s.Store.PanelOnly() {
 		writeError(w, 409, "no_hosting", "This server was installed for the panel only: it has no mailboxes, DNS or FTP for accounts")
+		return
+	}
+	if *body.Enabled && role == store.DNSRole {
+		writeError(w, 409, "no_hosting", "This server only answers DNS: it has no web server, mailboxes or databases for accounts")
 		return
 	}
 	if _, err := s.Store.DB.Exec("UPDATE nodes SET new_accounts=? WHERE id=?", *body.Enabled, id); err != nil {

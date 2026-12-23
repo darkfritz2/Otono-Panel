@@ -40,7 +40,7 @@ func TestBackupLeavesHomeArchivesLive(t *testing.T) {
 		t.Fatal(repo + " exists")
 	}
 	defer os.RemoveAll(repo)
-	id, _, _, err := resticBackup(newCopyClock(), username, home, []string{home}, nil)
+	id, _, _, err := resticBackup(newCopyClock(), username, home, []string{home}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,5 +57,18 @@ func TestBackupLeavesHomeArchivesLive(t *testing.T) {
 				t.Errorf("%s left out %s", engine, want)
 			}
 		}
+	}
+	// A move to another server takes them along: the old home is deleted afterwards.
+	if _, err := copyHomeAsUser(map[string]any{"ownBackups": true}, username, home, snapshot, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !fileExists(filepath.Join(snapshot, "homedir/backups/backup-20261220T010000Z.tar.gz")) {
+		t.Error("rsync left out the account's own backup in a move")
+	}
+	if id, _, _, err = resticBackup(newCopyClock(), username, home, []string{home}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if listed, err = resticRun(username, time.Minute, "ls", id); err != nil || !strings.Contains(string(listed), home+"/backups/backup-20261220T010000Z.tar.gz\n") {
+		t.Errorf("restic left out the account's own backup in a move (%v)", err)
 	}
 }

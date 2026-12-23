@@ -149,3 +149,94 @@ func TestNodeSignTransport(t *testing.T) {
 		t.Error("a server with another certificate than the stored one was trusted")
 	}
 }
+
+// A renewal while the listener runs: the same key and CA, a new certificate, and the panel accepts
+// either fingerprint until the new one is shown.
+func TestNodeRenew(t *testing.T) {
+	old := nodesDir
+	nodesDir = t.TempDir()
+	defer func() { nodesDir = old }()
+	dir := t.TempDir()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	keyDER, _ := x509.MarshalECPrivateKey(key)
+	first, err := nodeSign(map[string]any{"name": "node-2", "csr": testCSR(t, key, nil), "ips": []any{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, content := range map[string]string{
+		"server.crt": first["serverCert"].(string), "ca.crt": first["caCert"].(string),
+		"server.key": string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("OTONO_AGENT_TLS_CERT", filepath.Join(dir, "server.crt"))
+	t.Setenv("OTONO_AGENT_TLS_KEY", filepath.Join(dir, "server.key"))
+	t.Setenv("OTONO_AGENT_TLS_CA", filepath.Join(dir, "ca.crt"))
+	port, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := port.Addr().String()
+	port.Close()
+	t.Setenv("OTONO_AGENT_TLS_ADDR", addr)
+	go startAgentTLS()
+
+	endpoint := "tls://" + addr
+	stored := agent.Credentials{CACert: first["caCert"].(string), ClientCert: first["clientCert"].(string), ClientKey: first["clientKey"].(string), Fingerprint: first["fingerprint"].(string)}
+	agent.SetCredentialResolver(func(string) (agent.Credentials, error) { return stored, nil })
+	defer agent.SetCredentialResolver(nil)
+	call := func(op string, payload map[string]any) (map[string]any, error) {
+		return (agent.Client{}).Call(endpoint, op, payload)
+	}
+	for range 50 { // the listener starts beside this
+		if _, err = call("node.ping", map[string]any{}); err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	request, err := call("node.csr", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request["fingerprint"] != first["fingerprint"] {
+		t.Errorf("the server shows %v and says %v", first["fingerprint"], request["fingerprint"])
+	}
+	again, err := nodeSign(map[string]any{"name": "node-2", "csr": request["csr"], "ips": []any{"127.0.0.1"}, "renew": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again["caCert"] != first["caCert"] || again["fingerprint"] == first["fingerprint"] {
+		t.Fatal("a renewal keeps the CA and makes a new certificate")
+	}
+	// Another CA's certificate for the same key is refused, and so is one for another key.
+	stranger, _ := nodeSign(map[string]any{"name": "node-3", "csr": request["csr"], "ips": []any{"127.0.0.1"}})
+	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	wrongKey, _ := nodeSign(map[string]any{"name": "node-2", "csr": testCSR(t, otherKey, nil), "ips": []any{"127.0.0.1"}, "renew": true})
+	for what, cert := range map[string]any{"another CA": stranger["serverCert"], "another key": wrongKey["serverCert"], "nothing": ""} {
+		if _, err := call("node.cert", map[string]any{"cert": cert}); err == nil {
+			t.Errorf("%s: taken", what)
+		}
+	}
+	stored.ClientCert, stored.ClientKey = again["clientCert"].(string), again["clientKey"].(string)
+	stored.Fingerprint = first["fingerprint"].(string) + "," + again["fingerprint"].(string)
+	if _, err := call("node.cert", map[string]any{"cert": again["serverCert"]}); err != nil {
+		t.Fatal(err)
+	}
+	stored.Fingerprint = again["fingerprint"].(string)
+	if _, err := call("node.ping", map[string]any{}); err != nil {
+		t.Errorf("the new certificate is not shown: %v", err)
+	}
+	stored.Fingerprint = first["fingerprint"].(string)
+	if _, err := call("node.ping", map[string]any{}); err == nil {
+		t.Error("the old certificate is still shown")
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, "server.crt")); string(raw) != again["serverCert"] {
+		t.Error("the new certificate is not on disk")
+	}
+	_ = os.Remove(filepath.Join(nodesDir, "node-2", "ca.key"))
+	if _, err := nodeSign(map[string]any{"name": "node-2", "csr": request["csr"], "ips": []any{"127.0.0.1"}, "renew": true}); err == nil || !strings.Contains(err.Error(), "authority") {
+		t.Errorf("without the CA's key: %v", err)
+	}
+}

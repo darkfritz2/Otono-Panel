@@ -13,6 +13,7 @@ import (
 
 	"otonopanel/v3/internal/agent"
 	"otonopanel/v3/internal/notify"
+	"otonopanel/v3/internal/store"
 )
 
 // collectMu keeps the manual refresh and the minute timer apart: two samples at once would
@@ -32,18 +33,18 @@ func Collect(db *sql.DB) error {
 	if enabled == 0 {
 		return nil
 	}
-	rows, err := db.Query("SELECT id,endpoint FROM nodes WHERE status<>'joining' ORDER BY id")
+	rows, err := db.Query("SELECT id,endpoint,role FROM nodes WHERE status<>'joining' ORDER BY id")
 	if err != nil {
 		return err
 	}
 	type node struct {
-		id       int64
-		endpoint string
+		id             int64
+		endpoint, role string
 	}
 	nodes := []node{}
 	for rows.Next() {
 		var n node
-		if rows.Scan(&n.id, &n.endpoint) == nil {
+		if rows.Scan(&n.id, &n.endpoint, &n.role) == nil {
 			nodes = append(nodes, n)
 		}
 	}
@@ -55,7 +56,9 @@ func Collect(db *sql.DB) error {
 			continue
 		}
 		_, _ = db.Exec("UPDATE nodes SET status='online',last_seen_at=UTC_TIMESTAMP(3) WHERE id=?", n.id)
-		mailAlertsDue(db, n.id, n.endpoint)
+		if n.role != store.DNSRole { // it has no mail
+			mailAlertsDue(db, n.id, n.endpoint)
+		}
 		cpu := number(metrics["cpuPct"])
 		memUsed := int64(number(metrics["memoryUsedMb"]))
 		memTotal := int64(number(metrics["memoryTotalMb"]))

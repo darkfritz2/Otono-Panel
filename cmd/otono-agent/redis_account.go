@@ -297,6 +297,7 @@ func redisStatus(username string) map[string]any {
 	unit := redisUnit(username)
 	out := map[string]any{"installed": redisServer() != "", "enabled": false, "active": false, "socket": redisSocket(username), "memoryMb": 0, "usedMb": 0}
 	out["phpWithout"] = redisPHPWithout()
+	out["configured"] = fileExists(redisUnitPath(username)) // also while a suspend keeps it off
 	if !fileExists(redisUnitPath(username)) || exec.Command("systemctl", "is-enabled", "--quiet", unit).Run() != nil {
 		return out
 	}
