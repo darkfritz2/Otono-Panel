@@ -227,8 +227,8 @@ func short(message string) string {
 	return string([]rune(message)[:min(500, len([]rune(message)))])
 }
 
-// sendNotification sends a monitor message. The "monitor" event cannot be switched off.
-func sendNotification(db *sql.DB, subject, message string) {
+// sendNotification sends a monitor message. The "monitor" event cannot be switched off. A var for tests.
+var sendNotification = func(db *sql.DB, subject, message string) {
 	notify.Admin(db, "monitor", subject, message)
 }
 

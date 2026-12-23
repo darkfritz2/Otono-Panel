@@ -85,21 +85,30 @@ func (w *Worker) updateSettled() bool {
 	return state != "applying" && result["mariadbUpgrading"] != true
 }
 
+// requeueInterrupted puts jobs that a restart cut off back in the queue, up to 3 starts in all, when
+// running them twice is safe: store.RetryableJobs, and an import until it begins to write
+// (job.writes).
+func (w *Worker) requeueInterrupted() {
+	safe := []string{"'database.rename'"} // the agent finishes or repeats it safely
+	for jobType := range store.RetryableJobs {
+		safe = append(safe, "'"+jobType+"'") // constants from store, not input
+	}
+	res, err := w.Store.DB.Exec(`UPDATE jobs SET status='queued', started_at=NULL, error=NULL WHERE status='running' AND attempts < 3
+		AND (type IN (` + strings.Join(safe, ",") + `) OR type IN ('migration.transfer','migration.restore') AND JSON_VALUE(payload,'$.writes') IS NULL)`)
+	if err != nil {
+		log.Printf("job worker: interrupted jobs: %v", err)
+		return
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		log.Printf("job worker: %d interrupted jobs queued again", n)
+	}
+}
+
 // Start cleans up after a restart, queues the one-time catch-up jobs, and starts the
 // job loop. The loop takes one job every 2 seconds and polls account moves every 15.
 // Both run on one goroutine, so a slow job delays the jobs behind it.
 func (w *Worker) Start(ctx context.Context) {
-	// A job that is safe to run twice (store.RetryableJobs) goes back to the queue, up to 3
-	// starts in all, so a restart does not lose it.
-	requeue := []string{"'database.rename'"} // the agent finishes or repeats it safely
-	for jobType := range store.RetryableJobs {
-		requeue = append(requeue, "'"+jobType+"'") // constants from store, not input
-	}
-	if res, err := w.Store.DB.Exec(`UPDATE jobs SET status='queued', started_at=NULL, error=NULL WHERE status='running' AND attempts < 3 AND type IN (` + strings.Join(requeue, ",") + `)`); err == nil {
-		if n, _ := res.RowsAffected(); n > 0 {
-			log.Printf("job worker: %d interrupted jobs queued again", n)
-		}
-	}
+	w.requeueInterrupted()
 	// No other job survives a restart: report it instead of leaving it running, where it would
 	// block its own "queued or running" guard for good. account.move is the exception:
 	// pollMoves picks it up again.
@@ -111,7 +120,9 @@ func (w *Worker) Start(ctx context.Context) {
 	w.releaseHomeBackups()
 	w.releaseIPMoves()
 	_, _ = w.Store.DB.Exec(`UPDATE account_databases SET status='active' WHERE status='renaming' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.type='database.rename' AND j.status='queued' AND JSON_VALUE(j.payload,'$.databaseId')=account_databases.id)`)
-	_, _ = w.Store.DB.Exec(`UPDATE migrations SET status='failed',message='interrupted by a panel restart; start it again',finished_at=UTC_TIMESTAMP(3) WHERE status IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status='queued' AND JSON_VALUE(j.payload,'$.migrationId')=migrations.id)`)
+	// The restore of an archive that had begun to write is not repeated by itself: a second one skips
+	// the databases that the first one made, as they could be another account's.
+	_, _ = w.Store.DB.Exec(`UPDATE migrations SET status='failed',message=IF(EXISTS(SELECT 1 FROM jobs j WHERE JSON_VALUE(j.payload,'$.writes')=1 AND JSON_VALUE(j.payload,'$.migrationId')=migrations.id),'interrupted by a panel restart while the account was written: check its files and databases. A second restore leaves out databases that are here already','interrupted by a panel restart; start it again'),finished_at=UTC_TIMESTAMP(3) WHERE status IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.status='queued' AND JSON_VALUE(j.payload,'$.migrationId')=migrations.id)`)
 	// Rows from older builds still hold passwords and keys (finish removes them now).
 	_, _ = w.Store.DB.Exec(`UPDATE jobs SET payload=JSON_REMOVE(payload,'$.password','$.passwordHash','$.privateKey','$.key','$.token','$.adminPassword') WHERE status IN ('completed','failed') AND JSON_VALID(payload) AND (JSON_EXISTS(payload,'$.password') OR JSON_EXISTS(payload,'$.passwordHash') OR JSON_EXISTS(payload,'$.privateKey') OR JSON_EXISTS(payload,'$.key') OR JSON_EXISTS(payload,'$.token') OR JSON_EXISTS(payload,'$.adminPassword'))`)
 	_, _ = w.Store.DB.Exec(`UPDATE app_services SET status='failed', last_error='interrupted by a panel restart' WHERE status='queued' AND id IN (SELECT CAST(JSON_VALUE(payload,'$.appId') AS UNSIGNED) FROM jobs WHERE status='failed' AND type IN ('wordpress.install','wordpress.staging','catalog.install','container.deploy') AND error LIKE 'interrupted by a panel restart%')`)

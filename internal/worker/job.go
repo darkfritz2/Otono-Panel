@@ -57,6 +57,13 @@ func offLoop(handler func(*Worker, *job)) func(*Worker, *job) {
 	return func(w *Worker, j *job) { w.background(j.finish, func() { handler(w, j) }) }
 }
 
+// writes notes that an import begins to change something here: after a restart it is not started again
+// by itself (requeueInterrupted).
+func (j *job) writes() error {
+	_, err := j.worker.Store.DB.Exec(`UPDATE jobs SET payload=JSON_SET(payload,'$.writes',1) WHERE id=?`, j.id)
+	return err
+}
+
 // jobHandlers names the method that runs each job type. Most end the job themselves.
 // Handlers that call background return at once and end it from their goroutine.
 // account.move stays running until pollMoves ends it, and panel.update can put itself

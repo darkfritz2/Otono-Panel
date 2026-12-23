@@ -10,7 +10,7 @@ package main
 // That can take hours, longer than one agent call may last, so {"action":"start"} runs the
 // transfer in the background and {"action":"status"} reports it; the worker polls.
 // shortcut: the state lives in the agent's memory, so an agent restart loses a running
-// transfer (the worker then fails it); keep it on disk if transfers must survive restarts.
+// transfer (the worker then starts it again from the beginning, twice at most); keep it on disk if transfers must survive restarts.
 
 import (
 	"bytes"

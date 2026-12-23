@@ -65,14 +65,22 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=10,message='connecting' WHERE id=?", migrationID)
 		// Without a change for transferIdle the transfer is given up, however long it ran before.
 		started, changed, last, shown := time.Now(), time.Now(), "", ""
-		unanswered := 0
+		unanswered, restarts := 0, 0
 		for time.Since(changed) < transferIdle && time.Since(started) < agent.LongOpMax {
 			time.Sleep(15 * time.Second)
 			state, err := w.Agent.Call(endpoint, "migration.transfer", map[string]any{"action": "status", "migrationId": migrationID})
 			if err != nil {
 				// The transfer runs in the agent: one question lost on the way to another server
-				// must not end hours of copying. An agent that says it has no such transfer (it
-				// was restarted) keeps saying so.
+				// must not end hours of copying. An agent that was restarted has lost it: nothing was
+				// made here yet, so it starts again.
+				if strings.Contains(err.Error(), "no such transfer in the agent") && restarts < 2 {
+					restarts++
+					if _, err := w.Agent.Call(endpoint, "migration.transfer", raw); err == nil {
+						j.log.step("the server's agent was restarted: the transfer starts again")
+						changed, last, unanswered = time.Now(), "", 0
+						continue
+					}
+				}
 				if unanswered++; unanswered < 8 {
 					continue
 				}
@@ -96,6 +104,10 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 					var remote map[string]any
 					if direct, _ := state["direct"].(bool); direct {
 						remote = raw
+					}
+					if err := j.writes(); err != nil {
+						fail(err.Error())
+						return
 					}
 					restore, err := w.RestoreNew(j.payload.RestoreAs, archive, node, j.payload.PackageID, node, remote)
 					if err != nil && remote != nil {
@@ -316,6 +328,10 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 	_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=25,message='extracting archive' WHERE id=?", j.payload.MigrationID)
 	info, err := w.Agent.Call(endpoint, "migration.inspect", map[string]any{"archivePath": archive, "username": username})
 	if err != nil {
+		failMigration(err.Error())
+		return
+	}
+	if err := j.writes(); err != nil {
 		failMigration(err.Error())
 		return
 	}
