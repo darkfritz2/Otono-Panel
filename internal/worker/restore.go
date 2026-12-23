@@ -35,6 +35,15 @@ func (w *Worker) restoreTerminatedAccount(jobID, accountID int64, username, home
 	finish("completed", "")
 }
 
+// restoredLater: the agent leaves out the zone of a domain without a site ("dns <domain>.zone"), but
+// restoreSnapshot makes it from the backup's records afterwards, with a note of its own on failure.
+func restoredLater(note string, panel map[string]any) bool {
+	file, ok := strings.CutPrefix(note, "dns ")
+	zones, _ := panel["dnsRecords"].(map[string]any)
+	_, listed := zones[strings.TrimSuffix(file, ".zone")]
+	return ok && listed
+}
+
 // shortNotes makes the notes fit the audit log: names in them come from the archive, and one too long
 // or too many would lose the whole entry.
 func shortNotes(notes []string) []string {
@@ -180,6 +189,9 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 		note := fmt.Sprint(item)
 		if existing && strings.HasPrefix(note, "database user ") && strings.HasSuffix(note, " (exists already)") {
 			continue // its own user, with the password it has now
+		}
+		if !existing && restoredLater(note, panel) {
+			continue
 		}
 		notes = append(notes, note)
 	}

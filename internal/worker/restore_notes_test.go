@@ -15,3 +15,15 @@ func TestShortNotes(t *testing.T) {
 		t.Errorf("%d notes: %q ... %q", len(got), got[0], got[len(got)-1])
 	}
 }
+
+func TestRestoredLater(t *testing.T) {
+	panel := map[string]any{"dnsRecords": map[string]any{"a.test": []any{}}}
+	for note, want := range map[string]bool{"dns a.test.zone": true, "dns b.test.zone": false, "certificate of a.test": false, "a.test": false} {
+		if restoredLater(note, panel) != want {
+			t.Errorf("%q: want %v", note, want)
+		}
+	}
+	if restoredLater("dns a.test.zone", nil) {
+		t.Error("a backup without panel records: the note must stay")
+	}
+}
