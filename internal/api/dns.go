@@ -68,12 +68,12 @@ func (s *Server) createDNSZone(w http.ResponseWriter, r *http.Request) {
 	if scope != 0 {
 		body.AccountID = scope
 	}
-	s.makeDNSZone(w, *currentUser(r), scope, body.AccountID, body.Domain)
+	s.makeDNSZone(w, *currentUser(r), scope, body.AccountID, body.Domain, false)
 }
 
 // makeDNSZone makes the zone for createDNSZone and for a restore (restore_settings.go). scope is the
 // account that asks, 0 for the administrator; an empty domain is the account's main domain.
-func (s *Server) makeDNSZone(w http.ResponseWriter, by store.User, scope, accountID int64, wanted string) {
+func (s *Server) makeDNSZone(w http.ResponseWriter, by store.User, scope, accountID int64, wanted string, checked bool) {
 	var domain string
 	var nodeID int64
 	if err := s.Store.DB.QueryRow("SELECT domain,node_id FROM accounts WHERE id=? AND status<>'terminated'", accountID).Scan(&domain, &nodeID); err != nil {
@@ -82,7 +82,7 @@ func (s *Server) makeDNSZone(w http.ResponseWriter, by store.User, scope, accoun
 	}
 	// Addon domains get their own zone; the domain must already belong to the account.
 	if requested := strings.ToLower(strings.TrimSpace(wanted)); requested != "" {
-		if !dnsDomainRE.MatchString(requested) || !s.accountOwnsDomain(accountID, requested, scope == 0) {
+		if !dnsDomainRE.MatchString(requested) || !checked && !s.accountOwnsDomain(accountID, requested, scope == 0) {
 			writeError(w, 400, "invalid_domain", "Domain does not belong to the account")
 			return
 		}

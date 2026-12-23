@@ -156,6 +156,14 @@ func migrationArchives(map[string]any) (map[string]any, error) {
 			if root, err := archiveFirstEntry(path); err == nil {
 				if user, ok := archiveRootUser(root); ok {
 					item["username"], item["recognized"] = user, true
+				} else if flatSnapshotFirst[root] {
+					// Maybe this panel's own without a top folder. The manifest that says so can be at the
+					// end of a large file: the restore reads all of it, the list only the start.
+					if raw, found := archiveMember(path, "manifest.json", 64<<10, 64<<20); found {
+						if user, _, ok := snapshotManifest(raw); ok {
+							item["username"], item["recognized"] = user, true
+						}
+					}
 				} else if plainRootRE.MatchString(root) {
 					// Probably a scheduled backup (<user>/): inspect and restore check its cPanel files.
 					item["username"], item["recognized"] = root, true

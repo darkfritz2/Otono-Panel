@@ -26,7 +26,31 @@ import (
 const (
 	restoreSettingsMax = 1000
 	restoreFiltersMax  = 100
+	restoreRefusedMax  = 100 // refused settings that are named, in the notes and in the audit log
 )
+
+// refusals counts refused settings by reason. Each reason is named five times (a feature that is off
+// refuses hundreds alike), and restoreRefusedMax are named in all: the reasons quote the archive, so
+// an edited one can make every one of them different.
+type refusals struct {
+	reasons       map[string]int
+	named, hidden int
+}
+
+// name counts a refusal and reports whether it is named.
+func (r *refusals) name(reason string) bool {
+	n := r.reasons[reason]
+	if n < 5 && r.named == restoreRefusedMax {
+		r.hidden++
+		return false
+	}
+	r.reasons[reason] = n + 1
+	if n >= 5 {
+		return false
+	}
+	r.named++
+	return true
+}
 
 // asUser is a request from the panel itself in the name of user.
 func asUser(user store.User) *http.Request {
@@ -62,10 +86,20 @@ func (w *answer) refusal() error {
 	return errors.New(reply.Error.Message)
 }
 
-// RestoreZone makes the DNS zone of a domain that is a site of the account.
+// RestoreZone makes a DNS zone that the account had when this panel made the backup. The caller checks
+// that it is this panel's own backup: the list in an uploaded one proves nothing.
 func (s *Server) RestoreZone(accountID int64, domain string) error {
 	w := &answer{header: http.Header{}, status: 200}
-	s.makeDNSZone(w, store.User{Username: "system"}, 0, accountID, domain)
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	// Without a site the domain can have a new owner since the backup.
+	if !s.accountOwnsDomain(accountID, domain, true) {
+		if other, err := s.domainOfOthers(accountID, domain); err != nil {
+			return err
+		} else if other {
+			return errors.New("another account has the domain, or one above or below it")
+		}
+	}
+	s.makeDNSZone(w, store.User{Username: "system"}, 0, accountID, domain, true)
 	return w.refusal()
 }
 
@@ -83,13 +117,12 @@ func (s *Server) RestoreSettings(accountID int64, settings map[string]any) []str
 	if first, _, _, err := s.currentAccount(asUser(user)); err != nil || first != accountID {
 		return []string{"the account's settings (its user has another account too)"}
 	}
-	refused := map[string]int{}
+	refused := refusals{reasons: map[string]int{}}
 	try := func(what string, handler http.HandlerFunc, method string, query url.Values, id int64, body any) {
 		if err := replay(user, handler, method, query, id, body); err != nil {
-			if refused[err.Error()]++; refused[err.Error()] <= 5 { // a feature that is off refuses hundreds alike
+			if refused.name(err.Error()) {
 				notes = append(notes, what+" ("+err.Error()+")")
-				// One entry each, so a search of the log for the setting finds it. Five per reason,
-				// like the notes; the texts are cut, because an uploaded archive words them.
+				// One entry each, so a search of the log for the setting finds it. The texts are cut, because an uploaded archive words them.
 				cut := func(text string) string {
 					if r := []rune(text); len(r) > 300 {
 						return string(r[:300])
@@ -218,10 +251,14 @@ func (s *Server) RestoreSettings(accountID int64, settings map[string]any) []str
 			try(fmt.Sprintf("BoxTrapper of %v", domain["domain"]), s.saveMailSecurity, http.MethodPatch, nil, 0, map[string]any{"domainId": id, "boxTrapper": true})
 		}
 	}
-	for reason, n := range refused {
+	for reason, n := range refused.reasons {
 		if n > 5 {
 			notes = append(notes, fmt.Sprintf("%d more settings (%s)", n-5, reason))
 		}
+	}
+	if refused.hidden > 0 {
+		notes = append(notes, fmt.Sprintf("%d more settings, for other reasons", refused.hidden))
+		_ = s.Store.Audit(0, "system", "account.restore.setting_refused", "account", strconv.FormatInt(accountID, 10), map[string]any{"more": refused.hidden})
 	}
 	return notes
 }

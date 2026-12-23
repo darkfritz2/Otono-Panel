@@ -33,15 +33,40 @@ func otonoSnapshotArchive(archive, account string) (domain string, ok bool) {
 	if !found {
 		return "", false
 	}
+	named, domain, ok := snapshotManifest(raw)
+	return domain, ok && named == account
+}
+
+// snapshotManifest reads the manifest.json of this panel's own account backup.
+func snapshotManifest(raw string) (account, domain string, ok bool) {
 	var m struct {
 		Format, Account, Domain string
 		Version                 int
 	}
-	if json.Unmarshal([]byte(raw), &m) != nil || m.Format != "otono-backup" || m.Version != 1 || m.Account != account {
-		return "", false
+	if json.Unmarshal([]byte(raw), &m) != nil || m.Format != "otono-backup" || m.Version != 1 || !usernameRE.MatchString(m.Account) {
+		return "", "", false
 	}
-	return domainOrEmpty(m.Domain), true
+	return m.Account, domainOrEmpty(m.Domain), true
 }
+
+// flatSnapshotArchive recognizes the file that a backup's Archive button makes (backupArchive): the
+// same content as otonoSnapshotArchive's, without the folder cpmove-<user>/ at the top.
+func flatSnapshotArchive(archive string) (account, domain string, ok bool) {
+	// Its first entry is one of the snapshot's own; anything else is not read to the end.
+	if first, err := archiveFirstEntry(archive); err != nil || !flatSnapshotFirst[first] {
+		return "", "", false
+	}
+	raw, found := archiveMember(archive, "manifest.json", 64<<10, 0)
+	if !found {
+		return "", "", false
+	}
+	return snapshotManifest(raw)
+}
+
+// flatSnapshotFirst are the names a snapshot folder can start with ("." when tar packed ".").
+var flatSnapshotFirst = map[string]bool{"": true, ".": true, "homedir": true, "homedir.restic": true, "homedir_paths": true, "nobodyfiles": true,
+	"mysql": true, "mysql.sql": true, "mysql_host_notes.json": true, "mail": true, "ssl": true, "dns": true, "cron": true, "logs": true,
+	"manifest.json": true, "metadata.json": true, "panel.json": true}
 
 // adoptKeep is what a restore reads from an unpacked archive. Everything else goes: a
 // homedir.restic would point the restore at a repository, and a zone file can $INCLUDE a
@@ -66,8 +91,11 @@ func backupAdopt(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := otonoSnapshotArchive(archive, username); !ok {
-		return nil, errors.New("not this panel's backup of the account " + username)
+	_, foldered := otonoSnapshotArchive(archive, username)
+	if !foldered {
+		if account, _, ok := flatSnapshotArchive(archive); !ok || account != username {
+			return nil, errors.New("not this panel's backup of the account " + username)
+		}
 	}
 	dir := filepath.Join("/var/backups/otono/snapshots", username)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -89,11 +117,24 @@ func backupAdopt(payload map[string]any) (map[string]any, error) {
 	// GNU tar refuses members with ".." and strips a leading "/"; links that leave the
 	// folder are made last, so nothing is written through them.
 	root := "cpmove-" + username
-	if err := adoptSizeOK(archive, root, staging); err != nil {
+	into, prefix, only := staging, root+"/", []string{"--", root}
+	if !foldered { // the Archive button's: everything goes into a folder of that name
+		into, prefix, only = filepath.Join(staging, root), "", nil
+		if err := os.Mkdir(into, 0700); err != nil {
+			return nil, err
+		}
+	}
+	if err := adoptSizeOK(archive, prefix, staging); err != nil {
 		return nil, err
 	}
-	if out, err := copyOutput(clockOf(payload), copyQuiet, "tar", "--no-same-owner", "-xf", archive, "-C", staging, "--", root); err != nil {
+	if out, err := copyOutput(clockOf(payload), copyQuiet, "tar", append([]string{"--no-same-owner", "-xf", archive, "-C", into}, only...)...); err != nil {
 		return nil, fmt.Errorf("extract: %s", lastLines(strings.TrimSpace(string(out)), 2))
+	}
+	// Again on what tar wrote: another spelling of the name (".//panel.json") or a hard link passes adoptSizeOK.
+	for _, name := range []string{"mysql.sql", "panel.json"} {
+		if info, err := os.Lstat(filepath.Join(staging, root, name)); err == nil && info.Size() > adoptMetaMax {
+			return nil, errors.New(name + " in the archive is too large")
+		}
 	}
 	skipped, err := adoptClean(staging, root)
 	if err != nil {
@@ -112,7 +153,7 @@ const adoptMetaMax = 64 << 20
 
 // adoptSizeOK refuses an archive that would not leave 1 GB free where it is unpacked: the
 // databases share that disk, and a small archive can unpack to any size.
-func adoptSizeOK(archive, root, dir string) error {
+func adoptSizeOK(archive, prefix, dir string) error {
 	var fs syscall.Statfs_t
 	if err := syscall.Statfs(dir, &fs); err != nil {
 		return err
@@ -133,7 +174,7 @@ func adoptSizeOK(archive, root, dir string) error {
 			return fmt.Errorf("read archive: %w", err)
 		}
 		name := strings.TrimPrefix(hdr.Name, "./")
-		if hdr.Size > adoptMetaMax && (name == root+"/mysql.sql" || name == root+"/panel.json") {
+		if hdr.Size > adoptMetaMax && (name == prefix+"mysql.sql" || name == prefix+"panel.json") {
 			return fmt.Errorf("%s in the archive is too large", filepath.Base(name))
 		}
 		if free -= hdr.Size + 4096; free < 0 { // 4096: many empty files fill a disk too

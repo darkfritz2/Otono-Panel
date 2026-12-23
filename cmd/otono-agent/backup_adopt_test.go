@@ -103,6 +103,46 @@ func TestOtonoSnapshotArchive(t *testing.T) {
 	}
 }
 
+// The file of a backup's Archive button has no folder at the top: the list, inspect and restore know it.
+func TestFlatSnapshotArchive(t *testing.T) {
+	dir := t.TempDir()
+	pack := func(name, manifest string, first ...string) string {
+		t.Helper()
+		src := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Join(src, "homedir", "public_html"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for file, text := range map[string]string{"manifest.json": manifest, "panel.json": "{}", "homedir/public_html/index.html": "hello"} {
+			if err := os.WriteFile(filepath.Join(src, file), []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out := src + ".tar.gz"
+		if msg, err := exec.Command("tar", append([]string{"-czf", out, "-C", src}, first...)...).CombinedOutput(); err != nil {
+			t.Fatalf("tar: %s", msg)
+		}
+		return out
+	}
+	const good = `{"format":"otono-backup","version":1,"account":"zza","domain":"Good.test"}`
+	for _, archive := range []string{pack("dot", good, "."), pack("restic", good, "homedir", "panel.json", "manifest.json"), pack("meta", good, "manifest.json", "homedir")} {
+		if account, domain, ok := flatSnapshotArchive(archive); !ok || account != "zza" || domain != "good.test" {
+			t.Errorf("%s: %q %q %v", archive, account, domain, ok)
+		}
+	}
+	for name, archive := range map[string]string{
+		"a home backup":      pack("home", `{"format":"otono-home-backup","version":1,"account":"zza"}`, "."),
+		"root as account":    pack("path", `{"format":"otono-backup","version":1,"account":"../x"}`, "."),
+		"a folder of a site": pack("other", good, "--transform", "s,^,site/,", "homedir", "manifest.json"),
+	} {
+		if _, _, ok := flatSnapshotArchive(archive); ok {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if err := adoptSizeOK(pack("size", good, "."), "", dir); err != nil {
+		t.Error(err)
+	}
+}
+
 // An edited archive must not reach another database account through a grant's user list.
 func TestRestoreGrantOneAccount(t *testing.T) {
 	none := func(string) (bool, error) { return false, nil }

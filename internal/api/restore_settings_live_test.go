@@ -158,7 +158,17 @@ func TestLiveRestoreSettings(t *testing.T) {
 	if err := l.s.RestoreZone(to, "zz-addon.test"); err != nil || l.count("SELECT COUNT(*) FROM dns_zones WHERE domain='zz-addon.test' AND account_id=?", to) != 1 {
 		t.Errorf("zone of a further site: %v", err)
 	}
-	if err := l.s.RestoreZone(to, "zz-nobody.test"); err == nil {
-		t.Error("a zone of a domain the account does not have")
+	// Without a site (it was removed, the zone stayed) it comes back while nobody else has the domain.
+	if err := l.s.RestoreZone(to, "zz-nobody.test"); err != nil || l.count("SELECT COUNT(*) FROM dns_zones WHERE domain='zz-nobody.test' AND account_id=?", to) != 1 {
+		t.Errorf("zone of a domain without a site: %v", err)
+	}
+	for _, theirs := range []string{"zzevil.test", "shop.zzevil.test", "test", "2.0.192.in-addr.arpa", "zz-nobody.test' OR '1"} {
+		if err := l.s.RestoreZone(to, theirs); err == nil {
+			t.Errorf("the zone %s was made", theirs)
+		}
+	}
+	l.exec("INSERT INTO sites(account_id,node_id,domain,document_root) SELECT id,node_id,'shop.zz-later.test','/home/zzevil/shop' FROM accounts WHERE id=?", evil)
+	if err := l.s.RestoreZone(to, "zz-later.test"); err == nil {
+		t.Error("a zone above another account's site")
 	}
 }

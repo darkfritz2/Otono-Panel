@@ -192,6 +192,11 @@ func (w *Worker) adoptCertificates(accountID int64, info func(domain any) (map[s
 			}
 			continue
 		}
+		// It stays: it can be the customer's own authority, and nobody but the customer knows. An
+		// authority that an administrator set up on this panel needs no word.
+		if info["trusted"] == false && authority == nil {
+			notes = append(notes, fmt.Sprintf("a certificate of %v that browsers trust (the one in the backup is in use, but this server does not know its authority %q: order a new one under SSL if it is not meant to be)", domain, info["issuer"]))
+		}
 		kind := "imported"
 		if ordered {
 			kind = "acme"

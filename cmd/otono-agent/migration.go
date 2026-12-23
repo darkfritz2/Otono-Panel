@@ -39,6 +39,17 @@ func migrationInspect(payload map[string]any) (map[string]any, error) {
 	if account, domain, ok := otonoBackupAccount(archive); ok {
 		return map[string]any{"username": account, "domain": domain, "format": "otono", "userExists": linuxUserExists(account), "components": map[string]bool{"homedir": true, "mysql": true}}, nil
 	}
+	// The account the archive goes into ("username" when the caller names it): a rebuilt
+	// server has its panel record but no Linux user yet.
+	targetExists := func(account string) bool {
+		if named := str(payload, "username"); named != "" {
+			account = named
+		}
+		return usernameRE.MatchString(account) && linuxUserExists(account)
+	}
+	if account, domain, ok := flatSnapshotArchive(archive); ok {
+		return map[string]any{"username": account, "domain": domain, "format": "otono", "snapshot": true, "userExists": targetExists(account), "components": map[string]bool{"homedir": true, "mysql": true}}, nil
+	}
 	// GNU tar detects gzip by itself, so .tar and .tar.gz both work.
 	listing, err := archiveListing(clockOf(payload), archive)
 	if err != nil {
@@ -107,13 +118,7 @@ func migrationInspect(payload map[string]any) (map[string]any, error) {
 	if !domainRE.MatchString(domain) {
 		domain = ""
 	}
-	// The account the archive goes into ("username" when the caller names it): a rebuilt
-	// server has its panel record but no Linux user yet.
-	target := str(payload, "username")
-	if target == "" {
-		target = root
-	}
-	exists := usernameRE.MatchString(target) && linuxUserExists(target)
+	exists := targetExists(root)
 	// The panel's own portable archive: same folder name, its manifest inside. Its databases
 	// carry the account's name, so it has the rules of format "otono".
 	if components["manifest.json"] {

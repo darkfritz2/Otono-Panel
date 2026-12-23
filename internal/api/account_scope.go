@@ -4,8 +4,11 @@ package api
 // panel, and the package limit checks.
 
 import (
+	"errors"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 )
 
 // accountScope authorizes a hosting-feature request shared by the administrator and account panels
@@ -92,6 +95,27 @@ func (s *Server) accountOwnsDomain(accountID int64, domain string, byAdmin bool)
 		_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM sites WHERE account_id=? AND domain=? AND status<>'terminated'`, accountID, domain).Scan(&n)
 	}
 	return n > 0
+}
+
+// domainOfOthers reports whether another account has the domain, one above it or one below it, as
+// its main domain, a site, a mail domain or a DNS zone.
+func (s *Server) domainOfOthers(accountID int64, domain string) (bool, error) {
+	names := []any{}
+	for name := domain; strings.Contains(name, "."); _, name, _ = strings.Cut(name, ".") {
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return false, errors.New("invalid domain")
+	}
+	where := "(domain IN (?" + strings.Repeat(",?", len(names)-1) + ") OR RIGHT(domain,?)=?) AND account_id<>?"
+	args := append(slices.Clone(names), len(domain)+1, "."+domain, accountID)
+	var n int
+	err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM (
+		SELECT domain,id AS account_id FROM accounts WHERE status<>'terminated'
+		UNION ALL SELECT domain,account_id FROM sites WHERE status<>'terminated'
+		UNION ALL SELECT domain,account_id FROM mail_domains
+		UNION ALL SELECT domain,account_id FROM dns_zones WHERE account_id IS NOT NULL) d WHERE `+where, args...).Scan(&n)
+	return n > 0, err
 }
 
 // Ownership lookups: each selects the owning account_id for a row id.

@@ -38,7 +38,8 @@ func certificateInfo(certPEM []byte) (string, time.Time, error) {
 }
 
 // sslInfo says what certificate a site has on this server. usable: an authority signed it and it has
-// not expired, so the panel lists it instead of ordering a new one.
+// not expired, so the panel lists it instead of ordering a new one. trusted: this server knows that
+// authority, as browsers do.
 func sslInfo(payload map[string]any) (map[string]any, error) {
 	domain := strings.ToLower(str(payload, "domain"))
 	if !domainRE.MatchString(domain) {
@@ -57,7 +58,7 @@ func sslInfo(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	usable := !bytes.Equal(leaf.RawIssuer, leaf.RawSubject) && time.Now().Before(leaf.NotAfter) && leaf.VerifyHostname(domain) == nil
-	return map[string]any{"domain": domain, "usable": usable, "issuer": leaf.Issuer.CommonName, "notAfter": leaf.NotAfter.UTC().Format(time.RFC3339), "certificatePath": path}, nil
+	return map[string]any{"domain": domain, "usable": usable, "trusted": rankCert(pair.Certificate).rank == rankTrusted, "issuer": leaf.Issuer.CommonName, "notAfter": leaf.NotAfter.UTC().Format(time.RFC3339), "certificatePath": path}, nil
 }
 
 // sslFilesMu orders certificate installs, so a self-signed fallback never overwrites a

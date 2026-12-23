@@ -60,8 +60,10 @@ func TestAdoptCertificatesLive(t *testing.T) {
 	authorities := map[string]any{"own.zzadopt.test": own, "le.zzadopt.test": "", "gone.zzadopt.test": own, "unknown.zzadopt.test": "https://elsewhere.test/directory", "imported.zzadopt.test": own, "waiting.zzadopt.test": own}
 	info := func(domain any) (map[string]any, error) { return answers[domain.(string)], nil }
 	notes := (&Worker{Store: st}).adoptCertificates(account, info, kinds, authorities)
-	if len(notes) != 1 || !strings.Contains(notes[0], "unknown.zzadopt.test") {
-		t.Errorf("notes %q, want one about unknown.zzadopt.test", notes)
+	// Named: the authority this panel does not have, and the certificate of an unknown authority. Not
+	// named: a domain whose authority an administrator chose here.
+	if text := strings.Join(notes, "\n"); len(notes) != 2 || !strings.Contains(text, "authority of unknown.zzadopt.test") || !strings.Contains(text, "a certificate of bought.zzadopt.test") {
+		t.Errorf("notes %q, want one about unknown.zzadopt.test and one about bought.zzadopt.test", notes)
 	}
 	type row struct {
 		kind, status string
