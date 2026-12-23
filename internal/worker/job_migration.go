@@ -65,13 +65,21 @@ func (w *Worker) jobMigrationTransfer(j *job) {
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=10,message='connecting' WHERE id=?", migrationID)
 		// Without a change for transferIdle the transfer is given up, however long it ran before.
 		started, changed, last, shown := time.Now(), time.Now(), "", ""
+		unanswered := 0
 		for time.Since(changed) < transferIdle && time.Since(started) < agent.LongOpMax {
 			time.Sleep(15 * time.Second)
 			state, err := w.Agent.Call(endpoint, "migration.transfer", map[string]any{"action": "status", "migrationId": migrationID})
 			if err != nil {
+				// The transfer runs in the agent: one question lost on the way to another server
+				// must not end hours of copying. An agent that says it has no such transfer (it
+				// was restarted) keeps saying so.
+				if unanswered++; unanswered < 8 {
+					continue
+				}
 				fail(err.Error())
 				return
 			}
+			unanswered = 0
 			phase, _ := state["phase"].(string)
 			if now := fmt.Sprint(phase, state["bytesDone"]); now != last {
 				last, changed = now, time.Now()
@@ -147,16 +155,38 @@ func (w *Worker) copyArchive(j *job, from, to, archive, username string) (string
 		chunk["name"] = name
 		return client.Call(to, "migration.upload.chunk", chunk)
 	}
+	// A large archive is tens of thousands of calls to another server: one that fails is asked
+	// again. The agent takes a chunk it has already as written, so a lost answer does no harm.
+	// The first error is the one reported: after "no disk space" the agent has dropped the
+	// partial file, and the tries after it only say that it is gone.
+	patient := func(call func() (map[string]any, error)) (map[string]any, error) {
+		var first error
+		for try := 0; try < 4; try++ {
+			if try > 0 {
+				time.Sleep(time.Duration(try) * 5 * time.Second)
+			}
+			result, err := call()
+			if err == nil {
+				return result, nil
+			}
+			if first == nil {
+				first = err
+			}
+		}
+		return nil, first
+	}
 	size, shown := int64(-1), -1
 	for offset := int64(0); offset != size; {
-		part, err := client.Call(from, "backup.read", map[string]any{"path": archive, "offset": offset, "limit": 512 << 10}) // older agents take 1 MiB a request, in base64
+		part, err := patient(func() (map[string]any, error) {
+			return client.Call(from, "backup.read", map[string]any{"path": archive, "offset": offset, "limit": 512 << 10}) // older agents take 1 MiB a request, in base64
+		})
 		read, _ := part["read"].(float64)
 		total, _ := part["size"].(float64)
 		if err == nil && (read <= 0 || size >= 0 && int64(total) != size) {
 			err = errors.New("the archive changed while it was copied")
 		}
 		if err == nil {
-			_, err = send(map[string]any{"data": part["data"], "offset": offset})
+			_, err = patient(func() (map[string]any, error) { return send(map[string]any{"data": part["data"], "offset": offset}) })
 		}
 		if err != nil {
 			_, _ = send(map[string]any{"abort": true})

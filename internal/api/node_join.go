@@ -504,8 +504,8 @@ var nodeVersions, nodeUpdateTried sync.Map
 // nodeVersion reads a server's agent version and, when the panel runs a newer one, has
 // the server install the panel's: the same signed release, from the same update URL. A
 // server that cannot (no way out to the URL, a failed start) is asked again each hour.
-// shortcut: a panel installed with deploy.sh (no release) updates no node; copy the agent
-// there by hand until releases are the only way to install.
+// shortcut: a panel installed with deploy.sh (no release) updates no node; run deploy.sh with the
+// agent there until releases are the only way to install.
 func (s *Server) nodeVersion(id int64, endpoint string) {
 	result, err := s.Agent.Call(endpoint, "panel.update.status", map[string]any{})
 	if err != nil {

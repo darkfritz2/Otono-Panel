@@ -9,6 +9,7 @@ package main
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
@@ -304,6 +305,17 @@ func migrationUploadChunk(payload map[string]any) (map[string]any, error) {
 	}
 	defer file.Close()
 	info, err := file.Stat()
+	if err == nil && info.Mode().IsRegular() && offset > 0 && info.Size() == offset+int64(len(raw)) {
+		// The chunk came once already and its answer was lost on the way: the sender tries again.
+		have := make([]byte, len(raw))
+		if again, err := os.OpenFile(part, os.O_RDONLY|syscall.O_NOFOLLOW, 0); err == nil {
+			_, err = again.ReadAt(have, offset)
+			again.Close()
+			if err == nil && bytes.Equal(have, raw) {
+				return map[string]any{"size": info.Size()}, nil
+			}
+		}
+	}
 	if err != nil || !info.Mode().IsRegular() || info.Size() != offset {
 		_ = os.Remove(part)
 		return nil, errors.New("the upload lost a chunk (start it again)")

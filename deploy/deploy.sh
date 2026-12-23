@@ -12,6 +12,9 @@
 #   4. restarts its service (otono-agent before otonod; the mail filter is started by
 #      Postfix per message, so nothing restarts for it);
 #   5. checks the services and the API health.
+# On a server that hosts accounts for another server's panel (/etc/otono/role says "node", or there
+# is no v3.env) only otono-agent and otono-mailfilter exist: the check asks the agent on its socket
+# and, once the server has joined, looks for its port for the panel (7443). Copy this script there beside the new programs.
 # Any failure after step 2 (an install, a restart, a check, a lost ssh session) puts every
 # backed-up binary back and restarts the services, then exits 1. A database change (migration)
 # the new otonod made is not undone: the script names it and the dump to go back to.
@@ -20,8 +23,14 @@ set -euo pipefail
 
 BUILD_DIR=/root/build
 BIN_DIR=/usr/local/bin
+ETC_DIR=/etc/otono
+AGENT_SOCKET=/run/otono/agent.sock
+NODE=0
+if [ "$(cat "$ETC_DIR/role" 2>/dev/null)" = node ] || [ ! -f "$ETC_DIR/v3.env" ]; then NODE=1; fi
 # The panel's own port and scheme, as in its settings (the defaults: 2087, HTTPS).
-panel_env() { sed -n "s/^$1=//p" /etc/otono/v3.env 2>/dev/null | head -n 1 | tr -d "\"'"; }
+# "|| true": without the file sed fails, and with pipefail that would end the script here with
+# sed's exit code 2, which callers read as "deployed, new SELinux denials".
+panel_env() { sed -n "s/^$1=//p" "$ETC_DIR/v3.env" 2>/dev/null | head -n 1 | tr -d "\"'" || true; }
 port=$(panel_env OTONO_ADDR) port=${port##*:}
 scheme=https
 [ "$(panel_env OTONO_TLS)" != 0 ] || scheme=http
@@ -50,6 +59,10 @@ for name in "$@"; do
 	otonod | otono-agent | otono-mailfilter) ;;
 	*) echo "unknown binary: $name" >&2; usage ;;
 	esac
+	if [ "$NODE" = 1 ] && [ "$name" = otonod ]; then
+		echo "this server has no panel of its own: otonod is not deployed here" >&2
+		exit 1
+	fi
 	[ -n "${seen[$name]:-}" ] && continue
 	seen[$name]=1
 	names+=("$name")
@@ -88,12 +101,39 @@ healthy() {
 			return 1
 		fi
 	done
+	if [ "$NODE" = 1 ]; then
+		[ -n "${seen[otono-agent]:-}" ] || return 0 # the mail filter alone: nothing was restarted
+		# The socket opens last at start-up, so an answer means the agent is up; its port for the
+		# panel is looked at too, because an agent whose TLS files are wrong only logs that.
+		for _ in $(seq 1 15); do
+			if agent_ping && panel_port; then return 0; fi
+			sleep 2
+		done
+		command -v python3 >/dev/null || echo "python3 is missing: the agent could not be asked" >&2
+		echo "health check failed: the agent does not answer on $AGENT_SOCKET, or port 7443 is closed" >&2
+		return 1
+	fi
 	for _ in $(seq 1 15); do
 		curl -fsk --max-time 5 "$HEALTH_URL" | grep -q '"status":"ok"' && return 0
 		sleep 2
 	done
 	echo "health check failed: $HEALTH_URL" >&2
 	return 1
+}
+
+# shortcut: the default port only; a server whose unit sets OTONO_AGENT_TLS_ADDR needs it here too.
+# Without the TLS files the server has not joined a panel yet and the agent opens no port.
+panel_port() { [ ! -f "$ETC_DIR/agent-tls/server.crt" ] || ss -ltnH 'sport = :7443' | grep -q .; }
+
+agent_ping() {
+	python3 - "$AGENT_SOCKET" <<'EOF' 2>/dev/null
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(5)
+s.connect(sys.argv[1])
+s.sendall(b'{"op":"node.ping","payload":{}}\n')
+sys.exit(0 if json.loads(s.makefile().readline()).get("ok") else 1)
+EOF
 }
 
 # An agent built before 2026-12-18 does not know the sockets systemd holds for it: Postfix
@@ -108,9 +148,9 @@ drop_policy_socket() {
 }
 
 # The panel's database, as its settings name it.
-db=$(sed -n 's#^OTONO_DB_DSN=.*@tcp([^)]*)/\([A-Za-z0-9_]*\).*#\1#p' /etc/otono/v3.env 2>/dev/null | head -n 1)
+db=$(sed -n 's#^OTONO_DB_DSN=.*@tcp([^)]*)/\([A-Za-z0-9_]*\).*#\1#p' "$ETC_DIR/v3.env" 2>/dev/null | head -n 1 || true)
 db=${db:-otono_v3}
-migrations() { mysql -N "$db" -e 'SELECT COUNT(*) FROM schema_migrations' 2>/dev/null || true; }
+migrations() { [ "$NODE" = 1 ] || mysql -N "$db" -e 'SELECT COUNT(*) FROM schema_migrations' 2>/dev/null || true; }
 
 before=$(denials)
 migrated_before=$(migrations)
