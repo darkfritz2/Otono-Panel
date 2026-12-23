@@ -7,7 +7,7 @@ package main
 //
 //   - a password (AuthType Basic, AuthName, AuthUserFile, Require valid-user | user ...)
 //     becomes a realm (the same htpasswd file) and a context with "required";
-//   - Require all denied, Require ip, Order/Allow/Deny from become the context's
+//   - Require all denied, Require ip, Require local, Order/Allow/Deny from become the context's
 //     accessControl lists;
 //   - <Files>/<FilesMatch> blocks that deny every client become rewrite [F] rules;
 //   - blocks that let everyone in become exceptions to those rules, and to the denial of the
@@ -16,9 +16,9 @@ package main
 // Rules are merged down the folders as Apache does: a sub-folder keeps its parent's
 // password settings unless it sets its own, and its own Require lines replace the parent's.
 // <RequireAll> is translated where a context can say the same (a password and addresses must both fit
-// there), "Satisfy any" where its result is one rule (everyone, or only the password).
+// there), <RequireAny> around Require lines as those lines alone, "Satisfy any" where its result is one rule (everyone, or only the password).
 // What cannot be translated (Require group/env/expr, an address or a password, <Limit>, <If>,
-// RequireAny/None) is named by olsAccessProblems: the stack switch refuses it. So are host names: Apache
+// RequireNone) is named by olsAccessProblems: the stack switch refuses it. So are host names: Apache
 // looks up the client's name for each request, and OLS compares addresses only.
 // When such a rule appears while OLS already serves the site, the folder is denied to
 // everyone (fail closed) and the agent logs why. olsHtaccessWatch renders the blocks
@@ -67,6 +67,10 @@ type fileRule struct {
 	kind int
 }
 
+// localAddresses is Require local. Apache also counts a request from the server's own address as local;
+// that one stays closed here, as an address in the config would outlive a change of it.
+var localAddresses = []string{"127.0.0.0/8", "::1"}
+
 // Apache asks two modules, and both must let a client in: mod_authz_core (Require) and
 // mod_access_compat (Order, Allow, Deny). A rule of one never lifts a denial by the other.
 const (
@@ -94,7 +98,10 @@ var (
 // the owner meant). Only directives about access are looked at.
 func parseHtaccessAccess(text string) htaccessRules {
 	var r htaccessRules
-	type section struct{ name, arg string }
+	type section struct {
+		name, arg string
+		requires  int // Require lines before a <RequireAny>
+	}
 	var stack []section
 	order, orderDenies := "", false // orderDenies: "Order allow,deny", whose default is to refuse
 	var allowFrom, denyFrom []string
@@ -121,7 +128,7 @@ func parseHtaccessAccess(text string) htaccessRules {
 	// sure: Apache does read this line. An <IfVersion>, or an <IfModule> of another module, may be skipped.
 	sure := func() bool {
 		for _, sec := range stack {
-			if sec.name != "files" && sec.name != "filesmatch" && sec.name != "requireall" && (sec.name != "ifmodule" || !htModuleRE.MatchString(sec.arg)) {
+			if sec.name != "files" && sec.name != "filesmatch" && sec.name != "requireall" && sec.name != "requireany" && (sec.name != "ifmodule" || !htModuleRE.MatchString(sec.arg)) {
 				return false
 			}
 		}
@@ -163,6 +170,9 @@ func parseHtaccessAccess(text string) htaccessRules {
 							problem(p)
 						}
 						all = nil
+					}
+					if top.name == "requireany" && top.requires == requires {
+						problem("<RequireAny> without a line that lets someone in")
 					}
 					if top.name == "files" || top.name == "filesmatch" {
 						filesOrder = filesOrder || filesMaybeRead.order && !filesMaybeRead.allowAll
@@ -207,10 +217,12 @@ func parseHtaccessAccess(text string) htaccessRules {
 				allBlocks++
 				requires++
 				r.hasAuthz = true
+			case name == "requireany" && sure() && inFiles() == nil && !inAll():
+				// Apache reads the Require lines of a file as if they stood in a <RequireAny>.
 			case isAccessSection(name):
 				problem("<" + m[2] + " " + m[3] + ">")
 			}
-			stack = append(stack, section{name, strings.Trim(m[3], `"'`)})
+			stack = append(stack, section{name, strings.Trim(m[3], `"'`), requires})
 			continue
 		}
 		m := htLineRE.FindStringSubmatch(line)
@@ -298,6 +310,8 @@ func parseHtaccessAccess(text string) htaccessRules {
 			case strings.Join(words, " ") == "all denied":
 				r.denyAll = true
 			case strings.Join(words, " ") == "all granted":
+			case strings.Join(words, " ") == "local":
+				r.allow = append(r.allow, localAddresses...)
 			case len(words) >= 2 && words[0] == "ip":
 				for _, a := range words[1:] {
 					if cidr := apacheAddress(a); cidr != "" {
@@ -358,7 +372,7 @@ func parseHtaccessAccess(text string) htaccessRules {
 	// Rules of these sections are read at the closing tag: without it they would be lost and the
 	// folder open. Apache answers 500 for such a file.
 	for _, sec := range stack {
-		if sec.name == "requireall" || sec.name == "files" || sec.name == "filesmatch" {
+		if sec.name == "requireall" || sec.name == "requireany" || sec.name == "files" || sec.name == "filesmatch" {
 			problem("<" + sec.name + "> is not closed")
 		}
 	}
@@ -454,6 +468,9 @@ func (r *htaccessRules) requireAll(lines [][]string) (problems []string) {
 		case text == "valid-user":
 			logins++
 			r.validUser = true
+		case text == "local":
+			addresses++
+			r.allow = append(r.allow, localAddresses...)
 		case len(words) >= 2 && words[0] == "user":
 			logins++
 			for _, u := range line[1:] {

@@ -687,6 +687,8 @@ type olsSite struct {
 	Cache string
 	// PHP is the site's own PHP options (php_site.go), for lsphp; empty for the defaults.
 	PHP phpSiteOpts
+	// batch is set when several sites are applied with one reload (ols_batch.go).
+	batch *olsBatch
 }
 
 // olsSites reads the registry: one vhost directory per site, its header naming the owner.
@@ -1017,6 +1019,15 @@ func olsProbe(host, root string, before int) error {
 // olsCommit renders httpd_config.conf from the registry and restarts OpenLiteSpeed;
 // on failure undo restores the vhost files and the main config is put back.
 func olsCommit(probeHost, probeRoot string, undo func()) error {
+	probes := []olsSite{}
+	if probeHost != "" {
+		probes = append(probes, olsSite{Domain: probeHost, Root: probeRoot})
+	}
+	return olsCommitSites(probes, undo)
+}
+
+// olsCommitSites is olsCommit for a change of several sites: each must answer after the one reload.
+func olsCommitSites(probes []olsSite, undo func()) error {
 	original, err := os.ReadFile(olsConf)
 	if err != nil {
 		return err
@@ -1044,10 +1055,10 @@ func olsCommit(probeHost, probeRoot string, undo func()) error {
 	if webStackSwitching.Load() {
 		return nil
 	} // the switch starts and checks the servers
-	before := -1
+	before := map[string]int{}
 	if olsRunning() {
-		if probeHost != "" {
-			before = olsStatus(probeHost)
+		for _, site := range probes {
+			before[site.Domain] = olsStatus(site.Domain)
 		}
 		// A failed reload leaves the old server answering, so the probe cannot catch it.
 		if out, err := olsReload(); err != nil {
@@ -1062,8 +1073,17 @@ func olsCommit(probeHost, probeRoot string, undo func()) error {
 		}
 	}
 	time.Sleep(2 * time.Second) // a graceful restart hands over to new workers asynchronously
-	if err := olsProbe(probeHost, probeRoot, before); err != nil {
-		return rollback(err)
+	if len(probes) == 0 {
+		probes = []olsSite{{}} // the server itself
+	}
+	for _, site := range probes {
+		was, known := before[site.Domain]
+		if !known {
+			was = -1
+		}
+		if err := olsProbe(site.Domain, site.Root, was); err != nil {
+			return rollback(err)
+		}
 	}
 	return nil
 }
@@ -1218,41 +1238,36 @@ func olsApplySite(site olsSite, rt *phprt.Runtime) (func(), error) {
 	if !olsInstalled() || !olsBootstrapped() {
 		return nil, errors.New("OpenLiteSpeed is not installed (or not locked down); install it under PHP stacks first")
 	}
-	site.Access[0], site.Access[1] = olsSiteAccess(site)
-	olsMu.Lock()
-	defer olsMu.Unlock()
-	info, err := os.Stat(olsConf)
-	if err != nil {
-		return nil, err
+	// render reads the .htaccess rules. In a batch it runs when all sites are ready: rules changed while
+	// this one waited would otherwise be lost.
+	render := func() { site.Access[0], site.Access[1] = olsSiteAccess(site) }
+	path := filepath.Join(olsVhosts, "otono-"+site.Safe, "vhconf.conf")
+	var previous []byte
+	var readErr error
+	// Both run with olsMu held. restore puts back what write found.
+	write := func() error {
+		previous, readErr = os.ReadFile(path)
+		return olsWriteVhost(path, site, rt)
 	}
-	uid, gid, owned := statOwner(info)
-	dir := filepath.Join(olsVhosts, "otono-"+site.Safe)
-	path := filepath.Join(dir, "vhconf.conf")
-	previous, readErr := os.ReadFile(path)
 	restore := func() {
 		if readErr == nil {
 			_ = os.WriteFile(path, previous, 0640)
 		} else {
-			_ = os.RemoveAll(dir)
+			_ = os.RemoveAll(filepath.Dir(path))
 		}
 	}
-	if err := os.MkdirAll(dir, 0750); err != nil {
-		return nil, err
-	}
-	secret, err := olsProxySecret(site.Domain)
-	if err != nil {
-		return nil, err
-	}
-	site.ProxySecret = secret
-	if err := os.WriteFile(path, []byte(olsVhostConf(site, rt)), 0640); err != nil {
-		return nil, err
-	}
-	if owned {
-		_ = os.Chown(dir, uid, gid)
-		_ = os.Chown(path, uid, gid)
-	}
-	if err := olsCommit(site.Domain, site.Root, restore); err != nil {
-		return nil, err
+	if site.batch != nil {
+		if err := site.batch.commit(olsChange{site, render, write, restore}); err != nil {
+			return nil, err
+		}
+	} else {
+		render()
+		olsMu.Lock()
+		err := olsApplyOne(olsChange{site, render, write, restore})
+		olsMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
 	}
 	return func() {
 		olsMu.Lock()
@@ -1260,6 +1275,28 @@ func olsApplySite(site olsSite, rt *phprt.Runtime) (func(), error) {
 		restore()
 		_ = olsCommit("", "", func() {})
 	}, nil
+}
+
+// olsWriteVhost writes a site's vhost file with the owner of the main config. The caller holds olsMu.
+func olsWriteVhost(path string, site olsSite, rt *phprt.Runtime) error {
+	info, err := os.Stat(olsConf)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
+		return err
+	}
+	if site.ProxySecret, err = olsProxySecret(site.Domain); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, []byte(olsVhostConf(site, rt)), 0640); err != nil {
+		return err
+	}
+	if uid, gid, owned := statOwner(info); owned {
+		_ = os.Chown(filepath.Dir(path), uid, gid)
+		_ = os.Chown(path, uid, gid)
+	}
+	return nil
 }
 
 // olsRemoveSites deletes the vhosts drop selects and re-renders the config.

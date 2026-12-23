@@ -182,6 +182,7 @@ var longOps = map[string]bool{
 	"backup.prune": true, "backup.engine": true, // restic forget --prune, the restic install
 	// Detections that walk whole homes, many databases or many sites (docs/DETECTIONS.md).
 	"detect.files": true, "detect.wpverify": true, "detect.wphash": true, "detect.db": true, "detect.weblog": true, "detect.cloak": true,
+	"site.apply.many":    true, // up to ten sites, each with its folder rights and pools
 	"mariadb.upgrade":    true, // every table is checked before anything changes
 	"account.measure":    true, // du of a large home
 	"malware.signatures": true, // three downloads and the trial, up to 5 minutes each

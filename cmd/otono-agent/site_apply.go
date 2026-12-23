@@ -23,7 +23,10 @@ import (
 // siteApply writes and activates one site. In order: checks, the document root, the PHP
 // pool or OpenLiteSpeed vhost, the Apache and NGINX configs, then the reloads. Each
 // config is tested before a reload, and a failed test puts the previous file back.
-func siteApply(payload map[string]any) (result map[string]any, err error) {
+func siteApply(payload map[string]any) (map[string]any, error) { return siteApplyIn(nil, payload) }
+
+// siteApplyIn is siteApply as part of a batch, or alone (nil).
+func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any, err error) {
 	// Steps that already took effect (a new PHP pool, an OpenLiteSpeed vhost) register an
 	// undo; any later failure runs them in reverse so the site keeps its previous setup.
 	var undos []func()
@@ -67,7 +70,7 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 	}
 	// Redirect-only sites need no account, document root or PHP.
 	if redirectTo := str(payload, "redirectTo"); redirectTo != "" {
-		return applyRedirectSite(domain, redirectTo, listenHost)
+		return applyRedirectSite(batch, domain, redirectTo, listenHost)
 	}
 	if !usernameRE.MatchString(username) {
 		return nil, errors.New("invalid account")
@@ -167,7 +170,7 @@ func siteApply(payload map[string]any) (result map[string]any, err error) {
 		} else {
 			_ = os.RemoveAll(olsScanRoot(safe))
 		}
-		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, Children: children, AppPort: appPort, Cache: cacheLines, FPMSocket: poolSocket, PHP: phpOpts}, runtime)
+		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, Children: children, AppPort: appPort, Cache: cacheLines, FPMSocket: poolSocket, PHP: phpOpts, batch: batch}, runtime)
 		if err != nil {
 			if !scanExisted {
 				_ = os.RemoveAll(olsScanRoot(safe))
@@ -419,7 +422,7 @@ func checkSiteEngine(engine string) error {
 }
 
 // applyRedirectSite writes a site that only redirects, one variant per front server.
-func applyRedirectSite(domain, redirectTo, listenHost string) (map[string]any, error) {
+func applyRedirectSite(batch *olsBatch, domain, redirectTo, listenHost string) (map[string]any, error) {
 	if !safeRedirect(redirectTo) {
 		return nil, errors.New("invalid redirect target")
 	}
@@ -429,7 +432,7 @@ func applyRedirectSite(domain, redirectTo, listenHost string) (map[string]any, e
 			return nil, errors.New("on the OpenLiteSpeed web stack a redirect target cannot contain %")
 		}
 		safe := strings.ReplaceAll(domain, ".", "_")
-		if _, err := olsApplySite(olsSite{Domain: domain, User: "nobody", Root: "/var/www/html", Safe: safe, Redirect: redirectTo}, nil); err != nil {
+		if _, err := olsApplySite(olsSite{Domain: domain, User: "nobody", Root: "/var/www/html", Safe: safe, Redirect: redirectTo, batch: batch}, nil); err != nil {
 			return nil, err
 		}
 		apachePath := "/etc/httpd/conf.d/otono-" + safe + ".conf"

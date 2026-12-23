@@ -76,6 +76,22 @@ func TestParseHtaccessAccess(t *testing.T) {
 		{"files, not closed", "<Files secret.txt>\nRequire all denied\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
 		{"any inside all", "<RequireAll>\n<RequireAny>\nRequire ip 10.0.0.1\n</RequireAny>\n</RequireAll>\n", func(r htaccessRules) bool { return len(r.problems) > 0 }},
 		{"all, maybe", "<IfVersion >= 2.4>\n<RequireAll>\nRequire all granted\n</RequireAll>\n</IfVersion>\n", func(r htaccessRules) bool { return len(r.problems) > 0 }},
+		{"local", "Require local\n", func(r htaccessRules) bool {
+			return strings.Join(r.allow, ",") == "127.0.0.0/8,::1" && len(r.problems) == 0
+		}},
+		{"not local", "<RequireAll>\nRequire all granted\nRequire not local\n</RequireAll>\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
+		{"any", "<RequireAny>\nRequire ip 10.0.0.1\nRequire local\n</RequireAny>\n", func(r htaccessRules) bool {
+			return strings.Join(r.allow, ",") == "10.0.0.1,127.0.0.0/8,::1" && len(r.problems) == 0
+		}},
+		{"any around all", "<RequireAny>\n<RequireAll>\nRequire valid-user\nRequire ip 10.0.0.1\n</RequireAll>\n</RequireAny>\n", func(r htaccessRules) bool { return r.validUser && r.allow[0] == "10.0.0.1" && len(r.problems) == 0 }},
+		{"any, address or password", "<RequireAny>\nRequire valid-user\nRequire ip 10.0.0.1\n</RequireAny>\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
+		{"any, all or a line", "<RequireAny>\nRequire ip 10.0.0.2\n<RequireAll>\nRequire ip 10.0.0.1\n</RequireAll>\n</RequireAny>\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
+		{"any, with a host", "<RequireAny>\nRequire ip 10.0.0.1\nRequire host a.example\n</RequireAny>\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
+		{"any of nothing", "<RequireAny>\n</RequireAny>\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
+		{"any, not closed", "<RequireAny>\nRequire ip 10.0.0.1\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
+		{"any, maybe", "<IfVersion >= 2.4>\n<RequireAny>\nRequire all granted\n</RequireAny>\n</IfVersion>\n", func(r htaccessRules) bool { return len(r.problems) > 0 }},
+		{"any in files", "<Files a>\n<RequireAny>\nRequire all granted\n</RequireAny>\n</Files>\n", func(r htaccessRules) bool { return len(r.problems) > 0 }},
+		{"none", "<RequireNone>\nRequire ip 10.0.0.1\n</RequireNone>\n", func(r htaccessRules) bool { return len(r.problems) > 0 }},
 		{"limit", "<Limit GET>\nRequire all denied\n</Limit>\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
 		{"digest", "AuthType Digest\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},
 		{"mutual-failure", "Order mutual-failure\nAllow from 1.2.3.4\n", func(r htaccessRules) bool { return len(r.problems) == 1 }},

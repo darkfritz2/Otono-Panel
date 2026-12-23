@@ -359,6 +359,10 @@ func dispatch(req request) (map[string]any, error) {
 		serverToolMu.Lock()
 		defer serverToolMu.Unlock() // not during a package or stack change
 		return siteApply(req.Payload)
+	case "site.apply.many": // ols_batch.go
+		serverToolMu.Lock()
+		defer serverToolMu.Unlock()
+		return siteApplyMany(req.Payload)
 	case "database.create":
 		return databaseCreate(req.Payload)
 	case "database.user.delete":

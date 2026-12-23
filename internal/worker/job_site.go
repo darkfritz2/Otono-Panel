@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"otonopanel/v3/internal/phprt"
 	"otonopanel/v3/internal/store"
@@ -30,22 +31,132 @@ func (w *Worker) jobGitDeploy(j *job) {
 	j.done()
 }
 
-// jobSiteApply writes the web server and PHP configuration of one site.
+// siteBatchMax is how many sites share one reload (olsBatchMax in the agent's ols_batch.go).
+const siteBatchMax = 10
+
+// jobSiteApply writes the web server and PHP configuration of one site. On OpenLiteSpeed the site.apply
+// jobs right behind it in the queue run with it: every change there reloads the web server, and a PHP
+// version change of many sites is one job per site.
 func (w *Worker) jobSiteApply(j *job) {
-	endpoint, call, skip, err := w.sitePayload(j.payload.SiteID)
-	if errors.Is(err, sql.ErrNoRows) {
-		j.done()
-		return
-	} // site or account deleted meanwhile
-	if err != nil {
-		j.fail(err.Error())
-		return
+	jobs := append([]*job{j}, w.claimSiteApplies(j)...)
+	ended := map[*job]bool{}
+	end := func(j *job, endpoint string, err error) { ended[j] = true; w.endSiteApply(j, endpoint, err) }
+	defer func() {
+		if r := recover(); r != nil {
+			for _, other := range jobs[1:] { // processOne fails only j
+				if !ended[other] {
+					other.fail("internal error")
+				}
+			}
+			panic(r)
+		}
+	}()
+	type site struct {
+		job      *job
+		endpoint string
+		call     map[string]any
 	}
-	if skip {
-		j.done()
-		return
-	} // applied again on unsuspend
-	if _, err := w.Agent.Call(endpoint, "site.apply", call); err != nil {
+	sites, calls := []site{}, []any{}
+	for _, j := range jobs {
+		endpoint, call, skip, err := w.sitePayload(j.payload.SiteID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows), err == nil && skip:
+			ended[j] = true
+			j.done() // site or account deleted meanwhile, or suspended: applied again on unsuspend
+		case err != nil:
+			ended[j] = true
+			j.fail(err.Error())
+		default:
+			sites, calls = append(sites, site{j, endpoint, call}), append(calls, call)
+		}
+	}
+	if len(sites) > 1 {
+		result, err := w.Agent.Call(sites[0].endpoint, "site.apply.many", map[string]any{"sites": calls})
+		answers, _ := result["sites"].([]any)
+		switch {
+		case err == nil && len(answers) == len(sites):
+			for i, s := range sites {
+				answer, _ := answers[i].(map[string]any)
+				var failed error
+				if text, _ := answer["error"].(string); text != "" {
+					failed = errors.New(text)
+				}
+				end(s.job, s.endpoint, failed)
+			}
+			return
+		case err == nil:
+			err = errors.New("the agent did not answer for every site")
+			fallthrough
+		default:
+			// A server whose agent is older does not know the operation: one by one there.
+			if !strings.Contains(err.Error(), "is not allowed") {
+				for _, s := range sites {
+					end(s.job, s.endpoint, err)
+				}
+				return
+			}
+		}
+	}
+	for _, s := range sites {
+		_, err := w.Agent.Call(s.endpoint, "site.apply", s.call)
+		end(s.job, s.endpoint, err)
+	}
+}
+
+// claimSiteApplies takes the site.apply jobs that may run together with j: on the same OpenLiteSpeed
+// server, each site once, and with no other kind of job queued before them, so that no order changes.
+func (w *Worker) claimSiteApplies(j *job) []*job {
+	var node int64
+	var local bool
+	var stack string
+	if w.Store.DB.QueryRow("SELECT n.id,n.is_local,n.web_stack FROM sites s JOIN nodes n ON n.id=s.node_id WHERE s.id=?", j.payload.SiteID).Scan(&node, &local, &stack) != nil {
+		return nil
+	}
+	if local {
+		stack, _ = w.Store.Setting("web.stack", "").(string)
+	}
+	if stack != "openlitespeed" {
+		return nil
+	}
+	rows, err := w.Store.DB.Query(`SELECT q.id,q.payload,s.id FROM jobs q JOIN sites s ON s.id=JSON_VALUE(q.payload,'$.siteId')
+		WHERE q.status='queued' AND q.type='site.apply' AND s.node_id=? AND s.id<>?
+		AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.status='queued' AND o.id<q.id AND o.type<>'site.apply')
+		AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.status='running' AND r.id<>? AND r.type NOT IN ('account.move','mail.import') AND `+JobAccountSQL("r.payload")+`=s.account_id)
+		ORDER BY q.id LIMIT 50`, node, j.payload.SiteID, j.id)
+	if err != nil {
+		return nil // j runs alone
+	}
+	found, seen := []*job{}, map[int64]bool{}
+	for rows.Next() {
+		other := &job{worker: w, kind: "site.apply"}
+		var site int64
+		if rows.Scan(&other.id, &other.raw, &site) == nil && !seen[site] && len(found) < siteBatchMax-1 {
+			seen[site] = true
+			found = append(found, other)
+		}
+	}
+	rows.Close()
+	claimed := []*job{}
+	for _, other := range found {
+		res, err := w.Store.DB.Exec(`UPDATE jobs SET status='running', started_at=UTC_TIMESTAMP(3), attempts=attempts+1 WHERE id=? AND status='queued'`, other.id)
+		if err != nil {
+			continue
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue
+		}
+		_ = json.Unmarshal(other.raw, &other.payload)
+		other.log = w.jobLogger(other.id)
+		other.log.step("started together with job %d", j.id)
+		jobActive(other.id, 0)
+		claimed = append(claimed, other)
+	}
+	return claimed
+}
+
+// endSiteApply records what became of a site's configuration and ends its job.
+func (w *Worker) endSiteApply(j *job, endpoint string, err error) {
+	if err != nil {
 		_, _ = w.Store.DB.Exec("UPDATE sites SET status='failed' WHERE id=? AND status NOT IN ('suspended','terminated')", j.payload.SiteID)
 		j.fail(err.Error())
 		return
