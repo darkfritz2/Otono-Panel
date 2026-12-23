@@ -174,7 +174,7 @@ func (w *Worker) transferAccount(j *job, t *transfer) (notes []string, err error
 	}
 	if warning, _ := saved["warning"].(string); warning != "" {
 		// The old copy is deleted later, and with it the only copy of these files.
-		return nil, errors.New("not everything can be moved; delete these files or give them to the account, then move it again: " + warning)
+		return nil, errors.New("not everything can be moved; delete these files or give them to the account, or try again when they only vanished meanwhile: " + warning)
 	}
 	copied, err := w.copyArchive(t.from, t.to, archive, t.username, func(step string, percent int) {
 		jobActive(j.id, 0)
@@ -511,8 +511,18 @@ func (w *Worker) removeLeftovers(accountID, node int64) error {
 		if !old.undo.Target {
 			continue
 		}
-		if errs := w.removeCopy(old, old.to); len(errs) > 0 {
-			return errors.New("an earlier move left a part of the account on another server, and it cannot be removed: " + strings.Join(errs, "; "))
+		var server string
+		var others int
+		if err := w.Store.DB.QueryRow("SELECT n.name,(SELECT COUNT(*) FROM accounts b WHERE b.id<>? AND b.node_id=n.id AND (b.username=? OR b.home_dir=?)) FROM nodes n WHERE n.id=?",
+			accountID, old.username, old.home, old.toNode).Scan(&server, &others); err != nil {
+			return err
+		}
+		if node == 0 && others > 0 {
+			// The name is another account's there by now: what is left cannot be told apart, and must not
+			// keep this account from being terminated.
+			log.Printf("transfer %d: what it left on %s stays: another account has the name %s there", id, server, old.username)
+		} else if errs := w.removeCopy(old, old.to); len(errs) > 0 {
+			return fmt.Errorf("an earlier move left a part of the account on %s, and it cannot be removed: %s", server, strings.Join(errs, "; "))
 		}
 		if _, err := w.Store.DB.Exec("UPDATE account_transfers SET undo_state=JSON_SET(undo_state,'$.target',FALSE) WHERE id=?", id); err != nil {
 			return err

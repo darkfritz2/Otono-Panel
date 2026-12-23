@@ -140,6 +140,13 @@ func TestTransferSwitchLive(t *testing.T) {
 	if err := w.removeLeftovers(account, first); err != nil {
 		t.Errorf("another server's rest was looked at: %v", err)
 	}
+	// Unless another account has the name there by now.
+	other := exec("INSERT INTO users(username,email,password_hash,role,status) VALUES ('zzother','zzother@outside.example','x','account','active')")
+	namesake := exec("INSERT INTO accounts(user_id,package_id,node_id,domain,username,home_dir,status,ip_address) SELECT ?,package_id,?,'zzother.test','zzother','/home/zzmove','active','203.0.113.2' FROM accounts WHERE id=?", other, second, account)
+	if err := w.removeLeftovers(account, 0); err != nil {
+		t.Errorf("the end of the account is blocked for good: %v", err)
+	}
+	exec("DELETE FROM accounts WHERE id=?", namesake)
 	exec("UPDATE account_transfers SET status='running',undo_state=NULL WHERE id=?", id)
 	// A move whose job is gone goes back; one that has just begun does not.
 	exec("UPDATE jobs SET status='completed'")

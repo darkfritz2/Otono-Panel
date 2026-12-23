@@ -41,8 +41,8 @@ func (s *Server) adminAddressOK(ip string) bool {
 
 // openerAddressOK: an account panel that an administrator opened (loginAsAccount) obeys the same list.
 func (s *Server) openerAddressOK(sessionHash, ip string) bool {
-	var byAdmin bool
-	err := s.Store.DB.QueryRow("SELECT EXISTS (SELECT 1 FROM sessions c JOIN sessions p ON p.token_hash=c.parent_hash JOIN users u ON u.id=p.user_id WHERE c.token_hash=? AND u.role='admin')", sessionHash).Scan(&byAdmin)
+	var byAdmin bool // also when who opened it is not known any more
+	err := s.Store.DB.QueryRow("SELECT c.parent_hash IS NOT NULL AND COALESCE(u.role,'admin')='admin' FROM sessions c LEFT JOIN sessions p ON p.token_hash=c.parent_hash LEFT JOIN users u ON u.id=p.user_id WHERE c.token_hash=?", sessionHash).Scan(&byAdmin)
 	return err == nil && (!byAdmin || s.adminAddressOK(ip))
 }
 
