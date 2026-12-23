@@ -175,7 +175,7 @@ func (s *Server) restoreRemoteAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, map[string]any{"queued": len(body.Names)})
 }
 
-// restoreRemotePanel: POST /api/backup-destinations/{id}/restore-panel {name, password, recoveryKey}. Replaces
+// restoreRemotePanel: POST /api/backup-destinations/{id}/restore-panel {name, password, recoveryKey, fingerprint}. Replaces
 // this panel's database and settings, users and passwords included, so it asks for a signed-in
 // administrator's password and works only while the panel has no accounts.
 func (s *Server) restoreRemotePanel(w http.ResponseWriter, r *http.Request) {
@@ -186,7 +186,7 @@ func (s *Server) restoreRemotePanel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "forbidden", "Sign in to the panel to restore it")
 		return
 	}
-	var body struct{ Name, Password, RecoveryKey string }
+	var body struct{ Name, Password, RecoveryKey, Fingerprint string }
 	if !decode(w, r, &body) {
 		return
 	}
@@ -214,15 +214,16 @@ func (s *Server) restoreRemotePanel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	payload["action"], payload["name"], payload["recoveryKey"] = "start", body.Name, body.RecoveryKey
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "panel.restore", "backup_destination", destination, map[string]any{"name": body.Name, "ip": clientIP(r)})
+	payload["action"], payload["name"], payload["recoveryKey"], payload["fingerprint"] = "start", body.Name, body.RecoveryKey, body.Fingerprint
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "panel.restore", "backup_destination", destination, map[string]any{"name": body.Name, "signatureChecked": strings.TrimSpace(body.Fingerprint) != "", "ip": clientIP(r)})
 	extendWriteDeadline(w, 6*time.Hour) // the copy is fetched first
 	if result, ok := s.serverCall(w, "panel.restore", payload); ok {
 		writeJSON(w, 202, result)
 	}
 }
 
-// panelBackupKey: GET /api/server/panel-backup-key says whether the uploaded panel backups are encrypted;
+// panelBackupKey: GET /api/server/panel-backup-key says whether the uploaded panel backups are encrypted, and
+// the fingerprint that signs them when they are not;
 // POST {action: create|remove, password} changes it. The new recovery key is in this answer only: with it
 // and a copy the whole panel can be read, so it needs a signed-in administrator's password.
 func (s *Server) panelBackupKey(w http.ResponseWriter, r *http.Request) {

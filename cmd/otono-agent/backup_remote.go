@@ -132,7 +132,7 @@ func remoteAction(action string, dir remoteDir, payload map[string]any) (map[str
 	}
 	for _, f := range files {
 		if f.Name == name {
-			path, err := remoteFetch(clockOf(payload), dir, files, f, str(payload, "recoveryKey"))
+			path, err := remoteFetch(clockOf(payload), dir, files, f, str(payload, "recoveryKey"), str(payload, "fingerprint"))
 			if err != nil {
 				return nil, err
 			}
@@ -197,8 +197,9 @@ func checkAccountStamp(path, account, stamp string) error {
 
 // remoteFetch copies one file to this server: a panel copy into panelRestoreDir, an account archive
 // where a restore reads archives. The name appears only when the file is whole, and an encrypted copy is
-// there decrypted: an account's with this server's backup.key, the panel's with the recovery key.
-func remoteFetch(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFile, typedKey string) (string, error) {
+// there decrypted: an account's with this server's backup.key, the panel's with the recovery key. An
+// unencrypted panel copy is checked against the fingerprint, when one was typed.
+func remoteFetch(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFile, typedKey, fingerprint string) (string, error) {
 	plain, sealed := strings.CutSuffix(f.Name, sealedSuffix)
 	folder, name := migrationDirs[1], remoteFetchedPrefix+plain
 	panel := remotePanelRE.FindStringSubmatch(f.Name)
@@ -242,6 +243,16 @@ func remoteFetch(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFi
 			}
 		}
 	}
+	if panel != nil && !sealed && strings.TrimSpace(fingerprint) != "" {
+		signature, err := remoteBeside(clock, dir, files, f, part)
+		if err != nil {
+			return "", err
+		}
+		defer os.Remove(signature)
+		if err := checkPanelSignature(part, f.Name, signature, fingerprint); err != nil {
+			return "", err
+		}
+	}
 	// The name is the destination's word: the archive itself must be this panel's, of that account.
 	if m := remoteAccountRE.FindStringSubmatch(f.Name); m != nil {
 		if _, own := otonoSnapshotArchive(part, m[1]); !own {
@@ -259,6 +270,20 @@ func remoteFetch(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFi
 	return final, os.Rename(part, final)
 }
 
+// remoteBeside fetches the .hmac file of f, the MAC or the signature, to its place beside part.
+func remoteBeside(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFile, part string) (string, error) {
+	i := slices.IndexFunc(files, func(m remoteFile) bool { return m.Name == backupMACPath(f.Name) })
+	if i < 0 || files[i].Size > 1024 {
+		return "", errors.New(f.Name + " has no .hmac file beside it: whether it was changed cannot be checked")
+	}
+	path := backupMACPath(part)
+	if err := dir.copy(clock, files[i], path); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
 // remoteOpen fetches the MAC of the encrypted copy at part and returns the decrypted file.
 func remoteOpen(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFile, part string, panel bool, typedKey string) (string, error) {
 	key := backupKeyPath
@@ -272,15 +297,11 @@ func remoteOpen(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFil
 	} else if !fileExists(key) {
 		return "", errors.New("this server has no backup key: restore the panel first, its backup brings the key back")
 	}
-	i := slices.IndexFunc(files, func(m remoteFile) bool { return m.Name == backupMACPath(f.Name) })
-	if i < 0 || files[i].Size > 1024 {
-		return "", errors.New(f.Name + " has no .hmac file beside it: whether it was changed cannot be checked")
-	}
-	mac := backupMACPath(part)
-	defer os.Remove(mac)
-	if err := dir.copy(clock, files[i], mac); err != nil {
+	mac, err := remoteBeside(clock, dir, files, f, part)
+	if err != nil {
 		return "", err
 	}
+	defer os.Remove(mac)
 	out := part + ".open"
 	if err := openSealed(clock, part, out, key); err != nil {
 		if panel {

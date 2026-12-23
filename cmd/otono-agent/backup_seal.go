@@ -7,6 +7,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base32"
 	"encoding/json"
@@ -91,7 +92,13 @@ func writeRecoveryKey(folder, typed string) (string, error) {
 func panelBackupKey(payload map[string]any) (map[string]any, error) {
 	switch str(payload, "action") {
 	case "status":
-		return map[string]any{"encrypted": fileExists(panelSealKeyPath)}, nil
+		out := map[string]any{"encrypted": fileExists(panelSealKeyPath)}
+		if key, err := panelSignKey(); err != nil {
+			out["signError"] = err.Error()
+		} else {
+			out["fingerprint"] = signFingerprint(key.Public().(ed25519.PublicKey))
+		}
+		return out, nil
 	case "create":
 		raw := make([]byte, 20)
 		if _, err := rand.Read(raw); err != nil {
@@ -115,15 +122,18 @@ func panelBackupKey(payload map[string]any) (map[string]any, error) {
 	return nil, errors.New("unknown action")
 }
 
-// sealPanelCopy encrypts the packed panel backup when there is a recovery key and returns the file to
-// upload. The caller holds panelBackupMu.
+// sealPanelCopy encrypts the packed panel backup when there is a recovery key, signs it otherwise, and
+// returns the file to upload. The caller holds panelBackupMu.
 func sealPanelCopy(file string, pack func() error) (string, error) {
 	sealed := file + sealedSuffix
 	if !fileExists(panelSealKeyPath) {
-		if fileExists(file) {
-			return file, nil
+		if !fileExists(file) {
+			_ = os.Remove(backupMACPath(file)) // of a file from before
+			if err := pack(); err != nil {
+				return "", err
+			}
 		}
-		return file, pack()
+		return file, signPanelCopy(file)
 	}
 	if fileExists(backupMACPath(sealed)) {
 		if _, err := verifyBackupMAC(sealed, panelSealKeyPath); err == nil {
@@ -138,6 +148,7 @@ func sealPanelCopy(file string, pack func() error) (string, error) {
 	if err := sealFile(newCopyClock(), file, sealed, panelSealKeyPath); err != nil {
 		return "", err
 	}
+	_ = os.Remove(backupMACPath(file))
 	return sealed, os.Remove(file)
 }
 

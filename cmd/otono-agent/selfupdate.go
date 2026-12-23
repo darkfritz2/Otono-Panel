@@ -657,7 +657,8 @@ func panelBackupNow(payload map[string]any) (map[string]any, error) {
 	// /etc/otono is root's (0750 root:otono): no tenant can place a link in it.
 	// The DKIM private keys too: with new keys every customer would have to change DNS.
 	// Not the recovery key: a copy sent after "Stop encrypting" would open every copy sealed before it.
-	args := []string{"--exclude=etc/otono/panel-backup.key", "-czf", filepath.Join(dir, "config.tar.gz"), "-C", "/", "etc/otono"}
+	// Nor the signing key: who has a copy could change it and sign it again.
+	args := []string{"--exclude=etc/otono/panel-backup.key", "--exclude=etc/otono/panel-sign.key", "-czf", filepath.Join(dir, "config.tar.gz"), "-C", "/", "etc/otono"}
 	if fileExists("/etc/opendkim/keys") {
 		args = append(args, "etc/opendkim/keys")
 	}

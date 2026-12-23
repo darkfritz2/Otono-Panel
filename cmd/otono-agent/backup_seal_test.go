@@ -17,9 +17,10 @@ func useTestKeys(t *testing.T) string {
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	oldKey, oldSeal := backupKeyPath, panelSealKeyPath
+	oldKey, oldSeal, oldSign := backupKeyPath, panelSealKeyPath, panelSignKeyPath
+	panelSignKeyPath = filepath.Join(dir, "panel-sign.key")
 	backupKeyPath, panelSealKeyPath = filepath.Join(dir, "backup.key"), filepath.Join(dir, "panel-backup.key")
-	t.Cleanup(func() { backupKeyPath, panelSealKeyPath = oldKey, oldSeal })
+	t.Cleanup(func() { backupKeyPath, panelSealKeyPath, panelSignKeyPath = oldKey, oldSeal, oldSign })
 	return dir
 }
 
@@ -135,6 +136,91 @@ func TestSealedPanelBackup(t *testing.T) {
 	}
 	if _, err := fetch(base, key); err == nil {
 		t.Error("the old key opens the new copy")
+	}
+}
+
+// An unencrypted panel copy is signed: with the fingerprint typed, only that copy under its own name
+// comes back; without one nothing is checked.
+func TestSignedPanelBackup(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	dir := useTestKeys(t)
+	remote := filepath.Join(dir, "remote")
+	_ = os.Mkdir(remote, 0700)
+	oldPanel := panelRestoreDir
+	panelRestoreDir = filepath.Join(dir, "restore")
+	defer func() { panelRestoreDir = oldPanel }()
+	const name, newer = "otono-panel-20261220T162729Z.tar", "otono-panel-20261221T162729Z.tar"
+	file := filepath.Join(remote, name)
+	pack := func() error { return os.WriteFile(file, []byte("a panel backup"), 0600) }
+	if got, err := sealPanelCopy(file, pack); err != nil || got != file || !fileExists(file+".hmac") {
+		t.Fatalf("signed: %q, %v", got, err)
+	}
+	status, err := panelBackupKey(map[string]any{"action": "status"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, _ := status["fingerprint"].(string)
+	if len(fingerprint) != 39 || status["encrypted"] != false {
+		t.Fatalf("status: %v", status)
+	}
+	part := filepath.Join(dir, "part")
+	check := func(name, typed string) error {
+		if err := os.WriteFile(part, []byte("x"), 0600); err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(filepath.Join(remote, name))
+		if err == nil {
+			err = os.WriteFile(part, raw, 0600)
+		}
+		if err != nil {
+			return err
+		}
+		return checkPanelSignature(part, name, filepath.Join(remote, name+".hmac"), typed)
+	}
+	if err := check(name, " "+strings.ToUpper(strings.ReplaceAll(fingerprint, "-", " "))+"\n"); err != nil {
+		t.Errorf("the right fingerprint: %v", err)
+	}
+	for _, typed := range []string{"nothing", fingerprint[:34], strings.Repeat("0000-", 7) + "0000"} {
+		if check(name, typed) == nil {
+			t.Errorf("the fingerprint %q was taken", typed)
+		}
+	}
+	// An older copy under a newer name.
+	for _, ext := range []string{"", ".hmac"} {
+		raw, _ := os.ReadFile(file + ext)
+		_ = os.WriteFile(filepath.Join(remote, newer+ext), raw, 0600)
+	}
+	if check(newer, fingerprint) == nil {
+		t.Error("a renamed copy was taken")
+	}
+	// Changed, and signed again with another key.
+	_ = os.WriteFile(file, []byte("another content"), 0600)
+	if err := check(name, fingerprint); err == nil || !strings.Contains(err.Error(), "was changed") {
+		t.Errorf("a changed copy: %v", err)
+	}
+	_, _ = os.Remove(panelSignKeyPath), os.Remove(file+".hmac")
+	if err := signPanelCopy(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(name, fingerprint); err == nil || !strings.Contains(err.Error(), "another server") {
+		t.Errorf("signed by another key: %v", err)
+	}
+	// Through a destination: refused with the fingerprint, and nothing stays behind.
+	fetch := func(typed string) error {
+		_, err := remoteAction("fetch", folderRemote(remote), map[string]any{"name": name, "fingerprint": typed})
+		return err
+	}
+	if err := fetch(fingerprint); err == nil || !strings.Contains(err.Error(), "another server") {
+		t.Errorf("fetched: %v", err)
+	}
+	_ = os.Remove(file + ".hmac")
+	if err := fetch(fingerprint); err == nil || !strings.Contains(err.Error(), ".hmac") {
+		t.Errorf("without its signature: %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(panelRestoreDir, "*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
 	}
 }
 

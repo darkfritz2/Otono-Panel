@@ -308,7 +308,7 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 		if !insideRemote(remotePath, remote) {
 			return nil, errors.New("remotePath is outside the destination folder")
 		}
-		if strings.HasSuffix(remotePath, ".enc") { // older copies have no MAC beside them
+		if strings.HasSuffix(remotePath, ".enc") || remotePanelRE.MatchString(filepath.Base(remotePath)) { // older copies have no MAC or signature beside them
 			_ = exec.Command("rclone", "--config", configPath, "deletefile", backupMACPath(remotePath)).Run()
 		}
 		if out, err := exec.Command("rclone", "--config", configPath, "deletefile", remotePath).CombinedOutput(); err != nil {

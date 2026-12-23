@@ -3840,7 +3840,7 @@ async function renderMigrations(content) {
     const notes = (found.problems || []).map((p) => `<div class="small muted">${esc(p)}</div>`).join('');
     openModal(
       'Restore archive',
-      'Copy a full account backup (cpmove-<user>.tar.gz or backup-<date>_<user>.tar.gz) to /home/backups as root, then pick it here. Leave the target account blank to create a new account.',
+      'Copy a full account backup (cpmove-<user>.tar.gz, backup-<date>_<user>.tar.gz, or the file a backup’s Archive button made) to /home/backups as root, then pick it here. Leave the target account blank to create a new account.',
       (archives.length
         ? field(
             'archivePath',
@@ -3853,7 +3853,7 @@ async function renderMigrations(content) {
             true,
             archives.map((x, i) => ({
               value: i, // two servers can hold the same path
-              label: `${x.name} · ${nodes.items.length > 1 ? `on ${x.server} · ` : ''}${x.recognized ? 'account ' + x.username : 'not recognized'} · ${Number(x.sizeMb).toFixed(1)} MB`,
+              label: `${x.name} · ${nodes.items.length > 1 ? `on ${x.server} · ` : ''}${x.recognized ? 'account ' + x.username : 'account not known yet'} · ${Number(x.sizeMb).toFixed(1)} MB`,
             })),
           )
         : '<p class="small">No archive found in /home/backups or /var/backups/otono/migrations.</p>') +
@@ -5438,7 +5438,7 @@ async function renderBackups(content, view = 'config') {
         { value: 'restic', label: 'restic (deduplicated, faster for many files)' },
       ])}<div>${check('bk-compressed', 'Compress backup archive', settings.compressed)}<br>${check('bk-encrypt', 'Encrypt offsite archive (AES-256)', settings.encrypt)}</div></div>
       <h3 style="margin-top:14px">Files</h3>
-      <div>${check('bk-suspended', 'Back up suspended accounts', settings.includeSuspended)}<br>${check('bk-logs', "Back up access logs (each site's current and rotated logs; kept for download, not restored over live logs)", settings.includeLogs)}<br>${check('bk-system', '<b>Back up System Files</b>: send the daily panel backup (panel database and /etc/otono) to the destinations, recommended for rebuilding the server', settings.systemFiles)}<div class="small muted" style="margin-left:18px">The copy holds the database password, the 2FA key and the TLS keys${sealing.encrypted === undefined ? '.' : sealing.encrypted ? '. It is encrypted: only your recovery key opens it.' : ', unencrypted: use only destinations you trust.'} Each destination keeps the newest 14.${sealing.encrypted === undefined ? '' : ` <button class="btn sm" id="bk-seal">${sealing.encrypted ? 'New recovery key' : 'Encrypt it'}</button>${sealing.encrypted ? ' <button class="btn sm" id="bk-unseal">Stop encrypting</button>' : ''}`}</div></div>
+      <div>${check('bk-suspended', 'Back up suspended accounts', settings.includeSuspended)}<br>${check('bk-logs', "Back up access logs (each site's current and rotated logs; kept for download, not restored over live logs)", settings.includeLogs)}<br>${check('bk-system', '<b>Back up System Files</b>: send the daily panel backup (panel database and /etc/otono) to the destinations, recommended for rebuilding the server', settings.systemFiles)}<div class="small muted" style="margin-left:18px">The copy holds the database password, the 2FA key and the TLS keys${sealing.encrypted === undefined ? '.' : sealing.encrypted ? '. It is encrypted: only your recovery key opens it.' : ', unencrypted: use only destinations you trust.'} Each destination keeps the newest 14.${sealing.encrypted === undefined ? '' : ` <button class="btn sm" id="bk-seal">${sealing.encrypted ? 'New recovery key' : 'Encrypt it'}</button>${sealing.encrypted ? ' <button class="btn sm" id="bk-unseal">Stop encrypting</button>' : ''}`}${sealing.fingerprint && !sealing.encrypted ? `<br>Copies are signed. Write down this server’s fingerprint and keep it elsewhere: with it, a restore refuses a copy that was changed at the destination.<br><span class="mono" style="user-select:all">${esc(sealing.fingerprint)}</span>` : ''}${sealing.signError ? `<br><b>Copies cannot be signed:</b> ${esc(sealing.signError)}` : ''}</div></div>
       <div class="field" style="margin-top:10px"><label>Accounts left out of scheduled backups</label><div>${excluded.map((a) => `<span class="badge" style="margin-right:6px">${esc(a.username)} <a href="#" data-bk-include="${a.id}" title="Back up again">✕</a></span>`).join('') || '<span class="small muted">None: every account is backed up.</span>'}</div>
         <div style="display:flex;gap:6px;margin-top:6px"><input id="bk-exclude-q" placeholder="Search accounts" style="max-width:200px"><select id="bk-exclude">${excludable.map((a) => `<option value="${a.id}">${esc(a.username)}${a.domain ? ` (${esc(a.domain)})` : ''}</option>`).join('')}</select><button class="btn sm" id="bk-exclude-go">Leave out</button></div></div>
       <div class="small muted" style="margin-top:10px">last run: ${settings.lastRun && settings.lastRun !== '0001-01-01T00:00:00Z' ? new Date(settings.lastRun).toLocaleString() : 'never'}<br>${esc(settings.lastResult || '')}</div>
