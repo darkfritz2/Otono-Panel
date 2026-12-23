@@ -119,7 +119,7 @@ func (w *Worker) transferAccount(j *job, t *transfer) (notes []string, err error
 	}
 	// Before the account closes, and before anything can go wrong: the way back deletes the names below
 	// from the new server, so none of them may be somebody else's there.
-	if err := w.removeLeftovers(t); err != nil {
+	if err := w.removeLeftovers(t.accountID, t.toNode); err != nil {
 		return nil, err
 	}
 	databases, databaseUsers, err := w.databasesWithUsers(t.accountID)
@@ -173,7 +173,8 @@ func (w *Worker) transferAccount(j *job, t *transfer) (notes []string, err error
 		return nil, errors.New("the old server made no archive of the account")
 	}
 	if warning, _ := saved["warning"].(string); warning != "" {
-		notes = append(notes, warning)
+		// The old copy is deleted later, and with it the only copy of these files.
+		return nil, errors.New("not everything can be moved; delete these files or give them to the account, then move it again: " + warning)
 	}
 	copied, err := w.copyArchive(t.from, t.to, archive, t.username, func(step string, percent int) {
 		jobActive(j.id, 0)
@@ -491,9 +492,10 @@ func (w *Worker) endUndo(t *transfer, status, message string) error {
 	return tx.Commit()
 }
 
-// removeLeftovers deletes what earlier moves of this account that failed left on the new server.
-func (w *Worker) removeLeftovers(t *transfer) error {
-	ids, err := w.column("SELECT id FROM account_transfers WHERE account_id=? AND to_node=? AND status='failed' ORDER BY id", t.accountID, t.toNode)
+// removeLeftovers deletes what moves of this account that failed left on the server they went to; node 0
+// means every server.
+func (w *Worker) removeLeftovers(accountID, node int64) error {
+	ids, err := w.column("SELECT id FROM account_transfers WHERE account_id=? AND ? IN (0,to_node) AND status='failed' ORDER BY id", accountID, node)
 	if err != nil {
 		return err
 	}
@@ -510,7 +512,7 @@ func (w *Worker) removeLeftovers(t *transfer) error {
 			continue
 		}
 		if errs := w.removeCopy(old, old.to); len(errs) > 0 {
-			return errors.New("an earlier move left a part of the account on the new server, and it cannot be removed: " + strings.Join(errs, "; "))
+			return errors.New("an earlier move left a part of the account on another server, and it cannot be removed: " + strings.Join(errs, "; "))
 		}
 		if _, err := w.Store.DB.Exec("UPDATE account_transfers SET undo_state=JSON_SET(undo_state,'$.target',FALSE) WHERE id=?", id); err != nil {
 			return err

@@ -1113,6 +1113,12 @@ func olsLogFolder() {
 			log.Printf("OpenLiteSpeed writes no site logs: rights in %s: %v", folder, err)
 			return
 		}
+		// NGINX's log names the requests of every site; it stays after a switch away from NGINX.
+		for _, other := range []string{"/var/log/nginx", "/var/log/letsencrypt"} {
+			if err := ownerOnlyFiles(other); err != nil && !os.IsNotExist(err) {
+				log.Printf("rights in %s: %v", other, err)
+			}
+		}
 	}
 	info, err := os.Lstat(folder)
 	if err != nil || !info.IsDir() {

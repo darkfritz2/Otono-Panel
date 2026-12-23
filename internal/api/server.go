@@ -995,6 +995,9 @@ func (s *Server) sessionByHash(r *http.Request, hash string) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
+	if sess.User.Role == "account" && !s.openerAddressOK(hash, clientIP(r)) {
+		return nil, sql.ErrNoRows
+	}
 	// Tweak setting: a session used from another address is ended (a stolen cookie is useless elsewhere).
 	// Sessions from before the column existed have no address and are not checked.
 	if sessionIP != "" && sessionIP != clientIP(r) && s.Store.TweakBool("security.bind_session_ip") {

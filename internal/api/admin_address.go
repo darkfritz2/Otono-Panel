@@ -39,6 +39,13 @@ func (s *Server) adminAddressOK(ip string) bool {
 	return tokenIPAllowed(ip, list)
 }
 
+// openerAddressOK: an account panel that an administrator opened (loginAsAccount) obeys the same list.
+func (s *Server) openerAddressOK(sessionHash, ip string) bool {
+	var byAdmin bool
+	err := s.Store.DB.QueryRow("SELECT EXISTS (SELECT 1 FROM sessions c JOIN sessions p ON p.token_hash=c.parent_hash JOIN users u ON u.id=p.user_id WHERE c.token_hash=? AND u.role='admin')", sessionHash).Scan(&byAdmin)
+	return err == nil && (!byAdmin || s.adminAddressOK(ip))
+}
+
 // cleanAddresses checks what somebody typed: IP addresses and networks, each once.
 func cleanAddresses(typed []string) ([]string, bool) {
 	out := []string{}

@@ -100,7 +100,7 @@ func (s *Server) accountTerminalWS(w http.ResponseWriter, r *http.Request) {
 	cols, rows := termSize(r)
 	s.termBridge(w, r, termOpen{endpoint: endpoint, op: "pty.user", payload: map[string]any{"username": username, "homeDir": home, "cols": cols, "rows": rows}, auditTarget: "account", auditID: security.Itoa(accountID),
 		live: func() bool {
-			if !s.sessionLive(sess.TokenHash, u.ID, `u.role IN ('account','subuser')`) {
+			if !s.sessionLive(sess.TokenHash, u.ID, `u.role IN ('account','subuser')`) || !s.openerAddressOK(sess.TokenHash, clientIP(r)) {
 				return false
 			}
 			if limited {

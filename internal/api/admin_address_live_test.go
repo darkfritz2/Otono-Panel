@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,6 +79,26 @@ func TestLiveAdminAddresses(t *testing.T) {
 	// Only administrators.
 	if from("198.51.100.20").login("zzseller", testPassword) != 200 {
 		t.Error("a reseller cannot sign in")
+	}
+
+	// An account panel that an administrator opened obeys the list, one that a reseller opened does not.
+	l.exec("INSERT INTO users(username,email,password_hash,role,status) VALUES ('zzopened','zzopened@outside.example','x','account','active')")
+	l.exec("INSERT INTO accounts(user_id,package_id,node_id,domain,username,home_dir,status) SELECT id,(SELECT MIN(id) FROM packages),(SELECT MIN(id) FROM nodes),'zzopened.test','zzopened','/home/zzopened','active' FROM users WHERE username='zzopened'")
+	opened := func(by string) string {
+		parent, child := security.HashToken(security.RandomToken(32)), security.HashToken(security.RandomToken(32))
+		for hash, user := range map[string]string{parent: by, child: "zzopened"} {
+			l.exec("INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,client_ip) SELECT ?,id,'x',UTC_TIMESTAMP(3)+INTERVAL 1 HOUR,'' FROM users WHERE username=?", hash, user)
+		}
+		l.exec("UPDATE sessions SET parent_hash=? WHERE token_hash=?", parent, child)
+		return child
+	}
+	for _, c := range []struct {
+		by, ip string
+		ok     bool
+	}{{"admin", "192.0.2.10", true}, {"admin", "198.51.100.20", false}, {"zzseller", "198.51.100.20", true}} {
+		if _, err := l.s.sessionByHash(&http.Request{RemoteAddr: c.ip + ":1"}, opened(c.by)); (err == nil) != c.ok {
+			t.Errorf("an account panel opened by %s, used from %s: %v", c.by, c.ip, err)
+		}
 	}
 
 	// The recovery console, which cannot ask the database.

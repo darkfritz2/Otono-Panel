@@ -86,6 +86,9 @@ func (w *Worker) jobAccountState(j *job) {
 		// First: without the account nothing would know of the copy on its old server any more.
 		listErr := w.cleanOldCopy(j.payload.AccountID)
 		if listErr == nil {
+			listErr = w.removeLeftovers(j.payload.AccountID, 0)
+		}
+		if listErr == nil {
 			listErr = w.addTerminateScope(agentPayload, j.payload.AccountID, domain, keep.KeepDNS, keep.KeepHome)
 		}
 		if listErr == nil && !keep.KeepDNS {

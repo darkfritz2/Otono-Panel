@@ -132,6 +132,15 @@ func TestTransferSwitchLive(t *testing.T) {
 	if errs := w.removeCopy(tr, tr.from); len(errs) != 1 || !strings.Contains(errs[0], "lives on that server") {
 		t.Errorf("removing the copy on the account's own server: %v", errs)
 	}
+	// What a failed move left elsewhere stops the end of the account until it is gone: that server is away here.
+	exec("UPDATE account_transfers SET status='failed',undo_state='{\"target\":true}' WHERE id=?", id)
+	if err := w.removeLeftovers(account, 0); err == nil {
+		t.Error("the rest on the other server was forgotten")
+	}
+	if err := w.removeLeftovers(account, first); err != nil {
+		t.Errorf("another server's rest was looked at: %v", err)
+	}
+	exec("UPDATE account_transfers SET status='running',undo_state=NULL WHERE id=?", id)
 	// A move whose job is gone goes back; one that has just begun does not.
 	exec("UPDATE jobs SET status='completed'")
 	w.releaseTransfers()
