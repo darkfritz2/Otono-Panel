@@ -1898,12 +1898,12 @@ async function renderAccounts(content) {
               packages.items.map((p) => ({ value: p.id, label: p.name })),
             ),
             async (v) => {
-              await api(`/api/accounts/${a.id}/action`, {
+              const { warning } = await api(`/api/accounts/${a.id}/action`, {
                 method: 'POST',
                 body: JSON.stringify({ action: 'change_package', packageId: Number(v.packageId) }),
               });
               modalClose();
-              toast('Package change queued');
+              toast('Package change queued', warning);
               renderPage();
             },
           );
@@ -1929,12 +1929,12 @@ async function renderAccounts(content) {
             a.domain,
             field('ipAddress', 'IPv4/IPv6 address', a.ipAddress || '127.0.0.1'),
             async (v) => {
-              await api(`/api/accounts/${a.id}/action`, {
+              const { warning } = await api(`/api/accounts/${a.id}/action`, {
                 method: 'POST',
                 body: JSON.stringify({ action: 'change_ip', ipAddress: v.ipAddress }),
               });
               modalClose();
-              toast('IP change queued');
+              toast('IP change queued', warning);
               renderPage();
             },
           ),

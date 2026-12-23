@@ -178,6 +178,35 @@ func TestBulkLimitsHoldForTheBatch(t *testing.T) {
 		t.Errorf("shrink then grow: %v", got)
 	}
 
+	// Nothing stops an administrator, who is told; an account of the administrator's own has no limits.
+	small.IP = "10.0.0.1"
+	own := small
+	own.ResellerID = 0
+	for _, c := range []struct {
+		body bulkRequest
+		pkg  store.Package
+		want map[int64]string
+	}{
+		{bulkRequest{Action: "change_package"}, store.Package{ID: 2, DiskMB: 50}, map[int64]string{1: "", 2: "", 3: "Reseller disk limit would be exceeded", 4: ""}},
+		{bulkRequest{Action: "change_package"}, store.Package{ID: 2, DiskMB: 50, ResellerID: 8}, map[int64]string{1: "This package belongs to another reseller", 4: ""}},
+		{bulkRequest{Action: "change_ip", IPAddress: "10.0.0.2"}, store.Package{}, map[int64]string{1: "", 4: ""}},
+		{bulkRequest{Action: "change_ip", IPAddress: "10.0.0.3"}, store.Package{}, map[int64]string{1: "This IP address is not delegated to the account's reseller", 4: ""}},
+	} {
+		c.body.IDs = []int64{1, 2, 3, 4}
+		p := &bulkPlan{bulkRequest: c.body, pkg: c.pkg, limitsOf: func(id int64) (store.Reseller, *actionError) {
+			return store.Reseller{ID: id, MaxDiskMB: 110, DiskUsedMB: 30, IPs: []string{"10.0.0.2"}}, nil
+		}}
+		_, applied, results := bulkRun(p, map[int64]accountRow{1: small, 2: small, 3: small, 4: own}, 0)
+		if len(applied) != 4 {
+			t.Errorf("%s: a warning stopped an administrator: %v", c.body.Action, applied)
+		}
+		for _, result := range results {
+			if want, ok := c.want[result.ID]; ok && result.Message != want {
+				t.Errorf("%s, account %d: %q, want %q", c.body.Action, result.ID, result.Message, want)
+			}
+		}
+	}
+
 	seven := int64(7)
 	free := accountRow{Status: "active", DiskMB: 10, BandwidthMB: 10, IP: "10.0.0.1"}
 	accounts = map[int64]accountRow{1: free, 2: free, 3: free}
@@ -354,6 +383,12 @@ func TestBulkAccountsLive(t *testing.T) {
 	}
 	insert("UPDATE accounts SET status='active' WHERE id=?", a3)
 
+	// An administrator may go over the limit and is told so.
+	if code, body, _ := post(admin, s.accountAction, a3, map[string]any{"action": "change_package", "packageId": gold}); code != 202 || !strings.Contains(body, `"warning":"Reseller disk limit would be exceeded"`) {
+		t.Fatalf("administrator over the reseller's limit: %d %s", code, body)
+	}
+	insert("DELETE FROM jobs WHERE JSON_VALUE(payload,'$.accountId')=?", a3)
+
 	// Retrying a failed package change checks the limits again; 250 of 250 MB are used.
 	failed := insert(`INSERT INTO jobs(type,status,payload) VALUES ('account.package','failed',JSON_OBJECT('accountId',?,'packageId',?))`, a3, gold)
 	if code, body, _ := post(admin, s.retryJob, failed, map[string]any{}); code != 409 || !strings.Contains(body, "disk limit") || jobs("account.package") != 2 {
@@ -407,7 +442,7 @@ func TestBulkAccountsLive(t *testing.T) {
 	}
 
 	_, _, got = post(admin, s.bulkAccounts, 0, map[string]any{"action": "change_ip", "ipAddress": " 10.0.0.2 ", "ids": []int64{a2, b1}})
-	expect("IP", got, map[int64]string{a2: "queued", b1: "skipped Account operation is already in progress or terminated"})
+	expect("IP", got, map[int64]string{a2: "queued This IP address is not delegated to the account's reseller", b1: "skipped Account operation is already in progress or terminated"})
 	if number("SELECT COUNT(*) FROM jobs WHERE type='account.ip' AND JSON_VALUE(payload,'$.ipAddress')='10.0.0.2' AND JSON_VALUE(payload,'$.accountId')=?", a2) != 1 {
 		t.Fatal("IP job")
 	}

@@ -437,6 +437,13 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 		denied.write(w)
 		return
 	}
+	// Before the change is queued: the reseller's usage counts it from then on.
+	warning := func(pkg store.Package, ip string) string {
+		if currentUser(r).Role != "admin" {
+			return ""
+		}
+		return (&bulkPlan{bulkRequest: bulkRequest{Action: body.Action, IPAddress: ip}, pkg: pkg, limitsOf: s.resellerByID}).warning(a)
+	}
 	switch body.Action {
 	case "suspend", "unsuspend", "terminate":
 		var options map[string]any
@@ -452,14 +459,16 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 		return
 	case "change_package":
 		pkg, denied := s.packageByID(body.PackageID)
+		var note string
 		if denied == nil {
+			note = warning(pkg, "")
 			denied = s.queuePackageChange(r, a, pkg)
 		}
 		if denied != nil {
 			denied.write(w)
 			return
 		}
-		writeJSON(w, 202, map[string]any{"status": "queued", "package": pkg.Name})
+		writeJSON(w, 202, map[string]any{"status": "queued", "package": pkg.Name, "warning": note})
 		return
 	case "change_quota":
 		if body.QuotaMB == nil || *body.QuotaMB < 0 {
@@ -492,14 +501,16 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 		if denied == nil {
 			denied = s.reservedIP(ip)
 		}
+		var note string
 		if denied == nil {
+			note = warning(store.Package{}, ip)
 			denied = s.queueIPChange(r, a, ip)
 		}
 		if denied != nil {
 			denied.write(w)
 			return
 		}
-		writeJSON(w, 202, map[string]any{"status": "queued", "ipAddress": ip})
+		writeJSON(w, 202, map[string]any{"status": "queued", "ipAddress": ip, "warning": note})
 		return
 	default:
 		writeError(w, 400, "invalid_action", "Unknown action")

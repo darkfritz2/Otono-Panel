@@ -204,7 +204,7 @@ function table(ui, results, ids) {
     .map((r) =>
       r.result === 'skipped'
         ? `<tr><td><strong>${esc(r.domain || `Account ${r.id}`)}</strong></td><td>${esc(r.from)}</td><td class="muted">no change</td><td class="small">${ui.badge('skipped')} ${esc(r.message)}</td></tr>`
-        : `<tr><td><strong>${esc(r.domain)}</strong></td><td>${esc(r.from)}</td><td>${esc(r.to)}</td><td>${ui.badge(r.result)}</td></tr>`,
+        : `<tr><td><strong>${esc(r.domain)}</strong></td><td>${esc(r.from)}</td><td>${esc(r.to)}</td><td>${ui.badge(r.result)}${r.message ? ` <span class="small">Warning: ${esc(r.message)}</span>` : ''}</td></tr>`,
     )
     .join('')}</tbody></table></div>`;
 }

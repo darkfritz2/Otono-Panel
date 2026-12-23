@@ -415,6 +415,43 @@ type bulkPlan struct {
 	reseller *store.Reseller // who asks; nil: an administrator
 	pkg      store.Package   // change_package
 	owner    *store.Reseller // change_owner; nil: the administrator
+	limitsOf func(resellerID int64) (store.Reseller, *actionError)
+	limits   map[int64]*store.Reseller // what limitsOf gave, with the usage this batch adds
+}
+
+// warning tells an administrator, whom no limit stops, what the change does to the account's reseller.
+func (p *bulkPlan) warning(a *accountRow) string {
+	if p.reseller != nil || p.limitsOf == nil || a.ResellerID == 0 || p.Action != "change_package" && p.Action != "change_ip" {
+		return ""
+	}
+	if p.limits == nil {
+		p.limits = map[int64]*store.Reseller{}
+	}
+	reseller := p.limits[a.ResellerID]
+	if reseller == nil {
+		loaded, denied := p.limitsOf(a.ResellerID)
+		if denied != nil {
+			return "The limits of the account's reseller could not be read"
+		}
+		reseller = &loaded
+		p.limits[a.ResellerID] = reseller
+	}
+	if p.Action == "change_ip" {
+		if resellerIPDenied(*reseller, p.IPAddress) != nil {
+			return "This IP address is not delegated to the account's reseller"
+		}
+		return ""
+	}
+	if p.pkg.ResellerID != 0 && p.pkg.ResellerID != reseller.ID {
+		return "This package belongs to another reseller"
+	}
+	denied := resellerPackageDenied(*reseller, a, p.pkg)
+	reseller.DiskUsedMB += max(0, p.pkg.DiskMB-a.DiskMB)
+	reseller.BandwidthUsedMB += max(0, p.pkg.BandwidthMB-a.BandwidthMB)
+	if denied != nil {
+		return denied.Message
+	}
+	return ""
 }
 
 // check says why the account is skipped, or nil.
@@ -499,7 +536,7 @@ type bulkResult struct {
 	From    string `json:"from"`
 	To      string `json:"to"`
 	Result  string `json:"result"`
-	Message string `json:"message"` // why it was skipped
+	Message string `json:"message"` // why it was skipped, or a warning
 }
 
 // run handles every account on its own: one that is refused or fails does not stop the rest.
@@ -535,6 +572,7 @@ func (p *bulkPlan) one(id int64, result *bulkResult, stop time.Time, load func(i
 	if denied := p.check(a); denied != nil {
 		return denied
 	}
+	result.Message = p.warning(a)
 	if p.DryRun {
 		result.Result = "ready"
 		return nil
@@ -582,7 +620,7 @@ func (s *Server) bulkAccounts(w http.ResponseWriter, r *http.Request) {
 		accountLimitsMu.Lock()
 		defer accountLimitsMu.Unlock()
 	}
-	plan := &bulkPlan{bulkRequest: body}
+	plan := &bulkPlan{bulkRequest: body, limitsOf: s.resellerByID}
 	if user.Role == "reseller" {
 		reseller, err := s.resellerByUser(user.ID)
 		if err != nil || reseller.Status != "active" {
