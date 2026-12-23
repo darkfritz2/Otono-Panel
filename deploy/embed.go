@@ -14,6 +14,11 @@ var PanelRestore []byte
 //go:embed join.sh
 var NodeJoin []byte
 
+// PanelUnit is the panel's own service file, which a panel update brings along (agent release_system.go).
+//
+//go:embed otonod.service
+var PanelUnit []byte
+
 // NodeFiles is what join.sh needs from deploy/ on the new server: the installer in its node
 // mode and the files it installs. From the panel's own program, so a node is installed by the
 // panel's version of them.

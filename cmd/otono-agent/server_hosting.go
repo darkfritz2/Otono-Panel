@@ -34,7 +34,11 @@ func serverHosting(payload map[string]any) (map[string]any, error) {
 		}
 		return nil
 	}
-	if err := install("dovecot", "dovecot-pigeonhole", "bind", "pure-ftpd"); err != nil {
+	packages, err := hostingPackages()
+	if err != nil {
+		return nil, err
+	}
+	if err := install(packages...); err != nil {
 		return nil, err
 	}
 	if err := install("opendkim", "opendkim-tools", "phpMyAdmin"); err != nil {
@@ -49,7 +53,7 @@ func serverHosting(payload map[string]any) (map[string]any, error) {
 	}
 	// phpMyAdmin's pages and the services' certificates: at its start the agent found none of these programs.
 	webStackMu.Lock()
-	err := ensureApache()
+	err = ensureApache()
 	if err == nil && nginxFront() {
 		_, err = ensureNginxStack()
 	}
@@ -83,6 +87,16 @@ func allServicesEnv(env string) string {
 		env += "\n"
 	}
 	return env + "OTONO_PANEL_ONLY=0\n"
+}
+
+// hostingPackages are what install.sh gives a server with accounts beyond one for the panel only.
+func hostingPackages() ([]string, error) {
+	have, err := ownPackages("--panel-only")
+	if err != nil {
+		return nil, err
+	}
+	all, err := ownPackages("--all")
+	return newPackages(have, all), err
 }
 
 func openHostingPorts() (notes []string) {

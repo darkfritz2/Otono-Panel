@@ -118,6 +118,14 @@ func main() {
 		nodeUpdateApply(os.Args[2], os.Args[3], os.Args[4], os.Args[5])
 		return
 	}
+	// The running agent asks the one of a new release what it brings (release_system.go).
+	if len(os.Args) == 3 && os.Args[1] == "release-files" {
+		if err := writeReleaseFiles(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	// A MariaDB upgrade, also in a unit of its own (mariadb_upgrade_run.go).
 	if len(os.Args) == 2 && os.Args[1] == "mariadb-upgrade-apply" {
 		mariadbUpgradeApply()
@@ -132,7 +140,8 @@ func main() {
 		os.Exit(2)
 	}
 	log.SetFlags(log.LstdFlags | log.LUTC)
-	inheritPolicySockets() // before anything below runs a command
+	_ = os.Remove(nextAgent) // left by an update that was cut off
+	inheritPolicySockets()   // before anything below runs a command
 	if err := layout.Default().Ensure(); err != nil {
 		log.Fatalf("create node config layout: %v", err)
 	}

@@ -69,7 +69,7 @@ func (w *Worker) background(finish func(status, message string), fn func()) {
 	}
 }
 
-// updateSettled asks the local agent whether no panel update is being applied; an agent
+// updateSettled asks the local agent whether no panel update is being prepared or applied; an agent
 // that does not answer counts as not settled.
 func (w *Worker) updateSettled() bool {
 	var endpoint string
@@ -82,7 +82,7 @@ func (w *Worker) updateSettled() bool {
 	}
 	status, _ := result["status"].(map[string]any)
 	state, _ := status["state"].(string)
-	return state != "applying" && result["mariadbUpgrading"] != true
+	return state != "applying" && result["preparing"] != true && result["mariadbUpgrading"] != true
 }
 
 // requeueInterrupted puts jobs that a restart cut off back in the queue, up to 3 starts in all, when

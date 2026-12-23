@@ -33,13 +33,11 @@ func nodeUpdate(payload map[string]any) (map[string]any, error) {
 	if !isNode() {
 		return nil, errors.New("this server runs the panel itself: it is updated with the panel")
 	}
-	if !updateMu.TryLock() {
-		return nil, errors.New("an update is already being prepared")
+	end, err := beginUpdate()
+	if err != nil {
+		return nil, err
 	}
-	defer updateMu.Unlock()
-	if updateApplying() {
-		return nil, errors.New("an update is being applied")
-	}
+	defer end()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	base, err := selfupdate.BaseURL(str(payload, "url"))
@@ -70,6 +68,11 @@ func nodeUpdate(payload map[string]any) (map[string]any, error) {
 		_ = os.RemoveAll(stage)
 		return nil, err
 	}
+	packages, err := prepareRelease(payload, stage)
+	if err != nil {
+		_ = os.RemoveAll(stage)
+		return nil, err
+	}
 	backup := filepath.Join(updateRoot, "backup-"+time.Now().UTC().Format("20060102-150405"))
 	fail := func(err error) (map[string]any, error) {
 		_ = os.RemoveAll(stage)
@@ -94,7 +97,7 @@ func nodeUpdate(payload map[string]any) (map[string]any, error) {
 		return fail(errors.New(st.Message))
 	}
 	pruneUpdates(stage)
-	return map[string]any{"from": from, "to": m.Version}, nil
+	return map[string]any{"from": from, "to": m.Version, "packages": packages}, nil
 }
 
 // nodeUpdateApply runs as "otono-agent update-apply-node STAGE BACKUP FROM TO" in its own
@@ -114,7 +117,13 @@ func nodeUpdateApply(stage, backup, from, to string) {
 		}
 		return false
 	}
-	st.State, st.Message = installNodeBinaries(filepath.Join(stage, "bin"), backup, "/usr/local/bin", from, to, restart, healthy)
+	undoFiles, err := installReleaseFiles(filepath.Join(stage, "system", "files"), backup, "", reloadSystemFiles)
+	if err != nil {
+		undoFiles()
+		st.State, st.Message = "not_applied", "not updated, "+from+" keeps running: "+err.Error()
+	} else {
+		st.State, st.Message = installNodeBinaries(filepath.Join(stage, "bin"), backup, "/usr/local/bin", from, to, restart, healthy, undoFiles)
+	}
 	st.Finished = time.Now().UTC().Format(time.RFC3339)
 	if err := writeUpdateStatus(st); err != nil {
 		log.Printf("update status: %v", err)
@@ -126,9 +135,10 @@ func nodeUpdateApply(stage, backup, from, to string) {
 }
 
 // installNodeBinaries puts the staged programs this server already has into bin and checks
-// that the agent then runs the new version; if not, the saved ones come back. It returns
+// that the agent then runs the new version; if not, the saved ones and the old service files
+// (undoFiles) come back. It returns
 // the state ("ok", "rolled_back", "failed") and what to tell the administrator.
-func installNodeBinaries(staged, backup, bin, from, to string, restart func(), healthy func(version string) bool) (state, message string) {
+func installNodeBinaries(staged, backup, bin, from, to string, restart func(), healthy func(version string) bool, undoFiles func()) (state, message string) {
 	var err error
 	for name := range selfupdate.Files {
 		// Only what is installed: a node has no otonod, and may have no mail filter.
@@ -156,6 +166,7 @@ func installNodeBinaries(staged, backup, bin, from, to string, restart func(), h
 			}
 		}
 	}
+	undoFiles()
 	restart()
 	if healthy(from) {
 		return "rolled_back", err.Error() + "; restored " + from

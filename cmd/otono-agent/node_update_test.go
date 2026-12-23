@@ -27,9 +27,11 @@ func TestInstallNodeBinaries(t *testing.T) {
 	write(backup, "otono-agent", "old")
 	restarts := 0
 	restart := func() { restarts++ }
+	undone := 0
+	undo := func() { undone++ }
 
-	state, _ := installNodeBinaries(staged, backup, bin, "1", "2", restart, func(v string) bool { return v == "2" })
-	if state != "ok" || read("otono-agent") != "new" || restarts != 1 {
+	state, _ := installNodeBinaries(staged, backup, bin, "1", "2", restart, func(v string) bool { return v == "2" }, undo)
+	if state != "ok" || read("otono-agent") != "new" || restarts != 1 || undone != 0 {
 		t.Errorf("update: %s, agent %q, %d restarts", state, read("otono-agent"), restarts)
 	}
 	// A node has no otonod and this one no mail filter: neither appears.
@@ -39,11 +41,11 @@ func TestInstallNodeBinaries(t *testing.T) {
 
 	// The new agent does not come up: the old one is back.
 	write(bin, "otono-agent", "old")
-	state, message := installNodeBinaries(staged, backup, bin, "1", "2", restart, func(v string) bool { return v == "1" })
-	if state != "rolled_back" || read("otono-agent") != "old" {
+	state, message := installNodeBinaries(staged, backup, bin, "1", "2", restart, func(v string) bool { return v == "1" }, undo)
+	if state != "rolled_back" || read("otono-agent") != "old" || undone != 1 {
 		t.Errorf("rollback: %s (%s), agent %q", state, message, read("otono-agent"))
 	}
-	if state, _ := installNodeBinaries(staged, backup, bin, "1", "2", restart, func(string) bool { return false }); state != "failed" {
+	if state, _ := installNodeBinaries(staged, backup, bin, "1", "2", restart, func(string) bool { return false }, undo); state != "failed" {
 		t.Errorf("no agent answers: %s", state)
 	}
 

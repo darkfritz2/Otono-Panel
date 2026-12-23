@@ -1,9 +1,10 @@
 package main
 
 // Panel self-update on the control node. panel.update downloads a signed bundle,
-// checks it, backs up the binaries and the panel database, and starts
+// checks it, installs packages it is the first to need, backs up the binaries, and starts
 // "otono-agent update-apply" in its own transient unit, because applying restarts
-// this agent and otonod. The helper rolls back when the panel does not report the
+// this agent and otonod. The helper dumps the panel database, puts the new service files and
+// programs in place and rolls back when the panel does not report the
 // new version as healthy within two minutes.
 
 import (
@@ -28,6 +29,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -42,6 +44,33 @@ const (
 )
 
 var updateMu sync.Mutex
+
+// updatePreparing: panel.update or node.update downloads or installs packages; the update itself has not begun.
+var updatePreparing atomic.Bool
+
+// beginUpdate takes the only place for an update; end gives it back. An upgrade of MariaDB takes its
+// own lock and then looks at updatePreparing, so of the two only one can go on.
+func beginUpdate() (end func(), err error) {
+	if !updateMu.TryLock() {
+		return nil, errors.New("an update is already being prepared")
+	}
+	updatePreparing.Store(true)
+	end = func() { updatePreparing.Store(false); updateMu.Unlock() }
+	if updateApplying() {
+		end()
+		return nil, errors.New("an update is being applied")
+	}
+	if !mariadbUpgradeMu.TryLock() {
+		end()
+		return nil, errors.New("a MariaDB upgrade is being prepared: try again when it is over")
+	}
+	mariadbUpgradeMu.Unlock()
+	if mariadbUpgrading() {
+		end()
+		return nil, errors.New("MariaDB is being upgraded: try again when it is over")
+	}
+	return end, nil
+}
 
 // updateStatus is the state of the last update, kept in status.json for the panel.
 type updateStatus struct {
@@ -114,7 +143,7 @@ func panelDBName() (string, error) {
 
 // panelUpdateStatus returns the running version and the state of the last update.
 func panelUpdateStatus(map[string]any) (map[string]any, error) {
-	result := map[string]any{"version": selfupdate.Version, "mariadbUpgrading": mariadbUpgrading()}
+	result := map[string]any{"version": selfupdate.Version, "mariadbUpgrading": mariadbUpgrading(), "preparing": updatePreparing.Load()}
 	if st, ok := readUpdateStatus(); ok {
 		result["status"] = st
 	}
@@ -127,13 +156,11 @@ func panelUpdate(payload map[string]any) (map[string]any, error) {
 	if isNode() { // no otonod and no panel database here (node_update.go)
 		return nil, errors.New("this server is updated by its panel")
 	}
-	if !updateMu.TryLock() {
-		return nil, errors.New("an update is already being prepared")
+	end, err := beginUpdate()
+	if err != nil {
+		return nil, err
 	}
-	defer updateMu.Unlock()
-	if updateApplying() {
-		return nil, errors.New("an update is being applied")
-	}
+	defer end()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	base, err := selfupdate.BaseURL(str(payload, "url"))
@@ -152,6 +179,9 @@ func panelUpdate(payload map[string]any) (map[string]any, error) {
 		return nil, fmt.Errorf("the update URL now offers %s, not %s; check again", m.Version, want)
 	}
 
+	if _, err := panelDBName(); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(updateRoot, 0700); err != nil {
 		return nil, err
 	}
@@ -169,6 +199,10 @@ func panelUpdate(payload map[string]any) (map[string]any, error) {
 	if err := stageBundle(ctx, base, m, stage); err != nil {
 		return nil, err
 	}
+	packages, err := prepareRelease(payload, stage)
+	if err != nil {
+		return nil, err
+	}
 
 	// The binaries are saved now; the database is dumped by the helper after it stops
 	// otonod, so the dump holds every change made before the update.
@@ -176,10 +210,6 @@ func panelUpdate(payload map[string]any) (map[string]any, error) {
 	if err := backupBinaries(backup); err != nil {
 		_ = os.RemoveAll(backup)
 		return nil, fmt.Errorf("backup before update: %w", err)
-	}
-	if _, err := panelDBName(); err != nil {
-		_ = os.RemoveAll(backup)
-		return nil, err
 	}
 	// The helper is this (known good) agent image, copied into /usr/local/bin so it runs
 	// with the usual binary label and survives the agent being replaced. /proc/self/exe
@@ -202,7 +232,7 @@ func panelUpdate(payload map[string]any) (map[string]any, error) {
 	}
 	ok = true
 	pruneUpdates(stage)
-	return map[string]any{"from": from, "to": m.Version, "backup": backup, "unit": unit}, nil
+	return map[string]any{"from": from, "to": m.Version, "backup": backup, "unit": unit, "packages": packages}, nil
 }
 
 // stageBundle downloads the tarball, checks its hash and extracts exactly the
@@ -531,9 +561,12 @@ func updateApply(stage, backup, from, to string) {
 		finish("not_applied", "not updated, "+note+": "+err.Error())
 		return
 	}
-	installErr := error(nil)
+	undoFiles, installErr := installReleaseFiles(filepath.Join(stage, "system", "files"), backup, "", reloadSystemFiles)
 	newStarted := false // the new otonod may have changed the database
 	for _, entry := range entries {
+		if installErr != nil {
+			break
+		}
 		if !selfupdate.Files[entry.Name()] {
 			continue
 		}
@@ -570,6 +603,7 @@ func updateApply(stage, backup, from, to string) {
 			_ = os.Remove(dst) // added by the update
 		}
 	}
+	undoFiles()
 	dbNote := ""
 	if !newStarted {
 		dbNote = "; the database was not touched"

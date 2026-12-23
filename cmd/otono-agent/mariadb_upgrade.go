@@ -96,7 +96,7 @@ func mariadbUpgrading() bool {
 // restart the panel: they wait until an upgrade is over.
 var mariadbUpgradeBlocks = map[string]bool{
 	"db.service": true, "mariadb.tuning": true, "database.remote-service": true, "monitor.action": true, "system.service": true,
-	"os.update": true, "os.reboot": true, "panel.update": true, "web.stack": true, "php.stack": true, "php.extension": true,
+	"os.update": true, "os.reboot": true, "panel.update": true, "node.update": true, "web.stack": true, "php.stack": true, "php.extension": true,
 	"software.packages": true, "mail.scanners": true, "mail.mailscanner": true, "phptrace.install": true,
 	"dbserver.sync": true, "database.create": true, "database.delete": true, "database.rename": true, "database.repair": true,
 	"database.user": true, "database.password": true, "backup.restore": true, "backup.partial": true, "backup.account.restore": true,
@@ -265,7 +265,7 @@ func (m *mariadbUpgrade) clean() (map[string]any, error) {
 
 // mariadbUpgradeBusy names what must not run beside an upgrade.
 func mariadbUpgradeBusy() error {
-	if updateApplying() || osUpdateRunning() || fileExists("/run/systemd/shutdown/scheduled") {
+	if updatePreparing.Load() || updateApplying() || osUpdateRunning() || fileExists("/run/systemd/shutdown/scheduled") {
 		return errors.New("a panel update, a system update or a reboot is under way: try again when it is over")
 	}
 	return nil

@@ -6,6 +6,7 @@ set -euo pipefail
 #   ./deploy/install.sh                 # the panel alone; its setup wizard asks for the rest at
 #                                         # the first sign-in in the browser
 #   ./deploy/install.sh --check         # preflight only
+#   ./deploy/install.sh --packages      # print the packages this server needs, change nothing
 #
 # Without the wizard, on a first install (--all or --panel-only, the others as needed):
 #   --all                                 # everything on this server: web, mail, DNS, FTP, databases
@@ -36,14 +37,15 @@ set -euo pipefail
 # administrator or database password is embedded in this script.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CHECK_ONLY=0 PANEL_ONLY=0 ALL=0
+CHECK_ONLY=0 LIST_PACKAGES=0 PANEL_ONLY=0 ALL=0
 DNS_CHOSEN=0 DNS_SERVERS="" ACCOUNT_SERVERS="" NEW_HOSTNAME="" NEW_EMAIL=""
-usage="usage: install.sh [--check] [--all | --panel-only [--account-servers=IP,IP,...]]
+usage="usage: install.sh [--check | --packages] [--all | --panel-only [--account-servers=IP,IP,...]]
   [--dns=local | --dns-servers=IP,IP,...] [--hostname=NAME] [--email=ADDRESS]
 Without --all or --panel-only the setup wizard asks at the first sign-in."
 for option in "$@"; do
   case "$option" in
     --check) CHECK_ONLY=1 ;;
+    --packages) LIST_PACKAGES=1 ;;
     --all) ALL=1 ;;
     --panel-only) PANEL_ONLY=1 ;;
     --account-servers=?*) ACCOUNT_SERVERS="${option#*=}" ;;
@@ -57,6 +59,34 @@ done
 
 log() { printf '\033[1;36m[otono]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[otono] error:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# What this kind of server needs (PANEL_ONLY, DNS_ONLY). An update from the panel installs what a new
+# release adds here (cmd/otono-agent/release_system.go), so a package goes into this list only.
+package_list() {
+  if [[ $DNS_ONLY -eq 1 ]]; then
+    PACKAGES=(curl jq tar rsync openssl ca-certificates policycoreutils policycoreutils-python-utils bind bind-utils firewalld)
+    return
+  fi
+  # PHP stays on a server for the panel only: its versions and settings are the list the other servers follow.
+  PACKAGES=(
+    curl jq tar rsync openssl ca-certificates policycoreutils policycoreutils-python-utils
+    mariadb-server
+    httpd mod_ssl nginx-filesystem php php-fpm php-cli php-mysqlnd php-mbstring php-gd php-xml php-zip php-json php-opcache php-intl php-bcmath
+    postfix
+    bind-utils rclone certbot nfs-utils
+    firewalld
+  )
+  [[ $PANEL_ONLY -eq 1 ]] || PACKAGES+=(dovecot dovecot-pigeonhole bind pure-ftpd)
+}
+if [[ $LIST_PACKAGES -eq 1 ]]; then
+  DNS_ONLY=0
+  [[ ! -f /etc/otono/dns-only ]] || DNS_ONLY=1
+  # With --all or --panel-only: the list of that kind of server.
+  [[ $ALL -eq 1 ]] || ! grep -qs '^OTONO_PANEL_ONLY=1' /etc/otono/v3.env || PANEL_ONLY=1
+  package_list
+  printf '%s\n' "${PACKAGES[@]}"
+  exit 0
+fi
 
 [[ $EUID -eq 0 ]] || die "run as root"
 [[ -f /etc/almalinux-release ]] || log "warning: this installer targets AlmaLinux 10"
@@ -211,25 +241,10 @@ fi
 [[ -z "$ACCOUNT_SERVERS" ]] || check_servers --account-servers "$ACCOUNT_SERVERS" "" 50 internal
 [[ -z "$DNS_SERVERS" ]] || check_servers --dns-servers "$DNS_SERVERS" "$ACCOUNT_SERVERS" 19
 
-PACKAGES=(
-  curl jq tar rsync openssl ca-certificates policycoreutils policycoreutils-python-utils
-  mariadb-server
-  httpd mod_ssl nginx-filesystem php php-fpm php-cli php-mysqlnd php-mbstring php-gd php-xml php-zip php-json php-opcache php-intl php-bcmath
-  postfix
-  bind-utils rclone certbot nfs-utils
-  firewalld
-)
-# PHP stays on a server for the panel only: its versions and settings are the list the other servers follow.
-HOSTING_SERVICES=()
-if [[ $PANEL_ONLY -eq 0 ]]; then
-  PACKAGES+=(dovecot dovecot-pigeonhole bind pure-ftpd)
-  HOSTING_SERVICES=(named dovecot pure-ftpd)
-fi
-BASE_SERVICES=(httpd php-fpm postfix)
-if [[ $DNS_ONLY -eq 1 ]]; then
-  PACKAGES=(curl jq tar rsync openssl ca-certificates policycoreutils policycoreutils-python-utils bind bind-utils firewalld)
-  BASE_SERVICES=() HOSTING_SERVICES=(named)
-fi
+package_list
+BASE_SERVICES=(httpd php-fpm postfix) HOSTING_SERVICES=()
+[[ $PANEL_ONLY -eq 1 ]] || HOSTING_SERVICES=(named dovecot pure-ftpd)
+[[ $DNS_ONLY -eq 0 ]] || BASE_SERVICES=() HOSTING_SERVICES=(named)
 [[ $USE_RELEASE -eq 1 || "$NODE" == 1 ]] || PACKAGES+=(go)
 
 FW_RUNNING=0
@@ -297,7 +312,11 @@ if [[ "${OTONO_INSTALL_PACKAGES:-1}" == "1" ]]; then
   # Only what is missing: "dnf install" of a package that is there updates it (MariaDB, PHP, ...).
   install_missing() {
     local pkg missing=()
-    for pkg in "$@"; do rpm -q --whatprovides "$pkg" >/dev/null 2>&1 || missing+=("$pkg"); done
+    for pkg in "$@"; do
+      # A newer MariaDB (the panel's upgrade) has another package name and conflicts with this one.
+      [[ "$pkg" != mariadb-server || ! -e /usr/libexec/mariadbd ]] || continue
+      rpm -q --whatprovides "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+    done
     [[ ${#missing[@]} -eq 0 ]] || dnf install -y "${missing[@]}" >/dev/null
   }
   install_missing epel-release 2>/dev/null || true
@@ -354,9 +373,9 @@ if [[ $INSTALLED -eq 0 ]]; then
   fi
   install -d -o root -g otono -m 0750 /var/backups/otono
   install -d -o root -g otono -m 0750 /var/backups/otono/encrypted /var/backups/otono/archives /var/backups/otono/partials
-  install -m 0644 "${ROOT}/deploy/otono-tmpfiles.conf" /etc/tmpfiles.d/otono.conf
-  systemd-tmpfiles --create /etc/tmpfiles.d/otono.conf
 fi
+install -m 0644 "${ROOT}/deploy/otono-tmpfiles.conf" /etc/tmpfiles.d/otono.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/otono.conf
 
 if [[ $INSTALLED -eq 0 && "$NODE" != 1 ]]; then
   # Before the database gets the password: a run that stops after this line goes on with it.

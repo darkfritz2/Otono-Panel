@@ -76,7 +76,8 @@ exec /usr/bin/mysql "$@"
 X
 echo 'echo port ${SSHPORT:-2222}; echo listenaddress 0.0.0.0:${SSHPORT:-2222}' >$S/sshd
 echo 'echo "$*" >>/state/dnf' >$S/dnf
-echo '[[ "$*" == *php-bcmath* ]] && exit 1; exit 0' >$S/rpm
+# php-bcmath is missing. MariaDB is there under another name, as after the panel's upgrade.
+echo '[[ "$*" == *php-bcmath* || "$*" == *mariadb-server* ]] && exit 1; exit 0' >$S/rpm
 echo 'echo "hostnamectl $*" >>/state/calls' >$S/hostnamectl
 for n in semanage sleep ausearch systemd-tmpfiles ss; do echo : >$S/$n; done
 for f in $S/*; do head -c 2 "$f" | grep -q '#!' || sed -i '1i #!/bin/bash' "$f"; done
@@ -97,6 +98,16 @@ for _ in $(seq 30); do /usr/bin/mysql -uroot -e 'SELECT 1' >/dev/null 2>&1 && br
 
 fwhas() { /usr/bin/firewall-offline-cmd --list-all 2>/dev/null | grep -qE -- "$1"; }
 show() { [ $failed = 0 ] || echo "$out" | sed -E 's/(Password: +)[^ ]+/\1***/' | tail -15; }
+echo "== the list of packages, which an update from the panel compares"
+listed() { bash /src/deploy/install.sh --packages; }
+mkdir -p /etc/otono
+ok "all services" bash -c 'grep -qx dovecot <<<"$0" && grep -qx nfs-utils <<<"$0"' "$(listed)"
+echo OTONO_PANEL_ONLY=1 >/etc/otono/v3.env
+ok "the panel only" bash -c 'grep -qx httpd <<<"$0" && ! grep -qx dovecot <<<"$0"' "$(listed)"
+rm /etc/otono/v3.env; touch /etc/otono/dns-only
+ok "DNS only" bash -c 'grep -qx bind <<<"$0" && ! grep -qx httpd <<<"$0"' "$(listed)"
+rm -rf /etc/otono
+ok "nothing was installed or changed" test ! -e /state/dnf -a ! -e /state/calls
 echo "== a server that joins a panel (join.sh, install.sh in node mode)"
 # The panel is a stand-in for curl: it answers the join routes from files, signs the request
 # with a CA of its own and notes what it was sent.
