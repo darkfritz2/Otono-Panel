@@ -175,9 +175,16 @@ func TestOLSRootProblem(t *testing.T) {
 		if err := os.Symlink(aside, swapped); err != nil {
 			t.Fatal(err)
 		}
-		if why := olsRootProblem(site); !strings.Contains(why, "a link in the place of "+swapped) {
-			t.Fatalf("%s swapped for a link: %q", swapped, why)
+		// To the account's own folder: OpenLiteSpeed serves it. To another owner's: refused.
+		if why := olsRootProblem(site); why != "" {
+			t.Fatalf("%s swapped for a link to the account's own folder: %q", swapped, why)
 		}
+		target, _ := filepath.EvalSymlinks(root)
+		_ = os.Chown(target, 4242, 4242)
+		if why := olsRootProblem(site); !strings.Contains(why, "a link in the place of "+swapped) {
+			t.Fatalf("%s swapped for a link to another owner's folder: %q", swapped, why)
+		}
+		_ = os.Chown(target, uid, uid)
 		_ = os.Remove(swapped)
 		_ = os.Rename(aside, swapped)
 	}

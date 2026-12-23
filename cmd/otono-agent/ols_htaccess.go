@@ -151,9 +151,11 @@ func olsHtaccessState(watch func(root string)) map[string]olsSiteState {
 
 // olsRootProblem says why OpenLiteSpeed refuses a site's document root, "" when it does not. With
 // forceStrictOwnership (olsStrictOwnership) it answers 403, and 404 after its next reload, when the
-// root or a folder between it and the home is a link (an account that swapped its root for a link to
-// another account's files, docs/ISOLATION.md), or the root is not the account's (a restore or a chown
-// gone wrong). Only lstat: a link is reported, never followed.
+// root or a folder between it and the home is a link to a folder of another owner (an account that
+// swapped its root for a link to another account's files, docs/ISOLATION.md), or the root is not the
+// account's (a restore or a chown gone wrong). A link to the account's own folder it serves (tested
+// on 1.9.6, 2026-12-23), so that is no problem. Nothing is read through a link: only the owner of
+// what it leads to is asked for.
 func olsRootProblem(site olsSite) string {
 	// Only sites in a home: a redirect-only site has a placeholder root and serves no files.
 	root := filepath.Clean(site.Root)
@@ -178,6 +180,11 @@ func olsRootProblem(site olsSite) string {
 			return "" // a missing folder is not this check's business
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
+			if target, err := os.Stat(root); err == nil {
+				if st, ok := target.Sys().(*syscall.Stat_t); ok && fmt.Sprint(st.Uid) == account.Uid {
+					return ""
+				}
+			}
 			return "a link in the place of " + strings.Map(printableRune, path)
 		}
 		if path != root {
