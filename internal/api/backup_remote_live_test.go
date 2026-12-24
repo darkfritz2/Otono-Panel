@@ -52,9 +52,10 @@ func TestRestoreRemoteLive(t *testing.T) {
 	}
 	// A restore that stopped as the space is tight starts again in pieces, once.
 	tight := l.exec("INSERT INTO migrations(kind,username,status,account_id) VALUES ('restore','zzremote','tight',?)", accountID)
-	pieces := "/api/migrations/" + security.Itoa(tight) + "/pieces"
-	admin.want(202, "POST", pieces, map[string]any{})
-	admin.want(409, "POST", pieces, map[string]any{})
+	pieces := "/api/migrations/" + security.Itoa(tight) + "/continue"
+	admin.want(400, "POST", pieces, map[string]any{"how": "x"})
+	admin.want(202, "POST", pieces, map[string]any{"how": "pieces"})
+	admin.want(409, "POST", pieces, map[string]any{"how": "exact"})
 	if n := l.count("SELECT COUNT(*) FROM jobs WHERE type='migration.restore' AND JSON_VALUE(payload,'$.migrationId')=? AND JSON_VALUE(payload,'$.accountId')=? AND JSON_CONTAINS(payload,'true','$.pieces')", tight, accountID); n != 1 {
 		t.Errorf("%d restores in pieces queued, want 1", n)
 	}

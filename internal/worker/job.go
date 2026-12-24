@@ -232,6 +232,7 @@ type jobPayload struct {
 	Existing       bool           `json:"existing"`
 	Rebuild        bool           `json:"rebuild"`
 	Pieces         bool           `json:"pieces"`
+	Exact          bool           `json:"exact"`
 	DeploymentID   int64          `json:"deploymentId"`
 	Challenge      string         `json:"challenge"`
 	Version        string         `json:"version"`

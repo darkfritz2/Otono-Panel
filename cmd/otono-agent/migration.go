@@ -224,6 +224,11 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	if inPieces {
 		staged, err = stageArchive(payload, archive, extractTo, otonoAccount != "")
 	} else {
+		if direct == nil && payload["exactCheck"] != true {
+			if tight := maybeTight(archive, staging, filepath.Dir(home)); tight != "" {
+				return map[string]any{"tight": tight}, nil
+			}
+		}
 		if needs, err = measureArchive(payload, archive); err != nil {
 			return nil, err
 		}

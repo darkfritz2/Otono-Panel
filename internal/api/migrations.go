@@ -352,7 +352,11 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		}
 		migrationID, _ := migRes.LastInsertId()
 		job := map[string]any{"migrationId": migrationID, "accountId": accountID} // the account's other jobs wait for a copy (worker JobAccountSQL)
-		if remote, _ := r.Context().Value(remoteSourceKey{}).(map[string]any); remote != nil {
+		remote, unattended := r.Context().Value(remoteSourceKey{}).(map[string]any)
+		if unattended { // one of a list of transfers: nobody waits for an estimate of the space
+			job["exact"] = true
+		}
+		if remote != nil {
 			sealed, err := security.SealTOTP(migrationID, fmt.Sprint(remote["password"]))
 			if err != nil {
 				writeError(w, 500, "internal_error", "The login could not be encrypted")
@@ -400,10 +404,18 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 202, map[string]any{"id": id, "accountId": body.AccountID, "status": "queued"})
 }
 
-// restoreInPieces starts a restore again that stopped because the space is tight (status "tight"), this time
-// without an unpacked copy of the home (agent migration_stream.go).
-func (s *Server) restoreInPieces(w http.ResponseWriter, r *http.Request) {
+// continueRestore starts a restore again that stopped because the space is tight (status "tight"): in pieces,
+// without an unpacked copy of the home (agent migration_stream.go), or the normal way after an exact check.
+func (s *Server) continueRestore(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
+		return
+	}
+	var body struct{ How string }
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.How != "pieces" && body.How != "exact" {
+		writeError(w, 400, "validation_failed", "how must be pieces or exact")
 		return
 	}
 	id, ok := parseID(r)
@@ -426,14 +438,14 @@ func (s *Server) restoreInPieces(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", "This restore is not waiting for that choice")
 		return
 	}
-	if _, err = tx.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'migration.restore','queued',JSON_OBJECT('migrationId',id,'accountId',account_id,'existing',TRUE,'pieces',TRUE) FROM migrations WHERE id=?`, id); err == nil {
+	if _, err = tx.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'migration.restore','queued',JSON_OBJECT('migrationId',id,'accountId',account_id,'existing',TRUE,?,TRUE) FROM migrations WHERE id=?`, body.How, id); err == nil {
 		err = tx.Commit()
 	}
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.restore.pieces", "migration", security.Itoa(id), map[string]any{"ip": clientIP(r)})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.restore.continue", "migration", security.Itoa(id), map[string]any{"how": body.How, "ip": clientIP(r)})
 	writeJSON(w, 202, map[string]any{"id": id, "status": "queued"})
 }
 

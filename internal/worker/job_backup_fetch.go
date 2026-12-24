@@ -84,7 +84,7 @@ func (w *Worker) jobBackupFetch(j *job) {
 	// it is not there. The agent checks whose archive it is.
 	_, err = w.Store.DB.Exec("UPDATE migrations SET status='queued',progress=20,message='fetched; waiting for the restore',archive_path=?,account_id=?,domain=?,node_id=NULLIF(?,0) WHERE id=?", archive, accountID, domain, node, id)
 	if err == nil {
-		_, err = w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)", fmt.Sprintf(`{"migrationId":%d,"accountId":%d,"existing":true}`, id, accountID))
+		_, err = w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)", fmt.Sprintf(`{"migrationId":%d,"accountId":%d,"existing":true,"exact":true}`, id, accountID))
 	}
 	if err != nil {
 		w.dropFetched(endpoint, archive)

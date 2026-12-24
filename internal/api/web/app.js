@@ -3880,7 +3880,7 @@ const migrationRows = (items) =>
   items
     .map(
       (j) =>
-        `<tr><td>${esc(j.kind)}</td><td class="small">${esc(j.sourceHost || '—')} ${esc(j.sourceAccount || '')}</td><td>${esc(j.domain || j.username)}</td><td class="small">${esc(j.server || '—')}</td><td>${badge(j.status === 'tight' ? 'space is tight' : j.status)}</td><td>${j.progress}%</td><td class="small">${esc(j.message)}${j.status === 'tight' ? `<br /><button class="btn" data-pieces="${Number(j.id)}">Restore in pieces</button>` : ''}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td></tr>`,
+        `<tr><td>${esc(j.kind)}</td><td class="small">${esc(j.sourceHost || '—')} ${esc(j.sourceAccount || '')}</td><td>${esc(j.domain || j.username)}</td><td class="small">${esc(j.server || '—')}</td><td>${badge(j.status === 'tight' ? 'space is tight' : j.status)}</td><td>${j.progress}%</td><td class="small">${esc(j.message)}${j.status === 'tight' ? `<br /><button class="btn" data-restore="${Number(j.id)}" data-how="pieces">Restore in pieces</button> <button class="btn" data-restore="${Number(j.id)}" data-how="exact">Check exactly</button>` : ''}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td></tr>`,
     )
     .join('') || '<tr><td colspan="8" class="muted">No migrations.</td></tr>';
 
@@ -3899,15 +3899,15 @@ async function renderMigrations(content) {
   );
   content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Kind</th><th>Source</th><th>Account</th><th>Server</th><th>Status</th><th>Progress</th><th>Message</th><th>Created</th></tr></thead><tbody id="mig-rows">${migrationRows(jobs.items)}</tbody></table></div>`;
   document.getElementById('mig-rows').onclick = async (e) => {
-    const button = e.target.closest('[data-pieces]');
-    if (
-      !button ||
-      !confirm(
-        'Restore this account in pieces? The files go straight from the archive into the account, without a complete unpacked copy first. Files and databases that the account has already are replaced by those of the archive. If it stops halfway, the account is left incomplete.',
-      )
-    )
-      return;
-    await api(`/api/migrations/${button.dataset.pieces}/pieces`, { method: 'POST', body: '{}' });
+    const button = e.target.closest('[data-restore]');
+    if (!button) return;
+    const { restore, how } = button.dataset;
+    const ask =
+      how === 'pieces'
+        ? 'Restore this account in pieces? The files go straight from the archive into the account, without a complete unpacked copy first. Files and databases that the account has already are replaced by those of the archive. If it stops halfway, the account is left incomplete.'
+        : 'Read the whole archive to see how much space it needs? This takes minutes for a large one. If it fits, the restore goes on the normal way: files and databases that the account has already are replaced by those of the archive.';
+    if (!confirm(ask)) return;
+    await api(`/api/migrations/${restore}/continue`, { method: 'POST', body: JSON.stringify({ how }) });
     toast('Restore queued');
     renderPage();
   };

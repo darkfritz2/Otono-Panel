@@ -470,7 +470,7 @@ func (w *Worker) jobAccountProvision(j *job) {
 	}
 	if j.payload.Rebuild {
 		// Not a new account: no welcome mail. The restore sets its limits and shell.
-		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)`, fmt.Sprintf(`{"migrationId":%d,"accountId":%d,"existing":true,"rebuild":true}`, j.payload.MigrationID, j.payload.AccountID))
+		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)`, fmt.Sprintf(`{"migrationId":%d,"accountId":%d,"existing":true,"rebuild":true,"exact":true}`, j.payload.MigrationID, j.payload.AccountID))
 		j.done()
 		return
 	}

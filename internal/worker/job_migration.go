@@ -385,6 +385,9 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 	if j.payload.Pieces {
 		request["inPieces"] = true
 	}
+	if j.payload.Exact {
+		request["exactCheck"] = true
+	}
 	result, err := w.Agent.Call(endpoint, "migration.restore", request)
 	if err != nil {
 		if remote != nil {
@@ -395,7 +398,7 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 		return
 	}
 	if tight, _ := result["tight"].(string); tight != "" {
-		// The administrator decides on the Migration page (API restoreInPieces); nothing is restored yet.
+		// The administrator decides on the Migration page (API continueRestore); nothing is restored yet.
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='tight',progress=0,message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", tight, j.payload.MigrationID)
 		j.fail(tight + " (Transfers & migration)")
 		return

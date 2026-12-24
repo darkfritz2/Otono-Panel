@@ -66,6 +66,22 @@ func measureArchive(payload map[string]any, archive string) (sizes archiveSizes,
 	return sizes, nil
 }
 
+// maybeTight warns at once, from the size of the file alone, when a large archive may not fit as a whole: measuring
+// it reads all of it, minutes for each 10 GB. A small one is measured straight away.
+// shortcut: unpacked counts as 1.5 times the file; measureArchive finds the ones that grow more.
+func maybeTight(archive, staging, homes string) string {
+	info, err := os.Stat(archive)
+	if err != nil || info.Size() < 2<<30 {
+		return ""
+	}
+	size := info.Size() + info.Size()/2
+	whole := diskFits([]diskNeed{{staging, size}, {homes, size}})
+	if whole == nil {
+		return ""
+	}
+	return fmt.Sprintf("Space may be tight, going by the size of the archive (%d MB): %v. Restore it in pieces, or check exactly: that reads the whole archive, and restores it the normal way if it fits", info.Size()>>20, whole)
+}
+
 // fit says whether the archive can be unpacked as a whole beside the account. tight is the warning when only a
 // restore in pieces has the room; err when that has not either.
 func (n archiveSizes) fit(staging, homes, databases string) (tight string, err error) {

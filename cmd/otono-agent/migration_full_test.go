@@ -31,6 +31,28 @@ func TestArchiveFit(t *testing.T) {
 	}
 }
 
+// A large file that may not fit is asked about at once; a small one is measured instead.
+func TestMaybeTight(t *testing.T) {
+	dir := t.TempDir()
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(dir, &fs); err != nil {
+		t.Fatal(err)
+	}
+	room := int64(fs.Bavail)*int64(fs.Bsize) - 1<<30
+	archive := filepath.Join(dir, "a.tar.gz")
+	for size, want := range map[int64]bool{1 << 20: false, max(room, 2<<30): true} {
+		if err := os.WriteFile(archive, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(archive, size); err != nil { // a hole: takes no space
+			t.Fatal(err)
+		}
+		if got := maybeTight(archive, dir, dir); (got != "") != want {
+			t.Errorf("an archive of %d MB with room for %d: %q", size>>20, room>>20, got)
+		}
+	}
+}
+
 func TestMeasureAndUnpackArchive(t *testing.T) {
 	archive := filepath.Join(t.TempDir(), "a.tar.gz")
 	writeTestArchive(t, archive, []tar.Header{{Name: "joe/cp/joe"}, {Name: "joe/mysql/joe_a.sql"}, {Name: "joe/homedir/a.txt"},

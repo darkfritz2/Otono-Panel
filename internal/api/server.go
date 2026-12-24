@@ -642,7 +642,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/migrations/batch", s.createMigrationBatch)
 	mux.HandleFunc("POST /api/migrations/cancel", s.cancelMigrations)
 	mux.HandleFunc("POST /api/migrations/restore", s.createMigrationRestore)
-	mux.HandleFunc("POST /api/migrations/{id}/pieces", s.restoreInPieces)
+	mux.HandleFunc("POST /api/migrations/{id}/continue", s.continueRestore)
 	mux.HandleFunc("POST /api/migrations/inspect", s.migrationInspect)
 	mux.HandleFunc("POST /api/migrations/upload", s.uploadMigrationArchive)
 	mux.HandleFunc("GET /api/migrations/archives", s.listMigrationArchives)
