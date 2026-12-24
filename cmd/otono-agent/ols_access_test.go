@@ -177,7 +177,7 @@ func TestOLSAccessScan(t *testing.T) {
 	}
 	// Replacing the blocks in a vhost leaves the rest alone.
 	conf := "a\n" + olsFilesBegin + "\nold\n" + olsFilesEnd + "\nb\n" + olsAccessBegin + "\nold\n" + olsAccessEnd + "\nc\n"
-	got := olsWithAccess(conf, olsAccessBegin+"\nNEW\n"+olsAccessEnd+"\n", olsFilesBegin+"\nNEWF\n"+olsFilesEnd+"\n")
+	got := olsWithAccess(conf, [3]string{olsAccessBegin + "\nNEW\n" + olsAccessEnd + "\n", olsFilesBegin + "\nNEWF\n" + olsFilesEnd + "\n"})
 	if got != "a\n"+olsFilesBegin+"\nNEWF\n"+olsFilesEnd+"\nb\n"+olsAccessBegin+"\nNEW\n"+olsAccessEnd+"\nc\n" {
 		t.Errorf("olsWithAccess:\n%s", got)
 	}

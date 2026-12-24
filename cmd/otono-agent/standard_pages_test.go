@@ -18,11 +18,31 @@ import (
 
 // Without a page the OpenLiteSpeed host is the one every server has now.
 func TestOLSToolsRoot(t *testing.T) {
-	if got := olsToolsRoot(false); got != "context exp:^/$ {\n  type                    redirect\n  externalRedirect        1\n  location                /webmail/\n  statusCode              302\n}\n" {
+	if got := olsToolsRoot(false, ""); got != "context exp:^/$ {\n  type                    redirect\n  externalRedirect        1\n  location                /webmail/\n  statusCode              302\n}\n" {
 		t.Errorf("changed for servers without a page:\n%s", got)
 	}
-	if got := olsToolsRoot(true); !strings.Contains(got, "index.html") || !strings.Contains(got, "^2090$") {
+	if got := olsToolsRoot(true, ""); !strings.Contains(got, "index.html") || !strings.Contains(got, "^2090$") {
 		t.Errorf("page: %s", got)
+	}
+}
+
+// "/" of the panel's own name opens the panel; the webmail port and every other name keep their answer.
+func TestPanelRoot(t *testing.T) {
+	const panel = "https://panel.example.com:2087/"
+	const rule = "RewriteCond %{HTTP_HOST} ^panel\\.example\\.com(:(80|443))?$ [NC]\nRewriteRule ^/?$ " + panel + " [R=302,L]\n"
+	for _, page := range []bool{false, true} {
+		got := olsToolsRoot(page, panel)
+		if webmail, own := strings.Index(got, "^2090$"), strings.Index(got, rule); webmail < 0 || own < webmail || strings.Contains(got, "context exp:^/$") == page {
+			t.Errorf("OpenLiteSpeed, page %v:\n%s", page, got)
+		}
+	}
+	if panelRootRules("", "") != "" {
+		t.Error("a server without the panel got a rule")
+	}
+	got := nginxStackConfig("/c.crt", "/c.key", true, panel)
+	first, webmail, _ := strings.Cut(got, "listen 2090 ")
+	if !strings.Contains(first, `if ($otono_root = "panel.example.com/") { return 302 `+panel+`; }`) || strings.Contains(webmail, "otono_root") {
+		t.Errorf("NGINX:\n%s", got)
 	}
 }
 

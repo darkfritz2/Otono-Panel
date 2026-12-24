@@ -257,7 +257,8 @@ func (k *keptError) Write(p []byte) (int, error) {
 // an empty dump for each database, which importDatabase fills from the server.
 func (s *directSource) fetchParts(source, home string) error {
 	dir := filepath.Join(source, "homedir")
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	// public_html also without its index.html: then the start page of the new account goes.
+	if err := os.MkdirAll(filepath.Join(dir, "public_html"), 0700); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)

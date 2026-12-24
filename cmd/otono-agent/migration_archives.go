@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -70,12 +71,11 @@ func rootOwned(info os.FileInfo) bool {
 func migrationArchivePath(path string) (string, error) {
 	path = filepath.Clean(path)
 	dir := filepath.Dir(path)
-	known := false
-	for _, d := range migrationDirs {
-		known = known || dir == d
+	if strings.HasPrefix(path, backupShareRoot+"/") {
+		return backupShareArchive(path)
 	}
-	if !known {
-		return "", errors.New("archive must be directly inside /home/backups or /var/backups/otono/migrations")
+	if !slices.Contains(migrationDirs, dir) {
+		return "", errors.New("archive must be directly inside /home/backups or /var/backups/otono/migrations, or below /backup")
 	}
 	dirInfo, err := os.Lstat(dir)
 	if err != nil || !dirInfo.IsDir() || !rootOwned(dirInfo) || dirInfo.Mode().Perm()&0022 != 0 {
@@ -89,6 +89,54 @@ func migrationArchivePath(path string) (string, error) {
 		return "", errors.New("archive must be a regular file owned by root")
 	}
 	return path, nil
+}
+
+// backupShareRoot is where a backup disk or an NFS share is mounted: an archive there is read in place,
+// so a large one needs no copy on this server.
+const backupShareRoot = "/backup"
+
+// backupShareArchive checks an archive below /backup. Its owner says nothing, as an NFS server may give
+// every file to one number that is a hosting user here. What counts is that nobody but root gets into /backup.
+func backupShareArchive(path string) (string, error) {
+	top, err := os.Lstat(backupShareRoot)
+	if err != nil || !top.IsDir() || !rootOwned(top) || top.Mode().Perm()&0077 != 0 {
+		return "", errors.New(backupShareRoot + " must be a folder of root that nobody else can enter (chmod 700); mount the share in a folder below it")
+	}
+	if real, err := filepath.EvalSymlinks(path); err != nil || real != path {
+		return "", errors.New("archive not found")
+	}
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return "", errors.New("archive must be a regular file")
+	}
+	return path, nil
+}
+
+// backupShareFolders lists /backup and the folders in it. A share whose server is gone would hold the
+// question for ever: then there are none.
+func backupShareFolders() []string {
+	found := make(chan []string, 1)
+	go func() {
+		dirs := []string{}
+		entries, _ := os.ReadDir(backupShareRoot)
+		for _, entry := range entries {
+			if entry.IsDir() {
+				dir := filepath.Join(backupShareRoot, entry.Name())
+				if _, err := os.ReadDir(dir); err == nil {
+					dirs = append(dirs, dir)
+				}
+			}
+		}
+		if len(entries) > 0 {
+			dirs = append(dirs, backupShareRoot)
+		}
+		found <- dirs
+	}()
+	select {
+	case dirs := <-found:
+		return dirs
+	case <-time.After(5 * time.Second):
+		return nil
+	}
 }
 
 // archiveFirstEntry reads the name of the first entry of a tar or tar.gz archive.
@@ -121,7 +169,7 @@ func archiveFirstEntry(path string) (string, error) {
 	return strings.Split(strings.TrimPrefix(hdr.Name, "./"), "/")[0], nil
 }
 
-// migrationArchives lists the archives in the restore folders. /home/backups is created
+// migrationArchives lists the archives in the restore folders and on a mounted backup share. /home/backups is created
 // (root, 0700) when missing.
 func migrationArchives(map[string]any) (map[string]any, error) {
 	if _, err := os.Lstat(migrationDirs[0]); os.IsNotExist(err) {
@@ -129,7 +177,8 @@ func migrationArchives(map[string]any) (map[string]any, error) {
 	}
 	items := []map[string]any{}
 	problems := []string{}
-	for _, dir := range migrationDirs {
+	folders := append(slices.Clone(migrationDirs), backupShareFolders()...)
+	for _, dir := range folders {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -137,7 +186,7 @@ func migrationArchives(map[string]any) (map[string]any, error) {
 		for _, entry := range entries {
 			name := entry.Name()
 			// An upload that stopped and was never started again.
-			if strings.HasPrefix(name, ".upload-") && strings.HasSuffix(name, ".part") {
+			if slices.Contains(migrationDirs, dir) && strings.HasPrefix(name, ".upload-") && strings.HasSuffix(name, ".part") {
 				if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
 					_ = os.Remove(filepath.Join(dir, name))
 				}
@@ -175,30 +224,16 @@ func migrationArchives(map[string]any) (map[string]any, error) {
 	sort.Slice(items, func(i, j int) bool {
 		return items[i]["modified"].(time.Time).After(items[j]["modified"].(time.Time))
 	})
-	return map[string]any{"items": items, "problems": problems, "folders": migrationDirs}, nil
+	return map[string]any{"items": items, "problems": problems, "folders": folders}, nil
 }
 
 // openTarStream opens a tar or tar.gz archive as the plain tar stream; done closes it.
 func openTarStream(path string) (r io.Reader, done func(), err error) {
-	f, err := os.Open(path)
+	r, f, err := openArchive(path, io.Discard)
 	if err != nil {
 		return nil, nil, err
 	}
-	magic := make([]byte, 2)
-	if _, err = io.ReadFull(f, magic); err == nil {
-		_, err = f.Seek(0, io.SeekStart)
-	}
-	if err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
-		var gz *gzip.Reader
-		if gz, err = gzip.NewReader(f); err == nil {
-			return gz, func() { _ = gz.Close(); _ = f.Close() }, nil
-		}
-	}
-	if err != nil {
-		_ = f.Close()
-		return nil, nil, err
-	}
-	return f, func() { _ = f.Close() }, nil
+	return r, func() { _ = f.Close() }, nil
 }
 
 // archiveMember reads the top-level member name of a tar or tar.gz archive, up to max bytes.
@@ -339,49 +374,6 @@ func migrationUploadChunk(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{"size": offset + int64(len(raw))}, nil
-}
-
-// archiveNeeds adds up what a restore of an archive writes: everything unpacked into the
-// staging folder, then the home and the database dumps once more in their own places.
-func archiveNeeds(path string) (total, home, databases int64, err error) {
-	r, done, err := openTarStream(path)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	defer done()
-	tr := tar.NewReader(r)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			return total, home, databases, nil
-		}
-		if err != nil {
-			return 0, 0, 0, err
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		if hdr.Size < 0 || hdr.Size > 1<<50 || total > 1<<50 { // a made-up size must not overflow the sum
-			return 0, 0, 0, errors.New("archive entry with an impossible size")
-		}
-		total += hdr.Size
-		switch name := "/" + strings.TrimPrefix(hdr.Name, "./"); {
-		case strings.Contains(name, "/homedir/"):
-			home += hdr.Size
-		case strings.Contains(name, "/mysql/"):
-			databases += hdr.Size
-		}
-	}
-}
-
-// archiveFits refuses a restore that would fill a disk, which would stop every site and
-// database of the server.
-func archiveFits(path, staging, homes string) error {
-	total, home, databases, err := archiveNeeds(path)
-	if err != nil {
-		return errors.New("archive is unreadable")
-	}
-	return diskFits([]diskNeed{{staging, total}, {homes, home}, {"/var/lib/mysql", databases}})
 }
 
 type diskNeed struct {

@@ -261,6 +261,7 @@ const activityLabels = {
   'container.install': 'Install Podman',
   'panel.setup': 'Set up this server',
   'server.hosting': 'Install mail, DNS and FTP',
+  'node.webmail': 'Install webmail and calendars',
   'migration.restore': 'Restore archive',
   'migration.transfer': 'Transfer from another server',
   'account.transfer': 'Move account to another server',
@@ -3986,7 +3987,7 @@ async function renderMigrations(content) {
     const notes = (found.problems || []).map((p) => `<div class="small muted">${esc(p)}</div>`).join('');
     openModal(
       'Restore archive',
-      'Copy a full account backup (cpmove-<user>.tar.gz, backup-<date>_<user>.tar.gz, or the file a backup’s Archive button made) to /home/backups as root, then pick it here. Leave the target account blank to create a new account.',
+      'Copy a full account backup (cpmove-<user>.tar.gz, backup-<date>_<user>.tar.gz, or the file a backup’s Archive button made) to /home/backups as root, then pick it here. An archive on a backup disk or share mounted below /backup is listed too and needs no copy. Leave the target account blank to create a new account.',
       (archives.length
         ? field(
             'archivePath',
@@ -4002,7 +4003,7 @@ async function renderMigrations(content) {
               label: `${x.name} · ${nodes.items.length > 1 ? `on ${x.server} · ` : ''}${x.recognized ? 'account ' + x.username : 'account not known yet'} · ${Number(x.sizeMb).toFixed(1)} MB`,
             })),
           )
-        : '<p class="small">No archive found in /home/backups or /var/backups/otono/migrations.</p>') +
+        : '<p class="small">No archive found in /home/backups, /var/backups/otono/migrations or below /backup.</p>') +
         notes +
         field('accountId', 'Existing target account (optional)', '', 'text', false, [
           { value: '', label: 'Create new account' },
@@ -4182,14 +4183,18 @@ async function renderTwoFactor(content) {
       });
     return;
   }
-  content.innerHTML += `<div class="card"><p>${badge('disabled')}</p><p class="small muted">Generate a secret, add it to your authenticator, then confirm a code.</p><button class="btn primary" id="2fa-setup">Set up 2FA</button></div>`;
+  content.innerHTML += `<div class="card"><p>${badge('disabled')}</p><p class="small muted">Scan a QR code with your authenticator app, then confirm with a code from it.</p><button class="btn primary" id="2fa-setup">Set up 2FA</button></div>`;
   document.getElementById('2fa-setup').onclick = () =>
     openModal('Set up 2FA', 'Enter your password.', field('password', 'Password', '', 'password'), async (v) => {
       const setup = await api('/api/2fa/setup', { method: 'POST', body: JSON.stringify(v) });
+      let code = ''; // a very long user name does not fit: the secret is there to type
+      try {
+        code = (await import('./qr.js')).qrSVG(setup.uri, 'QR code for the authenticator app');
+      } catch {}
       openModal(
         'Set up 2FA',
-        'Add this secret to your authenticator and enter the 6-digit code.',
-        `<div class="field"><label>Secret</label><div class="mono" style="word-break:break-all">${esc(setup.secret)}</div></div><div class="field"><label>otpauth URI</label><div class="mono small" style="word-break:break-all">${esc(setup.uri)}</div></div>${field('code', 'Authenticator code')}`,
+        'Scan the code with your authenticator app, then enter the 6 digits it shows.',
+        `<div class="field">${code}</div><div class="field"><label>Or type this secret into the app</label><div class="mono" style="word-break:break-all">${esc(setup.secret)}</div></div>${field('code', 'Authenticator code')}`,
         async (v) => {
           const r = await api('/api/2fa/enable', { method: 'POST', body: JSON.stringify({ code: v.code }) });
           openModal(

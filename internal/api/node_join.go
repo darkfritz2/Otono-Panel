@@ -559,6 +559,9 @@ func (s *Server) nodeOnline(id int64, endpoint string) {
 				if _, err := s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('node.php','queued',JSON_OBJECT('nodeId',?))", id); err != nil {
 					log.Printf("PHP versions for node %d: %v", id, err)
 				}
+				if _, err := s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('node.webmail','queued',JSON_OBJECT('nodeId',?))", id); err != nil {
+					log.Printf("webmail for node %d: %v", id, err)
+				}
 			}
 		}
 	}

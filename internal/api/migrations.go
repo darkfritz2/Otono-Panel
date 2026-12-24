@@ -148,6 +148,15 @@ func (s *Server) listMigrationArchives(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": items, "problems": problems, "folders": folders})
 }
 
+const restoreFolders = "Archive must be in /home/backups or /var/backups/otono/migrations, or below /backup"
+
+// restoreFolder: the agent reads an archive as root, only from the restore folders or a backup share
+// mounted below /backup. path is cleaned; the agent also checks owner and type.
+func restoreFolder(path string) bool {
+	dir := filepath.Dir(path)
+	return dir == "/home/backups" || dir == "/var/backups/otono/migrations" || strings.HasPrefix(path, "/backup/")
+}
+
 // createMigrationRestore restores an archive into an existing account or creates
 // the target account (user, site, DNS zone and provisioning job) first. The archive may be on
 // another server than the account: the job copies it (worker copyArchive).
@@ -164,10 +173,8 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	body.ArchivePath = filepath.Clean(body.ArchivePath)
-	// The agent reads this path as root: only the two restore folders are allowed (the
-	// agent also checks owner and type).
-	if dir := filepath.Dir(body.ArchivePath); dir != "/home/backups" && dir != "/var/backups/otono/migrations" {
-		writeError(w, 400, "validation_failed", "Archive must be in /home/backups or /var/backups/otono/migrations")
+	if !restoreFolder(body.ArchivePath) {
+		writeError(w, 400, "validation_failed", restoreFolders)
 		return
 	}
 	if body.ArchiveNodeID == 0 {
@@ -450,9 +457,8 @@ func (s *Server) migrationInspect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.ArchivePath = filepath.Clean(body.ArchivePath)
-	// The same two folders as a restore (the agent checks owner and type again).
-	if dir := filepath.Dir(body.ArchivePath); (dir != "/home/backups" && dir != "/var/backups/otono/migrations") || strings.Contains(body.ArchivePath, "..") {
-		writeError(w, 400, "validation_failed", "Archive must be in /home/backups or /var/backups/otono/migrations")
+	if !restoreFolder(body.ArchivePath) {
+		writeError(w, 400, "validation_failed", restoreFolders)
 		return
 	}
 	var endpoint string

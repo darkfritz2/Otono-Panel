@@ -5,7 +5,7 @@ package main
 // from another server: treat its content as untrusted. Path checks: migration_archives.go.
 
 import (
-	"bytes"
+	"archive/tar"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -21,13 +21,37 @@ import (
 	"otonopanel/v3/internal/webpages"
 )
 
-// archiveListing names everything in an archive. tar reads the whole file for it.
-func archiveListing(clock *copyClock, archive string) ([]byte, error) {
-	var out bytes.Buffer
-	cmd := exec.Command("tar", "-tf", archive)
-	cmd.Stdout = &out
-	err := runCopy(clock, copyQuiet, cmd)
-	return out.Bytes(), err
+// archiveListing names what is in an archive, one line each. cPanel writes the home last: of its archives
+// (packaged_in_version) only the part before the home is read, which takes seconds instead of minutes.
+// Any other archive is read whole, as its manifest may be at the end.
+func archiveListing(clock *copyClock, archive string) (string, error) {
+	r, f, err := openArchive(archive, io.Discard)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	stop := clock.guard(copyQuiet, nil, func() { _ = f.Close() })
+	defer func() { _ = stop() }()
+	var out strings.Builder
+	cpanel := false
+	for tr := tar.NewReader(clockReader{r, clock}); ; {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return out.String(), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		name := strings.TrimPrefix(hdr.Name, "./")
+		out.WriteString(name + "\n")
+		parts := strings.SplitN(name, "/", 3)
+		if len(parts) == 2 && parts[1] == "packaged_in_version" {
+			cpanel = true
+		}
+		if cpanel && len(parts) == 3 && parts[1] == "homedir" && parts[2] != "" {
+			return out.String(), nil
+		}
+	}
 }
 
 // migrationInspect lists a cpmove archive: the cPanel user name and the components it holds.
@@ -50,13 +74,12 @@ func migrationInspect(payload map[string]any) (map[string]any, error) {
 	if account, domain, ok := flatSnapshotArchive(archive); ok {
 		return map[string]any{"username": account, "domain": domain, "format": "otono", "snapshot": true, "userExists": targetExists(account), "components": map[string]bool{"homedir": true, "mysql": true}}, nil
 	}
-	// GNU tar detects gzip by itself, so .tar and .tar.gz both work.
 	listing, err := archiveListing(clockOf(payload), archive)
 	if err != nil {
 		return nil, fmt.Errorf("archive is unreadable: %v", err)
 	}
 	root := ""
-	for _, line := range strings.Split(string(listing), "\n") {
+	for _, line := range strings.Split(listing, "\n") {
 		first := strings.Split(strings.TrimPrefix(strings.TrimSpace(line), "./"), "/")[0]
 		if user, ok := archiveRootUser(first); ok {
 			root = user
@@ -66,7 +89,7 @@ func migrationInspect(payload map[string]any) (map[string]any, error) {
 	if root == "" {
 		entries := map[string]bool{}
 		first := ""
-		for _, line := range strings.Split(string(listing), "\n") {
+		for _, line := range strings.Split(listing, "\n") {
 			line = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(line), "./"), "/")
 			if line == "" {
 				continue
@@ -84,7 +107,7 @@ func migrationInspect(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("not a recognized account archive (cpmove-<user>, backup-<date>_<user> or a scheduled backup <user>/)")
 	}
 	components := map[string]bool{}
-	for _, line := range strings.Split(string(listing), "\n") {
+	for _, line := range strings.Split(listing, "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.Contains(line, "/") {
 			continue
@@ -98,7 +121,7 @@ func migrationInspect(payload map[string]any) (map[string]any, error) {
 	// cp/<user> comes before the databases and the home; userdata/main comes after them, so in a
 	// large archive it can lie beyond what archiveMember scans.
 	domain := ""
-	for _, line := range strings.Split(string(listing), "\n") {
+	for _, line := range strings.Split(listing, "\n") {
 		line = strings.TrimPrefix(strings.TrimSpace(line), "./")
 		if strings.HasSuffix(line, "/cp/"+root) && strings.Count(line, "/") == 2 {
 			if text, ok := archiveMember(archive, line, 1<<20, 1<<30); ok {
@@ -173,28 +196,11 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	if err := archiveFits(archive, "/var/lib/otono-agent", filepath.Dir(home)); err != nil {
-		return nil, err
-	}
 	staging, err := os.MkdirTemp("/var/lib/otono-agent", "migration-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(staging)
-	listing, err := archiveListing(clockOf(payload), archive)
-	if err != nil {
-		return nil, fmt.Errorf("archive is unreadable: %v", err)
-	}
-	for _, entry := range strings.Split(string(listing), "\n") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		// A path part "..", not two dots inside a name (photo..jpg).
-		if strings.HasPrefix(entry, "/") || slices.Contains(strings.Split(entry, "/"), "..") {
-			return nil, errors.New("unsafe archive entry")
-		}
-	}
 	// The panel's own backup has no account folder at its top (homedir/, mysql/,
 	// manifest.json): it is unpacked into one, so the checks and copies below are the same.
 	// Its database names carry the account's name, so it restores only into that account.
@@ -210,29 +216,16 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	if out, err := copyOutput(clockOf(payload), copyQuiet, "tar", "--no-same-owner", "-xf", archive, "-C", extractTo); err != nil {
-		return nil, fmt.Errorf("extract: %s", strings.TrimSpace(string(out)))
-	}
-	// The panel's own backup holds a home and databases only: anything else in it (DNS
-	// zones, mail, certificates in cPanel's layout) is not restored from it.
-	if otonoAccount != "" {
-		if entries, err := os.ReadDir(extractTo); err == nil {
-			for _, entry := range entries {
-				if entry.Name() != "homedir" && entry.Name() != "mysql" {
-					_ = os.RemoveAll(filepath.Join(extractTo, entry.Name()))
-				}
-			}
-		}
-	}
-	// The archive comes from another server and is untrusted. Root later copies, chowns and
-	// chmods its files by path, so a link (cron/<user> -> /etc/shadow) would be followed.
-	// Links are allowed only inside homedir/, which rsync copies as links; others are dropped.
-	droppedLinks, err := cpmoveEntriesSafe(staging)
+	staged, err := stageArchive(payload, archive, extractTo, otonoAccount != "")
 	if err != nil {
 		return nil, err
 	}
+	droppedLinks := staged.dropped
 	source, err := archiveAccountFolder(staging)
 	if err != nil {
+		return nil, err
+	}
+	if err := diskFits([]diskNeed{{filepath.Dir(home), staged.homeSize}, {"/var/lib/mysql", dumpsSize(filepath.Join(source, "mysql"))}}); err != nil {
 		return nil, err
 	}
 	importDump := func(db, path string) error { return importSQLFile(clockOf(payload), db, path) }
@@ -250,8 +243,10 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	var copyHome func() error
 	if direct != nil {
 		copyHome = func() error { return direct.copyHome(payload, sizes, username, home) }
+	} else if staged.home != "" {
+		copyHome = func() error { return staged.copyHome(payload, archive, username, home) }
 	}
-	if err := restoreArchiveHome(payload, username, home, source, copyHome); err != nil {
+	if err := restoreArchiveHome(username, home, source, copyHome); err != nil {
 		return nil, err
 	}
 	labelProblem := relabelHomeMail(username, home)
@@ -374,9 +369,20 @@ func archiveAccountFolder(staging string) (string, error) {
 	return source, nil
 }
 
-// restoreArchiveHome copies the archive's home into the account's and gives it to the user;
-// copyHome, when set, brings the home from elsewhere instead.
-func restoreArchiveHome(payload map[string]any, username, home, source string, copyHome func() error) error {
+// dumpsSize adds up the files directly in a folder.
+func dumpsSize(dir string) (size int64) {
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if info, err := entry.Info(); err == nil {
+			size += info.Size()
+		}
+	}
+	return size
+}
+
+// restoreArchiveHome fills the account's home with copyHome (nil: the archive has none) and gives it to
+// the user. source has the few files of the archive's home that were unpacked.
+func restoreArchiveHome(username, home, source string, copyHome func() error) error {
 	if err := os.MkdirAll(home, 0755); err != nil {
 		return err
 	}
@@ -385,41 +391,14 @@ func restoreArchiveHome(payload map[string]any, username, home, source string, c
 		return err
 	}
 	if copyHome != nil {
-		if err := copyHome(); err != nil {
-			return fmt.Errorf("home: %w", err)
-		}
-	} else if info, err := os.Stat(filepath.Join(source, "homedir")); err == nil && info.IsDir() {
 		// The folder is the user's before the unpacking (root may have made it just now).
 		if out, err := exec.Command("chown", "-h", username+":"+username, home).CombinedOutput(); err != nil {
 			return fmt.Errorf("chown home: %s", strings.TrimSpace(string(out)))
 		}
-		// Unpacked as the user, never written as root: on a restore over a live account the
-		// user could swap a folder for a link and have root write outside the home.
-		pack := exec.Command("tar", "-C", filepath.Join(source, "homedir"), "-cf", "-", ".")
-		files, err := pack.StdoutPipe()
-		if err != nil {
-			return err
+		if err := copyHome(); err != nil {
+			return fmt.Errorf("home: %w", err)
 		}
-		var packErr, unpackErr bytes.Buffer
-		pack.Stderr = &packErr
-		clock := clockOf(payload)
-		packed, err := startCopy(clock, copyQuiet, pack)
-		if err != nil {
-			return err
-		}
-		counter := newStepWriter(payload, clock, "copying the files", 0, 0, 0)
-		err = userCopy(clock, copyQuiet, username, home, io.TeeReader(files, counter), io.Discard, &unpackErr, "tar", "-xpf", "-", "--no-overwrite-dir", "-C", home)
-		_, _ = io.Copy(io.Discard, files) // let tar end when the unpacking stopped early
-		if werr := packed(); err == nil && werr != nil {
-			return fmt.Errorf("home: %s", lastLines(packErr.String()+"\n"+werr.Error(), 3))
-		}
-		if err != nil {
-			// Also when the home holds a file the user may not replace: named here, not skipped.
-			return fmt.Errorf("home: %s", lastLines(unpackErr.String(), 2))
-		}
-		jobStep(payload, "copying the files: done")
-		// The home keeps its mode: tar gave it the archive's (0700 when the archive has no
-		// entry for the folder), and the web server could not enter it (403).
+		// The home keeps its mode: with the archive's own the web server could not enter it (403).
 		if err := os.Chmod(home, homeInfo.Mode().Perm()); err != nil {
 			return err
 		}

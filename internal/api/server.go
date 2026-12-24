@@ -136,6 +136,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/nodes/join-command", s.nodeJoinCommand)
 	mux.HandleFunc("DELETE /api/nodes/planned-dns", s.forgetPlannedDNS)
 	mux.HandleFunc("POST /api/nodes/{id}/hosting", s.hostAccountsHere)
+	mux.HandleFunc("POST /api/nodes/{id}/webmail", s.installNodeWebmail)
 	mux.HandleFunc("GET /api/nodes/settings", s.nodeSettings)
 	mux.HandleFunc("POST /api/nodes/{id}/settings", s.sendNodeSettings)
 	mux.HandleFunc("DELETE /api/nodes/{id}/settings", s.followNodeSetting)

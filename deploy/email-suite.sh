@@ -90,7 +90,9 @@ bash "$(dirname "$0")/radicale.sh" || { DAV="CalDAV/CardDAV not installed (see a
 # The agent checks the 2090 label once at start: restarting it renders the webmail host
 # (Apache's, or NGINX's default server) now that the port is labelled.
 # Not during a web stack switch: a restart rolls the switch back.
-if [ -e /var/lib/otono/webstack/in-progress ]; then
+if [ "${OTONO_FROM_AGENT:-}" = 1 ]; then
+  : # the agent runs this script and does that itself (webmail_install.go)
+elif [ -e /var/lib/otono/webstack/in-progress ]; then
   echo "a web stack switch is running: restart otono-agent after it for webmail on :2090" >&2
 else
   systemctl restart otono-agent || echo "restart otono-agent for webmail on :2090" >&2

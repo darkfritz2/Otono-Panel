@@ -639,6 +639,11 @@ type olsFolderAccess struct {
 // parent's) restricts access, and what could not be translated (path: reason). home bounds
 // the password files OLS may read for this site.
 func olsAccessScan(root, home string) (folders []olsFolderAccess, problems []string) {
+	return olsScan(root, home, func(string, string) {})
+}
+
+// olsScan is olsAccessScan; each also gets the folder and the text of every .htaccess.
+func olsScan(root, home string, each func(dir, text string)) (folders []olsFolderAccess, problems []string) {
 	files := map[string]htaccessRules{}
 	seen, capped := 0, false
 	// Every folder counts, vendor/ and cache/ too (their .htaccess is often "Deny from
@@ -664,6 +669,7 @@ func olsAccessScan(root, home string) (folders []olsFolderAccess, problems []str
 			problems = append(problems, path+": unreadable ("+err.Error()+")")
 			return nil
 		}
+		each(filepath.Dir(path), string(raw))
 		if htAccessAnyRE.Match(raw) {
 			files[filepath.Dir(path)] = parseHtaccessAccess(string(raw))
 		}
@@ -1039,7 +1045,7 @@ func lookahead(kind, re string) string {
 
 // olsWithAccess puts fresh access blocks into a vhost config in place of the old ones. A
 // vhost without the markers (redirect-only) comes back unchanged.
-func olsWithAccess(conf, contexts, rewrites string) string {
+func olsWithAccess(conf string, blocks [3]string) string {
 	replace := func(s, begin, end, block string) string {
 		i := strings.Index(s, begin)
 		if i < 0 {
@@ -1051,41 +1057,48 @@ func olsWithAccess(conf, contexts, rewrites string) string {
 		}
 		return s[:i] + block + strings.TrimPrefix(s[i+j+len(end):], "\n")
 	}
-	return replace(replace(conf, olsFilesBegin, olsFilesEnd, rewrites), olsAccessBegin, olsAccessEnd, contexts)
+	conf = replace(replace(conf, olsFilesBegin, olsFilesEnd, blocks[1]), olsAccessBegin, olsAccessEnd, blocks[0])
+	return replace(conf, olsPHPNamesBegin, olsPHPNamesEnd, blocks[2])
 }
 
-// olsSiteAccess renders a site's access blocks from its document root now.
-func olsSiteAccess(site olsSite) (contexts, rewrites string) {
-	empty := func() (string, string) {
-		return olsAccessBegin + "\n" + olsAccessEnd + "\n", olsFilesBegin + "\n" + olsFilesEnd + "\n"
-	}
+// olsSiteAccess renders what a site's .htaccess files ask for, from its document root now: the contexts,
+// the rewrite rules and the refused extensions.
+func olsSiteAccess(site olsSite) [3]string {
+	noNames, _ := olsPHPNames(nil)
+	empty := [3]string{olsAccessBegin + "\n" + olsAccessEnd + "\n", olsFilesBegin + "\n" + olsFilesEnd + "\n", noNames}
 	account, err := user.Lookup(site.User)
 	if err != nil {
-		return empty()
+		return empty
 	}
 	home := filepath.Clean(account.HomeDir)
 	root, err := filepath.EvalSymlinks(filepath.Clean(site.Root))
 	if err != nil || !strings.HasPrefix(root, home+"/") {
-		return empty()
+		return empty
 	}
-	folders, _ := olsAccessScan(root, home)
-	return olsAccessBlocks(site, folders, currentStack() == "openlitespeed")
+	var names []phpNames
+	folders, _ := olsScan(root, home, func(dir, text string) {
+		if extensions := htaccessPHPExtensions(text); len(extensions) > 0 {
+			names = append(names, phpNames{strings.TrimPrefix(dir, root) + "/", extensions})
+		}
+	})
+	contexts, rewrites := olsAccessBlocks(site, folders, currentStack() == "openlitespeed")
+	handler, rules := olsPHPNames(names)
+	return [3]string{contexts, strings.Replace(rewrites, olsFilesEnd, rules+olsFilesEnd, 1), handler}
 }
 
 // olsAccessRender renders every OLS site's access blocks now. It walks the document
 // roots, so it runs without olsMu.
-func olsAccessRender() map[string][2]string {
-	blocks := map[string][2]string{}
+func olsAccessRender() map[string][3]string {
+	blocks := map[string][3]string{}
 	for _, site := range olsSites() {
-		contexts, rewrites := olsSiteAccess(site)
-		blocks[site.Safe] = [2]string{contexts, rewrites}
+		blocks[site.Safe] = olsSiteAccess(site)
 	}
 	return blocks
 }
 
 // olsRefreshAccess puts the rendered blocks into the vhosts. It returns an undo that writes
 // the previous files back (nil when nothing changed). The caller holds olsMu.
-func olsRefreshAccess(blocks map[string][2]string) (undo func()) {
+func olsRefreshAccess(blocks map[string][3]string) (undo func()) {
 	previous := map[string][]byte{}
 	for safe, b := range blocks {
 		path := filepath.Join(olsVhosts, "otono-"+safe, "vhconf.conf")
@@ -1093,7 +1106,7 @@ func olsRefreshAccess(blocks map[string][2]string) (undo func()) {
 		if err != nil || !strings.Contains(string(raw), olsAccessBegin) {
 			continue
 		}
-		next := olsWithAccess(string(raw), b[0], b[1])
+		next := olsWithAccess(string(raw), b)
 		if next == string(raw) {
 			continue
 		}

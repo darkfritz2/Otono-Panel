@@ -224,6 +224,11 @@ func main() {
 					log.Printf("web stack: %v", err)
 				}
 			}
+			if currentStack() == "openlitespeed" {
+				if err := refreshOLSTools(); err != nil {
+					log.Printf("web stack: %v", err)
+				}
+			}
 			// Under the stack lock, after a switch's rollback: site changes wait meanwhile.
 			migrateSharedPools()
 		}()

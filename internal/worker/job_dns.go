@@ -40,13 +40,29 @@ func (w *Worker) publishZone(zoneID int64) error {
 	// is deleted, the old server is asked too (transfer.go).
 	var old string
 	err := w.Store.DB.QueryRow(oldZoneServerSQL, zoneID).Scan(&old)
-	if err == nil {
+	if err == nil && !w.handZoneOver(zoneID, old) {
 		err = w.publishZoneAt(zoneID, old)
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		log.Printf("zone %d on the server it was on before: %v", zoneID, err)
 	}
 	return nil
+}
+
+// handZoneOver has the old server copy the zone from the new one, instead of holding its own. It does
+// where the servers copy each other's zones (docs/REMOTE_NODES.md); anywhere else the panel sends it.
+func (w *Worker) handZoneOver(zoneID int64, old string) bool {
+	var domain string
+	var serial int64
+	if err := w.Store.DB.QueryRow("SELECT domain,serial FROM dns_zones WHERE id=?", zoneID).Scan(&domain, &serial); err != nil {
+		return false
+	}
+	result, err := w.Agent.Call(old, "dns.handover", map[string]any{"domain": domain, "serial": serial})
+	if err != nil {
+		log.Printf("zone %s: the server it was on before keeps its own copy: %v", domain, err)
+		return false
+	}
+	return result["handed"] == true
 }
 
 // publishZoneAt sends it to another server than the zone's own; an empty at is its own.

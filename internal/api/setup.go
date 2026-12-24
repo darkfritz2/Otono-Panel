@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -281,6 +282,41 @@ func (s *Server) hostAccountsHere(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "node.hosting", "node", "", map[string]any{"ip": clientIP(r)})
+	writeJSON(w, 202, map[string]any{"jobId": job})
+}
+
+// installNodeWebmail: POST /api/nodes/{id}/webmail. Webmail and calendars on a server that takes accounts.
+func (s *Server) installNodeWebmail(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	if sessionFrom(r) == nil { // it installs programs as root
+		writeError(w, 403, "forbidden", "Sign in to the panel for this")
+		return
+	}
+	id, ok := parseID(r)
+	if !ok {
+		writeError(w, 400, "invalid_id", "Invalid server")
+		return
+	}
+	var name string
+	if s.Store.DB.QueryRow("SELECT name FROM nodes WHERE id=? AND role NOT IN ('panel','dns') AND status='online'", id).Scan(&name) != nil {
+		writeError(w, 409, "conflict", "Only a server for accounts that answers now can get webmail")
+		return
+	}
+	setupMu.Lock()
+	defer setupMu.Unlock()
+	var active int
+	if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='node.webmail' AND JSON_VALUE(payload,'$.nodeId')=? AND status IN ('queued','running')", id).Scan(&active); err != nil || active > 0 {
+		writeError(w, 409, "busy", "Webmail is being installed there already: see Jobs")
+		return
+	}
+	job := s.queueJob("node.webmail", map[string]any{"nodeId": id})
+	if job == 0 {
+		writeError(w, 500, "internal_error", "The installation could not be queued")
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "node.webmail", "node", strconv.FormatInt(id, 10), map[string]any{"server": name, "ip": clientIP(r)})
 	writeJSON(w, 202, map[string]any{"jobId": job})
 }
 

@@ -77,6 +77,8 @@ func dispatch(req request) (map[string]any, error) {
 		return networkInfo()
 	case "account.shell":
 		return accountShell(req.Payload)
+	case "webmail.install":
+		return webmailInstall(req.Payload)
 	case "server.hosting": // server_hosting.go
 		return serverHosting(req.Payload)
 	case "network.hostname":
@@ -543,6 +545,8 @@ func dispatch(req request) (map[string]any, error) {
 		}
 		cleanupDNS(domain)
 		return map[string]any{"removed": domain}, nil
+	case "dns.handover":
+		return dnsHandover(req.Payload)
 	case "ssl.hostname":
 		return sslHostname(req.Payload)
 	case "ssl.selfsigned":

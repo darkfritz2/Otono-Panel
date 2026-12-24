@@ -165,8 +165,12 @@ export async function nodes(content, ui) {
         : dnsOnly
           ? '<p class="small" style="margin-top:10px">For DNS only: it copies the zones of all accounts and answers for them.</p>'
           : `<p class="small" style="margin-top:10px"><label><input type="checkbox" data-placing="${n.id}" ${n.newAccounts ? 'checked' : ''}> New accounts can be created on this server</label></p>`;
+    const webmail =
+      n.status === 'online' && !dnsOnly && n.role !== 'panel'
+        ? `<button class="btn sm" data-webmail="${n.id}" title="Installs Roundcube, and Radicale for calendars and contacts, for the mailboxes on this server. Nothing changes where they run already.">Webmail and calendars</button> `
+        : '';
     const rename = `<button class="btn sm" data-rename="${n.id}" title="What this panel calls the server. Its host name stays.">Rename</button> `;
-    return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><h2>${esc(n.name)} ${n.isLocal ? '<span class="badge">panel</span>' : ''}</h2>${ui.badge(n.status)}</div>${line}${placing}<div style="margin-top:10px">${rename}${buttons}</div></div>`;
+    return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><h2>${esc(n.name)} ${n.isLocal ? '<span class="badge">panel</span>' : ''}</h2>${ui.badge(n.status)}</div>${line}${placing}<div style="margin-top:10px">${rename}${webmail}${buttons}</div></div>`;
   };
   // Servers named in the setup or the installer that have not joined yet.
   const plannedCard = ({ ip, role }) =>
@@ -337,6 +341,23 @@ export async function nodes(content, ui) {
           toast(error.message);
         }
         ui.renderSoon(0);
+      }),
+  );
+  content.querySelectorAll('[data-webmail]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        if (
+          !confirm('Install webmail (Roundcube) and calendars (Radicale) on this server? It opens ports 2090 and 5232.')
+        )
+          return;
+        b.disabled = true;
+        try {
+          await api(`/api/nodes/${b.dataset.webmail}/webmail`, post());
+          toast('Installing: the progress is in the corner, the result under Jobs');
+        } catch (error) {
+          toast(error.message);
+          b.disabled = false;
+        }
       }),
   );
   content.querySelectorAll('[data-placing]').forEach(

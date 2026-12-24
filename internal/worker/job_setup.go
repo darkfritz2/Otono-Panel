@@ -42,6 +42,21 @@ func (w *Worker) jobServerHosting(j *job) {
 	j.finish("completed", note)
 }
 
+// jobNodeWebmail installs webmail and calendars on a server for accounts.
+func (w *Worker) jobNodeWebmail(j *job) {
+	var endpoint string
+	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=? AND status<>'joining'", j.payload.NodeID).Scan(&endpoint); err != nil {
+		j.fail("this server is not in the panel any more")
+		return
+	}
+	result, err := w.Agent.Call(endpoint, "webmail.install", map[string]any{})
+	if err != nil {
+		j.fail(err.Error())
+		return
+	}
+	j.finish("completed", strings.Join(anyStrings(result["notes"]), "; "))
+}
+
 // jobPanelSetup does what was chosen in the setup wizard. Every step may run again after a failure.
 func (w *Worker) jobPanelSetup(j *job) {
 	setup, err := w.Store.LoadSetup()

@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,7 +106,7 @@ func TestCatchAllCert(t *testing.T) {
 
 // NGINX's default servers hand every name no site has to Apache's catch-all on 8008.
 func TestNginxStackConfig(t *testing.T) {
-	got := nginxStackConfig("/etc/otono/ssl/_hostname.crt", "/etc/otono/ssl/_hostname.key", true)
+	got := nginxStackConfig("/etc/otono/ssl/_hostname.crt", "/etc/otono/ssl/_hostname.key", true, "")
 	for _, want := range []string{
 		"server {\n    listen 80 default_server;\n    listen 443 ssl default_server;\n    ssl_certificate /etc/otono/ssl/_hostname.crt;\n    ssl_certificate_key /etc/otono/ssl/_hostname.key;\n    server_name _;\n",
 		"server {\n    listen 2090 ssl default_server;\n    ssl_certificate /etc/otono/ssl/_hostname.crt;\n    ssl_certificate_key /etc/otono/ssl/_hostname.key;\n" +
@@ -124,12 +126,12 @@ func TestNginxStackConfig(t *testing.T) {
 		t.Fatalf("IPv6 listen or client Host to Apache:\n%s", got)
 	}
 	// No certificate, no labelled webmail port: port 80 only.
-	got = nginxStackConfig("", "", false)
+	got = nginxStackConfig("", "", false, "")
 	if strings.Contains(got, "443") || strings.Contains(got, "2090") || !strings.Contains(got, "    listen 80 default_server;\n    server_name _;\n") {
 		t.Fatalf("minimal:\n%s", got)
 	}
 	// No certificate: no webmail server at all, never a plain one (fail closed).
-	if got = nginxStackConfig("", "", true); strings.Contains(got, "2090") {
+	if got = nginxStackConfig("", "", true, ""); strings.Contains(got, "2090") {
 		t.Fatalf("webmail without certificate:\n%s", got)
 	}
 }
@@ -183,7 +185,7 @@ func TestApacheStackConfigNginx(t *testing.T) {
 	if !strings.Contains(apacheStackConfig("lsws"), "<Directory /var/www/html>\n        Options -Indexes\n") {
 		t.Fatal("lsws: LiteSpeed lists the catch-all's folder")
 	}
-	ng := nginxStackConfig("/c.crt", "/c.key", true)
+	ng := nginxStackConfig("/c.crt", "/c.key", true, "")
 	if strings.Count(ng, "proxy_pass http://127.0.0.1:8008;") != strings.Count(ng, "proxy_set_header X-Forwarded-Proto $scheme;") {
 		t.Fatalf("a proxy to 8008 without X-Forwarded-Proto $scheme:\n%s", ng)
 	}
@@ -280,5 +282,35 @@ func TestMailPanelRedirect(t *testing.T) {
 	}
 	if !strings.Contains(olsMailPanel(), "context /mail/config-v1.1.xml {") {
 		t.Error("OpenLiteSpeed does not hand the address on")
+	}
+}
+
+// What an .htaccess gives to PHP by cPanel's names is refused on every stack where Apache has the sites.
+func TestPHPNamesRefused(t *testing.T) {
+	for stack, want := range map[string]bool{"apache": true, "nginx_apache": true, "openlitespeed": false, "lsws": false} {
+		got := apacheStackConfig(stack)
+		if strings.Contains(got, "    Action application/x-httpd-ea-php82 /otono-php-source virtual\n") != want || strings.Contains(got, "<Location /otono-php-source>") != want {
+			t.Errorf("%s: %v", stack, !want)
+		}
+	}
+	got := htaccessPHPExtensions("AddHandler application/x-httpd-ea-php82___lsphp .php .HTML htm\n  addtype \"application/x-httpd-php\" .inc\nAddHandler cgi-script .cgi\nAddType application/x-httpd-php .a(b\n")
+	if want := []string{"htm", "html", "inc"}; !slices.Equal(got, want) {
+		t.Errorf("extensions %q, want %q", got, want)
+	}
+	names := grepPHPNames("/h/w/.htaccess\x00AddHandler application/x-httpd-php .html .phtml\n/h/w/old/.htaccess\x00AddType application/x-httpd-php .inc\n/other/.htaccess\x00AddType application/x-httpd-php .x\n", "/h/w")
+	if len(names) != 2 || names[1].uri != "/old/" {
+		t.Fatalf("%+v", names)
+	}
+	for path, refused := range map[string]bool{"/a.html": true, "/b/A.HTML": true, "/a.inc": false, "/old/a.inc": true, "/old/b/a.inc": true, "/html": false} {
+		if got := slices.ContainsFunc(names, func(n phpNames) bool { return regexp.MustCompile(n.regexp() + "$").MatchString(path) }); got != refused {
+			t.Errorf("%s refused = %v", path, got)
+		}
+	}
+	if got := mergePHPNames([]phpNames{{"/" + strings.Repeat("a b", 20) + "/", []string{"x"}}, {"/" + strings.Repeat("d/", 600), []string{"y"}}, {"/ok/", []string{"z"}}}, false); got[0].uri != "/" || got[1].uri != "/" || got[2].uri != "/ok/" {
+		t.Errorf("merged: %+v", got)
+	}
+	handler, rules := olsPHPNames(names)
+	if !strings.Contains(handler, "fcgi:otono-refused html\n") || strings.Count(rules, "RewriteRule") != 2 {
+		t.Errorf("OpenLiteSpeed:\n%s%s", handler, rules)
 	}
 }

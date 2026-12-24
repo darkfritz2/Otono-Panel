@@ -151,7 +151,7 @@ func TestOLSAccessLikeApache(t *testing.T) {
 	for _, file := range htaccess {
 		_ = os.Remove(file)
 	}
-	undo := olsRefreshAccess(map[string][2]string{site.Safe: {contexts, rewrites}})
+	undo := olsRefreshAccess(map[string][3]string{site.Safe: {contexts, rewrites}})
 	if undo == nil {
 		t.Fatal("the vhost did not change")
 	}
@@ -234,7 +234,7 @@ func TestOLSPreviewLive(t *testing.T) {
 			t.Logf("%s: has no access block now (%v)", safe, err)
 			continue
 		}
-		next := olsWithAccess(string(raw), b[0], b[1])
+		next := olsWithAccess(string(raw), b)
 		if next == string(raw) {
 			t.Logf("%s: unchanged", safe)
 			continue

@@ -27,6 +27,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -199,6 +200,9 @@ func webmailPortLabelled() bool {
 func apacheStackConfig(stack string) string {
 	b := "# Otono Panel web stack: " + stack + " (generated; edits are overwritten)\n" +
 		"LogFormat \"%a %l %u %t \\\"%r\\\" %>s %b \\\"%{Referer}i\\\" \\\"%{User-Agent}i\\\"\" otonocombined\n"
+	if stack == "apache" || stack == "nginx_apache" { // here Apache serves the sites
+		b += apachePHPNames()
+	}
 	host, _ := os.Hostname()
 	if !domainRE.MatchString(host) {
 		host = "localhost"
@@ -252,6 +256,9 @@ func apacheStackConfig(stack string) string {
 	// The catch-all host also answers Let's Encrypt's check for the server hostname
 	// (sslHostname), which has no site of its own.
 	catchAll := "    DocumentRoot /var/www/html\n" + tools + apacheMailPanel() + apacheACMEBlock
+	if rules := panelRootRules("    ", panelRootURL()); rules != "" {
+		catchAll += "    RewriteEngine On\n" + rules
+	}
 	b += "# The first *:80 host answers names no site has (like NGINX's default_server).\n" +
 		"<VirtualHost *:80>\n    ServerName " + host + "\n" + catchAll + "</VirtualHost>\n"
 	if sslModuleLoaded() {
@@ -482,7 +489,7 @@ var nginxNamesHashRE = regexp.MustCompile(`(?m)^\s*server_names_hash_bucket_size
 // tools' subfolders apply. server_name _: the hostname must stay "no site's" (siteHasName).
 // shortcut: IPv4 only, like the site servers ("listen 80;"); add [::] twins once site and
 // autoconfig servers listen on [::] too, or IPv6 clients of a site would get these servers.
-func nginxStackConfig(crt, key string, webmail bool) string {
+func nginxStackConfig(crt, key string, webmail bool, panel string) string {
 	proxy := "    location / {\n        proxy_pass http://127.0.0.1:8008;\n        proxy_set_header Host " + nginxCatchAllName + ";\n" +
 		"        proxy_set_header X-Forwarded-Host $host;\n        proxy_set_header Forwarded \"\";\n" +
 		"        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n" +
@@ -495,7 +502,11 @@ func nginxStackConfig(crt, key string, webmail bool) string {
 	if crt != "" {
 		b += "    listen 443 ssl default_server;\n    ssl_certificate " + crt + ";\n    ssl_certificate_key " + key + ";\n"
 	}
-	b += "    server_name _;\n" + proxy + "}\n"
+	b += "    server_name _;\n"
+	if u, err := url.Parse(panel); err == nil && u.Hostname() != "" { // "/" of the panel's own name (panelRootURL)
+		b += "    set $otono_root \"$host$uri\";\n    if ($otono_root = \"" + strings.ToLower(u.Hostname()) + "/\") { return 302 " + panel + "; }\n"
+	}
+	b += proxy + "}\n"
 	if webmail && crt != "" {
 		// TLS, like Apache's webmail host; 497 is NGINX's plain-HTTP-on-a-TLS-port answer, sent
 		// to the https:// address of the name the client asked for.
@@ -526,7 +537,7 @@ func ensureNginxStack() (bool, error) {
 		log.Printf("web stack: NGINX catch-all TLS server left out: %v", err)
 		crt, key = "", ""
 	}
-	want := nginxStackConfig(crt, key, webmailPortLabelled())
+	want := nginxStackConfig(crt, key, webmailPortLabelled(), panelRootURL())
 	if nginxNamesHashRE.Match(mustRead(nginxConf)) {
 		want = strings.Replace(want, nginxNamesHash, "", 1) // set twice, NGINX refuses its config
 	}

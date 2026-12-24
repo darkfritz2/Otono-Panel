@@ -13,6 +13,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -277,7 +278,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		}
 		config = cachePrelude + fmt.Sprintf("server {\n    listen %s;\n    server_name %s;\n    location / {\n%s        proxy_pass http://127.0.0.1:8088;\n        proxy_set_header Host $host;\n        proxy_set_header X-Otono-Proxy %s;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n    location ~ /\\.(?!well-known) { deny all; }\n}\n", listen, nginxNames(domain, www), cacheDirectives, proxySecret)
 	} else {
-		phpBlock += "    location ~ \"" + phpSourceFiles(runtime != nil) + "\" { deny all; }\n"
+		phpBlock += "    location ~ \"" + phpSourceFiles(runtime != nil) + "\" { deny all; }\n" + nginxPHPNames(username, home, root)
 		if appPort > 0 { // only "/" goes to the app: no PHP or MIME rule may come before it
 			phpBlock, ws.nginxLocations = "", ""
 		}
@@ -768,6 +769,30 @@ func phpSourceFiles(phpRuns bool) string {
 		return `\.(?!php$)(?i:php[0-9]?|phtml|pht|phar)$`
 	}
 	return `\.(?i:php[0-9]?|phtml|pht|phar)$`
+}
+
+// apachePHPNames refuses what an .htaccess gives to PHP by cPanel's handler names, such as "AddHandler
+// application/x-httpd-ea-php82 .html". Apache has no such handler here and would send the file with its
+// source. A .php file has the site's own handler (PHP-FPM) and is not touched.
+// shortcut: the names of cPanel, CloudLinux and Plesk up to PHP 8.9; add a name when another turns up.
+func apachePHPNames() string {
+	versions := []string{"", "5", "7", "8"}
+	for _, major := range []string{"5", "7", "8"} {
+		for minor := range 10 {
+			versions = append(versions, major+strconv.Itoa(minor))
+		}
+	}
+	b := strings.Builder{}
+	b.WriteString("<IfModule actions_module>\n")
+	for _, vendor := range []string{"", "ea-", "alt-"} {
+		for _, version := range versions {
+			for _, end := range []string{"", "___lsphp"} {
+				fmt.Fprintf(&b, "    Action application/x-httpd-%sphp%s%s /otono-php-source virtual\n", vendor, version, end)
+			}
+		}
+	}
+	b.WriteString("</IfModule>\n<Location /otono-php-source>\n    Require all denied\n</Location>\n")
+	return b.String()
 }
 
 // phpSourceApache is that refusal for Apache and LiteSpeed Enterprise.

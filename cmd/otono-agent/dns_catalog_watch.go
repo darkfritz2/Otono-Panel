@@ -99,10 +99,16 @@ func missingZones(zones []string) []string {
 	})
 }
 
+// retransferZone has named copy the zone from its server now, whatever the serials are. A zone that was copied here
+// before may come back from the file of that time, and a domain added anew starts at serial 1 again: a
+// "refresh" would then keep the old addresses.
+func retransferZone(zone string) { _ = exec.Command("rndc", "retransfer", zone).Run() }
+
 // catalogWatch reloads named when a zone that another server still has went away with a catalog.
 func catalogWatch() {
 	seen, known := map[string]string{}, map[string][]string{}
-	atRisk := map[string]time.Time{} // checked until then
+	atRisk := map[string]time.Time{}  // checked until then
+	refresh := map[string]time.Time{} // asked for again then
 	firstLook := time.Now().Add(catalogSettle)
 	for ; ; time.Sleep(2 * time.Second) {
 		now, changed := followedCatalogs(seen, known)
@@ -140,6 +146,13 @@ func catalogWatch() {
 		for zone, until := range atRisk {
 			if slices.Contains(missing, zone) || time.Now().After(until) {
 				delete(atRisk, zone) // one reload for each change
+				refresh[zone] = time.Now().Add(5 * time.Second)
+			}
+		}
+		for zone, at := range refresh {
+			if time.Now().After(at) {
+				delete(refresh, zone)
+				retransferZone(zone)
 			}
 		}
 	}

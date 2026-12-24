@@ -16,9 +16,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"otonopanel/v3/internal/webpages"
@@ -119,15 +123,44 @@ func setCatchAllPage(text string) error {
 	return olsCommit("", "", func() { restoreFile(catchAllPage, old, readErr, 0644) })
 }
 
-// olsToolsRoot is the part of OpenLiteSpeed's server-wide host that answers "/": webmail, or
-// the catch-all page when there is one. The webmail port goes to webmail either way.
-func olsToolsRoot(page bool) string {
-	if !page {
-		return "context exp:^/$ {\n  type                    redirect\n  externalRedirect        1\n  location                /webmail/\n  statusCode              302\n}\n"
+// panelRootURL is where "/" of this server's own name goes: the sign-in page of the panel, "" on a
+// server without one. The port for accounts when the server has any: customers use that name too.
+func panelRootURL() string {
+	host, _ := os.Hostname()
+	if !fileExists(panelEnvFile) || !domainRE.MatchString(host) {
+		return ""
 	}
-	return "index  {\n  useServer               0\n  indexFiles              index.html\n}\n\n" +
-		"rewrite  {\n  enable                  1\n  autoLoadHtaccess        0\n  rules                   <<<END_rules\n" +
-		"RewriteCond %{SERVER_PORT} ^" + webmailPort + "$\nRewriteRule ^/?$ /webmail/ [R=302,L]\nEND_rules\n}\n"
+	port := strconv.Itoa(panelPortEnv())
+	if env := panelEnv(); env["OTONO_PANEL_ONLY"] != "1" {
+		if _, p, err := net.SplitHostPort(env["OTONO_USER_ADDR"]); err == nil && p != "" {
+			port = p
+		}
+	}
+	return panelSchemeEnv() + "://" + host + ":" + port + "/"
+}
+
+// panelRootRules sends "/" of that name there, for Apache, LiteSpeed and OpenLiteSpeed. Any other name
+// without a site (a domain that points here too early) keeps the server's page.
+func panelRootRules(indent, panel string) string {
+	u, err := url.Parse(panel)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	return indent + "RewriteCond %{HTTP_HOST} ^" + regexp.QuoteMeta(u.Hostname()) + "(:(80|443))?$ [NC]\n" + indent + "RewriteRule ^/?$ " + panel + " [R=302,L]\n"
+}
+
+// olsToolsRoot is the part of OpenLiteSpeed's server-wide host that answers "/": the panel under its own
+// name, else webmail, or the catch-all page when there is one. The webmail port goes to webmail.
+func olsToolsRoot(page bool, panel string) string {
+	rules := panelRootRules("", panel)
+	if page || rules != "" {
+		rules = "RewriteCond %{SERVER_PORT} ^" + webmailPort + "$\nRewriteRule ^/?$ /webmail/ [R=302,L]\n" + rules
+		rules = "rewrite  {\n  enable                  1\n  autoLoadHtaccess        0\n  rules                   <<<END_rules\n" + rules + "END_rules\n}\n"
+	}
+	if page {
+		return "index  {\n  useServer               0\n  indexFiles              index.html\n}\n\n" + rules
+	}
+	return rules + "context exp:^/$ {\n  type                    redirect\n  externalRedirect        1\n  location                /webmail/\n  statusCode              302\n}\n"
 }
 
 // dropSuspendedPage removes a site's suspended page once its usual config is back, or the site is gone.

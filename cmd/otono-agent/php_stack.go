@@ -681,9 +681,9 @@ type olsSite struct {
 	WWW                                             string // the www. name it answers for too (site_www.go)
 	Children                                        int
 	AppPort                                         int // an app serves the site (app_site.go)
-	// Access is the .htaccess access blocks (contexts, rewrites), rendered by olsApplySite
+	// Access is what the .htaccess files ask for (olsSiteAccess), rendered by olsApplySite
 	// before it takes olsMu, as the scan walks the whole document root.
-	Access [2]string
+	Access [3]string
 	// FPMSocket is the site's PHP-FPM socket when LiteSpeed has no lsphp of its PHP version.
 	FPMSocket string
 	// Cache is the site's "module cache" block (lscache.go); empty behind NGINX.
@@ -1177,6 +1177,9 @@ func olsLogBlocks(safe string) string {
 	return b.String()
 }
 
+// olsRefusedExtensions never run and never go out: other names of PHP files.
+const olsRefusedExtensions = "phtml,pht,phar,php3,php4,php5,php6,php7,php8,php9"
+
 // olsVhostConf renders a site vhost. Version php.ini values are not copied here: they live
 // in the runtime php.d, so saving them needs no per-site re-apply.
 func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
@@ -1207,7 +1210,10 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	}
 	// .htaccess password and deny rules, translated (ols_access.go); empty blocks keep the
 	// markers, so the .htaccess watch can fill them in.
-	accessContexts, accessFiles := site.Access[0], site.Access[1]
+	accessContexts, accessFiles, phpHandler := site.Access[0], site.Access[1], site.Access[2]
+	if phpHandler == "" {
+		phpHandler, _ = olsPHPNames(nil)
+	}
 	if accessContexts == "" {
 		accessContexts = olsAccessBegin + "\n" + olsAccessEnd + "\n"
 	}
@@ -1244,9 +1250,9 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	// again. This handler has nobody behind it: the visitor gets a 503, never the source. Without a PHP
 	// version it also takes the place of the server's own PHP, which has no open_basedir.
 	b.WriteString("extprocessor otono-refused {\n  type                    fcgi\n  address                 uds://tmp/lshttpd/otono-refused.sock\n  maxConns                1\n  initTimeout             1\n  retryTimeout            0\n  autoStart               0\n}\n\n")
-	const refused = "  add                     fcgi:otono-refused phtml,pht,phar,php3,php4,php5,php6,php7,php8,php9"
+	const refused = "  add                     fcgi:otono-refused " + olsRefusedExtensions
 	if rt == nil {
-		b.WriteString("scripthandler  {\n" + refused + ",php\n}\n")
+		b.WriteString("scripthandler  {\n" + refused + ",php\n" + phpHandler + "}\n")
 		return b.String()
 	}
 	children := site.Children
@@ -1262,7 +1268,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 		// More connections than workers: PHP-FPM queues the rest itself.
 		fmt.Fprintf(&b, "extprocessor %s {\n  type                    fcgi\n  address                 uds:/%s\n  maxConns                %d\n", backend, site.FPMSocket, 2*children)
 		b.WriteString("  initTimeout             60\n  retryTimeout            0\n  persistConn             0\n  respBuffer              0\n  autoStart               0\n}\n\n")
-		b.WriteString("scripthandler  {\n" + refused + "\n  add                     fcgi:" + backend + " php\n}\n")
+		b.WriteString("scripthandler  {\n" + refused + "\n  add                     fcgi:" + backend + " php\n" + phpHandler + "}\n")
 		return b.String()
 	}
 	// /tmp/lshttpd is OpenLiteSpeed's own socket directory, created at start (PrivateTmp=false).
@@ -1276,7 +1282,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	b.WriteString("  backlog                 100\n  instances               1\n")
 	fmt.Fprintf(&b, "  extUser                 %s\n  extGroup                %s\n", site.User, site.User)
 	b.WriteString("  runOnStartUp            0\n  memSoftLimit            2047M\n  memHardLimit            2047M\n  procSoftLimit           400\n  procHardLimit           500\n}\n\n")
-	b.WriteString("scripthandler  {\n" + refused + "\n  add                     lsapi:" + backend + " php\n}\n\n")
+	b.WriteString("scripthandler  {\n" + refused + "\n  add                     lsapi:" + backend + " php\n" + phpHandler + "}\n\n")
 	b.WriteString("phpIniOverride  {\n")
 	// The account's ~/tmp, not the shared /tmp (see siteApply).
 	tmp := "/nonexistent"
@@ -1334,7 +1340,7 @@ func olsApplySite(site olsSite, rt *phprt.Runtime) (func(), error) {
 	}
 	// render reads the .htaccess rules. In a batch it runs when all sites are ready: rules changed while
 	// this one waited would otherwise be lost.
-	render := func() { site.Access[0], site.Access[1] = olsSiteAccess(site) }
+	render := func() { site.Access = olsSiteAccess(site) }
 	path := filepath.Join(olsVhosts, "otono-"+site.Safe, "vhconf.conf")
 	var previous []byte
 	var readErr error
@@ -1572,7 +1578,7 @@ func olsToolsVhost() error {
 		// The hostname's Let's Encrypt check (certbot webroot /var/lib/otono-acme): Apache's
 		// catch-all on 8008 serves the folder, as behind NGINX; without it renewal fails here.
 		"context /.well-known/acme-challenge/ {\n  type                    proxy\n  handler                 otonotools-apache\n  addDefaultCharset       off\n}\n\n" +
-		olsMailPanel() + olsToolsRoot(catchAllPageSet())
+		olsMailPanel() + olsToolsRoot(catchAllPageSet(), panelRootURL())
 	if err := os.MkdirAll(filepath.Dir(olsToolsConf), 0750); err != nil {
 		return err
 	}

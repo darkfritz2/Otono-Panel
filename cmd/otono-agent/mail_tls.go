@@ -436,18 +436,23 @@ func ensureHostnameCheck() error {
 		if err := ensureApacheACME(); err != nil {
 			return err
 		}
-		olsMu.Lock()
-		defer olsMu.Unlock()
-		before := mustRead(olsToolsConf)
-		if err := olsToolsVhost(); err != nil {
-			return err
+		return refreshOLSTools()
+	}
+	return nil
+}
+
+// refreshOLSTools writes OpenLiteSpeed's host for the server's own pages again and loads it when it changed.
+func refreshOLSTools() error {
+	olsMu.Lock()
+	defer olsMu.Unlock()
+	before := mustRead(olsToolsConf)
+	if err := olsToolsVhost(); err != nil {
+		return err
+	}
+	if string(before) != string(mustRead(olsToolsConf)) && olsRunning() {
+		if out, err := olsReload(); err != nil {
+			return fmt.Errorf("openlitespeed reload: %s", lastLines(out, 3))
 		}
-		if string(before) != string(mustRead(olsToolsConf)) && olsRunning() {
-			if out, err := olsReload(); err != nil {
-				return fmt.Errorf("openlitespeed reload: %s", lastLines(out, 3))
-			}
-		}
-		return nil
 	}
 	return nil
 }
@@ -558,6 +563,7 @@ func hostCertInstall() error {
 		}
 		// Radicale (deploy/radicale.sh) gets the certificate from systemd at start only.
 		_ = exec.Command("systemctl", "try-restart", "radicale").Run()
+		go radicaleFollows()
 	}
 	return panelCertInstall(live)
 }

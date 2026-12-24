@@ -186,6 +186,7 @@ var longOps = map[string]bool{
 	"detect.files": true, "detect.wpverify": true, "detect.wphash": true, "detect.db": true, "detect.weblog": true, "detect.cloak": true,
 	"panel.update": true, "node.update": true, // dnf, when a release needs a new package
 	"server.hosting":     true, // dnf installs mail, DNS, FTP and phpMyAdmin
+	"webmail.install":    true, // dnf and pip install Roundcube and Radicale
 	"site.apply.many":    true, // up to ten sites, each with its folder rights and pools
 	"mariadb.upgrade":    true, // every table is checked before anything changes
 	"account.measure":    true, // du of a large home

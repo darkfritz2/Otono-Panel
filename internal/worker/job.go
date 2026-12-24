@@ -73,6 +73,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 	"container.install": (*Worker).jobContainerInstall,
 	"panel.setup":       offLoop((*Worker).jobPanelSetup),
 	"server.hosting":    offLoop((*Worker).jobServerHosting),
+	"node.webmail":      offLoop((*Worker).jobNodeWebmail),
 	"account.convert":   (*Worker).jobAccountConvert,
 	"account.dblock":    (*Worker).jobAccountDBLock,
 	"account.ip":        (*Worker).jobAccountIP,

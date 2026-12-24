@@ -19,6 +19,14 @@ var NodeJoin []byte
 //go:embed otonod.service
 var PanelUnit []byte
 
+// EmailSuite and Radicale install webmail and calendars (agent webmail_install.go).
+//
+//go:embed email-suite.sh
+var EmailSuite []byte
+
+//go:embed radicale.sh
+var Radicale []byte
+
 // NodeFiles is what join.sh needs from deploy/ on the new server: the installer in its node
 // mode and the files it installs. From the panel's own program, so a node is installed by the
 // panel's version of them.
