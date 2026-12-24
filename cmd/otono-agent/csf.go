@@ -7,6 +7,7 @@ package main
 // way back to firewalld carries ports opened under CSF over again.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -674,10 +675,15 @@ func csfAddTCP(raw []byte, ports ...string) error {
 		lists[key] = csfAddPorts(m[2], ports...)
 	}
 	err := csfSetValues(lists)
+	written, _ := os.ReadFile(csfConf)
 	if err == nil {
 		err = csfReload()
 	}
 	if err != nil {
+		// Not over what somebody saved on CSF's own page meanwhile: the page does not take csfMu.
+		if now, e := os.ReadFile(csfConf); e != nil || !bytes.Equal(now, written) {
+			return err
+		}
 		_ = writeKeepingOwner(csfConf, raw)
 		_ = csfReload()
 	}

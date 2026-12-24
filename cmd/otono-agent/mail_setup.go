@@ -250,7 +250,8 @@ service pop3-login {
 }
 mail_location = maildir:/var/vmail/%d/%n
 mail_privileged_group = mail
-disable_plaintext_auth = no
+# IMAP and POP3: no password without TLS. Webmail connects from this server, which Dovecot counts as secure.
+disable_plaintext_auth = yes
 auth_mechanisms = plain login
 mail_plugins = $mail_plugins quota
 plugin {
@@ -296,7 +297,7 @@ service lmtp {
 }
 `
 	if tlsCert != "" && tlsKey != "" {
-		dovecot += fmt.Sprintf("\nssl = yes\nssl_cert = <%s\nssl_key = <%s\nssl_min_protocol = TLSv1.2\n", tlsCert, tlsKey)
+		dovecot += fmt.Sprintf("\nssl = required\nssl_cert = <%s\nssl_key = <%s\nssl_min_protocol = TLSv1.2\n", tlsCert, tlsKey)
 	}
 	// The sign-on passdb must exist, or wrong passwords become temporary failures.
 	if !fileExists(mailSSOPassdb) {
