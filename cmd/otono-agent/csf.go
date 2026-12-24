@@ -644,28 +644,52 @@ func csfKeepSMTP() {
 	if err != nil || !csfLacksSMTP(string(raw)) {
 		return
 	}
-	lists := map[string]string{}
-	for _, key := range []string{"TCP_IN", "TCP6_IN"} {
-		if m := csfListRE(key).FindStringSubmatch(string(raw)); m != nil && !csfPortOpen(m[2], 25) {
-			lists[key] = csfAddPort(m[2], "25")
-		}
-	}
-	if err = csfSetValues(lists); err == nil {
-		err = csfReload()
-	}
-	if err != nil {
-		// Back to the settings that worked; the next round tries again.
-		_ = writeKeepingOwner(csfConf, raw)
-		_ = csfReload()
-		log.Printf("csf: open port 25: %v", err)
+	if err := csfAddTCP(raw, "25"); err != nil {
+		log.Printf("csf: open port 25: %v", err) // the next round tries again
 		return
 	}
 	log.Print("csf: port 25 was missing in csf.conf and is open again")
 }
 
-// csfAddPort adds a port to a TCP_IN-style list.
-func csfAddPort(list, port string) string {
-	set := map[string]bool{port: true}
+// csfOpenTCP opens TCP ports and ranges ("30000:30100") for everybody, IPv4 and IPv6, with one reload.
+func csfOpenTCP(ports ...string) error {
+	csfMu.Lock()
+	defer csfMu.Unlock()
+	raw, err := os.ReadFile(csfConf)
+	if err != nil {
+		return err
+	}
+	return csfAddTCP(raw, ports...)
+}
+
+// csfAddTCP adds ports to both TCP lists of csf.conf, whose content is raw, and loads the rules.
+// After an error the settings that worked are back. The caller holds csfMu.
+func csfAddTCP(raw []byte, ports ...string) error {
+	lists := map[string]string{}
+	for _, key := range []string{"TCP_IN", "TCP6_IN"} {
+		m := csfListRE(key).FindStringSubmatch(string(raw))
+		if m == nil {
+			return fmt.Errorf("csf.conf has no %s line", key)
+		}
+		lists[key] = csfAddPorts(m[2], ports...)
+	}
+	err := csfSetValues(lists)
+	if err == nil {
+		err = csfReload()
+	}
+	if err != nil {
+		_ = writeKeepingOwner(csfConf, raw)
+		_ = csfReload()
+	}
+	return err
+}
+
+// csfAddPorts adds ports to a TCP_IN-style list.
+func csfAddPorts(list string, ports ...string) string {
+	set := map[string]bool{}
+	for _, p := range ports {
+		set[p] = true
+	}
 	for _, p := range strings.Split(list, ",") {
 		if p = strings.TrimSpace(p); p != "" {
 			set[p] = true

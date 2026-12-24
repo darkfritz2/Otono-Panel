@@ -145,11 +145,14 @@ func TestCSFRuleOpen(t *testing.T) {
 	}
 }
 
-func TestCSFAddPort(t *testing.T) {
+func TestCSFAddPorts(t *testing.T) {
 	for list, want := range map[string]string{"22, 80,30000:35000": "22,25,80,30000:35000", "": "25", "25": "25"} {
-		if got := csfAddPort(list, "25"); got != want {
+		if got := csfAddPorts(list, "25"); got != want {
 			t.Errorf("%q: %q, want %q", list, got, want)
 		}
+	}
+	if got := csfAddPorts("22,443", "21", "30000:30100", "443"); got != "21,22,443,30000:30100" {
+		t.Error(got)
 	}
 }
 

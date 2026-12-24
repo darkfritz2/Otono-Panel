@@ -186,6 +186,7 @@ ok "the key is the server's own, closed to others" test "$(stat -c '%U:%G %a' /e
 ok "the certificate belongs to it and to the panel's CA" bash -c 'openssl verify -CAfile /etc/otono/agent-tls/ca.crt /etc/otono/agent-tls/server.crt && [ "$(openssl x509 -pubkey -noout -in /etc/otono/agent-tls/server.crt)" = "$(openssl pkey -pubout -in /etc/otono/agent-tls/server.key)" ]'
 ok "the key never went to the panel" no grep -q 'PRIVATE KEY' /state/panel /panel/in.csr
 ok "mail and FTP are open, plain mailbox ports are not" bash -c "p=\$(/usr/bin/firewall-offline-cmd --list-ports); for w in 25 465 587 993 995 21 30000-30100; do [[ \" \$p \" == *\" \$w/tcp \"* ]] || exit 1; done; ! grep -qE '(^| )(110|143|3306)/' <<<\"\$p\""
+ok "HTTP/3 is open" bash -c "/usr/bin/firewall-offline-cmd --list-ports | grep -qw 443/udp"
 ok "the agent port is open to the panel only" bash -c "fwhas() { /usr/bin/firewall-offline-cmd --list-all | grep -qE -- \"\$1\"; }; fwhas 'source address=\"192.0.2.1\" port port=\"7443\"' && fwhas 'family=\"ipv6\" source address=\"2001:db8::1\"' && ! fwhas 'ports:.*7443'"
 ok "the token is not left on disk" no grep -rqs "$TOK" /root /etc/otono /tmp
 bash /src/deploy/install.sh >/dev/null 2>&1; ok "a panel is not installed over a node by accident" test ! -e /etc/otono/v3.env

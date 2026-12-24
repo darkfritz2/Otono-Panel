@@ -101,14 +101,11 @@ func hostingPackages() ([]string, error) {
 
 func openHostingPorts() (notes []string) {
 	if csfActive() {
-		for _, port := range hostingPorts {
-			if strings.Contains(port, "-") {
-				notes = append(notes, "CSF: add "+strings.Replace(port, "-", ":", 1)+" to TCP_IN for FTP transfers")
-			} else if err := firewallOpen(port+"/tcp", true); err != nil {
-				notes = append(notes, "Port "+port+" was not opened: "+err.Error())
-			}
+		ports := strings.Split(strings.ReplaceAll(strings.Join(hostingPorts, ","), "-", ":"), ",")
+		if err := csfOpenTCP(ports...); err != nil {
+			return []string{"The ports of mail and FTP were not opened: " + err.Error()}
 		}
-		return notes
+		return nil
 	}
 	if !unitActive("firewalld") {
 		return []string{"No firewall runs here: no port was opened"}

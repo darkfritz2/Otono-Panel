@@ -457,6 +457,7 @@ if [[ $INSTALLED -eq 0 ]]; then
   if [[ $DNS_ONLY -eq 0 ]]; then
     fw --add-service=http
     fw --add-service=https
+    fw --add-port=443/udp # HTTP/3, which OpenLiteSpeed offers to browsers
   fi
   # The panels are on the panel's server; a node's agent port is opened by join.sh, to the
   # panel's address only.
