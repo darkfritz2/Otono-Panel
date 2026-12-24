@@ -1,16 +1,11 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -64,12 +59,24 @@ func (s *Server) listPHPVersions(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
-		defer rows.Close()
-		items := []map[string]any{}
+		type runtime struct {
+			version, handler string
+			standard         int
+		}
+		var all []runtime
 		for rows.Next() {
-			var v, h string
-			var d int
-			if rows.Scan(&v, &h, &d) == nil {
+			var v runtime
+			if rows.Scan(&v.version, &v.handler, &v.standard) == nil {
+				all = append(all, v)
+			}
+		}
+		rows.Close()
+		node := s.accountNode(scope)
+		items := []map[string]any{}
+		for _, v := range all {
+			v, h, d := v.version, v.handler, v.standard
+			// Only what the account's own server has.
+			if has, known := s.nodeHasPHP(node, v, h); has || !known {
 				items = append(items, map[string]any{"version": v, "handler": h, "default": d != 0, "openlitespeed": phprt.HandlerFor("openlitespeed", v) == h})
 			}
 		}
@@ -157,41 +164,13 @@ func (s *Server) listPHPExtensions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", err.Error())
 		return
 	}
-	installed := []string{}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	if out, err := exec.CommandContext(ctx, rt.CLI, "-m").Output(); err == nil {
-		for _, line := range strings.Split(string(out), "\n") {
-			line = strings.TrimSpace(line)
-			if line != "" && !strings.HasPrefix(line, "[") {
-				installed = append(installed, line)
-			}
-		}
+	payload := map[string]any{"action": "list", "version": rt.Version, "handler": rt.Handler}
+	result, ok := s.setting(w, r, "php.extension", "php.extension", payload, false)
+	if !ok {
+		return
 	}
-	entries, _ := os.ReadDir(rt.INIDir)
-	type extension struct {
-		Name    string `json:"name"`
-		Enabled bool   `json:"enabled"`
-		File    string `json:"file"`
-	}
-	modules := []extension{}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".ini") && !strings.HasSuffix(name, ".ini.disabled") {
-			continue
-		}
-		raw, _ := os.ReadFile(filepath.Join(rt.INIDir, name))
-		extName := phprt.INIExtension(string(raw))
-		if extName == "" {
-			continue
-		}
-		modules = append(modules, extension{Name: extName, Enabled: strings.HasSuffix(name, ".ini"), File: name})
-	}
-	sort.Slice(modules, func(i, j int) bool { return modules[i].Name < modules[j].Name })
-	writeJSON(w, 200, map[string]any{"version": version, "handler": rt.Handler, "installed": installed, "modules": modules, "iniPath": rt.INIPath()})
+	result["version"], result["handler"], result["iniPath"] = version, rt.Handler, rt.INIPath()
+	writeJSON(w, 200, result)
 }
 
 func (s *Server) setPHPExtension(w http.ResponseWriter, r *http.Request) {
@@ -234,34 +213,32 @@ func (s *Server) syncPHPRuntimes(status map[string]any) {
 	if !ok {
 		return
 	}
-	var defaultINI []byte
-	if s.Store.DB.QueryRow("SELECT ini FROM php_versions WHERE version=? AND handler='fpm'", phprt.SystemVersion).Scan(&defaultINI) != nil {
-		defaultINI = []byte("{}")
+	panelOnly := s.Store.PanelOnly()
+	if panelOnly { // no site runs here: the list is about the other servers
+		installed = nil
 	}
 	present := map[string]bool{}
 	for _, item := range installed {
 		m, _ := item.(map[string]any)
 		version, _ := m["version"].(string)
 		handler, _ := m["handler"].(string)
-		rt, err := phprt.Get(version, handler)
-		if err != nil {
+		if _, err := phprt.Get(version, handler); err != nil {
 			continue
 		}
 		present[version+"/"+handler] = true
-		res, err := s.Store.DB.Exec(`INSERT IGNORE INTO php_versions(version,handler,fpm_binary,fpm_service,ini_path,extensions,ini,is_default) VALUES (?,?,?,?,?,'[]',?,0)`,
-			version, handler, rt.Binary, rt.Service, rt.INIPath(), defaultINI)
-		if err == nil {
-			// A new runtime gets the panel defaults written to its php.d, so it runs what the panel shows.
-			if added, _ := res.RowsAffected(); added == 1 {
-				var ini map[string]any
-				_ = json.Unmarshal(defaultINI, &ini)
-				payload, _ := json.Marshal(map[string]any{"version": version, "handler": handler, "ini": ini})
-				_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('php.configure','queued',?)`, payload)
-			}
+		// A new runtime gets the panel defaults written to its php.d, so it runs what the panel shows.
+		if worker.AddPHPVersion(s.Store, version, handler) {
+			_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'php.configure','queued',JSON_OBJECT('version',version,'handler',handler,'ini',JSON_QUERY(ini,'$')) FROM php_versions WHERE version=? AND handler=?`, version, handler)
 		}
 	}
 	rows, err := s.Store.DB.Query("SELECT version,handler FROM php_versions")
 	if err != nil {
+		return
+	}
+	// A server whose versions were never read may have any of them.
+	var unread int
+	if panelOnly && (s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes WHERE is_local=0 AND role<>'dns' AND php_runtimes=''").Scan(&unread) != nil || unread > 0) {
+		rows.Close()
 		return
 	}
 	stale := [][2]string{}
@@ -273,7 +250,12 @@ func (s *Server) syncPHPRuntimes(status map[string]any) {
 	}
 	rows.Close()
 	for _, row := range stale {
-		if s.phpSitesUsing(0, row[0], row[1]) == 0 {
+		// With a panel's server for the panel only, the list is about the other servers.
+		var elsewhere int
+		if panelOnly {
+			_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes WHERE is_local=0 AND FIND_IN_SET(?,php_runtimes)", row[0]+"/"+row[1]).Scan(&elsewhere)
+		}
+		if elsewhere == 0 && s.phpSitesUsing(0, row[0], row[1]) == 0 {
 			_, _ = s.Store.DB.Exec("DELETE FROM php_versions WHERE version=? AND handler=?", row[0], row[1])
 		}
 	}

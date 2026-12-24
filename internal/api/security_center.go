@@ -4,9 +4,11 @@ package api
 // use of accounts, and server-wide account isolation.
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -39,7 +41,7 @@ func (s *Server) securityCenter(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	result, ok := s.serverCall(w, "security.center", map[string]any{})
+	result, ok := s.setting(w, r, "security.center", "security.center", map[string]any{}, false)
 	if !ok {
 		return
 	}
@@ -84,6 +86,10 @@ func (s *Server) securityCenterAction(w http.ResponseWriter, r *http.Request) {
 	case "smtp":
 		op, payload = "security.smtp", map[string]any{"enable": body.Enable, "check": body.Check}
 	case "process-killer":
+		if s.ownValue(r) {
+			writeError(w, 409, "all_servers", "The process killer has one list for every server: choose All servers above the page to change it")
+			return
+		}
 		if len(body.Names) > 50 {
 			writeError(w, 400, "invalid_names", "At most 50 process names")
 			return
@@ -119,14 +125,43 @@ func (s *Server) securityCenterAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "Unknown security setting")
 		return
 	}
-	result, ok := s.serverCall(w, op, payload)
+	if area == "process-killer-run" {
+		s.killProcessesNow(w, r, payload)
+		return
+	}
+	result, ok := s.setting(w, r, op, op, payload, !body.Check)
 	if !ok {
 		return
 	}
 	if !body.Check {
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, op, "server", "", payload)
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, op, "server", "", onNode(r, payload))
 	}
 	writeJSON(w, 200, result)
+}
+
+// killProcessesNow runs the process killer once, on every server for accounts or on the one of
+// ?node=.
+func (s *Server) killProcessesNow(w http.ResponseWriter, r *http.Request, payload map[string]any) {
+	servers, ok := s.accountServers(w, r)
+	if !ok {
+		return
+	}
+	killed, problems := []any{}, []string{}
+	for _, server := range servers {
+		result, err := s.Agent.Call(server.endpoint, "security.prockill", payload)
+		if err != nil {
+			problems = append(problems, server.Name+": "+err.Error())
+			continue
+		}
+		list, _ := result["killed"].([]any)
+		killed = append(killed, list...)
+	}
+	if len(problems) == len(servers) {
+		writeError(w, 502, "agent_error", strings.Join(problems, "; "))
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "security.prockill", "server", "", onNode(r, map[string]any{"names": payload["names"], "killed": len(killed)}))
+	writeJSON(w, 200, map[string]any{"killed": killed, "otherServers": problems})
 }
 
 // Usage samples cost the agent a /proc scan and a 1-second wait, so results are reused
@@ -148,9 +183,11 @@ type usageAccount struct {
 	username, endpoint string
 }
 
-// usageFor samples live CPU, memory and process use of accounts on their own nodes.
+// usageFor samples live CPU, memory and process use of accounts on their own servers. A server
+// that does not answer is in the error; the others' accounts are returned all the same.
 func (s *Server) usageFor(accounts []usageAccount) (map[int64]map[string]any, error) {
 	out := map[int64]map[string]any{}
+	var problems error
 	byNode := map[string][]usageAccount{}
 	usageMu.Lock()
 	for _, account := range accounts {
@@ -170,7 +207,8 @@ func (s *Server) usageFor(accounts []usageAccount) (map[int64]map[string]any, er
 		}
 		result, err := s.Agent.Call(endpoint, "account.usage", map[string]any{"usernames": names})
 		if err != nil {
-			return nil, err
+			problems = errors.Join(problems, err)
+			continue
 		}
 		items, _ := result["items"].([]any)
 		usageMu.Lock()
@@ -190,7 +228,7 @@ func (s *Server) usageFor(accounts []usageAccount) (map[int64]map[string]any, er
 		}
 		usageMu.Unlock()
 	}
-	return out, nil
+	return out, problems
 }
 
 // usageAccounts loads accounts for a usage query. where is SQL text: pass constants
@@ -281,9 +319,13 @@ func (s *Server) serverResourceUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	usage, err := s.usageFor(accounts)
-	if err != nil {
+	if err != nil && len(usage) == 0 {
 		writeError(w, 502, "agent_error", err.Error())
 		return
+	}
+	problem := ""
+	if err != nil {
+		problem = err.Error()
 	}
 	items := []map[string]any{}
 	for _, item := range usage {
@@ -294,7 +336,7 @@ func (s *Server) serverResourceUsage(w http.ResponseWriter, r *http.Request) {
 		y, _ := items[j]["cpuPct"].(float64)
 		return x > y
 	})
-	writeJSON(w, 200, map[string]any{"items": items})
+	writeJSON(w, 200, map[string]any{"items": items, "problem": problem})
 }
 
 // securityIsolation reports and changes server-wide account isolation: homes true closes
@@ -322,12 +364,12 @@ func (s *Server) securityIsolation(w http.ResponseWriter, r *http.Request) {
 			payload["tmp"] = *body.Tmp
 		}
 	}
-	result, ok := s.serverCall(w, "security.isolation", payload)
+	result, ok := s.setting(w, r, "security.isolation", "security.isolation", payload, r.Method == http.MethodPost)
 	if !ok {
 		return
 	}
 	if r.Method == http.MethodPost {
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "security.isolation", "server", "", payload)
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "security.isolation", "server", "", onNode(r, payload))
 	}
 	writeJSON(w, 200, result)
 }

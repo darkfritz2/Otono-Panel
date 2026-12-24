@@ -180,17 +180,32 @@ func (s *Server) accountMailTracking(w http.ResponseWriter, r *http.Request) {
 // https://<hostname>/webmail/: a password never crosses the network in clear text. Port
 // 2090 (also TLS, with the same certificate) is the fallback when the hostname is not a
 // domain name: no certificate can match it, so the browser warns, but the password is still
-// encrypted. OTONO_WEBMAIL_URL overrides both.
-func webmailURL(r *http.Request) string {
+// encrypted. OTONO_WEBMAIL_URL overrides both. server names another server, whose own webmail
+// opens the mailboxes on it; "" is the panel's.
+func webmailURL(r *http.Request, server string) string {
+	if server != "" {
+		return webmailAt(server)
+	}
 	if v := os.Getenv("OTONO_WEBMAIL_URL"); v != "" {
 		return v
 	}
-	if host, err := os.Hostname(); err == nil && strings.Count(host, ".") >= 1 && net.ParseIP(host) == nil && validHostname(host) {
-		return "https://" + strings.ToLower(host) + "/webmail/"
+	if host, err := os.Hostname(); err == nil && publicName(host) {
+		return webmailAt(host)
 	}
 	host := r.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
+	}
+	return webmailAt(host)
+}
+
+func publicName(host string) bool {
+	return strings.Count(host, ".") >= 1 && net.ParseIP(host) == nil && validHostname(host)
+}
+
+func webmailAt(host string) string {
+	if publicName(host) {
+		return "https://" + strings.ToLower(host) + "/webmail/"
 	}
 	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
 		host = "[" + host + "]" // a bare IPv6 address, from SplitHostPort or the header

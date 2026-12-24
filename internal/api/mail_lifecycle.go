@@ -173,7 +173,7 @@ func (s *Server) getMailTLS(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	if result, ok := s.serverCall(w, "mail.tls", map[string]any{}); ok {
+	if result, ok := s.chosenCall(w, r, "mail.tls", map[string]any{}); ok {
 		writeJSON(w, 200, result)
 	}
 }

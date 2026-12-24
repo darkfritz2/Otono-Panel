@@ -29,6 +29,7 @@ func TestSealNodeSecretsLive(t *testing.T) {
 	for _, query := range []string{
 		"INSERT INTO nodes(name,hostname,role,endpoint,status,agent_client_key) VALUES ('zz-k','k.example','all','tls://k.example:7443','online','PLAIN KEY')",
 		"INSERT INTO node_settings(name,op,payload) VALUES ('zz-s','mail.smtpchecks','{\"rbls\":[\"PLAIN\"]}')",
+		"INSERT INTO node_setting_servers(node_id,name,op,payload) SELECT id,'zz-s','mail.relay','{\"password\":\"PLAIN\"}' FROM nodes WHERE name='zz-k'",
 	} {
 		if _, err := st.DB.Exec(query); err != nil {
 			t.Fatal(err)
@@ -41,14 +42,14 @@ func TestSealNodeSecretsLive(t *testing.T) {
 	if err := security.LoadTOTPKey(file); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := sealNodeSecrets(st.DB); n != 2 || err != nil {
+	if n, err := sealNodeSecrets(st.DB); n != 3 || err != nil {
 		t.Fatalf("%d encrypted, %v", n, err)
 	}
 	if n, err := sealNodeSecrets(st.DB); n != 0 || err != nil {
 		t.Errorf("again: %d encrypted, %v", n, err)
 	}
 	var key, payload string
-	if err := st.DB.QueryRow("SELECT agent_client_key,(SELECT payload FROM node_settings WHERE name='zz-s') FROM nodes WHERE name='zz-k'").Scan(&key, &payload); err != nil {
+	if err := st.DB.QueryRow("SELECT agent_client_key,(SELECT CONCAT(s.payload,o.payload) FROM node_settings s JOIN node_setting_servers o USING(name) WHERE name='zz-s') FROM nodes WHERE name='zz-k'").Scan(&key, &payload); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(key+payload, "PLAIN") {

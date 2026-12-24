@@ -133,91 +133,10 @@ func (s *Server) adminNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// adminServerIPs lists, adds or removes extra IP addresses of the server.
-func (s *Server) adminServerIPs(w http.ResponseWriter, r *http.Request) {
-	if !requireAdmin(w, r) {
-		return
-	}
-	switch r.Method {
-	case http.MethodGet:
-		rows, err := s.Store.DB.Query("SELECT id,address,interface,label,status,created_at FROM server_ips ORDER BY address")
-		if err != nil {
-			writeError(w, 500, "internal_error", err.Error())
-			return
-		}
-		items := []map[string]any{}
-		for rows.Next() {
-			var id int64
-			var address, iface, label, status string
-			var created any
-			if rows.Scan(&id, &address, &iface, &label, &status, &created) == nil {
-				items = append(items, map[string]any{"id": id, "address": address, "interface": iface, "label": label, "status": status, "createdAt": created})
-			}
-		}
-		rows.Close()
-		network, ok := s.serverCall(w, "network.info", map[string]any{})
-		if ok {
-			writeJSON(w, 200, map[string]any{"items": items, "addresses": network["addresses"], "interfaces": network["interfaces"]})
-		}
-	case http.MethodPost:
-		var body struct{ Address, Interface, Label string } // label: kept for old callers, not asked
-		if !decode(w, r, &body) {
-			return
-		}
-		addresses, err := expandIPRange(body.Address)
-		if err != nil {
-			writeError(w, 400, "validation_failed", err.Error())
-			return
-		}
-		// One address at a time: the agent checks each again. A range stops at the first
-		// failure; the addresses added before it stay, and the reply names them.
-		endpoint, err := s.localEndpoint()
-		if err != nil {
-			writeError(w, 500, "internal_error", err.Error())
-			return
-		}
-		added := []string{}
-		var id int64
-		for _, address := range addresses {
-			result, err := s.Agent.Call(endpoint, "network.ip", map[string]any{"action": "add", "address": address, "interface": body.Interface})
-			if err != nil {
-				writeError(w, 502, "agent_error", fmt.Sprintf("%s: %v (added: %s)", address, err, strings.Join(added, ", ")))
-				return
-			}
-			res, err := s.Store.DB.Exec("INSERT INTO server_ips(address,interface,label) VALUES (?,?,?)", fmt.Sprint(result["address"]), body.Interface, body.Label)
-			if err != nil {
-				// Not left on the interface without a row: nobody could remove it in the panel.
-				_, _ = s.Agent.Call(endpoint, "network.ip", map[string]any{"action": "remove", "address": result["address"], "interface": result["interface"]})
-				writeError(w, 409, "conflict", fmt.Sprintf("%s could not be recorded (%v) and was taken off again (added: %s)", address, err, strings.Join(added, ", ")))
-				return
-			}
-			id, _ = res.LastInsertId()
-			added = append(added, address)
-		}
-		writeJSON(w, 201, map[string]any{"id": id, "added": added})
-	case http.MethodDelete:
-		id, ok := parseID(r)
-		if !ok {
-			writeError(w, 400, "invalid_id", "Invalid IP")
-			return
-		}
-		var address, iface string
-		if err := s.Store.DB.QueryRow("SELECT address,interface FROM server_ips WHERE id=?", id).Scan(&address, &iface); err != nil {
-			writeError(w, 404, "not_found", "IP not found")
-			return
-		}
-		if _, ok := s.serverCall(w, "network.ip", map[string]any{"action": "remove", "address": address, "interface": iface}); !ok {
-			return
-		}
-		_, _ = s.Store.DB.Exec("DELETE FROM server_ips WHERE id=?", id)
-		writeJSON(w, 200, map[string]any{"ok": true})
-	}
-}
+var ipRangeRE = regexp.MustCompile(`^(\d{1,3}\.\d{1,3}\.\d{1,3}\.)(\d{1,3})-(\d{1,3})$`)
 
-var ipRangeRE = regexp.MustCompile(`^(\d{1,3}\.\d{1,3}\.\d{1,3}\.)(\d{1,3})-(\d{1,3})(/\d{1,2})?$`)
-
-// expandIPRange turns "172.0.0.1-5" (last part of an IPv4 address, optional /prefix after
-// it) into 172.0.0.1 ... 172.0.0.5; any other value is returned as given, for the agent to check.
+// expandIPRange turns "172.0.0.1-5" (last part of an IPv4 address) into 172.0.0.1 ...
+// 172.0.0.5; any other value is returned as given, for the caller to check.
 func expandIPRange(raw string) ([]string, error) {
 	raw = strings.TrimSpace(raw)
 	m := ipRangeRE.FindStringSubmatch(raw)
@@ -238,7 +157,7 @@ func expandIPRange(raw string) ([]string, error) {
 		if _, err := netip.ParseAddr(address); err != nil {
 			return nil, fmt.Errorf("invalid IP address %s", address)
 		}
-		list = append(list, address+m[4])
+		list = append(list, address)
 	}
 	return list, nil
 }

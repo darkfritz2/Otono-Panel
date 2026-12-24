@@ -148,6 +148,9 @@ func (s *Server) serverWebStack(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A server for the panel only has no sites: it is never offered another web server, only the
+	// way back to the Apache it was installed with.
+	panelOnly := server.local && s.Store.PanelOnly()
 	if r.Method == http.MethodGet {
 		result, ok := s.chosenCall(w, r, "web.stack", map[string]any{"action": "status"})
 		if !ok {
@@ -166,9 +169,12 @@ func (s *Server) serverWebStack(w http.ResponseWriter, r *http.Request) {
 			if name == "lsws" && !server.local {
 				continue // its licence is entered on the panel's own server only
 			}
+			if panelOnly && name != "apache" && name != result["stack"] {
+				continue
+			}
 			options = append(options, s.stackPreflight(server.id, name))
 		}
-		result["options"] = options
+		result["options"], result["panelOnly"] = options, panelOnly
 		writeJSON(w, 200, result)
 		return
 	}
@@ -184,10 +190,11 @@ func (s *Server) serverWebStack(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "not_available", "LiteSpeed Enterprise can be used on the panel's own server only: its licence is entered there")
 		return
 	}
-	var running int
-	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='web.stack' AND status IN ('queued','running')").Scan(&running)
-	if running > 0 {
-		writeError(w, 409, "busy", "A web server switch is already queued or running")
+	if panelOnly && body.Stack != "apache" {
+		writeError(w, 409, "no_hosting", "The panel's own server has no sites: switch the servers for accounts instead")
+		return
+	}
+	if s.stackBusy(w) {
 		return
 	}
 	from := s.nodeStack(server.id)
@@ -213,7 +220,7 @@ func (s *Server) serverLiteSpeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		result, ok := s.serverCall(w, "lsws", map[string]any{"action": "status", "check": r.URL.Query().Get("check") == "1"})
+		result, ok := s.chosenCall(w, r, "lsws", map[string]any{"action": "status", "check": r.URL.Query().Get("check") == "1"})
 		if ok {
 			writeJSON(w, 200, result)
 		}
@@ -227,10 +234,16 @@ func (s *Server) serverLiteSpeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Action == "restart" || body.Action == "php-restart" {
-		if result, ok := s.serverCall(w, "lsws", map[string]any{"action": body.Action}); ok {
-			_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "litespeed."+body.Action, "server", "litespeed", nil)
+		if result, ok := s.chosenCall(w, r, "lsws", map[string]any{"action": body.Action}); ok {
+			_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "litespeed."+body.Action, "server", "litespeed", onNode(r, nil))
 			writeJSON(w, 200, result)
 		}
+		return
+	}
+	if server, ok := s.chosenServer(w, r); !ok {
+		return
+	} else if !server.local {
+		writeError(w, 409, "not_available", "LiteSpeed Enterprise can be used on the panel's own server only")
 		return
 	}
 	if body.Action != "install" && body.Action != "licence" {

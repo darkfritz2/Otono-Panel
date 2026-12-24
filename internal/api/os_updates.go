@@ -1,7 +1,7 @@
 package api
 
-// System updates and the reboot of the server the panel runs on (administrators).
-// shortcut: only the first node; add a node choice when remote nodes carry accounts.
+// System updates and the reboot of one server (administrators): the panel's own, or the one of
+// ?node=, name servers included.
 
 import (
 	"fmt"
@@ -12,8 +12,12 @@ func (s *Server) osUpdates(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	var endpoint, hostname string
-	if err := s.Store.DB.QueryRow("SELECT endpoint,name FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint, &hostname); err != nil {
+	server, ok := s.chosenServer(w, r)
+	if !ok {
+		return
+	}
+	endpoint, hostname := server.endpoint, ""
+	if err := s.Store.DB.QueryRow("SELECT name FROM nodes WHERE id=?", server.id).Scan(&hostname); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}

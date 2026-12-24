@@ -85,8 +85,6 @@ func dispatch(req request) (map[string]any, error) {
 		return networkResolvers(req.Payload)
 	case "network.nameservers":
 		return networkNameservers(req.Payload)
-	case "network.ip":
-		return networkIP(req.Payload)
 	case "network.move":
 		return networkMove(req.Payload)
 	case "security.advisor":

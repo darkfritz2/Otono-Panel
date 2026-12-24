@@ -5,6 +5,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // getAccountCache returns the cache switch and TTL of one account.
@@ -160,15 +161,6 @@ func (s *Server) serverNginx(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	if s.webStack() != "nginx_apache" {
-		writeError(w, 409, "not_available", "NGINX settings need the NGINX + Apache web stack")
-		return
-	}
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
-		return
-	}
 	payload := map[string]any{"action": "get"}
 	if r.Method == http.MethodPut {
 		var body struct {
@@ -180,36 +172,54 @@ func (s *Server) serverNginx(w http.ResponseWriter, r *http.Request) {
 		}
 		payload = map[string]any{"action": "set", "values": body.Values, "serverTokens": body.ServerTokens}
 	}
-	res, err := s.Agent.Call(endpoint, "nginx.settings", payload)
-	if err != nil {
-		writeError(w, 502, "agent_error", err.Error())
+	res, ok := s.setting(w, r, "nginx.settings", "nginx.settings", payload, r.Method == http.MethodPut)
+	if !ok {
 		return
 	}
 	if r.Method == http.MethodPut {
-		s.toOtherServers(res, "nginx.settings", "nginx.settings", payload)
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "nginx.settings", "server", "nginx", payload)
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "nginx.settings", "server", "nginx", onNode(r, payload))
 	}
 	writeJSON(w, 200, res)
 }
 
-// serverNginxCachePurge clears the page cache of every site on the panel's node.
+// serverNginxCachePurge clears the page cache of every site, on every server that runs NGINX, or
+// on the one of ?node=.
 func (s *Server) serverNginxCachePurge(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	if s.moduleOff(w, 0, "nginx_cache") {
-		return
+	var only int64
+	if r.URL.Query().Get("node") != "" {
+		c, ok := s.chosenServer(w, r)
+		if !ok {
+			return
+		}
+		only = c.id
 	}
-	endpoint, err := s.localEndpoint()
+	servers, err := s.webServers()
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	res, err := s.Agent.Call(endpoint, "nginx.cache.purge", map[string]any{"all": true})
-	if err != nil {
-		writeError(w, 502, "agent_error", err.Error())
+	cleared, problems := 0, []string{}
+	for _, server := range servers {
+		if server.Stack != "nginx_apache" || only != 0 && server.ID != only {
+			continue
+		}
+		if _, err := s.Agent.Call(server.endpoint, "nginx.cache.purge", map[string]any{"all": true}); err != nil {
+			problems = append(problems, server.Name+": "+err.Error())
+		} else {
+			cleared++
+		}
+	}
+	if cleared == 0 && len(problems) == 0 {
+		writeError(w, 409, "not_available", "No server runs the NGINX + Apache web stack")
 		return
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "nginx.cache.purge", "server", "all", nil)
-	writeJSON(w, 200, res)
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "nginx.cache.purge", "server", "all", onNode(r, nil))
+	if cleared == 0 {
+		writeError(w, 502, "agent_error", strings.Join(problems, "; "))
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "otherServers": problems})
 }

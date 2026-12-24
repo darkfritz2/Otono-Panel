@@ -64,11 +64,16 @@ func (n networkState) has(ip string) bool {
 	return slices.ContainsFunc(n.Cards, func(c cardIP) bool { return c.Address == ip })
 }
 
+// networkMove calls the panel's own server: only that one moves to new addresses.
 func (s *Server) networkMove(payload map[string]any, into any) error {
 	endpoint, err := s.localEndpoint()
 	if err != nil {
 		return err
 	}
+	return s.networkCall(endpoint, payload, into)
+}
+
+func (s *Server) networkCall(endpoint string, payload map[string]any, into any) error {
 	result, err := s.Agent.Call(endpoint, "network.move", payload)
 	if err != nil || into == nil {
 		return err
@@ -80,8 +85,10 @@ func (s *Server) networkMove(payload map[string]any, into any) error {
 	return json.Unmarshal(raw, into)
 }
 
-// serverAddresses: GET /api/server/addresses lists every address the panel knows, with who uses
-// it. PUT {address, reserved, note} reserves one or ends that.
+// serverAddresses: GET /api/server/addresses?node= lists the addresses of one server, with who
+// uses them, and those of resellers and reservations, which belong to no server. PUT {address,
+// reserved, note} reserves one or ends that. addServerAddresses and removeServerAddress are in
+// server_addresses.go.
 func (s *Server) serverAddresses(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -110,6 +117,15 @@ func (s *Server) serverAddresses(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 409, "main_address", addr.String()+" is the main address: every new account gets it unless another is chosen, so it cannot be reserved. Set another main address first (Server configuration > Server IP address)")
 			return
 		}
+		var server string
+		if err := s.Store.DB.QueryRow("SELECT COALESCE(MIN(name),'') FROM nodes WHERE is_local=0 AND address=?", addr.String()).Scan(&server); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		if body.Reserved && server != "" {
+			writeError(w, 409, "main_address", addr.String()+" is the main address of the server "+server+": every new account there gets it unless another is chosen, so it cannot be reserved")
+			return
+		}
 		if body.Reserved {
 			_, err = s.Store.DB.Exec("INSERT INTO reserved_ips(address,note) VALUES (?,?) ON DUPLICATE KEY UPDATE note=VALUES(note)", addr.String(), body.Note)
 		} else {
@@ -123,9 +139,15 @@ func (s *Server) serverAddresses(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
+	c, ok := s.chosenServer(w, r)
+	if !ok {
+		return
+	}
 	type address struct {
 		Address      string   `json:"address"`
 		Interface    string   `json:"interface"`
+		Saved        bool     `json:"saved"`   // comes back after a reboot
+		Dynamic      bool     `json:"dynamic"` // from DHCP or router announcements
 		Main         bool     `json:"main"`
 		Reserved     bool     `json:"reserved"`
 		Note         string   `json:"note"`
@@ -142,28 +164,35 @@ func (s *Server) serverAddresses(w http.ResponseWriter, r *http.Request) {
 	}
 	var network networkState
 	problem := ""
-	if err := s.networkMove(map[string]any{"action": "status"}, &network); err != nil { // the list still opens
+	if err := s.networkCall(c.endpoint, map[string]any{"action": "status"}, &network); err != nil { // the list still opens
 		problem = err.Error()
 	}
-	for _, c := range network.Cards {
-		at(c.Address).Interface = c.Interface
+	for _, card := range network.Cards {
+		a := at(card.Address)
+		a.Interface, a.Saved, a.Dynamic = card.Interface, card.Saved, card.Dynamic
 	}
-	if addr, err := netip.ParseAddr(s.serverIP()); err == nil && !addr.IsLoopback() {
-		at(addr.String()).Main = true
+	main, err := s.mainAddress(c)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if main != "" {
+		at(main).Main = true
 	}
 	for _, q := range []struct {
 		query string
 		use   func(a *address, text string)
+		args  []any
 	}{
-		{"SELECT address,note FROM reserved_ips", func(a *address, note string) { a.Reserved, a.Note = true, note }},
-		{"SELECT ip_address,domain FROM accounts WHERE status<>'terminated' AND ip_address<>'' ORDER BY domain", func(a *address, domain string) {
+		{"SELECT address,note FROM reserved_ips", func(a *address, note string) { a.Reserved, a.Note = true, note }, nil},
+		{"SELECT ip_address,domain FROM accounts WHERE status<>'terminated' AND ip_address<>'' AND node_id=? ORDER BY domain", func(a *address, domain string) {
 			if a.AccountCount++; a.AccountCount <= 20 {
 				a.Accounts = append(a.Accounts, domain)
 			}
-		}},
-		{"SELECT i.ip_address,u.username FROM reseller_ips i JOIN resellers r ON r.id=i.reseller_id JOIN users u ON u.id=r.user_id ORDER BY u.username", func(a *address, name string) { a.Resellers = append(a.Resellers, name) }},
+		}, []any{c.id}},
+		{"SELECT i.ip_address,u.username FROM reseller_ips i JOIN resellers r ON r.id=i.reseller_id JOIN users u ON u.id=r.user_id ORDER BY u.username", func(a *address, name string) { a.Resellers = append(a.Resellers, name) }, nil},
 	} {
-		if err := s.eachPair(q.query, func(ip, text string) { q.use(at(ip), text) }); err != nil {
+		if err := s.eachPair(q.query, func(ip, text string) { q.use(at(ip), text) }, q.args...); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
@@ -480,9 +509,6 @@ func (s *Server) stepIPMove(w http.ResponseWriter, r *http.Request) {
 		err = s.networkMove(map[string]any{"action": "add", "pairs": m.Pairs}, &result)
 	case "confirm", "restore":
 		err = s.networkMove(map[string]any{"action": body.Action}, &result)
-		if err == nil && body.Action == "confirm" {
-			s.forgetServerIPs(result["removed"])
-		}
 	default:
 		if denied := s.ipMoveReady(r, m, body.Action, body.NotOnServer, &result); denied != nil {
 			denied.write(w)
@@ -594,19 +620,4 @@ func (s *Server) removeOldIPs(r *http.Request, m ipMoveRow, network networkState
 		return &actionError{502, "agent_error", err.Error()}
 	}
 	return nil
-}
-
-// forgetServerIPs drops removed addresses from the list of added ones (Hostname & resolvers).
-func (s *Server) forgetServerIPs(removed any) {
-	list, _ := removed.([]any)
-	ids := []string{}
-	_ = s.eachPair("SELECT id,address FROM server_ips", func(id, address string) {
-		ip, _, _ := strings.Cut(address, "/")
-		if slices.ContainsFunc(list, func(v any) bool { return v == ip }) {
-			ids = append(ids, id)
-		}
-	})
-	for _, id := range ids {
-		_, _ = s.Store.DB.Exec("DELETE FROM server_ips WHERE id=?", id)
-	}
 }

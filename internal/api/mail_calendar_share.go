@@ -88,7 +88,7 @@ func (s *Server) enableCalendarSharing(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	if _, ok := s.serverCall(w, "calendar.share", map[string]any{"action": "enable"}); !ok {
+	if _, ok := s.setting(w, r, "calendar.share", "calendar.share", map[string]any{"action": "enable"}, true); !ok {
 		return
 	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.calendar.enable", "server", "radicale", nil)

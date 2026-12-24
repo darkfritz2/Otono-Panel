@@ -5,8 +5,10 @@ package api
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -81,7 +83,7 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request, accountID int
 		root = "apps/" + body.Name
 	}
 	body.Domain = strings.ToLower(strings.TrimSpace(body.Domain))
-	appURL := s.appURL(r, body.Domain, body.Port)
+	appURL := s.appURL(r, accountID, body.Domain, body.Port)
 	if body.Domain != "" && !s.appDomainFree(w, accountID, 0, body.Domain) {
 		return
 	}
@@ -108,10 +110,19 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request, accountID int
 	writeJSON(w, 201, map[string]any{"id": id, "status": "queued", "url": appURL})
 }
 
-// appURL is the address of an app: its domain, or the server and the app's port.
-func (s *Server) appURL(r *http.Request, domain string, port int) string {
+// accountHost says whether an account is on the panel's own server, and names the server if not.
+func (s *Server) accountHost(accountID int64) (local bool, host string) {
+	err := s.Store.DB.QueryRow("SELECT n.is_local,COALESCE(NULLIF(n.hostname,''),n.address) FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?", accountID).Scan(&local, &host)
+	return local || err != nil, host
+}
+
+// appURL is the address of an app: its domain, or the account's server and the app's port.
+func (s *Server) appURL(r *http.Request, accountID int64, domain string, port int) string {
 	if domain != "" {
 		return "http://" + domain + "/"
+	}
+	if local, host := s.accountHost(accountID); !local && host != "" {
+		return "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/"
 	}
 	return fmt.Sprintf("http://%s:%d/", s.publicHost(r), port)
 }
@@ -166,7 +177,7 @@ func (s *Server) setAppDomain(w http.ResponseWriter, r *http.Request, accountID 
 	if domain != "" && !s.appDomainFree(w, accountID, id, domain) {
 		return
 	}
-	appURL := s.appURL(r, domain, port)
+	appURL := s.appURL(r, accountID, domain, port)
 	// In the statement as well, so two requests cannot both take the domain.
 	res, err := s.Store.DB.Exec(`UPDATE app_services SET domain=?,url=?,status='queued' WHERE id=? AND NOT EXISTS (SELECT 1 FROM (SELECT id,domain FROM app_services) o WHERE ?<>'' AND o.domain=? AND o.id<>?)`, domain, appURL, id, domain, domain, id)
 	if err != nil {

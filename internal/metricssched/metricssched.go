@@ -20,8 +20,8 @@ import (
 // open the same alert and mail it twice.
 var collectMu sync.Mutex
 
-// Collect takes one sample from every node. A node that does not answer is marked
-// offline and skipped. Samples older than the retention time are deleted at the end.
+// Collect takes one sample from every node. A node that does not answer is skipped; the panel's
+// own is marked offline here, the others by the check that asks them three times (api.WatchNodes). Samples older than the retention time are deleted at the end.
 func Collect(db *sql.DB) error {
 	collectMu.Lock()
 	defer collectMu.Unlock()
@@ -52,7 +52,7 @@ func Collect(db *sql.DB) error {
 	for _, n := range nodes {
 		metrics, err := agent.Client{}.Call(n.endpoint, "metrics.snapshot", map[string]any{})
 		if err != nil {
-			_, _ = db.Exec("UPDATE nodes SET status='offline' WHERE id=?", n.id)
+			_, _ = db.Exec("UPDATE nodes SET status='offline' WHERE id=? AND is_local=1", n.id)
 			continue
 		}
 		_, _ = db.Exec("UPDATE nodes SET status='online',last_seen_at=UTC_TIMESTAMP(3) WHERE id=?", n.id)
@@ -188,9 +188,28 @@ func alert(db *sql.DB, nodeID int64, kind, severity, message string) bool {
 	_ = db.QueryRow("SELECT COUNT(*) FROM monitor_events WHERE node_id=? AND kind=? AND resolved_at IS NULL", nodeID, kind).Scan(&count)
 	if count == 0 {
 		_, _ = db.Exec("INSERT INTO monitor_events(node_id,severity,kind,message) VALUES (?,?,?,?)", nodeID, severity, kind, message)
-		sendNotification(db, "["+severity+"] "+kind, message)
+		sendNotification(db, "["+severity+"] "+serverNamed(db, nodeID)+kind, message)
 	}
 	return count == 0
+}
+
+// serverNamed starts a message with the server's name when there are several.
+func serverNamed(db *sql.DB, nodeID int64) string {
+	var name string
+	if db.QueryRow("SELECT name FROM nodes WHERE id=? AND (SELECT COUNT(*) FROM nodes WHERE status<>'joining')>1", nodeID).Scan(&name) != nil {
+		return ""
+	}
+	return name + ": "
+}
+
+// Offline opens or closes the event of a server that stopped answering the panel.
+func Offline(db *sql.DB, nodeID int64, offline bool) {
+	var enabled int
+	if !offline {
+		resolve(db, nodeID, "offline")
+	} else if db.QueryRow("SELECT enabled FROM monitor_settings WHERE id=1").Scan(&enabled) == nil && enabled != 0 {
+		alert(db, nodeID, "offline", "critical", "the server does not answer the panel")
+	}
 }
 
 // docrootMailed is when a docroot alert was last mailed, by node. Only Collect uses it.
@@ -221,7 +240,7 @@ func docrootAlert(db *sql.DB, nodeID int64, message string) {
 	if docrootUnsent[nodeID] && time.Since(docrootMailed[nodeID]) >= time.Hour {
 		docrootMailed[nodeID] = time.Now()
 		delete(docrootUnsent, nodeID)
-		sendNotification(db, "[warning] docroot", message)
+		sendNotification(db, "[warning] "+serverNamed(db, nodeID)+"docroot", message)
 	}
 }
 

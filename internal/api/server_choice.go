@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
+	"sync"
 
 	"otonopanel/v3/internal/store"
 	"otonopanel/v3/internal/worker"
@@ -94,6 +96,44 @@ func (s *Server) serverFor(w http.ResponseWriter, r *http.Request, op string, pa
 	return c, true
 }
 
+type askedServer struct {
+	name, endpoint string
+	result         map[string]any
+	err            error
+}
+
+// joinedServers lists the servers that have joined; where is SQL text, constants only.
+func (s *Server) joinedServers(where string) ([]askedServer, error) {
+	rows, err := s.Store.DB.Query("SELECT name,endpoint FROM nodes WHERE status<>'joining' AND " + where + " ORDER BY is_local DESC,id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []askedServer
+	for rows.Next() {
+		var v askedServer
+		if err := rows.Scan(&v.name, &v.endpoint); err != nil {
+			return nil, err
+		}
+		list = append(list, v)
+	}
+	return list, rows.Err()
+}
+
+// askAll runs one operation on several servers at once and returns every answer.
+func (s *Server) askAll(servers []askedServer, op string, payload map[string]any) []askedServer {
+	var wait sync.WaitGroup
+	for i := range servers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			servers[i].result, servers[i].err = s.Agent.Call(servers[i].endpoint, op, payload)
+		}()
+	}
+	wait.Wait()
+	return servers
+}
+
 // onNode adds the chosen server to the details of an audit entry.
 func onNode(r *http.Request, details map[string]any) map[string]any {
 	if node := r.URL.Query().Get("node"); node != "" {
@@ -105,14 +145,122 @@ func onNode(r *http.Request, details map[string]any) map[string]any {
 	return details
 }
 
-// everyServer is serverCall for a setting that applies to every server: the panel's own
-// takes it or the save fails; what the others say is added to the answer (otherServers).
-func (s *Server) everyServer(w http.ResponseWriter, name, op string, payload map[string]any) (map[string]any, bool) {
-	result, ok := s.serverCall(w, op, payload)
-	if ok {
+// setting reads (save false) or saves a setting that applies to every server. Without ?node=
+// it is the common value: one server takes it or the save fails, the others follow, and what
+// they say is added to the answer (otherServers). With ?node= it is that server's own value,
+// which a common save then leaves alone.
+func (s *Server) setting(w http.ResponseWriter, r *http.Request, name, op string, payload map[string]any, save bool) (map[string]any, bool) {
+	if save && worker.OnlyAction(op, payload) && !s.ownValue(r) {
+		return s.actionEverywhere(w, op, payload)
+	}
+	c, ok := s.settingServer(w, r, name, op, payload, save)
+	if !ok {
+		return nil, false
+	}
+	result, err := s.Agent.Call(c.endpoint, op, payload)
+	if err != nil {
+		writeError(w, 502, "agent_error", err.Error())
+		return nil, false
+	}
+	if save && !s.keepOwn(w, r, c, name, op, payload) {
+		return nil, false
+	}
+	if save && !s.ownValue(r) {
 		s.toOtherServers(result, name, op, payload)
 	}
-	return result, ok
+	return result, true
+}
+
+// actionEverywhere does something once on every server, those with a value of their own
+// included. The answer is the first server's; it fails only when no server did it.
+func (s *Server) actionEverywhere(w http.ResponseWriter, op string, payload map[string]any) (map[string]any, bool) {
+	where := "role<>'dns'"
+	if store.NeedsHosting(op, payload) && s.Store.PanelOnly() {
+		where += " AND is_local=0"
+	}
+	servers, err := s.joinedServers(where)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return nil, false
+	}
+	var result map[string]any
+	problems := []string{}
+	for _, server := range s.askAll(servers, op, payload) {
+		if server.err != nil {
+			problems = append(problems, server.name+": "+server.err.Error())
+		} else if result == nil {
+			result = server.result
+		}
+	}
+	if len(problems) == len(servers) {
+		writeError(w, 502, "agent_error", strings.Join(append(problems, "no server did it"), "; "))
+		return nil, false
+	}
+	if result != nil && len(problems) > 0 {
+		result["otherServers"] = problems
+	}
+	return result, true
+}
+
+// settingServer is the server a setting is read from and saved on first.
+func (s *Server) settingServer(w http.ResponseWriter, r *http.Request, name, op string, payload map[string]any, save bool) (chosenServer, bool) {
+	var c chosenServer
+	if !s.ownValue(r) {
+		id, endpoint, err := worker.SettingServer(s.Store, name, op, payload)
+		if errors.Is(err, worker.ErrAllOwn) && !save {
+			err = nil
+		}
+		switch {
+		case errors.Is(err, store.ErrNoHosting):
+			writeError(w, 409, "no_server", err.Error())
+		case errors.Is(err, worker.ErrAllOwn):
+			writeError(w, 409, "all_own", err.Error())
+		case errors.Is(err, worker.ErrNoNginx), errors.Is(err, worker.ErrNoPHP):
+			writeError(w, 409, "not_available", err.Error())
+		case err != nil:
+			writeError(w, 500, "internal_error", err.Error())
+		}
+		c.id, c.endpoint = id, endpoint
+		return c, err == nil
+	}
+	c, ok := s.chosenServer(w, r)
+	if !ok {
+		return c, false
+	}
+	var role string
+	_ = s.Store.DB.QueryRow("SELECT role FROM nodes WHERE id=?", c.id).Scan(&role)
+	if role == store.DNSRole || c.local && store.NeedsHosting(op, payload) && s.Store.PanelOnly() {
+		writeError(w, 409, "no_hosting", "This server does not have what this setting is about")
+		return c, false
+	}
+	if op == "nginx.settings" && s.nodeStack(c.id) != "nginx_apache" {
+		writeError(w, 409, "not_available", worker.ErrNoNginx.Error())
+		return c, false
+	}
+	return c, true
+}
+
+// ownValue reports whether a request is about one server's own value. A panel with one server
+// for accounts and nothing else has only common values.
+func (s *Server) ownValue(r *http.Request) bool {
+	if r.URL.Query().Get("node") == "" {
+		return false
+	}
+	var servers int
+	err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes WHERE status<>'joining' AND role<>'dns'").Scan(&servers)
+	return err != nil || servers > 1
+}
+
+// keepOwn keeps what a server took as its own value, when the request named the server.
+func (s *Server) keepOwn(w http.ResponseWriter, r *http.Request, c chosenServer, name, op string, payload map[string]any) bool {
+	if !s.ownValue(r) || worker.OnlyAction(op, payload) {
+		return true
+	}
+	if err := worker.SaveOwn(s.Store, c.id, name, op, payload); err != nil {
+		writeError(w, 500, "internal_error", "The server took the setting, but the panel could not keep it as this server's own: save it again. "+err.Error())
+		return false
+	}
+	return true
 }
 
 func (s *Server) toOtherServers(result map[string]any, name, op string, payload map[string]any) {

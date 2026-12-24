@@ -54,7 +54,7 @@ func (s *Server) latestMetrics(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query(`SELECT n.id,n.name,n.status,n.endpoint,m.cpu_pct,m.memory_used_mb,m.memory_total_mb,m.load1,m.disk_used_pct,m.disk_free_mb,m.uptime_seconds,m.created_at
+	rows, err := s.Store.DB.Query(`SELECT n.id,n.name,n.status,n.endpoint,COALESCE(m.cpu_pct,0),COALESCE(m.memory_used_mb,0),COALESCE(m.memory_total_mb,0),COALESCE(m.load1,0),COALESCE(m.disk_used_pct,0),COALESCE(m.disk_free_mb,0),COALESCE(m.uptime_seconds,0),m.created_at
 		FROM nodes n LEFT JOIN metric_samples m ON m.id=(SELECT id FROM metric_samples x WHERE x.node_id=n.id ORDER BY x.id DESC LIMIT 1) ORDER BY n.id`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())

@@ -127,6 +127,7 @@ func TestLiveNodeRouting(t *testing.T) {
 	}
 
 	serverPagesLive(t, l, admin, own, other, second, accountID)
+	ownValuesLive(t, l, admin, own, other, second)
 	mailNamesLive(t, l, admin, own, other, second, accountID)
 	newAccountsLive(t, l, admin, second)
 	importsLive(t, l, admin, own, other, second)
@@ -250,6 +251,7 @@ func panelOnlyLive(t *testing.T, l *liveTest, admin *person, own, other *limitsA
 	other.took("", "")
 	admin.want(200, "GET", "/api/mail/mailscanner", nil)
 	once("mail.mailscanner", 0, 1)
+	webServersLive(t, l, admin, own, other, local, second)
 	// The role stays, and the server that serves the reverse zones too.
 	var name, endpoint string
 	if err := l.s.Store.DB.QueryRow("SELECT name,endpoint FROM nodes WHERE id=?", local).Scan(&name, &endpoint); err != nil {

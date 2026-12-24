@@ -158,6 +158,9 @@ func skeletonOp(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		info, err := os.Lstat(path)
+		if os.IsNotExist(err) { // the panel sends a delete to every server; one may never have had it
+			return map[string]any{"path": str(payload, "path"), "deleted": true}, nil
+		}
 		if err != nil {
 			return nil, err
 		}

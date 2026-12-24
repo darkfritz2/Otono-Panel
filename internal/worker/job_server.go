@@ -12,38 +12,41 @@ import (
 
 	"otonopanel/v3/internal/notify"
 	"otonopanel/v3/internal/phprt"
+	"otonopanel/v3/internal/store"
 	"otonopanel/v3/internal/updatesched"
 )
 
 // jobPHPConfigure writes the server-wide php.ini settings of one PHP version.
 func (w *Worker) jobPHPConfigure(j *job) {
-	var endpoint string
-	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
+	call := map[string]any{"version": j.payload.Version, "handler": j.payload.Handler, "ini": j.payload.INI}
+	name := "php.configure:" + j.payload.Version + "/" + j.payload.Handler
+	_, endpoint, err := SettingServer(w.Store, name, "php.configure", call)
+	if err != nil {
 		j.fail(err.Error())
 		return
 	}
-	call := map[string]any{"version": j.payload.Version, "handler": j.payload.Handler, "ini": j.payload.INI}
 	if _, err := w.Agent.Call(endpoint, "php.configure", call); err != nil {
 		j.fail(err.Error())
 		return
 	}
-	w.toOtherServers(j, "php.configure:"+j.payload.Version+"/"+j.payload.Handler, "php.configure", call)
+	w.toOtherServers(j, name, "php.configure", call)
 	j.done()
 }
 
 // jobPHPExtension turns a PHP extension on or off for the whole server.
 func (w *Worker) jobPHPExtension(j *job) {
-	var endpoint string
-	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
+	call := map[string]any{"version": j.payload.Version, "handler": j.payload.Handler, "extension": j.payload.Extension, "enable": j.payload.Enable}
+	name := "php.extension:" + j.payload.Version + "/" + j.payload.Handler + "/" + j.payload.Extension
+	_, endpoint, err := SettingServer(w.Store, name, "php.extension", call)
+	if err != nil {
 		j.fail(err.Error())
 		return
 	}
-	call := map[string]any{"version": j.payload.Version, "handler": j.payload.Handler, "extension": j.payload.Extension, "enable": j.payload.Enable}
 	if _, err := w.Agent.Call(endpoint, "php.extension", call); err != nil {
 		j.fail(err.Error())
 		return
 	}
-	w.toOtherServers(j, "php.extension:"+j.payload.Version+"/"+j.payload.Handler+"/"+j.payload.Extension, "php.extension", call)
+	w.toOtherServers(j, name, "php.extension", call)
 	// Sites that load it per pool drop it (now on server-wide) or may load it again (now off).
 	_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',CONCAT('{"siteId":',site_id,'}') FROM site_php_settings WHERE extensions<>'[]'`)
 	j.done()
@@ -64,6 +67,10 @@ func (w *Worker) jobGeoIPUpdate(j *job) {
 	_ = w.Store.SetSetting("geoip.last_update", time.Now().UTC().Format(time.RFC3339))
 	if source, ok := result["url"].(string); ok {
 		_ = w.Store.SetSetting("geoip.last_source", source)
+	}
+	// Each server checks mail by country with a copy of its own.
+	if problems := SendToOthers(w.Store, w.Agent, "geoip.update", map[string]any{}); len(problems) > 0 {
+		j.log.agentLines([]string{"Not on every server: " + strings.Join(problems, "; ")}, -1)
 	}
 	_ = w.Store.Audit(0, "system", "geoip.updated", "geoip", "database", result)
 	j.done()
@@ -87,6 +94,15 @@ func (w *Worker) jobDriftCheck(j *job) {
 	j.done()
 }
 
+// queueStack queues a web stack switch of one server, and then of the next ones.
+func queueStack(st *store.Store, stack string, nodeID int64, next []int64, forAll bool) error {
+	raw, err := json.Marshal(map[string]any{"stack": stack, "nodeId": nodeID, "nextNodes": next, "forAll": forAll})
+	if err == nil {
+		_, err = st.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('web.stack','queued',?)", string(raw))
+	}
+	return err
+}
+
 // jobWebStack switches the server to another web stack and renders every live site for it.
 func (w *Worker) jobWebStack(j *job) {
 	// Engines each stack serves; the first is where other engines move.
@@ -95,6 +111,9 @@ func (w *Worker) jobWebStack(j *job) {
 	if engines == nil {
 		j.fail("unknown web stack")
 		return
+	}
+	if n := len(j.payload.NextNodes); n > 0 {
+		j.log.agentLines([]string{fmt.Sprintf("%d more server(s) follow, each only when the one before it is switched", n)}, -1)
 	}
 	nodeID, endpoint, local := j.payload.NodeID, "", false
 	if nodeID == 0 { // the panel's own server
@@ -221,6 +240,17 @@ func (w *Worker) jobWebStack(j *job) {
 			// Sites that show the suspended page: the switch leaves suspended sites out.
 			_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('web.pages','queued','{"mode":"existing"}')`)
 			_ = w.Store.Audit(0, "system", "web.stack.applied", "server", "", map[string]any{"node": nodeID, "stack": j.payload.Stack, "sites": len(sites), "movedToApache": len(moved), "notes": task["notes"]})
+			// Only now: a switch that failed must not go on to the next server.
+			if next := j.payload.NextNodes; len(next) > 0 {
+				if err := queueStack(w.Store, j.payload.Stack, next[0], next[1:], j.payload.ForAll); err != nil {
+					j.fail("this server is switched, but the next one could not be queued: " + err.Error())
+					return
+				}
+			} else if j.payload.ForAll {
+				if err := w.Store.SetSetting(store.CommonStackKey, j.payload.Stack); err != nil {
+					j.log.agentLines([]string{"Not kept for servers that join later: " + err.Error()}, -1)
+				}
+			}
 			j.done()
 			return
 		}

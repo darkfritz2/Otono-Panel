@@ -15,7 +15,7 @@ func (s *Server) getWAF(w http.ResponseWriter, r *http.Request, accountID int64)
 		writeError(w, 404, "not_found", "Account not found")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"enabled": enabled != 0, "mode": mode, "unavailable": s.wafOff()})
+	writeJSON(w, 200, map[string]any{"enabled": enabled != 0, "mode": mode, "unavailable": s.wafOff(s.accountNode(accountID))})
 }
 
 // saveWAF stores the switch and mode, then queues site.apply for every site of the account.

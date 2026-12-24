@@ -282,7 +282,7 @@ func main() {
 // client keys and the kept settings.
 func sealNodeSecrets(db *sql.DB) (int, error) {
 	done := 0
-	for _, t := range []struct{ table, id, column string }{{"nodes", "id", "agent_client_key"}, {"node_settings", "name", "payload"}} {
+	for _, t := range []struct{ table, id, column string }{{"nodes", "id", "agent_client_key"}, {"node_settings", "name", "payload"}, {"node_setting_servers", "id", "payload"}} {
 		rows, err := db.Query("SELECT " + t.id + "," + t.column + " FROM " + t.table + " WHERE " + t.column + "<>'' AND " + t.column + " NOT LIKE 'enc:v1:%'")
 		if err != nil {
 			return done, err

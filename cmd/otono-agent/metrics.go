@@ -126,13 +126,15 @@ func metricsSnapshot(payload map[string]any) (map[string]any, error) {
 		}
 	}
 	diskUsedPct, diskFreeMB := 0.0, int64(0)
-	if out, err := exec.Command("df", "-P", "/").Output(); err == nil {
+	if out, err := exec.Command("df", "-P", "/", "/home", "/var").Output(); err == nil {
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		if len(lines) > 1 {
-			fields := strings.Fields(lines[len(lines)-1])
-			if len(fields) >= 4 {
-				diskFreeMB = int64(parseKB(fields[3]) / 1024)
-				diskUsedPct, _ = strconv.ParseFloat(strings.TrimSuffix(fields[4], "%"), 64)
+		for _, line := range lines[1:] { // the fullest: /home and /var can be disks of their own
+			fields := strings.Fields(line)
+			if len(fields) < 5 {
+				continue
+			}
+			if used, err := strconv.ParseFloat(strings.TrimSuffix(fields[4], "%"), 64); err == nil && used > diskUsedPct {
+				diskUsedPct, diskFreeMB = used, int64(parseKB(fields[3])/1024)
 			}
 		}
 	}
@@ -144,7 +146,7 @@ func metricsSnapshot(payload map[string]any) (map[string]any, error) {
 	lastNetRx, lastNetTx = rx, tx
 	lastMetricAt = now
 	services := map[string]bool{}
-	for _, service := range []string{"nginx", "httpd", "php-fpm", "mariadb", "named", "postfix", "dovecot", "pure-ftpd", "sshd"} {
+	for _, service := range []string{"nginx", "httpd", "lshttpd", "php-fpm", "mariadb", "named", "postfix", "dovecot", "pure-ftpd", "sshd"} {
 		// Optional services (NGINX) that are not enabled are not reported, so they raise no alert.
 		if exec.Command("systemctl", "is-enabled", "--quiet", service).Run() != nil {
 			continue

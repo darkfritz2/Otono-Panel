@@ -1,6 +1,7 @@
 package main
 
-// Moving the server to new addresses (docs/IP_ADDRESSES.md), the part that touches the network.
+// Addresses on the network cards (docs/IP_ADDRESSES.md): adding and removing one, and moving the
+// server to new ones, the part that touches the network.
 // Losing the network is the worst case, so:
 //   - a new address is only ever added, next to the old ones; no connection is started again and
 //     no default route changes;
@@ -177,7 +178,7 @@ func promotesSecondaries(iface string) bool {
 	return false
 }
 
-// networkMove is the op network.move: {action: status|add|files|layout|remove|confirm|restore}.
+// networkMove is the op network.move: {action: status|attach|detach|add|files|layout|remove|confirm|restore}.
 func networkMove(payload map[string]any) (map[string]any, error) {
 	networkMoveMu.Lock()
 	defer networkMoveMu.Unlock()
@@ -188,6 +189,18 @@ func networkMove(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		return networkMoveStatus(addrs)
+	case "attach", "detach":
+		addrs, err := payloadAddrs(payload["addresses"])
+		if err != nil {
+			return nil, err
+		}
+		if len(addrs) == 0 {
+			return nil, errors.New("no address given")
+		}
+		if str(payload, "action") == "detach" {
+			return networkDetach(addrs[0])
+		}
+		return networkAttach(addrs, str(payload, "interface"), payload["force"] == true)
 	case "add":
 		pairs, err := payloadPairs(payload)
 		if err != nil {
@@ -344,51 +357,187 @@ func networkMoveStatus(addrs []netip.Addr) (map[string]any, error) {
 func networkMoveAdd(pairs [][2]netip.Addr) (map[string]any, error) {
 	added := []string{}
 	for _, pair := range pairs {
-		cards, _, _, dev, err := networkNow()
+		cards, routes, _, dev, err := networkNow()
+		if err == nil {
+			err = gatewayAmong(routes, []netip.Addr{pair[1]})
+		}
 		if err != nil {
 			return nil, err
 		}
 		iface := dev[pair[0].Is4()]
-		host := netip.PrefixFrom(pair[1], pair[1].BitLen())
-		live := false
 		for _, c := range cards {
 			if c.prefix.Addr() == pair[0] {
 				iface = c.iface
 			}
 		}
-		for _, c := range cards {
-			if c.prefix.Addr() == pair[1] {
-				iface, host, live = c.iface, c.prefix, true
-			}
-		}
-		fail := func(err error) (map[string]any, error) {
+		if err := putAddress(cards, pair[1], iface); err != nil {
 			return nil, fmt.Errorf("%s: %w (added: %s)", pair[1], err, strings.Join(added, ", "))
-		}
-		if iface == "" {
-			return fail(errors.New("no network card found for it"))
-		}
-		uuid, saved, err := nmProfile(iface)
-		if err != nil {
-			return fail(err)
-		}
-		// The profile first: when it refuses, the running card was not touched.
-		inProfile := slices.Contains(saved, host.String())
-		if !inProfile {
-			if err := nmModify(uuid, "+", host); err != nil {
-				return fail(err)
-			}
-		}
-		if !live {
-			if _, err := networkIP(map[string]any{"action": "add", "address": host.String(), "interface": iface, "keepSource": true}); err != nil {
-				if !inProfile {
-					_ = nmModify(uuid, "-", host)
-				}
-				return fail(err)
-			}
 		}
 		added = append(added, pair[1].String())
 	}
 	return map[string]any{"added": added}, nil
+}
+
+// putAddress saves an address in the NetworkManager profile of a card and puts it on the running
+// card. One that is on a card already is only saved, as it is there.
+func putAddress(cards []cardAddress, addr netip.Addr, iface string) error {
+	host, live := netip.PrefixFrom(addr, addr.BitLen()), false
+	for _, c := range cards {
+		if c.prefix.Addr() == addr {
+			iface, host, live = c.iface, c.prefix, true
+		}
+	}
+	if iface == "" {
+		return errors.New("no network card found for it")
+	}
+	uuid, saved, err := nmProfile(iface)
+	if err != nil {
+		return err
+	}
+	// The profile first: when it refuses, the running card was not touched.
+	inProfile := slices.Contains(saved, host.String())
+	if !inProfile {
+		if err := nmModify(uuid, "+", host); err != nil {
+			return err
+		}
+	}
+	if !live {
+		if _, err := networkIP(map[string]any{"action": "add", "address": host.String(), "interface": iface, "keepSource": true}); err != nil {
+			if !inProfile {
+				err = errors.Join(err, nmModify(uuid, "-", host))
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// networkAttach adds addresses to a card (iface "": the one connections leave from). An address
+// that another machine in the network answers for (inUse), or for which that could not be found out
+// (unchecked), is not added unless force is set: both machines would lose connections. The answer
+// then lists them and nothing was changed.
+func networkAttach(addrs []netip.Addr, iface string, force bool) (map[string]any, error) {
+	cards, routes, _, dev, err := networkNow()
+	if err != nil {
+		return nil, err
+	}
+	if err := gatewayAmong(routes, addrs); err != nil { // also with force
+		return nil, err
+	}
+	if iface != "" && !slices.ContainsFunc(cards, func(c cardAddress) bool { return c.iface == iface }) {
+		return nil, fmt.Errorf("this server has no network card %q with an address", iface)
+	}
+	card := func(addr netip.Addr) string {
+		if iface != "" {
+			return iface
+		}
+		return dev[addr.Is4()]
+	}
+	fresh := []netip.Addr{}
+	for _, addr := range addrs {
+		i := slices.IndexFunc(cards, func(c cardAddress) bool { return c.prefix.Addr() == addr })
+		if i < 0 {
+			fresh = append(fresh, addr)
+		} else if cards[i].dynamic {
+			return nil, fmt.Errorf("%s comes from DHCP or router announcements: it cannot be saved here", addr)
+		}
+	}
+	if !force {
+		inUse, unchecked := []string{}, []string{}
+		out, errs := arpingAll(fresh, card, "-D", "-c", "2", "-w", "2")
+		for i := range fresh {
+			if strings.Contains(strings.ToLower(out[i]), "reply from") { // it also exits with 1 then
+				inUse = append(inUse, fresh[i].String())
+			} else if errs[i] != nil {
+				unchecked = append(unchecked, fresh[i].String())
+			}
+		}
+		if len(inUse)+len(unchecked) > 0 {
+			return map[string]any{"added": []string{}, "inUse": inUse, "unchecked": unchecked}, nil
+		}
+	}
+	added := []string{}
+	for _, addr := range addrs {
+		if err := putAddress(cards, addr, card(addr)); err != nil {
+			return nil, fmt.Errorf("%s: %w (added: %s)", addr, err, strings.Join(added, ", "))
+		}
+		added = append(added, addr.String())
+	}
+	// The router may still send an address that moved here to the machine that had it before.
+	arpingAll(fresh, card, "-U", "-c", "1", "-w", "1")
+	return map[string]any{"added": added, "inUse": []string{}}, nil
+}
+
+// gatewayAmong refuses the gateway as an address of the server: it would take itself for the router
+// and reach nothing outside.
+func gatewayAmong(routes []ipRoute, addrs []netip.Addr) error {
+	for _, r := range routes {
+		if gw, err := netip.ParseAddr(r.Gateway); err == nil && slices.Contains(addrs, gw) {
+			return fmt.Errorf("%s is the gateway of this server: it can never be an address of the server itself", gw)
+		}
+	}
+	return nil
+}
+
+// arpingAll runs arping for each address at once and returns what each printed and its error.
+// shortcut: IPv4 only and best effort; add ndisc6 when IPv6 addresses move between servers.
+func arpingAll(addrs []netip.Addr, card func(netip.Addr) string, args ...string) ([]string, []error) {
+	out, errs := make([]string, len(addrs)), make([]error, len(addrs))
+	var wait sync.WaitGroup
+	for i, addr := range addrs {
+		if !addr.Is4() || card(addr) == "" {
+			continue
+		}
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			out[i], errs[i] = runFor(10*time.Second, "arping", append(slices.Clone(args), "-I", card(addr), addr.String())...)
+		}()
+	}
+	wait.Wait()
+	return out, errs
+}
+
+// networkDetach takes one address off its card and out of the saved profile. Everything the server
+// itself needs refuses it (removeProblem); who uses it in the panel is checked there.
+func networkDetach(addr netip.Addr) (map[string]any, error) {
+	cards, routes, sources, _, err := networkNow()
+	if err != nil {
+		return nil, err
+	}
+	if problem := removeProblem(cards, routes, sources, []netip.Addr{addr}, promotesSecondaries); problem != "" {
+		return nil, errors.New(problem)
+	}
+	// A service told to listen on it would not start again, sshd among them.
+	if m := addressMentions(mentionFiles(), []netip.Addr{addr}); len(m) > 0 {
+		return nil, fmt.Errorf("%s still names %s (line %v): change it first", m[0]["file"], addr, m[0]["line"])
+	}
+	own := cards[slices.IndexFunc(cards, func(c cardAddress) bool { return c.prefix.Addr() == addr })]
+	uuid, saved, err := nmProfile(own.iface)
+	if err != nil {
+		return nil, fmt.Errorf("%s was not removed, because it could return after a reboot: %w", addr, err)
+	}
+	gone := []netip.Prefix{}
+	back := func(err error) (map[string]any, error) {
+		for _, p := range gone {
+			err = errors.Join(err, nmModify(uuid, "+", p))
+		}
+		return nil, err
+	}
+	for _, text := range saved {
+		p, err := netip.ParsePrefix(text)
+		if err != nil || p.Addr() != addr {
+			continue
+		}
+		if err := nmModify(uuid, "-", p); err != nil {
+			return back(err)
+		}
+		gone = append(gone, p)
+	}
+	if _, err := networkIP(map[string]any{"action": "remove", "address": own.prefix.String(), "interface": own.iface}); err != nil {
+		return back(err)
+	}
+	return map[string]any{"removed": []string{addr.String()}}, nil
 }
 
 // ipRemovePending is an address removal that waits to be confirmed.

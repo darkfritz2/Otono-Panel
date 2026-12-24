@@ -15,6 +15,7 @@ var dnsOnlyOps = map[string]bool{
 	"node.ping": true, "node.update": true, "node.csr": true, "node.cert": true,
 	"panel.update.status": true, "metrics.snapshot": true, "server.logs": true,
 	"dns.public": true, "dns.cluster.info": true, "dns.cluster.follow": true,
+	"os.updates": true, "os.update": true, "os.reboot": true,
 }
 
 func dnsOnlyDenied(op string) error {

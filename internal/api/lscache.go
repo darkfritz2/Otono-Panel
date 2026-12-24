@@ -36,13 +36,13 @@ func lscacheInstead(stack string) string {
 }
 
 // lscacheSites lists the sites that can have a cache: those of one account, or with 0 every
-// active account's on this server. Aliases follow the site they show.
-func (s *Server) lscacheSites(accountID int64) ([]*lscacheSite, error) {
+// active account's on the server nodeID. Aliases follow the site they show.
+func (s *Server) lscacheSites(accountID, nodeID int64) ([]*lscacheSite, error) {
 	rows, err := s.Store.DB.Query(`SELECT s.id,s.domain,s.account_id,a.username,s.document_root,`+store.LSCacheOnSQL+`,`+store.LSCacheSiteSQL+`,
 		EXISTS(SELECT 1 FROM app_services p WHERE p.account_id=s.account_id AND p.domain=s.domain AND p.runtime IN ('node','python','ruby','container') AND p.port>0)
-		FROM sites s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=s.node_id AND (n.is_local=1 OR ?<>0)
+		FROM sites s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=s.node_id AND (?<>0 OR n.id=?)
 		WHERE a.status='active' AND s.status NOT IN ('suspended','terminated') AND s.site_type NOT IN ('redirect','alias') AND (?=0 OR s.account_id=?)
-		ORDER BY s.domain`, accountID, accountID, accountID)
+		ORDER BY s.domain`, accountID, nodeID, accountID, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -89,15 +89,19 @@ func (s *Server) lscacheWordPress(sites []*lscacheSite, accountID int64) error {
 }
 
 // lscacheList answers GET. withWordPress: the caller may also manage WordPress.
-func (s *Server) lscacheList(w http.ResponseWriter, accountID int64, withWordPress bool) {
-	stack := s.nodeStack(s.accountNode(accountID))
+func (s *Server) lscacheList(w http.ResponseWriter, accountID, nodeID int64, withWordPress bool) {
+	node := nodeID
+	if accountID != 0 {
+		node = s.accountNode(accountID)
+	}
+	stack := s.nodeStack(node)
 	result := map[string]any{"stack": stack, "stackLabel": stackLabels[stack], "available": true, "wordpress": withWordPress}
 	if reason := stackModulesOff(stack)["lscache"]; reason != "" { // administrators only: see accountLSCache
 		result["available"], result["reason"], result["instead"] = false, reason, lscacheInstead(stack)
 		writeJSON(w, 200, result)
 		return
 	}
-	sites, err := s.lscacheSites(accountID)
+	sites, err := s.lscacheSites(accountID, nodeID)
 	if err == nil && withWordPress {
 		err = s.lscacheWordPress(sites, accountID)
 	}
@@ -113,7 +117,11 @@ func (s *Server) lscacheList(w http.ResponseWriter, accountID int64, withWordPre
 		}
 	}
 	var endpoint string
-	err = s.Store.AccountEndpoint(accountID, &endpoint)
+	if accountID != 0 {
+		err = s.Store.AccountEndpoint(accountID, &endpoint)
+	} else {
+		err = s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=?", nodeID).Scan(&endpoint)
+	}
 	var status map[string]any
 	if err == nil {
 		status, err = s.Agent.Call(endpoint, "lscache", map[string]any{"action": "status", "domains": names})
@@ -142,12 +150,12 @@ func (s *Server) lscacheList(w http.ResponseWriter, accountID int64, withWordPre
 }
 
 // lscachePick returns the named sites; any other id ends the request.
-func (s *Server) lscachePick(w http.ResponseWriter, accountID int64, ids []int64) ([]*lscacheSite, bool) {
+func (s *Server) lscachePick(w http.ResponseWriter, accountID, nodeID int64, ids []int64) ([]*lscacheSite, bool) {
 	if len(ids) == 0 || len(ids) > lscacheMaxIDs {
 		writeError(w, 400, "validation_failed", "Choose between 1 and 1000 sites")
 		return nil, false
 	}
-	sites, err := s.lscacheSites(accountID)
+	sites, err := s.lscacheSites(accountID, nodeID)
 	if err != nil {
 		writeError(w, 500, "internal_error", "The sites could not be read")
 		return nil, false
@@ -170,7 +178,7 @@ func (s *Server) lscachePick(w http.ResponseWriter, accountID int64, ids []int64
 
 // lscacheSave turns the cache of sites on or off: {"sites":[ids],"enabled":true}. A site on the
 // same document root (an alias) shares the cache, so it changes too.
-func (s *Server) lscacheSave(w http.ResponseWriter, r *http.Request, accountID int64) {
+func (s *Server) lscacheSave(w http.ResponseWriter, r *http.Request, accountID, nodeID int64) {
 	var body struct {
 		Sites   []int64 `json:"sites"`
 		Enabled bool    `json:"enabled"`
@@ -178,7 +186,7 @@ func (s *Server) lscacheSave(w http.ResponseWriter, r *http.Request, accountID i
 	if !decode(w, r, &body) {
 		return
 	}
-	sites, ok := s.lscachePick(w, accountID, body.Sites)
+	sites, ok := s.lscachePick(w, accountID, nodeID, body.Sites)
 	if !ok {
 		return
 	}
@@ -246,7 +254,7 @@ func lscacheTarget(names []string) string {
 }
 
 // lscachePurge empties caches in a job: {"sites":[ids]} or {"all":true}.
-func (s *Server) lscachePurge(w http.ResponseWriter, r *http.Request, accountID int64) {
+func (s *Server) lscachePurge(w http.ResponseWriter, r *http.Request, accountID, nodeID int64) {
 	var body struct {
 		Sites []int64 `json:"sites"`
 		All   bool    `json:"all"`
@@ -256,18 +264,18 @@ func (s *Server) lscachePurge(w http.ResponseWriter, r *http.Request, accountID 
 	}
 	payload, target := map[string]any{}, "all"
 	if accountID == 0 && body.All {
-		payload["all"] = true
+		payload["all"], payload["nodeId"] = true, nodeID
 	} else {
 		var sites []*lscacheSite
 		if body.All {
 			var err error
-			if sites, err = s.lscacheSites(accountID); err != nil {
+			if sites, err = s.lscacheSites(accountID, nodeID); err != nil {
 				writeError(w, 500, "internal_error", "The sites could not be read")
 				return
 			}
 		} else {
 			var ok bool
-			if sites, ok = s.lscachePick(w, accountID, body.Sites); !ok {
+			if sites, ok = s.lscachePick(w, accountID, nodeID, body.Sites); !ok {
 				return
 			}
 		}
@@ -300,7 +308,7 @@ func (s *Server) lscachePurge(w http.ResponseWriter, r *http.Request, accountID 
 
 // lscachePlugin installs and activates the LiteSpeed Cache plugin, or switches it off, on
 // WordPress sites: {"apps":[ids],"enable":true}. One job per account works through its sites.
-func (s *Server) lscachePlugin(w http.ResponseWriter, r *http.Request, accountID int64) {
+func (s *Server) lscachePlugin(w http.ResponseWriter, r *http.Request, accountID, nodeID int64) {
 	var body struct {
 		Apps   []int64 `json:"apps"`
 		Enable bool    `json:"enable"`
@@ -312,13 +320,13 @@ func (s *Server) lscachePlugin(w http.ResponseWriter, r *http.Request, accountID
 		writeError(w, 400, "validation_failed", "Choose between 1 and 1000 WordPress sites")
 		return
 	}
-	marks, args := strings.TrimSuffix(strings.Repeat("?,", len(body.Apps)), ","), []any{accountID, accountID, accountID}
+	marks, args := strings.TrimSuffix(strings.Repeat("?,", len(body.Apps)), ","), []any{accountID, nodeID, accountID, accountID}
 	wanted := map[int64]bool{}
 	for _, id := range body.Apps {
 		wanted[id] = true
 		args = append(args, id)
 	}
-	rows, err := s.Store.DB.Query(`SELECT p.id,p.account_id,a.username FROM app_services p JOIN accounts a ON a.id=p.account_id JOIN nodes n ON n.id=a.node_id AND (n.is_local=1 OR ?<>0)
+	rows, err := s.Store.DB.Query(`SELECT p.id,p.account_id,a.username FROM app_services p JOIN accounts a ON a.id=p.account_id JOIN nodes n ON n.id=a.node_id AND (?<>0 OR n.id=?)
 		WHERE p.runtime='wordpress' AND p.status='active' AND a.status='active' AND (?=0 OR p.account_id=?) AND p.id IN (`+marks+`) ORDER BY p.account_id,p.app_root`, args...)
 	if err != nil {
 		writeError(w, 500, "internal_error", "The WordPress sites could not be read")
@@ -360,17 +368,27 @@ func (s *Server) lscachePlugin(w http.ResponseWriter, r *http.Request, accountID
 	writeJSON(w, 202, map[string]any{"ok": true, "queued": queued, "busy": busy})
 }
 
-// serverLSCache: GET and PATCH /api/server/lscache, every site of this server.
+// lscacheNode is the server an administrator's request is about (?node=).
+func (s *Server) lscacheNode(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	c, ok := s.chosenServer(w, r)
+	return c.id, ok
+}
+
+// serverLSCache: GET and PATCH /api/server/lscache, every site of the chosen server.
 func (s *Server) serverLSCache(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	if r.Method == http.MethodGet {
-		s.lscacheList(w, 0, true)
+	node, ok := s.lscacheNode(w, r)
+	if !ok {
 		return
 	}
-	if !s.moduleOff(w, 0, "lscache") {
-		s.lscacheSave(w, r, 0)
+	if r.Method == http.MethodGet {
+		s.lscacheList(w, 0, node, true)
+		return
+	}
+	if !s.nodeModuleOff(w, node, "lscache") {
+		s.lscacheSave(w, r, 0, node)
 	}
 }
 
@@ -379,8 +397,8 @@ func (s *Server) serverLSCachePurge(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	if !s.moduleOff(w, 0, "lscache") {
-		s.lscachePurge(w, r, 0)
+	if node, ok := s.lscacheNode(w, r); ok && !s.nodeModuleOff(w, node, "lscache") {
+		s.lscachePurge(w, r, 0, node)
 	}
 }
 
@@ -389,8 +407,8 @@ func (s *Server) serverLSCachePlugin(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	if !s.moduleOff(w, 0, "lscache") {
-		s.lscachePlugin(w, r, 0)
+	if node, ok := s.lscacheNode(w, r); ok && !s.nodeModuleOff(w, node, "lscache") {
+		s.lscachePlugin(w, r, 0, node)
 	}
 }
 
@@ -401,7 +419,7 @@ func (s *Server) accountLSCache(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != http.MethodGet {
-		s.lscacheSave(w, r, accountID)
+		s.lscacheSave(w, r, accountID, 0)
 		return
 	}
 	features, err := s.effectiveFeatures(accountID)
@@ -410,7 +428,7 @@ func (s *Server) accountLSCache(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g := grantOf(r)
-	s.lscacheList(w, accountID, features["wordpress_installer"] && (g == nil || g.has("apps")))
+	s.lscacheList(w, accountID, 0, features["wordpress_installer"] && (g == nil || g.has("apps")))
 }
 
 // accountLSCachePurge: POST /api/account/lscache/purge.
@@ -419,7 +437,7 @@ func (s *Server) accountLSCachePurge(w http.ResponseWriter, r *http.Request) {
 	if !ok || s.moduleOff(w, accountID, "lscache") {
 		return
 	}
-	s.lscachePurge(w, r, accountID)
+	s.lscachePurge(w, r, accountID, 0)
 }
 
 // accountLSCachePlugin: POST /api/account/lscache/plugin. It changes WordPress, so it also needs
@@ -432,5 +450,5 @@ func (s *Server) accountLSCachePlugin(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireAccountFeature(w, r, "lscache"); !ok || s.moduleOff(w, accountID, "lscache") {
 		return
 	}
-	s.lscachePlugin(w, r, accountID)
+	s.lscachePlugin(w, r, accountID, 0)
 }

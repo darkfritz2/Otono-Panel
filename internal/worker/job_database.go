@@ -6,17 +6,20 @@ import (
 	"encoding/json"
 )
 
-// jobDatabaseRemoteService opens or closes MariaDB to other hosts.
+// jobDatabaseRemoteService opens or closes MariaDB to other hosts, on every server with customers'
+// databases. The panel's own database stays closed when no account lives beside it.
 func (w *Worker) jobDatabaseRemoteService(j *job) {
-	var endpoint string
-	if err := w.Store.ControlEndpoint(&endpoint); err != nil {
+	const op = "database.remote-service"
+	call := map[string]any{"enabled": j.payload.Enabled}
+	_, endpoint, err := SettingServer(w.Store, op, op, call)
+	if err == nil {
+		_, err = w.Agent.Call(endpoint, op, call)
+	}
+	if err != nil {
 		j.fail(err.Error())
 		return
 	}
-	if _, err := w.Agent.Call(endpoint, "database.remote-service", map[string]any{"enabled": j.payload.Enabled}); err != nil {
-		j.fail(err.Error())
-		return
-	}
+	w.toOtherServers(j, op, op, call)
 	j.done()
 }
 

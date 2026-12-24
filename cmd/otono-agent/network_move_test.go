@@ -3,8 +3,10 @@ package main
 import (
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -258,6 +260,165 @@ func TestNetworkMoveNamespace(t *testing.T) {
 	if got := have(); !slices.Equal(got, before) || fileExists(ipRemoveState) {
 		t.Errorf("back: %v, before %v", got, before)
 	}
+}
+
+// TestNetworkAttachNamespace adds and removes an address on a virtual card, with a stand-in nmcli
+// that keeps the saved addresses in a file. Run it like TestNetworkMoveNamespace.
+func TestNetworkAttachNamespace(t *testing.T) {
+	if os.Getenv("OTONO_NETNS_TEST") == "" {
+		t.Skip("OTONO_NETNS_TEST not set")
+	}
+	own, err1 := os.Readlink("/proc/self/ns/net")
+	first, err2 := os.Readlink("/proc/1/ns/net")
+	if err1 != nil || err2 != nil || own == first {
+		t.Fatal("this is the server's own network: run it with unshare -n")
+	}
+	dir := t.TempDir()
+	profile, broken := filepath.Join(dir, "saved"), filepath.Join(dir, "broken")
+	const uuid = "2d2068e0-4025-4034-83a3-f216b9f6cae5"
+	script := `#!/bin/sh
+case "$*" in
+*GENERAL.CON-UUID*) echo ` + uuid + ` ;;
+*UUID,FILENAME*) echo ` + uuid + `:/etc/NetworkManager/system-connections/zz1.nmconnection ;;
+*ipv4.addresses,ipv6.addresses*) cat ` + profile + ` ;;
+*" +ipv"*) [ -e ` + broken + ` ] && { echo "Error: no"; exit 1; }; for a; do :; done; echo "$a" >> ` + profile + ` ;;
+*" -ipv"*) for a; do :; done; grep -vxF "$a" ` + profile + ` > ` + profile + `.new; mv ` + profile + `.new ` + profile + ` ;;
+esac
+`
+	for name, text := range map[string]string{"nmcli": script, "saved": "192.0.2.10/24\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	_, _ = runFor(10*time.Second, "ip", "link", "del", "zz0") // of the test above, in the same run
+	for _, args := range []string{
+		"link set lo up", "link add zz1 type veth peer name zz2", "link set zz1 up", "link set zz2 up",
+		"addr add 192.0.2.10/24 dev zz1", "route add default via 192.0.2.1 dev zz1",
+	} {
+		if out, err := runFor(10*time.Second, "ip", strings.Fields(args)...); err != nil {
+			t.Fatalf("ip %s: %s", args, out)
+		}
+	}
+	state := func() (string, string) { // on the card, saved
+		t.Helper()
+		list, _, _, _, err := networkNow()
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := []string{}
+		for _, c := range list {
+			live = append(live, c.prefix.String())
+		}
+		raw, err := os.ReadFile(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(live, " "), strings.Join(strings.Fields(string(raw)), " ")
+	}
+	expect := func(step, wantLive, wantSaved string) {
+		t.Helper()
+		if live, saved := state(); live != wantLive || saved != wantSaved {
+			t.Errorf("%s: on the card %q, saved %q; want %q and %q", step, live, saved, wantLive, wantSaved)
+		}
+	}
+	call := func(action, address string, more ...string) (map[string]any, error) {
+		p := map[string]any{"action": action, "addresses": []any{address}}
+		for _, m := range more {
+			if m == "force" {
+				p["force"] = true
+			} else {
+				p["interface"] = m
+			}
+		}
+		return networkMove(p)
+	}
+	const main = "192.0.2.10/24"
+	if out, err := call("attach", "192.0.2.20"); err != nil || len(out["inUse"].([]string)) != 0 {
+		t.Fatal(out, err)
+	}
+	expect("added", main+" 192.0.2.20/32", main+" 192.0.2.20/32")
+	if _, err := call("attach", "192.0.2.20"); err != nil {
+		t.Error("a second time:", err)
+	}
+	expect("added twice", main+" 192.0.2.20/32", main+" 192.0.2.20/32")
+	if _, _, sources, _, err := networkNow(); err != nil || !slices.Equal(sources, addrs("192.0.2.10")) {
+		t.Errorf("connections leave from %v: %v", sources, err)
+	}
+
+	// An address on the running card only, as from "ip addr add", is saved as it is.
+	if out, err := runFor(10*time.Second, "ip", "addr", "add", "192.0.2.21/24", "dev", "zz1"); err != nil {
+		t.Fatal(out)
+	}
+	if _, err := call("attach", "192.0.2.21"); err != nil {
+		t.Error(err)
+	}
+	if _, saved := state(); !strings.HasSuffix(saved, "192.0.2.21/24") {
+		t.Errorf("saved: %s", saved)
+	}
+	for _, a := range []string{"192.0.2.21", "192.0.2.20"} {
+		if _, err := call("detach", a); err != nil {
+			t.Error(err)
+		}
+	}
+	expect("removed", main, main)
+
+	// Refusals change nothing.
+	if _, err := call("detach", "192.0.2.10"); err == nil || !strings.Contains(err.Error(), "leave from") {
+		t.Error("the main address:", err)
+	}
+	if _, err := call("attach", "192.0.2.1", "force"); err == nil || !strings.Contains(err.Error(), "gateway") {
+		t.Error("the gateway:", err)
+	}
+	pair := []any{map[string]any{"from": "192.0.2.10", "to": "192.0.2.1"}}
+	if _, err := networkMove(map[string]any{"action": "add", "pairs": pair}); err == nil || !strings.Contains(err.Error(), "gateway") {
+		t.Error("the gateway as the new address of a move:", err)
+	}
+	if _, err := call("attach", "192.0.2.22", "zz9"); err == nil {
+		t.Error("a card that is not there was taken")
+	}
+	if err := os.WriteFile(broken, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call("attach", "192.0.2.22"); err == nil {
+		t.Error("an address was added without being saved")
+	}
+	expect("refused", main, main)
+	_ = os.Remove(broken)
+
+	// A check that does not run is not "free".
+	fake := filepath.Join(dir, "arping")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 2\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := call("attach", "192.0.2.22"); err != nil || !slices.Equal(out["unchecked"].([]string), []string{"192.0.2.22"}) {
+		t.Errorf("a failed check: %v %v", out, err)
+	}
+	expect("not checked", main, main)
+	_ = os.Remove(fake)
+
+	// Another machine has it: here the other end of the cable, in a network of its own.
+	if _, err := runFor(5*time.Second, "sh", "-c", "command -v arping"); err != nil {
+		t.Skip("no arping here")
+	}
+	neighbour := exec.Command("unshare", "-n", "sleep", "60")
+	if err := neighbour.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = neighbour.Process.Kill(); _ = neighbour.Wait() }()
+	time.Sleep(300 * time.Millisecond)
+	pid := strconv.Itoa(neighbour.Process.Pid)
+	if out, err := runFor(10*time.Second, "sh", "-c", "ip link set zz2 netns "+pid+" && nsenter -t "+pid+" -n sh -c 'ip link set zz2 up; ip addr add 192.0.2.30/24 dev zz2' && sleep 1"); err != nil {
+		t.Fatal(out)
+	}
+	if out, err := call("attach", "192.0.2.30"); err != nil || !slices.Equal(out["inUse"].([]string), []string{"192.0.2.30"}) {
+		t.Errorf("an address of another machine: %v %v", out, err)
+	}
+	expect("in use elsewhere", main, main)
+	if _, err := call("attach", "192.0.2.30", "force"); err != nil {
+		t.Error(err)
+	}
+	expect("forced", main+" 192.0.2.30/32", main+" 192.0.2.30/32")
 }
 
 func TestIPRemoveState(t *testing.T) {

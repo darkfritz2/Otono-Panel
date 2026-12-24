@@ -73,12 +73,14 @@ const resellerPath = (path) =>
     : path;
 
 // Which server a page is about (docs/REMOTE_NODES.md). serverPages: the pages that show one server
-// at a time and the requests that name it (?node=); everyServer: settings that all servers get;
-// panelOnly: pages about the panel's own server. The strip above the page says which one it is.
+// at a time and the requests that name it (?node=); commonPages: settings that all servers get, or
+// one server as its own; everyServer: settings without such a choice; panelOnly: pages about the
+// panel's own server. The strip above the page says which one it is.
 const serverPages = {
   services: /^\/api\/server\/(services|processes)\b/,
   serverlogs: /^\/api\/server\/logs\b/,
-  serverconfig: /^\/api\/server\/webstack$/,
+  serverconfig: /^\/api\/server\/(webstack|litespeed|nginx|nginx\/cache\/purge|log-retention|watchdog)(\?|$)/,
+  lscache: /^\/api\/server\/lscache\b/,
   phpstack: /^\/api\/php\/stack\b/,
   software: /^\/api\/server\/software\b/,
   mariadb: /^\/api\/server\/mariadb$/,
@@ -91,56 +93,103 @@ const serverPages = {
   mailqueue: /^\/api\/mail\/queue\b/,
   mailtracking: /^\/api\/mail\/tracking\b/,
   mailfilter: /^\/api\/(mailfilter|mail\/mailscanner)\b/,
+  ipaddresses: /^\/api\/server\/addresses\b/,
 };
-const everyServer = {
-  php: 'These settings apply to every server.',
-  mailserver:
-    'These settings apply to every server, except MailScanner and mail TLS: those cards are about the panel’s own server.',
+const commonPages = {
+  mailserver: /^\/api\/(mail\/(country-filter|smtp-checks|relay|scanners|mailscanner|tls)|server\/config\/postfix)\b/,
+  securitycenter: /^\/api\/security\/center\b/,
+  isolation: /^\/api\/security\/isolation$/,
+  crs: /^\/api\/security\/crs\b/,
 };
-const panelOnly = ['networking', 'csf', 'crs', 'ipaddresses', 'metrics', 'monitor'];
+// hostingPages: with a panel's server for the panel only, these leave it out: it has no sites and
+// no mailboxes to show.
+const hostingPages = [
+  'lscache',
+  'waf',
+  'redis',
+  'queries',
+  'mailqueue',
+  'mailtracking',
+  'mailfilter',
+  'mailserver',
+  'securitycenter',
+  'isolation',
+  'crs',
+];
+const everyServer = { php: 'These settings apply to every server.' };
+const panelOnly = ['networking', 'csf'];
 const serverPath = (path) =>
-  state.server && state.user?.role === 'admin' && serverPages[state.route]?.test(path)
+  state.server && state.user?.role === 'admin' && (serverPages[state.route] || commonPages[state.route])?.test(path)
     ? `${path}${path.includes('?') ? '&' : '?'}node=${state.server}`
     : path;
 
 // serverStrip: the server choice above a page, or a line that says which servers it is about.
 // Nothing with one server. It is outside #content, which every page draws anew.
 async function serverStrip(route) {
-  const choice = Object.hasOwn(serverPages, route);
+  const common = Object.hasOwn(commonPages, route);
+  const choice = common || Object.hasOwn(serverPages, route);
   const shown =
     state.user.role === 'admin' && (choice || Object.hasOwn(everyServer, route) || panelOnly.includes(route));
   // A failed list is an error of the page: without it the page would be about the wrong server.
-  const list = shown ? (await api('/api/nodes')).items.filter((n) => n.status !== 'joining' && n.role !== 'dns') : [];
+  let list = shown ? (await api('/api/nodes')).items.filter((n) => n.status !== 'joining' && n.role !== 'dns') : [];
   if (state.route !== route) return; // the user went on meanwhile
   document.getElementById('server-strip')?.remove();
   // A server that was removed must not leave its number behind: the next page would ask for it.
   if (shown && !list.some((n) => n.id === state.server && !n.isLocal)) state.server = 0;
-  if (list.length < 2) return;
+  // Where a save becomes the server's own setting, a choice made on another page does not count.
+  if ((common || route === 'serverconfig') && state.serverRoute !== route) state.server = 0;
+  const alone = list.some((n) => n.isLocal && n.role === 'panel') && list.length > 1; // the panel's server hosts nothing
+  if (alone && hostingPages.includes(route)) {
+    list = list.filter((n) => !n.isLocal);
+    if (!common && !state.server) {
+      state.server = list[0].id;
+      state.serverRoute = '';
+    }
+  } else if (list.length < 2) return;
   const strip = document.createElement('div');
   strip.id = 'server-strip';
   strip.className = 'content server-strip small'; // content: the page's own side margins
   if (choice) {
-    strip.innerHTML = `<label for="server-pick">Server</label><select id="server-pick">${list
+    strip.innerHTML = `<label for="server-pick">Server</label><select id="server-pick">${common ? '<option value="0">All servers</option>' : ''}${list
+      .filter((n) => !common || !n.isLocal)
       .map((n) => {
         const id = n.isLocal ? 0 : n.id;
-        const note = n.isLocal ? ' (the panel’s own)' : n.status === 'online' ? '' : ` (${n.status})`;
+        const note = n.isLocal
+          ? n.role === 'panel'
+            ? ' (the panel’s own, no sites)'
+            : ' (the panel’s own)'
+          : n.status === 'online'
+            ? ''
+            : ` (${n.status})`;
         return `<option value="${id}" ${id === state.server ? 'selected' : ''}>${esc(n.name + note)}</option>`;
       })
       .join('')}</select><span class="muted">${
-      route === 'serverconfig' && !state.server
-        ? 'The web server is the chosen server’s. Log retention and NGINX settings go to every server; the other cards are about the panel’s own.'
-        : 'This page shows and changes the chosen server.'
+      common
+        ? state.server
+          ? route === 'crs'
+            ? 'This page changes the chosen server only. Rules turned off here stay off when you change all servers.'
+            : 'What you save here is this server’s own setting: a change for all servers then leaves it alone. The Servers page lists such settings.'
+          : `Settings for all servers, shown as ${esc(list[0].name)} has them.${
+              route === 'mailserver'
+                ? `${alone ? ' Postfix and the mail relay are shown as the panel’s server has them.' : ''} MailScanner and mail TLS are one server’s: choose it here to see them for another one.`
+                : ''
+            }`
+        : route === 'serverconfig'
+          ? state.server
+            ? 'The web server and the watchdog are the chosen server’s. Log retention and NGINX settings saved here are this server’s own.'
+            : 'Web servers lists every server for accounts. The clock, log retention, NGINX settings, the skeleton and the configuration files go to all of them. The panel updates, the watchdog and the other cards are about the panel’s own server.'
+          : route === 'ipaddresses'
+            ? 'The list is the chosen server’s. A move to new addresses is about the panel’s own server.'
+            : 'This page shows and changes the chosen server.'
     }</span>`;
     strip.querySelector('select').onchange = (event) => {
       state.server = Number(event.target.value);
+      state.serverRoute = route;
       modalClose();
       renderPage();
     };
   } else {
     strip.textContent = everyServer[route] || 'This page is about the panel’s own server.';
-    // Its mail cards then show the first other server (store.SettingEndpoint).
-    if (route === 'mailserver' && list.some((n) => n.isLocal && n.role === 'panel'))
-      strip.textContent = `These settings apply to every server and are shown as ${list.find((n) => !n.isLocal).name} has them; Postfix and the mail relay as the panel’s server has them. MailScanner and mail TLS are about ${list.find((n) => !n.isLocal).name}.`;
   }
   document.getElementById('content')?.before(strip);
 }
@@ -962,15 +1011,11 @@ const NAV = {
       'network',
       'Networking',
       [
-        [
-          'networking',
-          'Hostname & resolvers',
-          'change hostname fqdn server name resolvers resolv.conf nameservers ip addresses alias',
-        ],
+        ['networking', 'Hostname & resolvers', 'change hostname fqdn server name resolvers resolv.conf nameservers'],
         [
           'ipaddresses',
           'IP addresses',
-          'reserve reserved ip move migrate migration new address renumber nameserver glue network card',
+          'add remove ip alias reserve reserved ip move migrate migration new address renumber nameserver glue network card',
         ],
         ['reversedns', 'Reverse DNS', 'ptr in-addr.arpa rdns'],
         ['nettools', 'Network tools', 'dns lookup traceroute'],
@@ -1628,6 +1673,7 @@ async function renderPage() {
   if (route !== state.route) {
     scrollTo(0, 0);
     modalClose();
+    state.serverRoute = ''; // a server's own settings are chosen anew on every visit
   }
   state.route = route;
   document.querySelectorAll('.nav').forEach((el) => {
@@ -1923,21 +1969,54 @@ async function renderAccounts(content) {
               renderPage();
             },
           ),
-        ip: () =>
+        ip: async () => {
+          // The addresses its own server has. Without an answer the address can still be typed.
+          const { items } = await api(`/api/server/addresses?node=${a.nodeId}`).catch(() => ({ items: [] }));
+          const free = items.filter((i) => i.interface && !i.address.includes(':') && !i.reserved);
+          if (free.length && !free.some((i) => i.address === a.ipAddress)) free.unshift({ address: a.ipAddress });
           openModal(
             'Change account IP',
             a.domain,
-            field('ipAddress', 'IPv4/IPv6 address', a.ipAddress || '127.0.0.1'),
+            (free.length
+              ? field(
+                  'ipAddress',
+                  'IPv4 address',
+                  a.ipAddress,
+                  'text',
+                  true,
+                  free.map((i) => ({
+                    value: i.address,
+                    label: !i.interface
+                      ? i.address
+                        ? `${i.address} (now, not offered on this server)`
+                        : 'Choose an address'
+                      : i.main
+                        ? `${i.address} (main address, shared)`
+                        : i.accountCount
+                          ? `${i.address} (${i.accountCount} ${i.accountCount === 1 ? 'account' : 'accounts'})`
+                          : `${i.address} (free)`,
+                  })),
+                )
+              : '') +
+              field(
+                'other',
+                free.length ? 'Or another IPv4 address, when a router in front of the server has it' : 'IPv4 address',
+                free.length ? '' : a.ipAddress,
+                'text',
+                !free.length,
+              ) +
+              '<p class="small muted">New addresses are added under Networking &gt; IP addresses.</p>',
             async (v) => {
               const { warning } = await api(`/api/accounts/${a.id}/action`, {
                 method: 'POST',
-                body: JSON.stringify({ action: 'change_ip', ipAddress: v.ipAddress }),
+                body: JSON.stringify({ action: 'change_ip', ipAddress: v.other || v.ipAddress }),
               });
               modalClose();
               toast('IP change queued', warning);
               renderPage();
             },
-          ),
+          );
+        },
         features: () =>
           openModal(
             `Feature list: ${a.domain}`,
@@ -4113,20 +4192,25 @@ function metricChart(items, key, label, suffix = '%') {
 
 // ---- Admin: metrics and monitoring (/metrics) ----------------------------------------------
 async function renderMetrics(content) {
-  const [latest, settings, history] = await Promise.all([
-    api('/api/metrics/latest'),
-    api('/api/monitoring/settings'),
-    api('/api/metrics?hours=24'),
-  ]);
+  const [latest, settings] = await Promise.all([api('/api/metrics/latest'), api('/api/monitoring/settings')]);
+  // One server's history at a time: the samples of several make no line.
+  const shown = latest.nodes.find((n) => n.nodeId === state.metricsNode) || latest.nodes[0];
+  const history = await api(`/api/metrics?hours=24&nodeId=${shown?.nodeId || 0}`);
   content.innerHTML = head(
     'Metrics',
     'Node CPU, memory, disk, load and monitoring events.',
     `<button class="btn" id="collect-metrics">Collect now</button>`,
   );
   content.innerHTML += `<div class="card" id="monitoring-settings" style="margin-bottom:14px"><h2>Monitoring settings</h2><div class="grid cols-4"><label class="small"><input type="checkbox" id="mon-enabled" ${settings.enabled ? 'checked' : ''}> Enabled</label>${field('mon-disk', 'Disk warn %', settings.diskWarnPct, 'number')}${field('mon-memory', 'Memory warn %', settings.memoryWarnPct, 'number')}${field('mon-retention', 'Retention days', settings.retentionDays, 'number')}</div><div class="grid cols-2" style="margin-top:8px">${field('mon-webhook', 'Alert webhook URL', settings.alertWebhook || '', 'text', false)}${field('mon-email', 'Alert email', settings.alertEmail || '', 'email', false)}</div><button class="btn primary" id="save-monitor">Save settings</button> <button class="btn" id="test-monitor">Send test alert</button></div>`;
+  if (latest.nodes.length > 1)
+    content.innerHTML += `<div class="field" style="max-width:320px"><label for="metrics-node">Charts of the server</label><select id="metrics-node">${latest.nodes.map((n) => `<option value="${n.nodeId}" ${n === shown ? 'selected' : ''}>${esc(n.name)}</option>`).join('')}</select></div>`;
   content.innerHTML += `<div class="grid cols-2" style="margin-bottom:14px">${metricChart(history.items, 'cpuPct', 'CPU history')}${metricChart(history.items, 'diskUsedPct', 'Disk history')}</div>`;
   content.innerHTML += `<div class="grid cols-3">${latest.nodes.map((n) => `<div class="card"><div style="display:flex;justify-content:space-between"><h2>${esc(n.name)}</h2>${badge(n.status)}</div><div class="small muted mono">${esc(n.endpoint)}</div><div class="stat">${n.cpuPct.toFixed(1)}% CPU</div><div class="small">${fmt(n.memoryUsedMb)} / ${fmt(n.memoryTotalMb)} MB memory<br>${n.diskUsedPct.toFixed(1)}% disk · ${fmt(n.diskFreeMb)} MB free<br>load ${n.load1.toFixed(2)} · uptime ${Math.floor(n.uptimeSeconds / 3600)}h</div></div>`).join('') || '<p class="muted">No nodes.</p>'}</div>`;
   content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Monitoring events</h2><div class="table-wrap"><table><thead><tr><th>Node</th><th>Severity</th><th>Kind</th><th>Message</th><th>Created</th><th>Resolved</th></tr></thead><tbody>${latest.events.map((e) => `<tr><td>${esc(e.node)}</td><td>${badge(e.severity)}</td><td>${esc(e.kind)}</td><td class="small">${esc(e.message)}</td><td class="small">${new Date(e.createdAt).toLocaleString()}</td><td class="small">${e.resolvedAt && e.resolvedAt !== '0001-01-01T00:00:00Z' ? new Date(e.resolvedAt).toLocaleString() : 'open'}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No events.</td></tr>'}</tbody></table></div></div>`;
+  content.querySelector('#metrics-node')?.addEventListener('change', (event) => {
+    state.metricsNode = Number(event.target.value);
+    renderPage();
+  });
   document.getElementById('collect-metrics').onclick = async () => {
     await api('/api/monitoring/collect', { method: 'POST' });
     toast('Metrics collected');
@@ -4175,10 +4259,19 @@ async function renderDatabases(content) {
     (isAdmin() ? api('/api/databases/stats') : Promise.reject()).catch(() => ({ sizes: {} })),
     api('/api/databases/phpmyadmin'),
   ]);
+  // Each server for accounts has a MariaDB of its own; the external database servers are shared.
+  const others = (pma.nodes || []).filter((n) => !n.isLocal);
+  const listed = data.servers.length ? data.servers : [{ id: 0, host: 'localhost' }];
+  const pmaServers = others.length
+    ? [
+        ...pma.nodes.map((n) => ({ id: 0, node: n.isLocal ? '' : n.id, name: n.name })),
+        ...listed.filter((s) => Number(s.id) !== 0),
+      ]
+    : listed;
   content.innerHTML = head(
     'Databases',
     'MariaDB/MySQL databases, remote grants.',
-    `${isAdmin() ? '<button class="btn" id="remote-mysql">Remote MySQL</button> ' : ''}<button class="btn primary" id="add-db">Create database</button> ${pma.installed ? (data.servers.length ? data.servers : [{ id: 0, host: 'localhost' }]).map((s) => `<button class="btn" data-pma="${esc(s.id)}">phpMyAdmin${data.servers.length > 1 ? `: ${esc(s.name || s.host)}` : ''}</button>`).join(' ') : ''}`,
+    `${isAdmin() ? '<button class="btn" id="remote-mysql">Remote MySQL</button> ' : ''}<button class="btn primary" id="add-db">Create database</button> ${pma.installed ? pmaServers.map((s) => `<button class="btn" data-pma="${esc(s.id)}" data-node="${esc(s.node || '')}">phpMyAdmin${pmaServers.length > 1 ? `: ${esc(s.name || s.host)}` : ''}</button>`).join(' ') : ''}`,
   );
   content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Database</th><th>User</th><th>Account</th><th>Engine</th><th>Host for your app</th><th>Charset</th><th>Size</th><th>Remote</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((d) => `<tr><td class="mono">${esc(d.name)}</td><td class="mono">${esc(d.username)}</td><td>${esc(d.account)}</td><td>${esc(d.engine)}</td><td class="mono small">${esc(d.host)}${d.tls ? '<div class="muted">with TLS</div>' : ''}</td><td>${esc(d.charset || 'utf8mb4')}</td><td>${stats.sizes?.[d.name] !== undefined ? stats.sizes[d.name] + ' MB' : '—'}</td><td class="small">${esc((d.remoteHosts || []).join(', ') || 'local')}</td><td>${badge(d.status)}</td><td><button class="btn sm" data-db-pass="${d.id}">Password</button> <button class="btn sm" data-db-remote="${d.id}">Remote</button> ${d.status === 'active' ? `<button class="btn sm" data-db-rename="${d.id}">Rename</button>` : ''} ${d.status === 'active' && d.engine !== 'postgres' ? `<button class="btn sm" data-db-repair="${d.id}">Check</button>` : ''} <button class="btn sm danger" data-delete-db="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="10" class="muted">No databases.</td></tr>'}</tbody></table></div><div id="db-users" style="margin-top:20px"></div>`;
   databaseUsersCard(document.getElementById('db-users'), isAdmin() ? accounts.items : []);
@@ -4205,9 +4298,12 @@ async function renderDatabases(content) {
     pmaButton.onclick = async () => {
       const tab = window.open('about:blank', '_blank');
       try {
-        const { url } = await api(`/api/databases/phpmyadmin/sso?server=${encodeURIComponent(pmaButton.dataset.pma)}`, {
-          method: 'POST',
-        });
+        const { url } = await api(
+          `/api/databases/phpmyadmin/sso?server=${encodeURIComponent(pmaButton.dataset.pma)}${pmaButton.dataset.node ? `&node=${encodeURIComponent(pmaButton.dataset.node)}` : ''}`,
+          {
+            method: 'POST',
+          },
+        );
         if (tab) {
           tab.opener = null;
           tab.location = url;
@@ -6053,11 +6149,10 @@ async function renderShellAccess(content) {
 async function renderServerAdmin(content, section = 'all') {
   const want = (s) => section === 'all' || section === s;
   const none = Promise.resolve({ items: [] });
-  const [services, processes, network, ips, clusters, bandwidth] = await Promise.all([
+  const [services, processes, network, clusters, bandwidth] = await Promise.all([
     want('services') ? api('/api/server/services') : none,
     want('services') ? api('/api/server/processes') : none,
     want('networking') ? api('/api/server/network') : Promise.resolve({}),
-    want('networking') ? api('/api/server/ips') : none,
     want('dnscluster') ? api('/api/server/dns-clusters') : none,
     want('bandwidth') ? api('/api/server/bandwidth') : none,
   ]);
@@ -6065,7 +6160,7 @@ async function renderServerAdmin(content, section = 'all') {
     all: ['Server admin', 'Services, processes, hostname, resolvers, IP addresses, DNS cluster and bandwidth.'],
     networking: [
       'Hostname & resolvers',
-      'The server name, the DNS resolvers it uses, the nameservers given to new accounts, and its IP addresses.',
+      'The server name, the DNS resolvers it uses, the nameservers given to new accounts. Its addresses are under IP addresses.',
     ],
     services: ['Service manager', 'Service status and restart, and running processes.'],
     dnscluster: ['DNS cluster', 'Other name servers that keep a copy of this server’s DNS zones.'],
@@ -6103,8 +6198,6 @@ async function renderServerAdmin(content, section = 'all') {
           `<tr><td>${p.pid}</td><td>${esc(p.user)}</td><td>${esc(p.cpu)}</td><td>${esc(p.mem)}</td><td class="mono small">${esc(p.command)}</td><td><button class="btn sm danger" data-kill="${p.pid}">Kill</button></td></tr>`,
       )
       .join('')}</tbody></table></div></div>`;
-  if (want('networking'))
-    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>IP addresses</h2><div class="table-wrap"><table><thead><tr><th>Address</th><th>Interface</th><th></th></tr></thead><tbody>${(ips.items || []).map((i) => `<tr><td class="mono">${esc(i.address)}</td><td>${esc(i.interface)}</td><td><button class="btn sm danger" data-ip-delete="${i.id}">Remove</button></td></tr>`).join('') || '<tr><td colspan="3" class="muted">No managed IPs.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-ip" style="margin-top:8px">Add IP alias</button></div>`;
   if (want('dnscluster'))
     content.innerHTML += `<div class="card" style="margin-top:14px"><h2>DNS cluster</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Peer</th><th>Status</th><th></th></tr></thead><tbody>${(clusters.items || []).map((c) => `<tr><td>${esc(c.name)}</td><td class="mono small">${esc(c.peer)}</td><td>${badge(c.status)}${c.lastError ? `<div class="small muted">${esc(c.lastError)}</div>` : ''}</td><td><button class="btn sm" data-cluster-test="${c.id}">Test</button> <button class="btn sm danger" data-cluster-delete="${c.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No peers.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-cluster" style="margin-top:8px">Add peer</button>${clusters.public === false ? `<p class="small" style="margin-top:14px">The name server answers only this server now, so no peer can copy a zone and nobody can look one up.</p><button class="btn sm" id="dns-public">Answer the internet</button>` : ''}${clusters.copies ? `<p class="small" style="margin-top:14px">The servers of this panel (Servers page) copy each other’s zones by themselves: each answers for every domain. They need no entry here.</p>${clusters.hidden?.length ? `<p class="small"><strong>Not copied:</strong> the zones on ${esc(clusters.hidden.join(', '))}. A server needs a public address before others can copy its zones.</p>` : ''}` : ''}${
       (clusters.servers || []).some((n) => n.dnsOnly)
@@ -6191,34 +6284,6 @@ async function renderServerAdmin(content, section = 'all') {
     });
     toast('Nameservers saved');
   };
-  (document.getElementById('add-ip') || {}).onclick = () =>
-    openModal(
-      'Add server IP alias',
-      'Adds an address to one of the server’s network interfaces.',
-      field('address', 'IP address (192.0.2.10, 192.0.2.10/24, 192.0.2.10-20 or 2001:db8::10/64)', '') +
-        field(
-          'interface',
-          'Interface',
-          (ips.interfaces || []).find((n) => n !== 'lo') || 'lo',
-          'text',
-          true,
-          (ips.interfaces || ['lo']).map((n) => ({ value: n, label: n === 'lo' ? 'lo (local only)' : n })),
-        ),
-      async (v) => {
-        await api('/api/server/ips', { method: 'POST', body: JSON.stringify(v) });
-        toast('IP added');
-        renderPage();
-      },
-    );
-  document.querySelectorAll('[data-ip-delete]').forEach(
-    (b) =>
-      (b.onclick = async () => {
-        if (!confirm('Remove this IP address?')) return;
-        await api(`/api/server/ips/${b.dataset.ipDelete}`, { method: 'DELETE' });
-        toast('IP removed');
-        renderPage();
-      }),
-  );
   (document.getElementById('add-cluster') || {}).onclick = () =>
     openModal(
       'Add DNS cluster peer',
@@ -7851,6 +7916,18 @@ async function renderCRS(content) {
     buttons.push(button(s.enabled ? 'disable' : 'enable', s.enabled ? 'Disable' : 'Enable'));
     if (s.previous && s.enabled) buttons.push(button('previous', `Go back to ${s.previous}`));
   }
+  // With several servers the buttons act on all of them, or on the one chosen above the page.
+  const servers =
+    (s.servers || []).length > 1 || s.noServer
+      ? `<div class="table-wrap"><table><thead><tr><th>Server</th><th>Web server</th><th>Rules</th></tr></thead><tbody>${(
+          s.servers || []
+        )
+          .map(
+            (v) =>
+              `<tr><td>${esc(v.name)}</td><td>${esc(v.label)}</td><td class="small">${v.problem ? esc(v.problem) : `${badge(v.status.installed ? (v.status.enabled ? 'active' : 'disabled') : 'not installed')} ${esc(v.status.version || '')}`}</td></tr>`,
+          )
+          .join('')}</tbody></table></div>`
+      : '';
   content.innerHTML = head(
     'OWASP Core Rule Set',
     'Generic attack rules (SQL injection, XSS, path traversal, …) for ModSecurity.',
@@ -7859,10 +7936,11 @@ async function renderCRS(content) {
     ${s.source === 'package' ? '<p class="small">These rules are the older package of the distribution. Installing the newest version replaces it.</p>' : ''}
     <p class="small muted">${s.checkedAt ? `Last check: ${esc(new Date(s.checkedAt).toLocaleString())}.` : 'Not checked for a newer version yet.'}</p>
     ${s.checkError ? `<p class="error">${esc(s.checkError)}</p>` : ''}
-    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap">${buttons.join('')}</div>
+    ${servers}
+    ${s.noServer ? '' : `<div class="actions" style="justify-content:flex-start;flex-wrap:wrap">${buttons.join('')}</div>`}
     <p class="small muted">The rules apply only to sites whose WAF mode is On (blocking) or Detection only (log). Start with Detection only and check the logs for false positives before blocking.</p>
     ${s.customDir ? `<p class="small muted">Your own settings and exceptions: <span class="mono">${esc(s.customDir)}</span>. Updates leave them alone.</p>` : ''}</div>
-    <form class="card" id="crs-settings"><h2>Updates</h2>
+    <form class="card" id="crs-settings" ${state.server ? 'hidden' : ''}><h2>Updates</h2>
     ${field('channel', 'Version', s.channel, 'text', true, [
       { value: 'lts', label: 'Long-term support: security fixes, few surprises' },
       { value: 'latest', label: 'Latest: new rules first, more false positives possible' },

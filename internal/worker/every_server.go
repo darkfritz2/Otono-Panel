@@ -27,10 +27,14 @@ var everyServerWait = 25 * time.Second
 type settingsNode struct {
 	id                             int64
 	name, endpoint, stack, phpList string
+	local                          bool
 }
 
 // takes reports whether a server has what a setting is about: a PHP version, or NGINX.
 func (n settingsNode) takes(op string, payload map[string]any) bool {
+	if n.local { // its web stack and PHP versions are not in its row; the caller asked it already
+		return true
+	}
 	switch op {
 	case "php.configure", "php.extension", "php.fpm.global":
 		handler, _ := payload["handler"].(string)
@@ -45,7 +49,12 @@ func (n settingsNode) takes(op string, payload map[string]any) bool {
 }
 
 func otherServers(st *store.Store, where string, args ...any) ([]settingsNode, error) {
-	rows, err := st.DB.Query("SELECT id,name,endpoint,web_stack,php_runtimes FROM nodes WHERE is_local=0 AND role<>'dns' AND ("+where+") ORDER BY id", args...)
+	return settingsNodes(st, "is_local=0 AND ("+where+")", args...)
+}
+
+// settingsNodes are the servers for accounts, the panel's own included.
+func settingsNodes(st *store.Store, where string, args ...any) ([]settingsNode, error) {
+	rows, err := st.DB.Query("SELECT id,name,endpoint,web_stack,php_runtimes,is_local FROM nodes WHERE role<>'dns' AND ("+where+") ORDER BY id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +62,7 @@ func otherServers(st *store.Store, where string, args ...any) ([]settingsNode, e
 	var nodes []settingsNode
 	for rows.Next() {
 		var n settingsNode
-		if err := rows.Scan(&n.id, &n.name, &n.endpoint, &n.stack, &n.phpList); err != nil {
+		if err := rows.Scan(&n.id, &n.name, &n.endpoint, &n.stack, &n.phpList, &n.local); err != nil {
 			return nil, err
 		}
 		nodes = append(nodes, n)
@@ -66,7 +75,12 @@ func otherServers(st *store.Store, where string, args ...any) ([]settingsNode, e
 // replaces it. It returns what to tell the administrator, one line per server that did not
 // take it (nil when all did, or there is only one server).
 func ToOtherServers(st *store.Store, a agent.Client, name, op string, payload map[string]any) []string {
-	return SendToOthers(st, a, op, KeepSetting(st, name, op, payload))
+	payload = KeepSetting(st, name, op, payload)
+	// The first server took it before this: the one SettingServer named to the caller.
+	if first, _, err := SettingServer(st, name, op, payload); err == nil {
+		NoteFirst(st, first, name, op)
+	}
+	return SendToOthers(st, a, op, payload, name)
 }
 
 // keptWhenOmitted: the fields a save may leave out (an empty relay password counts as that).
@@ -74,6 +88,23 @@ var keptWhenOmitted = map[string][]string{
 	"mail.relay":      {"password"},
 	"mail.smtpchecks": {"tlsAuthOnly", "srs", "outgoingSpamScan", "autoHold"},
 	"mail.scanners":   {"spam", "antivirus"},
+	// The isolation page changes one of the two at a time.
+	"security.isolation": {"hidepid", "tmp"},
+	"server.time.set":    {"timezone", "servers"},
+}
+
+// doneOnce: the fields that are an action, not a value to send again to a server that was away.
+var doneOnce = map[string][]string{"security.isolation": {"homes"}, "server.time.set": {"syncNow"}}
+
+// OnlyAction reports whether a save changes nothing that is kept: it only does something once.
+func OnlyAction(op string, payload map[string]any) bool {
+	actions := doneOnce[op]
+	for key := range payload {
+		if !slices.Contains(actions, key) {
+			return false
+		}
+	}
+	return len(actions) > 0
 }
 
 // KeepSetting stores a setting for servers that are away or join later, and returns the
@@ -82,11 +113,7 @@ func KeepSetting(st *store.Store, name, op string, payload map[string]any) map[s
 	payload = maps.Clone(payload)
 	// What a save leaves out means "as it was", which another server cannot know.
 	if _, earlier, err := loadSetting(st, name); err == nil {
-		for _, key := range keptWhenOmitted[op] {
-			if v, sent := payload[key]; (!sent || v == "") && earlier[key] != nil {
-				payload[key] = earlier[key]
-			}
-		}
+		fillOmitted(op, payload, earlier)
 	}
 	if err := keepSetting(st, name, op, payload); err != nil {
 		log.Printf("setting %s for the other servers: %v", name, err)
@@ -94,8 +121,20 @@ func KeepSetting(st *store.Store, name, op string, payload map[string]any) map[s
 	return payload
 }
 
-// SendToOthers sends a setting to the servers that are online.
-func SendToOthers(st *store.Store, a agent.Client, op string, payload map[string]any) []string {
+// fillOmitted takes the fields a save may leave out from the earlier value.
+func fillOmitted(op string, payload, earlier map[string]any) {
+	for _, key := range keptWhenOmitted[op] {
+		if v, sent := payload[key]; (!sent || v == "") && earlier[key] != nil {
+			payload[key] = earlier[key]
+		}
+	}
+}
+
+// SendToOthers sends a setting to the servers that are online. names are the kept settings it
+// carries, for what each server did with it (none for a command); a server with its own value of
+// a setting is left out. Several names are the Postfix settings, whose own values are left out
+// one by one.
+func SendToOthers(st *store.Store, a agent.Client, op string, payload map[string]any, names ...string) []string {
 	nodes, err := otherServers(st, "status='online'")
 	if err != nil {
 		return []string{"The other servers could not be read: " + err.Error()}
@@ -107,14 +146,34 @@ func SendToOthers(st *store.Store, a agent.Client, op string, payload map[string
 	answers := make(chan answer, len(nodes))
 	waiting := map[string]bool{}
 	var first string // the server that has just taken it: not the panel's own when that lacks the service
-	_ = st.SettingEndpoint(op, payload, &first)
+	if len(names) == 0 {
+		_ = st.SettingEndpoint(op, payload, &first)
+	} else if _, endpoint, err := SettingServer(st, names[0], op, payload); err == nil {
+		first = endpoint
+	}
+	saved := map[string]time.Time{}
+	for _, name := range names {
+		saved[name], _ = savedAt(st, name)
+	}
 	for _, n := range nodes {
 		if n.endpoint == first || !n.takes(op, payload) {
+			continue
+		}
+		mine, payload := names, payload
+		if op == "config.postfix" {
+			mine, payload = postfixFor(st, n.id, payload)
+		} else if len(names) > 0 && HasOwn(st, n.id, names[0]) {
+			mine = nil
+		}
+		if len(names) > 0 && len(mine) == 0 {
 			continue
 		}
 		waiting[n.name] = true
 		go func() {
 			_, err := a.Call(n.endpoint, op, payload)
+			for _, name := range mine {
+				noteSetting(st, n.id, name, op, saved[name], err)
+			}
 			if err != nil {
 				log.Printf("%s on the server %s: %v", op, n.name, err)
 			}
@@ -141,6 +200,22 @@ func SendToOthers(st *store.Store, a agent.Client, op string, payload map[string
 	return problems
 }
 
+// PostfixName is the name one Postfix setting is kept under.
+func PostfixName(key string) string { return "config.postfix:" + key }
+
+// postfixFor leaves out the Postfix settings a server has its own value of.
+func postfixFor(st *store.Store, nodeID int64, payload map[string]any) (names []string, left map[string]any) {
+	settings, _ := payload["settings"].(map[string]any)
+	mine := map[string]any{}
+	for key, value := range settings {
+		if name := PostfixName(key); !HasOwn(st, nodeID, name) {
+			mine[key] = value
+			names = append(names, name)
+		}
+	}
+	return names, map[string]any{"action": payload["action"], "settings": mine}
+}
+
 // toOtherServers is ToOtherServers for a job: a server that did not take the setting is named
 // in the job's log, and gets it again when it comes back.
 func (w *Worker) toOtherServers(j *job, name, op string, payload map[string]any) {
@@ -150,17 +225,28 @@ func (w *Worker) toOtherServers(j *job, name, op string, payload map[string]any)
 }
 
 func keepSetting(st *store.Store, name, op string, payload map[string]any) error {
-	if !security.TOTPKeyLoaded() && payload["password"] != nil { // it would lie in the database in clear
-		payload = maps.Clone(payload)
-		delete(payload, "password")
-	}
-	raw, err := json.Marshal(payload)
+	raw, err := sealSetting(op, payload)
 	if err != nil {
 		return err
 	}
 	_, err = st.DB.Exec(`INSERT INTO node_settings(name,op,payload) VALUES (?,?,?)
-		ON DUPLICATE KEY UPDATE op=VALUES(op),payload=VALUES(payload),updated_at=UTC_TIMESTAMP(3)`, name, op, security.SealNodeKey(string(raw)))
+		ON DUPLICATE KEY UPDATE op=VALUES(op),payload=VALUES(payload),updated_at=UTC_TIMESTAMP(3)`, name, op, raw)
 	return err
+}
+
+func sealSetting(op string, payload map[string]any) (string, error) {
+	payload = maps.Clone(payload)
+	for _, key := range doneOnce[op] {
+		delete(payload, key)
+	}
+	if !security.TOTPKeyLoaded() && payload["password"] != nil { // it would lie in the database in clear
+		delete(payload, "password")
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	return security.SealNodeKey(string(raw)), nil
 }
 
 func loadSetting(st *store.Store, name string) (op string, payload map[string]any, err error) {
@@ -253,7 +339,8 @@ func seedSettings(st *store.Store, a agent.Client) (notes []string) {
 		}
 	}
 	versions := []string{}
-	if rows, err := st.DB.Query("SELECT version FROM php_versions WHERE handler='fpm' ORDER BY version"); err == nil {
+	if panelOnly { // what the panel's own PHP has is not meant for sites
+	} else if rows, err := st.DB.Query("SELECT version FROM php_versions WHERE handler='fpm' ORDER BY version"); err == nil {
 		for rows.Next() {
 			var version string
 			if rows.Scan(&version) == nil && !kept("php.fpm.global:"+version) {
@@ -290,7 +377,7 @@ func seedSettings(st *store.Store, a agent.Client) (notes []string) {
 // replaying keeps two replays from running on one server at a time.
 var replaying sync.Map
 
-// ReplaySettings sends a server every kept setting, oldest first. One it refuses is logged
+// ReplaySettings sends a server every kept setting, or its own value, oldest first. One it refuses is logged
 // and does not stop the others.
 func ReplaySettings(st *store.Store, a agent.Client, nodeID int64) (problems []string) {
 	if _, busy := replaying.LoadOrStore(nodeID, true); busy {
@@ -302,7 +389,8 @@ func ReplaySettings(st *store.Store, a agent.Client, nodeID int64) (problems []s
 		return nil
 	}
 	names := []string{}
-	rows, err := st.DB.Query("SELECT name FROM node_settings ORDER BY updated_at,name")
+	rows, err := st.DB.Query(`SELECT name FROM (SELECT name,updated_at AS saved FROM node_settings
+		UNION ALL SELECT name,saved_at FROM node_setting_servers WHERE node_id=? AND payload<>'') k GROUP BY name ORDER BY MIN(saved),name`, nodeID)
 	if err != nil {
 		log.Printf("settings for the server %s: %v", nodes[0].name, err)
 		return []string{"The settings could not be read: " + err.Error()}
@@ -315,11 +403,7 @@ func ReplaySettings(st *store.Store, a agent.Client, nodeID int64) (problems []s
 	}
 	rows.Close()
 	for _, name := range names {
-		op, payload, err := loadSetting(st, name)
-		if err == nil && nodes[0].takes(op, payload) {
-			_, err = a.Call(nodes[0].endpoint, op, payload)
-		}
-		if err != nil {
+		if err := sendKept(st, a, nodes[0], name); err != nil {
 			log.Printf("setting %s on the server %s: %v", name, nodes[0].name, err)
 			problems = append(problems, "Not taken by this server: "+name+": "+err.Error())
 		}
@@ -335,19 +419,40 @@ func ReplaySettings(st *store.Store, a agent.Client, nodeID int64) (problems []s
 	return problems
 }
 
-// StoreNodePHP stores which PHP runtimes a php.stack status names.
+// AddPHPVersion lists a runtime on the PHP versions page, with the settings of the system's PHP. It
+// reports whether the runtime was new there.
+func AddPHPVersion(st *store.Store, version, handler string) bool {
+	rt, err := phprt.Get(version, handler)
+	if err != nil {
+		return false
+	}
+	res, err := st.DB.Exec(`INSERT IGNORE INTO php_versions(version,handler,fpm_binary,fpm_service,ini_path,extensions,ini,is_default)
+		VALUES (?,?,?,?,?,'[]',COALESCE((SELECT ini FROM php_versions p WHERE p.version=? AND p.handler='fpm'),'{}'),0)`,
+		version, handler, rt.Binary, rt.Service, rt.INIPath(), phprt.SystemVersion)
+	if err != nil {
+		return false
+	}
+	added, _ := res.RowsAffected()
+	return added == 1
+}
+
+// StoreNodePHP stores which PHP runtimes a php.stack status names. With a panel's server for the
+// panel only, the PHP versions page lists what the servers for accounts have.
 func StoreNodePHP(st *store.Store, nodeID int64, status map[string]any) {
 	installed, ok := status["installed"].([]any)
 	if !ok {
 		return
 	}
-	runtimes := []string{}
+	runtimes, list := []string{}, st.PanelOnly()
 	for _, item := range installed {
 		m, _ := item.(map[string]any)
 		version, _ := m["version"].(string)
 		handler, _ := m["handler"].(string)
 		if version != "" && handler != "" {
 			runtimes = append(runtimes, version+"/"+handler)
+			if list {
+				AddPHPVersion(st, version, handler)
+			}
 		}
 	}
 	_, _ = st.DB.Exec("UPDATE nodes SET php_runtimes=? WHERE id=?", strings.Join(runtimes, ","), nodeID)
@@ -366,6 +471,43 @@ func ConfigureNodePHP(st *store.Store, a agent.Client, endpoint, version, handle
 	}
 	_, err := a.Call(endpoint, "php.configure", map[string]any{"version": version, "handler": handler, "ini": ini})
 	return err
+}
+
+// likeTheOthers gives a server that has just joined what the others got by an action, not by a
+// setting: the country database (the mail rules by country need it) and the OWASP rule set.
+func (w *Worker) likeTheOthers(j *job, n settingsNode) {
+	if last, _ := w.Store.Setting("geoip.last_update", "").(string); last != "" {
+		if _, err := w.Agent.Call(n.endpoint, "geoip.update", map[string]any{}); err != nil {
+			j.log.agentLines([]string{"Country database: " + err.Error()}, -1)
+		}
+	}
+	if on, _ := w.Store.Setting(store.CommonCRSKey, false).(bool); on && !strings.HasPrefix(n.stack, "openlitespeed") {
+		channel, _ := w.Store.Setting("waf.crs.channel", "").(string)
+		if _, err := w.Agent.Call(n.endpoint, "waf.crs", map[string]any{"action": "install", "channel": channel}); err != nil {
+			j.log.agentLines([]string{"ModSecurity and its rules: " + err.Error()}, -1)
+		}
+	}
+}
+
+// commonStack gives a server that has just joined the web server chosen for all of them. One
+// that has sites already (it joined before) is switched by the administrator only.
+func (w *Worker) commonStack(j *job, n settingsNode) {
+	common, _ := w.Store.Setting(store.CommonStackKey, "").(string)
+	if common == "" {
+		return
+	}
+	var stack string
+	var sites, busy int
+	err := w.Store.DB.QueryRow(`SELECT web_stack,(SELECT COUNT(*) FROM sites WHERE node_id=n.id),
+		(SELECT COUNT(*) FROM jobs WHERE type='web.stack' AND status IN ('queued','running')) FROM nodes n WHERE id=?`, n.id).Scan(&stack, &sites, &busy)
+	if err == nil && sites == 0 && busy == 0 && stack != common {
+		err = queueStack(w.Store, common, n.id, nil, false)
+	}
+	if err != nil {
+		j.log.agentLines([]string{"The web server chosen for all servers was not set here: " + err.Error()}, -1)
+	} else if busy > 0 && stack != common {
+		j.log.agentLines([]string{"Another web server switch is running: choose this server's web server under Server configuration"}, -1)
+	}
 }
 
 // jobNodePHP makes a server that has just joined like the panel's own: its PHP-FPM versions,
@@ -434,8 +576,10 @@ func (w *Worker) jobNodePHP(j *job) {
 				problems = append(problems, "settings of PHP "+version+": "+err.Error())
 			}
 		}
+		w.likeTheOthers(j, n)
 		j.log.agentLines(ReplaySettings(w.Store, w.Agent, n.id), -1)
 		QueueServerCertificates(w.Store, w.Agent, "id=?", n.id)
+		w.commonStack(j, n)
 		if len(problems) > 0 {
 			j.fail(strings.Join(problems, "; "))
 			return

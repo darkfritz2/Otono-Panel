@@ -440,10 +440,11 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 	}
 	// Before the change is queued: the reseller's usage counts it from then on.
 	warning := func(pkg store.Package, ip string) string {
-		if currentUser(r).Role != "admin" {
-			return ""
+		plan := &bulkPlan{bulkRequest: bulkRequest{Action: body.Action, IPAddress: ip}, pkg: pkg, notOn: s.addressNotOn(currentUser(r).Role == "admin")}
+		if currentUser(r).Role == "admin" {
+			plan.limitsOf = s.resellerByID
 		}
-		return (&bulkPlan{bulkRequest: bulkRequest{Action: body.Action, IPAddress: ip}, pkg: pkg, limitsOf: s.resellerByID}).warning(a)
+		return plan.warning(a)
 	}
 	switch body.Action {
 	case "suspend", "unsuspend", "terminate":
@@ -1438,7 +1439,8 @@ func (s *Server) databaseRemoteService(w http.ResponseWriter, r *http.Request) {
 
 // phpMyAdminInfo: GET /api/databases/phpmyadmin. Whether phpMyAdmin is installed, and its URL.
 func (s *Server) phpMyAdminInfo(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.accountScope(w, r, "databases"); !ok {
+	scope, ok := s.accountScope(w, r, "databases")
+	if !ok {
 		return
 	}
 	host := r.Host
@@ -1446,7 +1448,21 @@ func (s *Server) phpMyAdminInfo(w http.ResponseWriter, r *http.Request) {
 		host = strings.Split(host, ":")[0]
 	}
 	_, err := os.Stat("/usr/share/phpMyAdmin/index.php")
-	writeJSON(w, 200, map[string]any{"installed": err == nil, "url": "http://" + host + "/phpmyadmin"})
+	answer := map[string]any{"installed": err == nil, "url": "http://" + host + "/phpmyadmin"}
+	if scope == 0 { // one per server with customers' databases
+		servers, err := s.webServers()
+		if err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		if len(servers) > 0 && !servers[0].IsLocal {
+			answer["installed"] = true // the installer puts it on every server for accounts
+		}
+		answer["nodes"] = servers
+	} else if local, _ := s.accountHost(scope); !local {
+		answer["installed"] = true
+	}
+	writeJSON(w, 200, answer)
 }
 
 // phpMyAdminSSO: POST /api/databases/phpmyadmin/sso. Signs the caller in to phpMyAdmin
@@ -1496,13 +1512,19 @@ func (s *Server) phpMyAdminSSO(w http.ResponseWriter, r *http.Request) {
 	if payload["serverId"] = server; scope != 0 {
 		payload["databases"] = there
 	}
-	// An account's phpMyAdmin is the one on its own server, next to its databases.
+	// phpMyAdmin is opened on the server with the databases: the account's own, or the one an
+	// administrator chose (?node=).
+	node := s.accountNode(scope)
+	if scope == 0 {
+		servers, ok := s.accountServers(w, r)
+		if !ok {
+			return
+		}
+		node = servers[0].ID
+	}
 	var endpoint, nodeHost string
 	var remote bool
-	err = s.Store.AccountEndpoint(scope, &endpoint)
-	if err == nil && scope != 0 {
-		err = s.Store.DB.QueryRow("SELECT n.is_local=0,COALESCE(NULLIF(n.hostname,''),n.address) FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?", scope).Scan(&remote, &nodeHost)
-	}
+	err = s.Store.DB.QueryRow("SELECT endpoint,is_local=0,COALESCE(NULLIF(hostname,''),address) FROM nodes WHERE id=?", node).Scan(&endpoint, &remote, &nodeHost)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -1530,7 +1552,7 @@ func (s *Server) phpMyAdminSSO(w http.ResponseWriter, r *http.Request) {
 		host = "[" + host + "]" // IPv6
 	}
 	u := currentUser(r)
-	_ = s.Store.Audit(u.ID, u.Username, "phpmyadmin.sso", "account", security.Itoa(scope), map[string]any{"all": scope == 0})
+	_ = s.Store.Audit(u.ID, u.Username, "phpmyadmin.sso", "account", security.Itoa(scope), onNode(r, map[string]any{"all": scope == 0}))
 	// https: the token is in the URL (it works once, for a minute).
 	writeJSON(w, 200, map[string]any{"url": "https://" + host + "/phpmyadmin/otono-sso.php?t=" + token})
 }

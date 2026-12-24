@@ -445,17 +445,14 @@ func (s *Server) mailSMTPChecks(w http.ResponseWriter, r *http.Request) {
 			payload["srs"] = *body.SRS
 		}
 	}
-	result, ok := s.serverCall(w, "mail.smtpchecks", payload)
+	result, ok := s.setting(w, r, "mail.smtpchecks", "mail.smtpchecks", payload, r.Method == http.MethodPut)
 	if !ok {
 		return
 	}
-	if r.Method == http.MethodPut {
-		s.toOtherServers(result, "mail.smtpchecks", "mail.smtpchecks", payload)
-	}
 	// Zones are not logged: a Spamhaus DQS zone carries the account key.
 	if r.Method == http.MethodPut {
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.smtpchecks", "server", "mail", map[string]any{"greylisting": payload["greylisting"], "blocklists": len(payload["rbls"].([]string)), "copy": payload["archive"] != "", "sendLimitPerHour": payload["sendLimitPerHour"], "spamRcptPerHour": payload["spamRcptPerHour"],
-			"tlsAuthOnly": payload["tlsAuthOnly"], "heloChecks": payload["heloChecks"], "slowFailures": payload["slowFailures"], "maxRecipients": payload["maxRecipients"], "rejectHostname": payload["rejectHostname"], "srs": payload["srs"], "outgoingSpamScan": payload["outgoingSpamScan"], "autoHold": payload["autoHold"]})
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.smtpchecks", "server", "mail", onNode(r, map[string]any{"greylisting": payload["greylisting"], "blocklists": len(payload["rbls"].([]string)), "copy": payload["archive"] != "", "sendLimitPerHour": payload["sendLimitPerHour"], "spamRcptPerHour": payload["spamRcptPerHour"],
+			"tlsAuthOnly": payload["tlsAuthOnly"], "heloChecks": payload["heloChecks"], "slowFailures": payload["slowFailures"], "maxRecipients": payload["maxRecipients"], "rejectHostname": payload["rejectHostname"], "srs": payload["srs"], "outgoingSpamScan": payload["outgoingSpamScan"], "autoHold": payload["autoHold"]}))
 	}
 	writeJSON(w, 200, result)
 }
@@ -484,16 +481,13 @@ func (s *Server) mailRelay(w http.ResponseWriter, r *http.Request) {
 		}
 		payload = map[string]any{"action": "save", "enabled": body.Enabled, "host": body.Host, "port": body.Port, "username": body.Username, "password": body.Password}
 	}
-	result, ok := s.serverCall(w, "mail.relay", payload)
+	result, ok := s.setting(w, r, "mail.relay", "mail.relay", payload, r.Method == http.MethodPut)
 	if !ok {
 		return
 	}
 	if r.Method == http.MethodPut {
-		s.toOtherServers(result, "mail.relay", "mail.relay", payload)
-	}
-	if r.Method == http.MethodPut {
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.relay", "server", "mail",
-			map[string]any{"enabled": payload["enabled"], "host": payload["host"], "port": payload["port"], "username": payload["username"], "passwordChanged": payload["password"] != ""})
+			onNode(r, map[string]any{"enabled": payload["enabled"], "host": payload["host"], "port": payload["port"], "username": payload["username"], "passwordChanged": payload["password"] != ""}))
 	}
 	writeJSON(w, 200, result)
 }
@@ -551,7 +545,7 @@ func (s *Server) mailScanners(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		result, ok := s.serverCall(w, "mail.scanners", map[string]any{"action": "status"})
+		result, ok := s.setting(w, r, "mail.scanners", "mail.scanners", map[string]any{"action": "status"}, false)
 		if ok {
 			writeJSON(w, 200, result)
 		}
@@ -571,6 +565,13 @@ func (s *Server) mailScanners(w http.ResponseWriter, r *http.Request) {
 	if len(payload) == 0 {
 		writeError(w, 400, "validation_failed", "Nothing to change")
 		return
+	}
+	server, ok := s.settingServer(w, r, "mail.scanners", "mail.scanners", payload, true)
+	if !ok {
+		return
+	}
+	if s.ownValue(r) {
+		payload["nodeId"] = server.id
 	}
 	raw, _ := json.Marshal(payload)
 	res, err := s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('mail.scanners','queued',?)`, string(raw))

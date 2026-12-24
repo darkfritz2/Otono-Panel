@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"otonopanel/v3/deploy"
+	"otonopanel/v3/internal/metricssched"
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/selfupdate"
 	"otonopanel/v3/internal/store"
@@ -633,9 +634,11 @@ func (s *Server) checkNodes(misses map[int64]int) {
 		if answered {
 			delete(misses, id)
 			s.nodeOnline(id, endpoints[id])
+			metricssched.Offline(s.Store.DB, id, false)
 			go s.renewDue(id)
 		} else if misses[id]++; misses[id] >= nodeMisses {
 			_, _ = s.Store.DB.Exec("UPDATE nodes SET status='offline' WHERE id=? AND status<>'joining'", id)
+			metricssched.Offline(s.Store.DB, id, true)
 		}
 	}
 }

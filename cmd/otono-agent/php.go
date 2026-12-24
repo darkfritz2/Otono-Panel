@@ -235,12 +235,49 @@ func phpConfigure(payload map[string]any) (map[string]any, error) {
 	return map[string]any{"version": version, "handler": rt.Handler, "iniPath": path, "applied": true}, nil
 }
 
+// phpExtensionList names the modules a runtime loads, and those that can be switched.
+func phpExtensionList(rt phprt.Runtime) (map[string]any, error) {
+	installed := []string{}
+	out, err := runFor(30*time.Second, rt.CLI, "-m")
+	if err != nil {
+		return nil, fmt.Errorf("php -m: %s", lastLines(out, 3))
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "[") {
+			installed = append(installed, line)
+		}
+	}
+	entries, err := os.ReadDir(rt.INIDir)
+	if err != nil {
+		return nil, err
+	}
+	modules := []map[string]any{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".ini") && !strings.HasSuffix(name, ".ini.disabled") {
+			continue
+		}
+		if extension := phpINIExtension(filepath.Join(rt.INIDir, name)); extension != "" {
+			modules = append(modules, map[string]any{"name": extension, "enabled": strings.HasSuffix(name, ".ini"), "file": name})
+		}
+	}
+	sort.Slice(modules, func(i, j int) bool { return str(modules[i], "name") < str(modules[j], "name") })
+	return map[string]any{"installed": installed, "modules": modules}, nil
+}
+
 // phpExtension turns an installed extension on or off server-wide by renaming its ini
 // file to or from *.ini.disabled.
 func phpExtension(payload map[string]any) (map[string]any, error) {
 	version := str(payload, "version")
 	if version == "" {
 		version = phprt.SystemVersion
+	}
+	if str(payload, "action") == "list" {
+		rt, err := phpRuntimeInstalled(version, str(payload, "handler"))
+		if err != nil {
+			return nil, err
+		}
+		return phpExtensionList(rt)
 	}
 	extension := strings.TrimSpace(str(payload, "extension"))
 	enable, _ := payload["enable"].(bool)

@@ -148,8 +148,14 @@ func (w *Worker) jobMailSieve(j *job) {
 
 // jobMailScanners turns the spam and virus scanners on or off for the server.
 func (w *Worker) jobMailScanners(j *job) {
-	var endpoint string
-	if err := w.Store.SettingEndpoint("mail.scanners", nil, &endpoint); err != nil {
+	nodeID, endpoint := j.payload.NodeID, ""
+	var err error
+	if nodeID > 0 { // this server's own choice
+		err = w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=? AND status<>'joining'", nodeID).Scan(&endpoint)
+	} else {
+		_, endpoint, err = SettingServer(w.Store, "mail.scanners", "mail.scanners", nil)
+	}
+	if err != nil {
 		j.fail(err.Error())
 		return
 	}
@@ -165,7 +171,12 @@ func (w *Worker) jobMailScanners(j *job) {
 		j.fail(err.Error())
 		return
 	}
-	w.toOtherServers(j, "mail.scanners", "mail.scanners", call)
+	if nodeID == 0 {
+		w.toOtherServers(j, "mail.scanners", "mail.scanners", call)
+	} else if err := SaveOwn(w.Store, nodeID, "mail.scanners", "mail.scanners", call); err != nil {
+		j.fail("The server took it, but the panel could not keep it as this server's own: " + err.Error())
+		return
+	}
 	startTask, _ := started["task"].(map[string]any)
 	startedAt := fmt.Sprint(startTask["started"])
 	// The agent works in the background (packages, signatures, clamd start): wait

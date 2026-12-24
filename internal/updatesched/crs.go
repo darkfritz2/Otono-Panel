@@ -51,19 +51,54 @@ func crsNewer(a, b string) bool {
 	return false
 }
 
-func callCRS(db *sql.DB, action, channel string) (map[string]any, error) {
-	var endpoint string
-	if err := db.QueryRow("SELECT endpoint FROM nodes WHERE is_local=1 ORDER BY id LIMIT 1").Scan(&endpoint); err != nil {
-		return nil, fmt.Errorf("local node: %w", err)
-	}
+func callCRS(endpoint, action, channel string) (map[string]any, error) {
 	return (agent.Client{}).Call(endpoint, "waf.crs", map[string]any{"action": action, "channel": channel})
+}
+
+// crsNode is a server that runs the panel's rule set, switched on.
+type crsNode struct{ name, endpoint, version string }
+
+// crsNodes asks every server for accounts. The distribution's package is replaced only when the
+// administrator asks for it, so a server with that one is left out.
+func crsNodes(db *sql.DB) ([]crsNode, error) {
+	rows, err := db.Query("SELECT name,endpoint FROM nodes WHERE status NOT IN ('joining','offline') AND role NOT IN ('dns','panel') ORDER BY is_local DESC,id")
+	if err != nil {
+		return nil, err
+	}
+	var all, nodes []crsNode
+	for rows.Next() {
+		var n crsNode
+		if err := rows.Scan(&n.name, &n.endpoint); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		all = append(all, n)
+	}
+	rows.Close()
+	for _, n := range all {
+		status, err := callCRS(n.endpoint, "status", "")
+		if err != nil || status["source"] != "panel" || status["enabled"] != true {
+			continue
+		}
+		n.version, _ = status["version"].(string)
+		nodes = append(nodes, n)
+	}
+	return nodes, rows.Err()
 }
 
 // CheckCRS asks for the newest version of the chosen channel and records the answer.
 func CheckCRS(db *sql.DB) (map[string]any, error) {
 	st := &store.Store{DB: db}
 	channel := CRSChannel(st)
-	status, err := callCRS(db, "check", channel)
+	var endpoint string
+	if nodes, err := crsNodes(db); err != nil {
+		return nil, err
+	} else if len(nodes) > 0 { // the newer line is told from the version in use
+		endpoint = nodes[0].endpoint
+	} else if err := st.ControlEndpoint(&endpoint); err != nil {
+		return nil, err
+	}
+	status, err := callCRS(endpoint, "check", channel)
 	latest, _ := status["latest"].(string)
 	if err == nil && latest == "" {
 		err = errors.New("the agent named no version")
@@ -101,43 +136,48 @@ func crsTick(db *sql.DB) {
 	}
 	// 5 to 7 hours, so that servers do not all ask at the same minute.
 	again(5*time.Hour + time.Duration(rand.Intn(7200))*time.Second)
-	// The distribution's package is replaced only when the administrator asks for it.
-	status, err := callCRS(db, "status", "")
-	if err != nil || status["source"] != "panel" || status["enabled"] != true {
+	nodes, err := crsNodes(db)
+	if err != nil || len(nodes) == 0 {
 		return
 	}
-	if status, err = CheckCRS(db); err != nil {
+	status, err := CheckCRS(db)
+	if err != nil {
 		log.Printf("OWASP rule set check: %v", err)
 		again(time.Hour) // GitHub limits requests per address, and an address may be shared
 		return
 	}
-	current, _ := status["version"].(string)
 	latest, _ := status["latest"].(string)
 	newLine, _ := status["newLine"].(string)
-	channel := CRSChannel(st)
-	if crsNewer(current, newLine) {
+	if crsNewer(nodes[0].version, newLine) {
 		crsTell(st, "waf.crs.lineNotified", newLine, "OWASP rule set: a new long-term line is available",
-			fmt.Sprintf("Installed: %s. New line: %s. Its new rules may refuse visitors, so it is not installed on its own: move to it under Security > OWASP rule set.", current, newLine))
+			fmt.Sprintf("Installed: %s. New line: %s. Its new rules may refuse visitors, so it is not installed on its own: move to it under Security > OWASP rule set.", nodes[0].version, newLine))
 	}
-	if !crsNewer(current, latest) {
-		return
+	for _, n := range nodes { // one after the other: a bad version must not reach them all at once
+		if crsNewer(n.version, latest) && !crsUpdateNode(st, n, latest) {
+			return
+		}
 	}
+}
+
+// crsUpdateNode brings one server to the newest version, or tells the administrator of it.
+func crsUpdateNode(st *store.Store, n crsNode, latest string) bool {
 	if !CRSAuto(st) {
 		crsTell(st, "waf.crs.notified", latest, "OWASP rule set "+latest+" is available",
-			fmt.Sprintf("Installed: %s. Update it under Security > OWASP rule set.", current))
-		return
+			fmt.Sprintf("Installed on %s: %s. Update it under Security > OWASP rule set.", n.name, n.version))
+		return false
 	}
-	done, err := callCRS(db, "update", channel)
+	done, err := callCRS(n.endpoint, "update", CRSChannel(st))
 	if err != nil {
-		log.Printf("OWASP rule set update to %s: %v", latest, err)
-		_ = st.SetSetting("waf.crs.checkError", "update to "+latest+": "+err.Error())
-		_ = st.Audit(0, "system", "security.crs.update_failed", "server", "modsecurity", map[string]any{"from": current, "to": latest, "error": err.Error()})
-		crsTell(st, "waf.crs.failed", latest, "OWASP rule set "+latest+" was not installed", fmt.Sprintf("%s stays in use. %v", current, err))
-		return
+		log.Printf("OWASP rule set update to %s on %s: %v", latest, n.name, err)
+		_ = st.SetSetting("waf.crs.checkError", "update to "+latest+" on "+n.name+": "+err.Error())
+		_ = st.Audit(0, "system", "security.crs.update_failed", "server", "modsecurity", map[string]any{"server": n.name, "from": n.version, "to": latest, "error": err.Error()})
+		crsTell(st, "waf.crs.failed", latest, "OWASP rule set "+latest+" was not installed", fmt.Sprintf("%s stays in use on %s. %v", n.version, n.name, err))
+		return false
 	}
-	_ = st.Audit(0, "system", "security.crs.update", "server", "modsecurity", map[string]any{"from": current, "to": done["version"]})
-	notify.Admin(db, "waf_rules", fmt.Sprintf("OWASP rule set updated to %v", done["version"]),
-		fmt.Sprintf("It was %s. If visitors are refused by mistake, go back under Security > OWASP rule set.", current))
+	_ = st.Audit(0, "system", "security.crs.update", "server", "modsecurity", map[string]any{"server": n.name, "from": n.version, "to": done["version"]})
+	notify.Admin(st.DB, "waf_rules", fmt.Sprintf("OWASP rule set updated to %v on %s", done["version"], n.name),
+		fmt.Sprintf("It was %s. If visitors are refused by mistake, go back under Security > OWASP rule set.", n.version))
+	return true
 }
 
 // crsTell sends one message per version, not one per check.

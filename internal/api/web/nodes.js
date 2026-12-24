@@ -66,7 +66,7 @@ export const joinDialog = async (ui, ask) => {
 
 export async function nodes(content, ui) {
   const { api, esc, toast } = ui;
-  const data = await api('/api/nodes');
+  const [data, saved] = await Promise.all([api('/api/nodes'), api('/api/nodes/settings').catch(() => ({ items: [] }))]);
   const items = data.items || [];
   const planned = [
     ...(data.plannedAccounts || []).map((ip) => ({ ip, role: 'hosting' })),
@@ -102,6 +102,27 @@ export async function nodes(content, ui) {
   // Servers named in the setup or the installer that have not joined yet.
   const plannedCard = ({ ip, role }) =>
     `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><h2>${role === 'dns' ? 'DNS server' : 'Server for accounts'} ${esc(ip)}</h2>${ui.badge('waiting')}</div><div class="small" style="margin-top:6px">Named when this panel was set up. Get its command, then paste it into that server.</div><div style="margin-top:10px"><button class="btn sm primary" data-planned="${esc(ip)}" data-role="${role}">Get command</button> <button class="btn sm danger" data-unplan="${esc(ip)}" data-role="${role}">Remove</button></div></div>`;
+  // settingsCard: only what is not plainly "the common setting, taken by the server".
+  const settingsCard = () => {
+    const rest = saved.items.filter((s) => s.own || s.state !== 'applied');
+    const behind = items.filter((n) => !n.isLocal && rest.some((s) => s.nodeId === n.id && s.state !== 'applied'));
+    const state = (s) =>
+      s.state === 'failed'
+        ? `<span style="color:var(--danger)">Not taken: ${esc(s.error)}</span>`
+        : s.state === 'waiting'
+          ? 'Not confirmed by the server yet'
+          : 'In use';
+    return `<div class="card" style="margin-top:14px"><h2>Settings of every server</h2><p class="small muted">What you set for all servers is sent to each of them, and again to one that was away. A server can have its own value: choose it above a settings page before you save.</p>${
+      rest.length
+        ? `<div class="table-wrap"><table><thead><tr><th>Server</th><th>Setting</th><th>State</th><th></th></tr></thead><tbody>${rest
+            .map(
+              (s) =>
+                `<tr><td>${esc(s.server)}</td><td>${esc(s.label)}${s.own ? ' <span class="badge">own value</span>' : ''}</td><td class="small">${state(s)}</td><td>${s.own ? `<button class="btn sm" data-common="${Number(s.nodeId)}" data-setting="${esc(s.name)}" data-label="${esc(s.label)}">Use the common setting</button>` : ''}</td></tr>`,
+            )
+            .join('')}</tbody></table></div>`
+        : '<p class="small">Every server follows the common settings and has taken them.</p>'
+    }${behind.map((n) => `<button class="btn sm" data-resend="${Number(n.id)}" style="margin:10px 8px 0 0">Send ${esc(n.name)} its settings again</button>`).join('')}</div>`;
+  };
   content.innerHTML =
     ui.head(
       'Servers',
@@ -109,6 +130,7 @@ export async function nodes(content, ui) {
       `<button class="btn primary" id="add-node">Add server</button>`,
     ) +
     `<div class="grid cols-2">${items.map(card).join('')}${planned.map(plannedCard).join('')}</div>` +
+    (items.filter((n) => n.role !== 'dns' && n.status !== 'joining').length > 1 ? settingsCard() : '') +
     (items.length < 2
       ? `<p class="small muted" style="margin-top:14px">To add a server: install AlmaLinux on a new, empty machine, press Add server and paste the command it shows into that machine as root. Nothing else has to be set up there.</p>`
       : '');
@@ -135,6 +157,37 @@ export async function nodes(content, ui) {
         return;
       try {
         await api(`/api/nodes/planned-dns?address=${encodeURIComponent(b.dataset.unplan)}`, { method: 'DELETE' });
+      } catch (error) {
+        toast(error.message);
+      }
+      ui.renderSoon(0);
+    };
+  });
+  content.querySelectorAll('[data-resend]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api(`/api/nodes/${b.dataset.resend}/settings`, post());
+        toast('Being sent: the list shows what the server answers');
+      } catch (error) {
+        toast(error.message);
+      }
+      ui.renderSoon(5000);
+    };
+  });
+  content.querySelectorAll('[data-common]').forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm(`Remove this server’s own value of “${b.dataset.label}” and use the common one?`)) return;
+      b.disabled = true;
+      try {
+        const got = await api(`/api/nodes/${b.dataset.common}/settings?name=${encodeURIComponent(b.dataset.setting)}`, {
+          method: 'DELETE',
+        });
+        toast(
+          got.commonKept
+            ? 'The server uses the common setting'
+            : 'No common value was saved yet: the server stays as it is until you save one',
+        );
       } catch (error) {
         toast(error.message);
       }

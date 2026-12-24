@@ -68,6 +68,7 @@ type accountRow struct {
 	Username, Home, Domain, Status, IP  string
 	PreventUnsuspend                    bool
 	ResellerID, PackageID, PackageOwner int64 // resellers: 0 is the administrator
+	NodeID                              int64
 	Package, Reseller                   string
 	DiskMB, BandwidthMB                 int64 // of the package
 	PendingPackages, PendingIPs         int   // changes still queued or running
@@ -77,10 +78,10 @@ type accountRow struct {
 func (s *Server) loadAccountRow(id int64) (*accountRow, *actionError) {
 	const pending = `(SELECT COUNT(*) FROM jobs j WHERE j.status IN ('queued','running') AND j.type='%s' AND JSON_VALUE(j.payload,'$.accountId')=a.id)`
 	a := &accountRow{ID: id}
-	err := s.Store.DB.QueryRow(`SELECT a.username,a.home_dir,a.domain,a.status,a.ip_address,a.prevent_unsuspend,COALESCE(a.reseller_id,0),a.package_id,
+	err := s.Store.DB.QueryRow(`SELECT a.username,a.home_dir,a.domain,a.status,a.ip_address,a.prevent_unsuspend,COALESCE(a.reseller_id,0),a.package_id,a.node_id,
 		COALESCE(p.reseller_id,0),p.name,COALESCE(NULLIF(r.company,''),u.username,''),p.disk_mb,p.bandwidth_mb,`+fmt.Sprintf(pending, "account.package")+`,`+fmt.Sprintf(pending, "account.ip")+`
 		FROM accounts a JOIN packages p ON p.id=a.package_id LEFT JOIN resellers r ON r.id=a.reseller_id LEFT JOIN users u ON u.id=r.user_id WHERE a.id=?`, id).Scan(
-		&a.Username, &a.Home, &a.Domain, &a.Status, &a.IP, &a.PreventUnsuspend, &a.ResellerID, &a.PackageID,
+		&a.Username, &a.Home, &a.Domain, &a.Status, &a.IP, &a.PreventUnsuspend, &a.ResellerID, &a.PackageID, &a.NodeID,
 		&a.PackageOwner, &a.Package, &a.Reseller, &a.DiskMB, &a.BandwidthMB, &a.PendingPackages, &a.PendingIPs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errAccountNotFound
@@ -416,11 +417,27 @@ type bulkPlan struct {
 	pkg      store.Package   // change_package
 	owner    *store.Reseller // change_owner; nil: the administrator
 	limitsOf func(resellerID int64) (store.Reseller, *actionError)
-	limits   map[int64]*store.Reseller // what limitsOf gave, with the usage this batch adds
+	notOn    func(nodeID int64, ip string) string // change_ip: addressNotOn
+	limits   map[int64]*store.Reseller            // what limitsOf gave, with the usage this batch adds
 }
 
-// warning tells an administrator, whom no limit stops, what the change does to the account's reseller.
+// warning says what the change does that nothing stops: an address the account's server does not
+// have, and a limit of the account's reseller.
 func (p *bulkPlan) warning(a *accountRow) string {
+	text := p.limitWarning(a)
+	if p.Action == "change_ip" && p.notOn != nil {
+		if missing := p.notOn(a.NodeID, p.IPAddress); missing != "" && text != "" {
+			text += ". " + missing
+		} else if missing != "" {
+			text = missing
+		}
+	}
+	return text
+}
+
+// limitWarning tells an administrator, whom no limit stops, what the change does to the account's
+// reseller.
+func (p *bulkPlan) limitWarning(a *accountRow) string {
 	if p.reseller != nil || p.limitsOf == nil || a.ResellerID == 0 || p.Action != "change_package" && p.Action != "change_ip" {
 		return ""
 	}
@@ -620,7 +637,7 @@ func (s *Server) bulkAccounts(w http.ResponseWriter, r *http.Request) {
 		accountLimitsMu.Lock()
 		defer accountLimitsMu.Unlock()
 	}
-	plan := &bulkPlan{bulkRequest: body, limitsOf: s.resellerByID}
+	plan := &bulkPlan{bulkRequest: body, limitsOf: s.resellerByID, notOn: s.addressNotOn(user.Role == "admin")}
 	if user.Role == "reseller" {
 		reseller, err := s.resellerByUser(user.ID)
 		if err != nil || reseller.Status != "active" {

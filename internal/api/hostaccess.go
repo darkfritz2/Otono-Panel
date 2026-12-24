@@ -133,7 +133,11 @@ func (s *Server) hostAccess(w http.ResponseWriter, r *http.Request) {
 	for _, rule := range rules {
 		payload = append(payload, map[string]any{"service": rule.Service, "address": rule.Address, "action": rule.Action})
 	}
-	result, ok := s.everyServer(w, "security.hostaccess", "security.hostaccess", map[string]any{"rules": payload})
+	if r.URL.Query().Get("node") != "" { // the page shows the panel's own list, not a server's
+		writeError(w, 409, "not_available", "These rules are the same on every server")
+		return
+	}
+	result, ok := s.setting(w, r, "security.hostaccess", "security.hostaccess", map[string]any{"rules": payload}, true)
 	if !ok {
 		return
 	}

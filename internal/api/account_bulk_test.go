@@ -441,8 +441,14 @@ func TestBulkAccountsLive(t *testing.T) {
 		t.Fatalf("account user: %d", code)
 	}
 
+	// A server of the test's own, not the one this machine may run.
+	if _, err := st.DB.Exec("UPDATE nodes SET endpoint=?", fakeAgent(t, func(string, map[string]any) (map[string]any, error) {
+		return map[string]any{"cards": []any{map[string]any{"address": "198.51.100.1", "interface": "eth0"}}}, nil
+	})); err != nil {
+		t.Fatal(err)
+	}
 	_, _, got = post(admin, s.bulkAccounts, 0, map[string]any{"action": "change_ip", "ipAddress": " 10.0.0.2 ", "ids": []int64{a2, b1}})
-	expect("IP", got, map[int64]string{a2: "queued This IP address is not delegated to the account's reseller", b1: "skipped Account operation is already in progress or terminated"})
+	expect("IP", got, map[int64]string{a2: "queued This IP address is not delegated to the account's reseller. 10.0.0.2 is not on the server of this account, so its sites are not reached there until you add it on control-1 (Networking > IP addresses)", b1: "skipped Account operation is already in progress or terminated"})
 	if number("SELECT COUNT(*) FROM jobs WHERE type='account.ip' AND JSON_VALUE(payload,'$.ipAddress')='10.0.0.2' AND JSON_VALUE(payload,'$.accountId')=?", a2) != 1 {
 		t.Fatal("IP job")
 	}

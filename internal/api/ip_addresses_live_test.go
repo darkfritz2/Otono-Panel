@@ -169,12 +169,7 @@ func TestIPAddressesLive(t *testing.T) {
 	}
 	mu.Unlock()
 	step("remove", 200, "")
-	exec("INSERT INTO server_ips(address,interface,label) VALUES (?,'eth0',''),('192.0.2.11/32','eth0','')", from+"/32")
 	step("confirm", 200, "")
-	var left string
-	if err := st.DB.QueryRow("SELECT GROUP_CONCAT(address) FROM server_ips").Scan(&left); err != nil || left != "192.0.2.11/32" {
-		t.Errorf("server_ips: %s %v", left, err)
-	}
 	cards(to)
 	step("remove", 409, "not on a network card")
 	exec("INSERT INTO ip_move_changes(move_id,kind,ref,old_value,new_value) VALUES (?,'setting','server.ip','x','y')", id)

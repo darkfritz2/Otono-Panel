@@ -3,10 +3,13 @@ package api
 import (
 	"database/sql"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"otonopanel/v3/internal/notify"
@@ -263,6 +266,10 @@ func (s *Server) wafCRS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case "settings":
+			if s.ownValue(r) {
+				writeError(w, 409, "all_servers", "Version and automatic updates are one choice for every server: choose All servers above the page to change them")
+				return
+			}
 			if body.Channel != "lts" && body.Channel != "latest" || body.Auto == nil {
 				writeError(w, 400, "validation_failed", "send channel (lts or latest) and auto (true or false)")
 				return
@@ -280,7 +287,7 @@ func (s *Server) wafCRS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, ok := s.serverCall(w, "waf.crs", map[string]any{"action": action, "channel": updatesched.CRSChannel(s.Store)})
+	result, ok := s.crsServers(w, r, action)
 	if !ok {
 		return
 	}
@@ -294,12 +301,107 @@ func (s *Server) wafCRS(w http.ResponseWriter, r *http.Request) {
 	if action != "status" {
 		forgetWAFStatus()
 		_ = s.Store.SetSetting("waf.crs.checkError", "")
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "security.crs."+action, "server", "modsecurity", map[string]any{"version": result["version"]})
+		if on := action != "disable"; !s.ownValue(r) { // a server that joins later gets the same
+			_ = s.Store.SetSetting(store.CommonCRSKey, on)
+		} else if c, ok := s.chosenServer(w, r); !ok {
+			return
+		} else if err := s.keepCRSOff(c.id, !on); err != nil {
+			writeError(w, 500, "database_error", "The server did it, but the panel could not keep it as this server's own: "+err.Error())
+			return
+		}
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "security.crs."+action, "server", "modsecurity", onNode(r, map[string]any{"version": result["version"]}))
 	}
 	result["channel"], result["auto"] = updatesched.CRSChannel(s.Store), updatesched.CRSAuto(s.Store)
 	result["latest"], result["newLine"] = updatesched.LatestCRS(s.Store)
 	result["checkedAt"], result["checkError"] = s.Store.Setting("waf.crs.checkedAt", ""), s.Store.Setting("waf.crs.checkError", "")
 	writeJSON(w, 200, result)
+}
+
+// crsOff lists the servers where the rules were turned off for that server alone.
+func (s *Server) crsOff() []int64 {
+	list, _ := s.Store.Setting(store.OwnCRSOffKey, nil).([]any)
+	ids := []int64{}
+	for _, v := range list {
+		if id, ok := v.(float64); ok {
+			ids = append(ids, int64(id))
+		}
+	}
+	return ids
+}
+
+func (s *Server) keepCRSOff(id int64, off bool) error {
+	before := s.crsOff()
+	ids := slices.DeleteFunc(slices.Clone(before), func(v int64) bool { return v == id })
+	if off {
+		ids = append(ids, id)
+	}
+	if slices.Equal(ids, before) {
+		return nil
+	}
+	return s.Store.SetSetting(store.OwnCRSOffKey, ids)
+}
+
+// crsServer is one server on the OWASP rule set page.
+type crsServer struct {
+	Name    string         `json:"name"`
+	Label   string         `json:"label"` // its web server
+	Problem string         `json:"problem"`
+	Status  map[string]any `json:"status"`
+}
+
+// crsServers asks every server for accounts, or the one of ?node=, for an action on the rule set,
+// all at once. The answer is the first server's status with all of them in "servers"; it fails
+// only when no server did it. OpenLiteSpeed has no ModSecurity and is left out.
+func (s *Server) crsServers(w http.ResponseWriter, r *http.Request, action string) (map[string]any, bool) {
+	targets, ok := s.accountServers(w, r)
+	if !ok {
+		return nil, false
+	}
+	payload := map[string]any{"action": action, "channel": updatesched.CRSChannel(s.Store)}
+	off := []int64{}
+	if action != "status" && !s.ownValue(r) {
+		off = s.crsOff()
+	}
+	list := make([]crsServer, len(targets))
+	var wait sync.WaitGroup
+	for i, target := range targets {
+		list[i] = crsServer{Name: target.Name, Label: target.Label}
+		if target.Stack == "openlitespeed" {
+			list[i].Problem = "OpenLiteSpeed has no ModSecurity"
+			continue
+		}
+		if slices.Contains(off, target.ID) {
+			list[i].Problem = "turned off for this server alone: choose it above the page to change it"
+			continue
+		}
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			status, err := s.Agent.Call(target.endpoint, "waf.crs", payload)
+			if list[i].Status = status; err != nil {
+				list[i].Problem = err.Error()
+			}
+		}()
+	}
+	wait.Wait()
+	result, problems := map[string]any{"installed": false, "enabled": false}, []string{}
+	first := true
+	for _, server := range list {
+		if server.Problem != "" {
+			problems = append(problems, server.Name+": "+server.Problem)
+		} else if first {
+			result, first = maps.Clone(server.Status), false
+		}
+	}
+	if first && action != "status" {
+		writeError(w, 502, "agent_error", strings.Join(problems, "; "))
+		return nil, false
+	}
+	if action != "status" {
+		result["otherServers"] = problems
+	}
+	result["servers"], result["noServer"] = list, first
+	return result, true
 }
 
 // ---- reseller packages ---------------------------------------------------------------

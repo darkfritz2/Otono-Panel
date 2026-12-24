@@ -10,6 +10,7 @@ import (
 
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/webpages"
+	"otonopanel/v3/internal/worker"
 )
 
 // The administrator's routes, /api/server/web-pages.
@@ -196,32 +197,18 @@ func (s *Server) webPageChanged(w http.ResponseWriter, r *http.Request, owner in
 
 // setCatchAll writes (or with nil removes) the catch-all page on every server.
 func (s *Server) setCatchAll(w http.ResponseWriter, page any) bool {
-	rows, err := s.Store.DB.Query("SELECT endpoint FROM nodes WHERE status<>'joining' AND role<>'dns' ORDER BY id")
+	const op = "web.pages"
+	payload := map[string]any{"catchall": page}
+	_, endpoint, err := worker.SettingServer(s.Store, op, op, payload)
 	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+		writeError(w, 409, "no_server", err.Error())
 		return false
 	}
-	endpoints := []string{}
-	for rows.Next() {
-		var e string
-		if err = rows.Scan(&e); err != nil {
-			break
-		}
-		endpoints = append(endpoints, e)
-	}
-	rows.Close()
-	if err == nil {
-		err = rows.Err()
-	}
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	if _, err := s.Agent.Call(endpoint, op, payload); err != nil {
+		writeError(w, 502, "agent_error", err.Error())
 		return false
 	}
-	for _, endpoint := range endpoints {
-		if _, err := s.Agent.Call(endpoint, "web.pages", map[string]any{"catchall": page}); err != nil {
-			writeError(w, 502, "agent_error", err.Error())
-			return false
-		}
-	}
+	// One that is away gets it when it is back, and the Servers page says so.
+	worker.ToOtherServers(s.Store, s.Agent, op, op, payload)
 	return true
 }

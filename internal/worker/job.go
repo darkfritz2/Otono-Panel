@@ -181,6 +181,8 @@ var jobHandlers = map[string]func(*Worker, *job){
 // jobPayload is the union of the fields of every job type; each handler reads its own.
 type jobPayload struct {
 	NodeID         int64          `json:"nodeId"`
+	NextNodes      []int64        `json:"nextNodes"` // web.stack: the servers to switch after this one
+	ForAll         bool           `json:"forAll"`    // web.stack: the choice for all servers, kept when the last one is switched
 	AccountID      int64          `json:"accountId"`
 	BackupID       int64          `json:"backupId"`
 	Recreate       bool           `json:"recreate"`

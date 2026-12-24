@@ -249,8 +249,8 @@ func (s *Server) mailboxWebmail(w http.ResponseWriter, r *http.Request) {
 	if !s.ownedRow(w, scope, ownerMailbox, id) {
 		return
 	}
-	var email, endpoint string
-	if err := s.Store.DB.QueryRow(`SELECT b.email,n.endpoint FROM mailboxes b JOIN mail_domains m ON m.id=b.domain_id JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id WHERE b.id=? AND b.status='active' AND a.status='active'`, id).Scan(&email, &endpoint); err != nil {
+	var email, endpoint, server string // server: "" when the mailbox is on the panel's own
+	if err := s.Store.DB.QueryRow(`SELECT b.email,n.endpoint,IF(n.is_local=1,'',COALESCE(NULLIF(n.hostname,''),n.address)) FROM mailboxes b JOIN mail_domains m ON m.id=b.domain_id JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id WHERE b.id=? AND b.status='active' AND a.status='active'`, id).Scan(&email, &endpoint, &server); err != nil {
 		writeError(w, 404, "not_found", "Active mailbox not found")
 		return
 	}
@@ -265,5 +265,5 @@ func (s *Server) mailboxWebmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.webmail.sso", "mailbox", security.Itoa(id), map[string]any{"email": email, "ip": clientIP(r)})
-	writeJSON(w, 200, map[string]any{"url": webmailURL(r) + "?_otono_sso=" + token})
+	writeJSON(w, 200, map[string]any{"url": webmailURL(r, server) + "?_otono_sso=" + token})
 }

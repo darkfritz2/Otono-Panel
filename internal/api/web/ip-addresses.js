@@ -26,13 +26,18 @@ export async function ipAddresses(content, ui) {
   const [list, state] = await Promise.all([ui.api('/api/server/addresses'), ui.api('/api/server/ip-moves')]);
   const move = state.move && !['undone', 'finished'].includes(state.move.status) ? state.move : null;
   content.innerHTML =
-    ui.head('IP addresses', 'The addresses of this server, who uses them, and moving to new ones.') +
+    ui.head(
+      'IP addresses',
+      'The addresses of a server, who uses them, and moving to new ones.',
+      '<button class="btn primary" id="ip-add">Add address</button>',
+    ) +
     (list.networkError
       ? `<div class="card" role="alert"><strong>The network cards could not be read:</strong> ${esc(list.networkError)}</div>`
       : '') +
     addressCard(esc, list.items) +
     (move ? moveCards(esc, state, move) : newMoveCard(esc, state.move));
   bindAddresses(content, ui, list.items);
+  bindCards(content, ui, list.items);
   if (move) bindMove(content, ui, state, move);
   else bindNewMove(content, ui);
 }
@@ -55,7 +60,7 @@ function addressCard(esc, items) {
         ['Address', 'Network card', 'Used by', 'For new accounts', ''],
         items.map(
           (a) =>
-            `<tr><td class="mono">${esc(a.address)}</td><td>${esc(a.interface) || '<span class="muted">Not on this server</span>'}</td><td class="small">${users(a)}</td><td>${a.main ? '<span class="badge ok">Main address</span>' : a.reserved ? `<span class="badge warn">Reserved</span><div class="small muted">${esc(a.note)}</div>` : '<span class="badge">Available</span>'}</td><td>${a.main ? '' : `<button class="btn sm" data-ip-reserve="${esc(a.address)}">${a.reserved ? 'Change note' : 'Reserve'}</button> ${a.reserved ? `<button class="btn sm" data-ip-release="${esc(a.address)}">End reservation</button>` : ''}`}</td></tr>`,
+            `<tr><td class="mono">${esc(a.address)}</td><td>${esc(a.interface) || '<span class="muted">Not on this server</span>'}${a.interface && !a.saved ? `<div><span class="badge warn">Gone after a reboot</span> <button class="btn sm" data-ip-keep="${esc(a.address)}">Keep it</button></div>` : ''}</td><td class="small">${users(a)}</td><td>${a.main ? '<span class="badge ok">Main address</span>' : a.reserved ? `<span class="badge warn">Reserved</span><div class="small muted">${esc(a.note)}</div>` : '<span class="badge">Available</span>'}</td><td>${a.main ? '' : `<button class="btn sm" data-ip-reserve="${esc(a.address)}">${a.reserved ? 'Change note' : 'Reserve'}</button> ${a.reserved ? `<button class="btn sm" data-ip-release="${esc(a.address)}">End reservation</button>` : ''} ${a.interface && !a.dynamic ? `<button class="btn sm danger" data-ip-remove="${esc(a.address)}">Remove</button>` : ''}`}</td></tr>`,
         ),
         'No address found.',
       ) + '<button class="btn sm" data-ip-reserve="" style="margin-top:8px">Reserve another address</button>',
@@ -63,6 +68,73 @@ function addressCard(esc, items) {
     ) +
     '<p class="small muted" style="margin-top:8px">The main address is shared: every account without an address of its own has it, and new accounts get it. It cannot be reserved, because then a new account would have no address. To keep it for the server, first set another main address under <a href="/serverconfig">Server configuration</a>.</p>'
   );
+}
+
+// Adding and removing on the network card of the chosen server.
+function bindCards(content, ui, items) {
+  const cards = [...new Set(items.map((i) => i.interface).filter(Boolean))];
+  const main = items.find((i) => i.main)?.interface || cards[0];
+  // One refusal of the server can be answered with "do it anyway": it names what is wrong.
+  const orAnyway = async (code, question, send) => {
+    try {
+      await send(false);
+    } catch (e) {
+      if (e.code !== code) throw e;
+      if (!confirm(`${e.message}.\n\n${question}`)) return false;
+      await send(true);
+    }
+    return true;
+  };
+  const add = (body) =>
+    orAnyway('address_in_use', 'With one address on two machines, neither works well. Add it anyway?', (force) =>
+      ui.api('/api/server/addresses', { method: 'POST', body: JSON.stringify({ ...body, force }) }),
+    );
+  content.querySelector('#ip-add').onclick = () =>
+    ui.openModal(
+      'Add an address',
+      'For an address that the provider has given to this server. It is saved, so it stays after a reboot.',
+      ui.field('address', 'IP address, or a range such as 192.0.2.10-20', '') +
+        (cards.length > 1
+          ? ui.field(
+              'interface',
+              'Network card',
+              main,
+              'text',
+              true,
+              cards.map((c) => ({ value: c, label: c })),
+            )
+          : ''),
+      async (v) => {
+        if (!(await add(v))) return;
+        ui.toast('Address added');
+        ui.renderPage();
+      },
+    );
+  content.querySelectorAll('[data-ip-keep]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        if (await add({ address: b.dataset.ipKeep })) ui.renderPage();
+      } catch (e) {
+        ui.toast(e.message);
+      }
+    };
+  });
+  content.querySelectorAll('[data-ip-remove]').forEach((b) => {
+    b.onclick = async () => {
+      const address = b.dataset.ipRemove;
+      if (!confirm(`Remove ${address} from this server? Nothing reaches the server over it any more.`)) return;
+      try {
+        const done = await orAnyway('dns_records', 'Those names stop working. Remove the address anyway?', (force) =>
+          ui.api(`/api/server/addresses?address=${encodeURIComponent(address)}${force ? '&force=1' : ''}`, {
+            method: 'DELETE',
+          }),
+        );
+        if (done) ui.renderPage();
+      } catch (e) {
+        ui.toast(e.message);
+      }
+    };
+  });
 }
 
 function bindAddresses(content, ui, items) {
@@ -107,7 +179,7 @@ function newMoveCard(esc, last) {
     ? `<p class="small">The last move (${last.pairs.map((p) => `${esc(p.from)} to ${esc(p.to)}`).join(', ')}) ${ended[last.status]}.</p>${last.message ? `<p class="small" style="white-space:pre-line">${esc(last.message)}</p>` : ''}`
     : '';
   return card(
-    'Move this server to new addresses',
+    'Move the panel’s own server to new addresses',
     `${before}<form id="ip-new"><div class="field"><label for="ip-pairs">Old and new address, one pair per line</label><textarea id="ip-pairs" class="mono" rows="4" required spellcheck="false" placeholder="192.0.2.10 198.51.100.10&#10;2001:db8:1::10 2001:db8:2::10"></textarea></div><button class="btn primary">Look at what would change</button></form>`,
     'For when the provider gives you other addresses. You see every change before it is made, the old addresses keep working next to the new ones, and one button puts everything back. Nothing changes yet when you enter the pairs.',
   );

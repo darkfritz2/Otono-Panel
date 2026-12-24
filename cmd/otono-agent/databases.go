@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 )
@@ -274,19 +273,18 @@ func databaseRemote(payload map[string]any) (map[string]any, error) {
 // databaseRemoteService makes MariaDB listen on all addresses (or loopback only) and sets the firewall.
 func databaseRemoteService(payload map[string]any) (map[string]any, error) {
 	enabled, _ := payload["enabled"].(bool)
-	configPath := "/etc/my.cnf.d/otono-remote.cnf"
+	address := "127.0.0.1"
 	if enabled {
-		if err := os.WriteFile(configPath, []byte("[mysqld]\nbind-address = 0.0.0.0\n"), 0644); err != nil {
-			return nil, err
-		}
-		_ = os.Chmod(configPath, 0644)
-		_ = firewallOpen("3306/tcp", true)
-	} else {
-		if err := os.WriteFile(configPath, []byte("[mysqld]\nbind-address = 127.0.0.1\n"), 0644); err != nil {
-			return nil, err
-		}
-		_ = os.Chmod(configPath, 0644)
-		_ = firewallOpen("3306/tcp", false)
+		address = "0.0.0.0"
+	}
+	changed, err := writeFileIfChanged("/etc/my.cnf.d/otono-remote.cnf", []byte("[mysqld]\nbind-address = "+address+"\n"), 0644)
+	if err != nil {
+		return nil, err
+	}
+	_ = firewallOpen("3306/tcp", enabled)
+	// The panel sends the setting again to a server that was away: no restart for nothing.
+	if !changed && serviceActive("mariadb") {
+		return map[string]any{"enabled": enabled}, nil
 	}
 	if out, err := exec.Command("systemctl", "restart", "mariadb").CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("mariadb restart: %s", strings.TrimSpace(string(out)))

@@ -199,6 +199,59 @@ func TestNodeRoutingLive(t *testing.T) {
 	}
 	exec("DELETE FROM jobs WHERE status='queued'")
 
+	// Remote MySQL opens the customers' databases, and never those of a server for the panel only.
+	run("database.remote-service", `{"enabled":true}`)
+	if own, other := took("database.remote-service", "true"); own != 1 || other != 1 {
+		t.Errorf("remote MySQL: %d and %d calls, want 1 on each server", own, other)
+	}
+	exec("UPDATE nodes SET role='panel' WHERE is_local=1")
+	run("database.remote-service", `{"enabled":true}`)
+	if own, other := took("database.remote-service", "true"); own != 0 || other != 1 {
+		t.Errorf("remote MySQL with a server for the panel only: %d and %d calls, want 0 and 1", own, other)
+	}
+	// The PHP versions page then lists what the other servers have, and settings go to them.
+	StoreNodePHP(st, second, map[string]any{"installed": []any{map[string]any{"version": "8.4", "handler": "fpm"}}})
+	run("php.configure", `{"version":"8.4","handler":"fpm","ini":{"memory_limit":"256M"}}`)
+	if own, other := took("php.configure", "256M"); own != 0 || other != 1 {
+		t.Errorf("PHP settings with a server for the panel only: %d and %d calls, want 0 and 1", own, other)
+	}
+	var listed int
+	if err := st.DB.QueryRow("SELECT COUNT(*) FROM php_versions WHERE version='8.4' AND handler='fpm'").Scan(&listed); err != nil || listed != 1 {
+		t.Errorf("PHP 8.4 of the other server is listed %d times: %v", listed, err)
+	}
+	exec("DELETE FROM php_versions WHERE version='8.4'")
+	exec("DELETE FROM node_settings WHERE op='php.configure'")
+	exec("UPDATE nodes SET php_runtimes='' WHERE id=?", second)
+	exec("UPDATE nodes SET role='all' WHERE is_local=1")
+
+	// Several servers: the next one is queued only when the one before it is switched.
+	following := func() (n int) {
+		_ = st.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='web.stack' AND status='queued' AND JSON_VALUE(payload,'$.nodeId')=?", second).Scan(&n)
+		return n
+	}
+	next := `","nextNodes":[` + security.Itoa(second) + `]}`
+	if status, _ := inBackground("web.stack", `{"stack":"unknown`+next); status != "failed" || following() != 0 {
+		t.Errorf("after a failed switch (%s) %d more are queued", status, following())
+	}
+	if status, note := inBackground("web.stack", `{"stack":"nginx_apache`+next); status != "completed" || following() != 1 {
+		t.Errorf("after a switch (%s %s) %d more are queued, want 1", status, note, following())
+	}
+	// Servers that join later get the choice for all servers once the last one has it.
+	common := func() string { v, _ := st.Setting(store.CommonStackKey, "").(string); return v }
+	inBackground("web.stack", `{"stack":"unknown","forAll":true}`)
+	inBackground("web.stack", `{"stack":"nginx_apache","forAll":true`+next[1:])
+	if common() != "" {
+		t.Errorf("the choice was kept before the last server had it: %q", common())
+	}
+	exec("UPDATE jobs SET status='failed' WHERE status='queued'") // the next server's switch and the sites
+	if status, _ := inBackground("web.stack", `{"stack":"nginx_apache","forAll":true}`); status != "completed" || common() != "nginx_apache" {
+		t.Errorf("after the last server (%s) the choice for new ones is %q", status, common())
+	}
+	if err := st.SetSetting(store.CommonStackKey, ""); err != nil {
+		t.Fatal(err)
+	}
+	exec("DELETE FROM jobs WHERE status='queued'")
+
 	// A new server becomes like the panel's own: PHP versions and what was set before it joined.
 	exec("DELETE FROM node_settings")
 	exec("DELETE FROM php_versions")

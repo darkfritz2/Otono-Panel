@@ -87,8 +87,6 @@ var routeAudit = map[string]string{
 	"PATCH /api/mail/mailboxes/{id}":        "mail.mailbox.quota",
 	"POST /api/server/services":             "server.service",
 	"POST /api/server/processes":            "server.process",
-	"POST /api/server/ips":                  "server.ip.create",
-	"DELETE /api/server/ips/{id}":           "server.ip.delete",
 	"PATCH /api/server/bandwidth/{id}":      "account.bandwidth",
 	"POST /api/domains":                     "domain.create",
 	"DELETE /api/domains/{id}":              "domain.delete",

@@ -312,17 +312,36 @@ async function webhooks(content, ui) {
 async function osUpdatesCard(box, ui) {
   const { esc } = ui;
   if (!box) return;
+  // One server at a time, the name servers included.
+  box.servers ||= ((await ui.api('/api/nodes').catch(() => ({}))).items || []).filter((n) => n.status !== 'joining');
+  const path = `/api/server/os-updates${box.node ? `?node=${box.node}` : ''}`;
+  const pick =
+    box.servers.length > 1
+      ? `<div class="field" style="max-width:320px"><label for="os-node">Server</label><select id="os-node">${box.servers.map((n) => `<option value="${n.isLocal ? 0 : n.id}" ${(n.isLocal ? 0 : n.id) === (box.node || 0) ? 'selected' : ''}>${esc(n.name)}</option>`).join('')}</select></div>`
+      : '';
+  const choose = () =>
+    box.querySelector('#os-node')?.addEventListener('change', (event) => {
+      box.node = Number(event.target.value);
+      clearTimeout(box.refreshTimer);
+      box.querySelector('#os-body').textContent = 'Reading the package list…';
+      osUpdatesCard(box, ui);
+    });
   let d;
+  const asked = box.node;
   try {
-    d = await ui.api('/api/server/os-updates');
+    d = await ui.api(path);
   } catch (e) {
-    box.innerHTML = `<p class="small">${esc(e.message)}</p>`;
+    if (asked !== box.node) return;
+    box.innerHTML = `${pick}<p class="small" id="os-body">${esc(e.message)}</p>`;
+    choose();
     return;
   }
+  if (asked !== box.node) return; // another server was chosen meanwhile
   const packages = d.packages || [];
   const security = packages.filter((p) => p.security).length;
   const state = { completed: 'completed', failed: 'failed', running: 'running or cut off' };
   box.innerHTML =
+    `${pick}<div id="os-body">` +
     (d.running
       ? '<p class="small"><strong>Running…</strong> Services restart on their own; the page refreshes.</p>'
       : `<p class="small">${packages.length} update(s), ${security} for security. ${d.rebootNeeded ? '<strong>A reboot is needed</strong> to finish earlier updates.' : 'No reboot needed.'}</p>`) +
@@ -336,16 +355,18 @@ async function osUpdatesCard(box, ui) {
       : '') +
     (d.running
       ? ''
-      : `<p><button class="btn sm" data-os="check">Check now</button> ${security ? '<button class="btn sm" data-os="security">Install security updates</button> ' : ''}${packages.length ? '<button class="btn sm primary" data-os="all">Install all</button> ' : ''}${d.rebootScheduled ? '<button class="btn sm" data-os="cancel-reboot">Cancel the reboot</button>' : '<button class="btn sm danger" data-os="reboot">Restart the server</button>'}</p>`);
+      : `<p><button class="btn sm" data-os="check">Check now</button> ${security ? '<button class="btn sm" data-os="security">Install security updates</button> ' : ''}${packages.length ? '<button class="btn sm primary" data-os="all">Install all</button> ' : ''}${d.rebootScheduled ? '<button class="btn sm" data-os="cancel-reboot">Cancel the reboot</button>' : '<button class="btn sm danger" data-os="reboot">Restart the server</button>'}</p>`) +
+    '</div>';
+  choose();
   const send = async (action, confirm = '') => {
-    await ui.api('/api/server/os-updates', { method: 'POST', ...j({ action, confirm }) });
+    await ui.api(path, { method: 'POST', ...j({ action, confirm }) });
     osUpdatesCard(box, ui);
   };
   each(box, 'os', (action) => {
     if (action === 'reboot')
       return ui.openModal(
         'Restart the server',
-        'Every site, mailbox and this panel are offline until it is back, usually some minutes. You can cancel within one minute.',
+        `${box.node ? 'Everything on this server is' : 'Every site and mailbox on this server and the panel are'} offline until it is back, usually some minutes. You can cancel within one minute.`,
         ui.field('confirm', `Type ${d.server} to confirm`, ''),
         (v) => send('reboot', v.confirm.trim()),
         'Restart',
@@ -370,10 +391,75 @@ const mailServerSettings = async (content, ui) => {
   await serverConfigPage(content, ui, 'mail');
   await (await import('./email-tools.js')).mailServerTools(content, ui);
 };
+// webServersCard: the web server of every server for accounts, and one choice for the ticked ones.
+// A server that was given another web server than the common one starts unticked.
+const webServersCard = (ui, fleet) => {
+  const { esc } = ui;
+  const busy = fleet.servers.some((s) => s.job === 'queued' || s.job === 'running');
+  const line = (s) => {
+    const differs = fleet.common && s.stack !== fleet.common;
+    const state =
+      s.job === 'queued' || s.job === 'running'
+        ? '<strong>switching…</strong>'
+        : s.job === 'failed'
+          ? `<span style="color:var(--danger)">Last switch failed: ${esc(s.error.split(' | ')[0])}</span>`
+          : differs
+            ? 'Differs from the choice for all servers'
+            : '';
+    const online = s.isLocal || s.status === 'online';
+    return `<tr><td><input type="checkbox" data-web-node="${Number(s.id)}" aria-label="Choose ${esc(s.name)}" ${online && !differs ? 'checked' : ''} ${online ? '' : 'disabled'}></td><td><strong>${esc(s.name)}</strong>${online ? '' : ` ${ui.badge(s.status)}`}</td><td>${esc(s.label)}</td><td>${Number(s.sites)}</td><td class="small">${state}</td></tr>`;
+  };
+  return card(
+    'Web servers',
+    `<p class="small muted">Visitors reach these servers directly, so this is the web server that counts for the sites. The ticked servers are switched one after the other: the next one starts only when the one before it answers as before. A server that joins later gets the same web server. The firewall needs no change: ports 80 and 443 stay the same.</p>
+    <div class="table-wrap"><table><thead><tr><th><span class="muted">Choose</span></th><th>Server</th><th>Web server</th><th>Sites</th><th></th></tr></thead><tbody>${fleet.servers.map(line).join('')}</tbody></table></div>
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px"><label for="web-choice" class="small">Web server</label><select id="web-choice" style="max-width:220px">${fleet.choices.map((c) => `<option value="${esc(c.stack)}" ${c.stack === (fleet.common || fleet.servers[0].stack) ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}</select><button class="btn sm primary" id="web-switch" ${busy ? 'disabled' : ''}>Switch the ticked servers</button></div>
+    <p class="small muted" id="web-lost"></p><p class="small muted">Choose one server above this page to see what a switch changes for its sites, and its log.</p>`,
+    '',
+    'web-servers',
+  );
+};
+
+const bindWebServers = (content, ui, fleet) => {
+  const choice = content.querySelector('#web-choice');
+  if (!choice) return;
+  const lost = () => {
+    const names = fleet.choices.find((c) => c.stack === choice.value)?.unavailable || [];
+    content.querySelector('#web-lost').textContent = names.length ? `Not available on it: ${names.join(', ')}` : '';
+    return names;
+  };
+  choice.onchange = lost;
+  lost();
+  content.querySelector('#web-switch').onclick = async (e) => {
+    const nodes = [...content.querySelectorAll('[data-web-node]:checked')].map((b) => Number(b.dataset.webNode));
+    if (!nodes.length) return ui.toast('Tick at least one server');
+    const names = fleet.servers.filter((s) => nodes.includes(s.id)).map((s) => s.name);
+    const label = choice.selectedOptions[0].textContent;
+    if (
+      !confirm(
+        `Use ${label} on ${names.join(', ')}? Sites on each server are briefly unavailable while it is switched.${lost().length ? `\n\nNot available on it: ${lost().join(', ')}.` : ''}`,
+      )
+    )
+      return null;
+    e.target.disabled = true;
+    try {
+      const r = await ui.api('/api/server/webstacks', { method: 'POST', ...j({ stack: choice.value, nodes }) });
+      ui.toast(r.switching ? `Started: ${r.message}` : 'Saved: these servers run it already');
+      ui.renderSoon(2000);
+    } catch (error) {
+      if (!error.shown) ui.toast(error.message);
+      e.target.disabled = false;
+    }
+    return null;
+  };
+  // Until the last one is done.
+  if (fleet.servers.some((s) => s.job === 'queued' || s.job === 'running')) ui.renderSoon(10000);
+};
+
 async function serverConfigPage(content, ui, section) {
   const { esc } = ui;
   const mail = section === 'mail';
-  // Another server: its web stack only. The other cards are about the panel's own server.
+  // Another server: its web server and log retention only. The other cards are about the panel's own.
   const own = !mail && !ui.state.server;
   const none = Promise.resolve(null);
   const get = (path, want) => (want ? ui.api(path).catch(() => null) : none);
@@ -385,18 +471,24 @@ async function serverConfigPage(content, ui, section) {
     get('/api/server/address', own),
     get('/api/server/drift', own),
   ]);
-  const logret = await get('/api/server/log-retention', own);
+  const logret = await get('/api/server/log-retention', !mail);
   const scanners = await get('/api/mail/scanners', mail);
   const mscan = await get('/api/mail/mailscanner', mail);
   const smtp = await get('/api/mail/smtp-checks', mail);
   const relay = await get('/api/mail/relay', mail);
   const mtls = await get('/api/mail/tls', mail);
   const stack = await get('/api/server/webstack', !mail);
+  // The web server of every server at once, when there is another one.
+  const fleet = await get('/api/server/webstacks', own);
+  const many = fleet?.servers?.some((s) => !s.isLocal);
   const ngx =
-    own && stack && stack.stack === 'nginx_apache' ? await ui.api('/api/server/nginx').catch(() => null) : null;
-  const lsws = own && stack ? await ui.api('/api/server/litespeed').catch(() => null) : null;
-  const lsa = lsws && lsws.product ? await ui.api('/api/server/lsadmin').catch(() => null) : null;
-  const watch = await get('/api/server/watchdog', own);
+    stack && (many ? fleet.servers.some((s) => s.stack === 'nginx_apache') : stack.stack === 'nginx_apache')
+      ? await ui.api('/api/server/nginx').catch(() => null)
+      : null;
+  const lsws =
+    stack && (own || stack.stack === 'openlitespeed') ? await ui.api('/api/server/litespeed').catch(() => null) : null;
+  const lsa = own && lsws && lsws.product ? await ui.api('/api/server/lsadmin').catch(() => null) : null;
+  const watch = await get('/api/server/watchdog', !mail);
   content.innerHTML = mail
     ? ui.head(
         'Mail server settings',
@@ -559,6 +651,7 @@ async function serverConfigPage(content, ui, section) {
         : `${mscan.installed ? `<button class="btn sm" id="ms-save" ${dis}>Save settings</button> ` : ''}<button class="btn sm primary" id="ms-on" ${dis}>Turn on</button>`,
     );
   }
+  if (many) content.innerHTML += webServersCard(ui, fleet);
   if (stack) {
     const task = stack.task || {};
     const busy = task.busy;
@@ -608,7 +701,7 @@ async function serverConfigPage(content, ui, section) {
       }
       if (!cur) return '';
       if (o.stack === 'openlitespeed' && lsws && lsws.product === 'openlitespeed') return lsControls();
-      if (o.stack === 'nginx_apache' && ngx) return ngxSettings();
+      if (o.stack === 'nginx_apache' && ngx && !many) return ngxSettings();
       return '';
     };
     const opt = (o) => {
@@ -640,9 +733,10 @@ async function serverConfigPage(content, ui, section) {
       const extra = controls(o, cur);
       return `<tr><td><strong>${esc(o.label)}</strong>${o.unavailable.length ? `<div class="small muted">Not available: ${esc(o.unavailable.join(', '))}</div>` : ''}<div class="small muted">${esc(notes.join(' · '))}</div>${extra ? `<div style="margin-top:10px">${extra}</div>` : ''}</td><td style="vertical-align:top">${cur ? ui.badge('active') : ''}</td><td style="vertical-align:top">${cur ? '' : `<button class="btn sm primary" data-stack="${esc(o.stack)}" ${busy || blocked ? 'disabled' : ''}>Switch</button>`}</td></tr>`;
     };
+    if (many && ngx) content.innerHTML += card('NGINX on every server that runs it', ngxSettings());
     content.innerHTML += card(
-      'Web server',
-      `<p class="small muted">One stack serves every site on this server. A switch renders all sites for the new stack, checks that each one answers as before, and goes back to the old stack if any does not. Web servers the new stack does not use are turned off but stay installed, so switching back is quick.</p>${busy ? `<p class="small"><strong>Switching to ${esc(task.target || '')}…</strong> The log below updates by itself.</p>` : ''}${task.error ? `<p class="small" style="color:var(--danger)">Last switch failed: ${esc(task.error)}</p>` : ''}${(task.log || []).length ? `<details ${busy || task.error ? 'open' : ''}><summary class="small">${busy ? 'Progress' : 'Log of the last switch'}</summary><pre id="stack-log" class="mono small" style="max-height:260px;overflow:auto;white-space:pre-wrap">${esc(task.log.join('\n'))}</pre></details>` : ''}<div class="table-wrap"><table><tbody>${(
+      many ? 'Web server of the panel’s own server' : 'Web server',
+      `${stack.panelOnly ? '<p class="small">This server runs the panel only: it has no sites, so its web server changes nothing for them. Switch the servers for accounts under Web servers above.</p>' : ''}<p class="small muted">One stack serves every site on this server. A switch renders all sites for the new stack, checks that each one answers as before, and goes back to the old stack if any does not. Web servers the new stack does not use are turned off but stay installed, so switching back is quick.</p>${busy ? `<p class="small"><strong>Switching to ${esc(task.target || '')}…</strong> The log below updates by itself.</p>` : ''}${task.error ? `<p class="small" style="color:var(--danger)">Last switch failed: ${esc(task.error)}</p>` : ''}${(task.log || []).length ? `<details ${busy || task.error ? 'open' : ''}><summary class="small">${busy ? 'Progress' : 'Log of the last switch'}</summary><pre id="stack-log" class="mono small" style="max-height:260px;overflow:auto;white-space:pre-wrap">${esc(task.log.join('\n'))}</pre></details>` : ''}<div class="table-wrap"><table><tbody>${(
         stack.options || []
       )
         .map(opt)
@@ -743,6 +837,7 @@ async function serverConfigPage(content, ui, section) {
     const r = await ui.api('/api/server/litespeed?check=1').finally(() => (e.target.disabled = false));
     content.querySelector('#lsws-licence').innerHTML = (r.licence || []).map((l) => esc(l)).join('<br>') || 'No answer';
   });
+  bindWebServers(content, ui, fleet);
   each(content, 'stack', async (v, el) => {
     const removesEnterprise = v === 'openlitespeed' && lsws?.installed;
     const target = (stack.options || []).find((o) => o.stack === v) || {};
@@ -1177,11 +1272,11 @@ async function reverseDNS(content, ui) {
   const [ptr, rz] = await Promise.all([ui.api('/api/server/ptr'), ui.api('/api/server/reverse-zones')]);
   content.innerHTML = ui.head(
     'Reverse DNS',
-    'Whether each address of this server has a PTR record that names it. The PTR record of an IP is set by whoever owns the IP block, usually your hosting provider: ask them to point it to the hostname below.',
+    'Whether each address of your servers has a PTR record that names it. The PTR record of an IP is set by whoever owns the IP block, usually your hosting provider: ask them to point it to the hostname below.',
   );
   content.innerHTML += card(
-    'This server',
-    `<p class="small">Hostname <span class="mono">${esc(ptr.hostname)}</span></p>${rows(ui, ptr.items || [], ['Interface', 'IP', 'PTR', 'Status'], (p) => `<tr><td>${esc(p.interface)}</td><td class="mono">${esc(p.ip)}</td><td class="mono">${esc((p.ptr || []).join(', '))}</td><td>${p.confirmed ? ui.badge('active') : `<span class="small">${esc(p.problem)}</span><div class="small muted">${esc(p.advice)}</div>`}</td></tr>`, 'No public addresses.')}`,
+    'Addresses',
+    `${(ptr.problems || []).map((p) => `<p class="small">${esc(p)}</p>`).join('')}${rows(ui, ptr.items || [], ['Server', 'Hostname', 'IP', 'PTR', 'Status'], (p) => `<tr><td>${esc(p.server)}</td><td class="mono">${esc(p.hostname)}</td><td class="mono">${esc(p.ip)}</td><td class="mono">${esc((p.ptr || []).join(', '))}</td><td>${p.confirmed ? ui.badge('active') : `<span class="small">${esc(p.problem)}</span><div class="small muted">${esc(p.advice)}</div>`}</td></tr>`, 'No public addresses.')}`,
   );
   // Hosting a reverse zone only helps when the provider delegated the block's reverse zone to
   // this server's name servers, which is rare: kept, but out of the way.
@@ -3360,7 +3455,8 @@ async function isolationUsage(body, ui, accounts) {
   const draw = async () => {
     if (ui.state.route !== 'isolation' || !document.getElementById('iso-rows')) return stop();
     if (document.hidden) return;
-    const usage = (await ui.api('/api/server/resource-usage').catch(() => ({ items: [] }))).items || [];
+    const answer = await ui.api('/api/server/resource-usage').catch((e) => ({ items: [], problem: e.message }));
+    const usage = answer.items || [];
     const tbody = document.getElementById('iso-rows');
     if (!tbody) return stop();
     tbody.innerHTML =
@@ -3373,7 +3469,8 @@ async function isolationUsage(body, ui, accounts) {
         })
         .join('') || '<tr><td colspan="8" class="muted">No accounts.</td></tr>';
     const when = document.getElementById('iso-when');
-    if (when) when.textContent = `Updated ${new Date().toLocaleTimeString()}, every 5 seconds.`;
+    if (when)
+      when.textContent = `Updated ${new Date().toLocaleTimeString()}, every 5 seconds.${answer.problem ? ` Not every server answered: ${answer.problem}` : ''}`;
   };
   // Each run owns its timer: a second render cannot orphan the first one's.
   timer = isolationTimer = setInterval(draw, 5000);

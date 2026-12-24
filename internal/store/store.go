@@ -577,6 +577,17 @@ const DNSRole = "dns"
 // PlannedDNSKey is the setting with the addresses of the DNS servers that the installer was told of.
 const PlannedDNSKey = "dns.planned_servers"
 
+// CommonStackKey is the setting with the web server chosen for all servers for accounts; "" when
+// each was switched by itself. A server that joins gets it.
+const CommonStackKey = "web.stack.common"
+
+// CommonCRSKey says that ModSecurity with the OWASP rules is on for all servers for accounts.
+const CommonCRSKey = "waf.crs.everywhere"
+
+// OwnCRSOffKey lists the ids of the servers where the rules were turned off for that server alone:
+// a change for all servers leaves them out.
+const OwnCRSOffKey = "waf.crs.offServers"
+
 // panelRole is nodes.role of the panel's own server when it was installed for the panel only.
 const panelRole = "panel"
 
@@ -590,11 +601,16 @@ func (s *Store) PanelOnly() bool {
 	return s.DB.QueryRow("SELECT role "+controlNode).Scan(&role) == nil && role == panelRole
 }
 
-// NeedsHosting reports whether an agent operation is about a service that a server for the
-// panel only does not have. The mail relay is Postfix alone, which it has.
+// accountOps are operations about accounts, which a server for the panel only does not have.
+var accountOps = map[string]bool{"calendar.share": true, "config.file": true, "database.remote-service": true,
+	"php.configure": true, "php.extension": true, "php.fpm.global": true, "server.skeleton": true, "web.pages": true, "security.center": true, "security.compilers": true,
+	"security.forkbomb": true, "security.isolation": true, "security.prockill": true, "security.smtp": true}
+
+// NeedsHosting reports whether an agent operation is about accounts or a service that a server
+// for the panel only does not have. The mail relay is Postfix alone, which it has.
 func NeedsHosting(op string, payload map[string]any) bool {
-	return op == "config.file" && payload["target"] == "dovecot" ||
-		op != "mail.relay" && (strings.HasPrefix(op, "mail.") || strings.HasPrefix(op, "dns.") || strings.HasPrefix(op, "ftp.") || strings.HasPrefix(op, "calendar."))
+	return accountOps[op] || op != "mail.relay" &&
+		(strings.HasPrefix(op, "mail.") || strings.HasPrefix(op, "dns.") || strings.HasPrefix(op, "ftp.") || strings.HasPrefix(op, "calendar."))
 }
 
 // SettingEndpoint is ControlEndpoint for a server-wide setting. When the panel's server lacks the

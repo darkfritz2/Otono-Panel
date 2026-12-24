@@ -11,18 +11,27 @@ import (
 
 const lscachePlugin = "litespeed-cache" // its name on wordpress.org
 
-// jobLSCachePurge empties the cache of the sites in siteIds, or of every site on every server.
+// jobLSCachePurge empties the cache of the sites in siteIds, or of every site on the server
+// nodeId (0: on every server).
 func (w *Worker) jobLSCachePurge(j *job) {
 	w.background(j.finish, func() {
 		if j.payload.All {
 			var endpoint string
-			if err := w.Store.ControlEndpoint(&endpoint); err != nil {
+			err := w.Store.ControlEndpoint(&endpoint)
+			if j.payload.NodeID != 0 {
+				err = w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=? AND status<>'joining'", j.payload.NodeID).Scan(&endpoint)
+			}
+			if err != nil {
 				j.fail(err.Error())
 				return
 			}
 			purge := map[string]any{"action": "purge", "all": true}
 			if _, err := w.Agent.Call(endpoint, "lscache", purge); err != nil {
 				j.fail(err.Error())
+				return
+			}
+			if j.payload.NodeID != 0 {
+				j.done()
 				return
 			}
 			// Not kept for a server that is away: emptying a cache later helps nobody.

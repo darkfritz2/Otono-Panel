@@ -67,15 +67,12 @@ func (s *Server) mailCountryFilter(w http.ResponseWriter, r *http.Request) {
 		}
 		payload = map[string]any{"action": "save", "refuse": body.Refuse, "junk": body.Junk, "allow": allow}
 	}
-	result, ok := s.serverCall(w, "mail.country", payload)
+	result, ok := s.setting(w, r, "mail.country", "mail.country", payload, r.Method == http.MethodPut)
 	if !ok {
 		return
 	}
 	if r.Method == http.MethodPut {
-		s.toOtherServers(result, "mail.country", "mail.country", payload)
-	}
-	if r.Method == http.MethodPut {
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.country", "server", "mail", map[string]any{"refuse": payload["refuse"], "junk": payload["junk"], "allow": payload["allow"]})
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.country", "server", "mail", onNode(r, map[string]any{"refuse": payload["refuse"], "junk": payload["junk"], "allow": payload["allow"]}))
 	}
 	writeJSON(w, 200, result)
 }

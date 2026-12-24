@@ -1,5 +1,5 @@
 // LiteSpeed Cache (docs/LITESPEED.md): the page cache of each site on a LiteSpeed web stack and the
-// LiteSpeed Cache plugin of its WordPress sites. Administrators see every site of the server,
+// LiteSpeed Cache plugin of its WordPress sites. Administrators see every site of the chosen server,
 // account users their own. Domains, paths and versions go through esc().
 
 const PLUGIN = 'litespeed-cache';
@@ -225,7 +225,7 @@ function serverCard(data, esc) {
     else if (data.modulePresent !== undefined) {
       module = pill('danger', data.modulePresent ? 'off' : 'not set up');
       note =
-        'Turn the module "cache" on for the server in the WebAdmin console (Server configuration, Web server). Until then sites may not store pages.';
+        'Turn the module "cache" on in the web server’s WebAdmin console. The panel opens it for its own server only (Server configuration, Web server). Until then sites may not store pages.';
     }
   }
   return `<div class="card"><h2>Server</h2><div class="table-wrap"><table><tbody>

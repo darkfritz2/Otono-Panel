@@ -4,6 +4,8 @@ package api
 // own Apache and Dovecot includes, Postfix overrides and PHP-FPM global settings.
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -14,10 +16,19 @@ import (
 // adminAgent forwards one admin request body to an agent op on the panel's node and
 // audits writes. The agent validates every field.
 func (s *Server) adminAgent(w http.ResponseWriter, r *http.Request, op string, payload map[string]any, write bool) {
-	result, ok := s.serverCall(w, op, payload)
-	if !ok {
-		return
+	if result, ok := s.serverCall(w, op, payload); ok {
+		s.adminDone(w, r, op, payload, result, write)
 	}
+}
+
+// adminSetting is adminAgent for a setting that applies to every server.
+func (s *Server) adminSetting(w http.ResponseWriter, r *http.Request, name, op string, payload map[string]any, write bool) {
+	if result, ok := s.setting(w, r, name, op, payload, write); ok {
+		s.adminDone(w, r, op, payload, result, write)
+	}
+}
+
+func (s *Server) adminDone(w http.ResponseWriter, r *http.Request, op string, payload, result map[string]any, write bool) {
 	if write {
 		meta := map[string]any{}
 		for key, value := range payload {
@@ -25,7 +36,7 @@ func (s *Server) adminAgent(w http.ResponseWriter, r *http.Request, op string, p
 				meta[key] = value
 			} // file contents stay out of the audit log
 		}
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, op, "server", "", meta)
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, op, "server", "", onNode(r, meta))
 	}
 	writeJSON(w, 200, result)
 }
@@ -41,7 +52,7 @@ func (s *Server) serverSkeleton(w http.ResponseWriter, r *http.Request) {
 		if path := r.URL.Query().Get("path"); path != "" {
 			payload = map[string]any{"action": "read", "path": path}
 		}
-		s.adminAgent(w, r, "server.skeleton", payload, false)
+		s.adminSetting(w, r, "server.skeleton", "server.skeleton", payload, false)
 		return
 	}
 	var body struct{ Action, Path, Content string }
@@ -52,7 +63,11 @@ func (s *Server) serverSkeleton(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_action", "Action must be write, mkdir or delete")
 		return
 	}
-	s.adminAgent(w, r, "server.skeleton", map[string]any{"action": body.Action, "path": body.Path, "content": body.Content}, true)
+	name := "server.skeleton:" + body.Path
+	if len(name) > 120 { // the length a setting's name can have
+		name = fmt.Sprintf("server.skeleton:%x", sha256.Sum256([]byte(body.Path)))
+	}
+	s.adminSetting(w, r, name, "server.skeleton", map[string]any{"action": body.Action, "path": body.Path, "content": body.Content}, true)
 }
 
 // serverTime: GET shows timezone, NTP state and sources; PATCH sets
@@ -77,7 +92,7 @@ func (s *Server) serverTime(w http.ResponseWriter, r *http.Request) {
 	if body.Servers != nil {
 		payload["servers"] = *body.Servers
 	}
-	s.adminAgent(w, r, "server.time.set", payload, true)
+	s.adminSetting(w, r, "server.time.set", "server.time.set", payload, true)
 }
 
 // panelBackups lists the daily copies of the panel database and /etc/otono (GET) or makes
@@ -179,24 +194,42 @@ func (s *Server) serverLogRetention(w http.ResponseWriter, r *http.Request) {
 		}
 		payload = map[string]any{"action": "save", "period": body.Period, "rotate": body.Rotate, "compress": body.Compress}
 	}
-	result, ok := s.serverCall(w, "logs.retention", payload)
+	result, ok := s.setting(w, r, "logs.retention", "logs.retention", payload, r.Method == http.MethodPut)
 	if !ok {
 		return
 	}
 	if r.Method == http.MethodPut {
-		s.toOtherServers(result, "logs.retention", "logs.retention", payload)
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "server.log_retention", "server", "logrotate", payload)
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "server.log_retention", "server", "logrotate", onNode(r, payload))
 	}
 	writeJSON(w, 200, result)
 }
 
-// serverPTR checks reverse DNS of every public IP: read-only, PTRs are set at the provider.
+// serverPTR checks reverse DNS of every public IP of every server: read-only, PTRs are set at the provider.
 func (s *Server) serverPTR(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
 	extendWriteDeadline(w, 2*time.Minute)
-	s.adminAgent(w, r, "network.ptr", map[string]any{}, false)
+	servers, err := s.joinedServers("role<>'dns'")
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	items, problems := []any{}, []string{}
+	for _, answer := range s.askAll(servers, "network.ptr", map[string]any{}) {
+		if answer.err != nil {
+			problems = append(problems, answer.name+": "+answer.err.Error())
+			continue
+		}
+		list, _ := answer.result["items"].([]any)
+		for _, raw := range list {
+			if item, ok := raw.(map[string]any); ok {
+				item["server"], item["hostname"] = answer.name, answer.result["hostname"]
+				items = append(items, item)
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "problems": problems})
 }
 
 // serverWatchdog: GET lists the services the agent's watchdog restarts after a crash;
@@ -206,7 +239,9 @@ func (s *Server) serverWatchdog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		s.adminAgent(w, r, "watchdog", map[string]any{"action": "status"}, false)
+		if result, ok := s.chosenCall(w, r, "watchdog", map[string]any{"action": "status"}); ok {
+			writeJSON(w, 200, result)
+		}
 		return
 	}
 	var body struct {
@@ -216,7 +251,10 @@ func (s *Server) serverWatchdog(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	s.adminAgent(w, r, "watchdog", map[string]any{"action": "set", "service": body.Service, "monitor": body.Monitor}, true)
+	payload := map[string]any{"action": "set", "service": body.Service, "monitor": body.Monitor}
+	if result, ok := s.chosenCall(w, r, "watchdog", payload); ok {
+		s.adminDone(w, r, "watchdog", payload, result, true)
+	}
 }
 
 // serverConfigFile reads or replaces a Otono-owned include: apache
@@ -231,7 +269,7 @@ func (s *Server) serverConfigFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		s.adminAgent(w, r, "config.file", map[string]any{"target": target}, false)
+		s.adminSetting(w, r, "config.file:"+target, "config.file", map[string]any{"target": target}, false)
 		return
 	}
 	var body struct {
@@ -240,7 +278,7 @@ func (s *Server) serverConfigFile(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	s.adminAgent(w, r, "config.file", map[string]any{"target": target, "action": "write", "content": body.Content}, true)
+	s.adminSetting(w, r, "config.file:"+target, "config.file", map[string]any{"target": target, "action": "write", "content": body.Content}, true)
 }
 
 // postfixOwn: settings that name one server, its addresses or its files; they stay on the
@@ -255,7 +293,9 @@ func (s *Server) serverPostfix(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		s.adminAgent(w, r, "config.postfix", map[string]any{}, false)
+		if result, ok := s.setting(w, r, "config.postfix", "config.postfix", map[string]any{}, false); ok {
+			writeJSON(w, 200, result)
+		}
 		return
 	}
 	var body struct {
@@ -268,8 +308,22 @@ func (s *Server) serverPostfix(w http.ResponseWriter, r *http.Request) {
 	for key, value := range body.Settings {
 		settings[key] = value
 	}
-	result, ok := s.serverCall(w, "config.postfix", map[string]any{"action": "write", "settings": settings})
+	server, ok := s.settingServer(w, r, "config.postfix", "config.postfix", nil, true)
 	if !ok {
+		return
+	}
+	own := s.ownValue(r)
+	if !own { // a value this server has of its own is not overwritten by the common one
+		for key := range settings {
+			if worker.HasOwn(s.Store, server.id, worker.PostfixName(key)) {
+				writeError(w, 409, "own_value", "The server shown here has its own value of "+key+": let it follow the common setting first (Servers page)")
+				return
+			}
+		}
+	}
+	result, err := s.Agent.Call(server.endpoint, "config.postfix", map[string]any{"action": "write", "settings": settings})
+	if err != nil {
+		writeError(w, 502, "agent_error", err.Error())
 		return
 	}
 	for key := range settings {
@@ -278,15 +332,25 @@ func (s *Server) serverPostfix(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// One record per key: a save changes only the keys it names.
+	names := []string{}
 	for key, value := range settings {
-		worker.KeepSetting(s.Store, "config.postfix:"+key, "config.postfix", map[string]any{"action": "write", "settings": map[string]any{key: value}})
+		name, one := worker.PostfixName(key), map[string]any{"action": "write", "settings": map[string]any{key: value}}
+		if own {
+			if !s.keepOwn(w, r, server, name, "config.postfix", one) {
+				return
+			}
+			continue
+		}
+		worker.KeepSetting(s.Store, name, "config.postfix", one)
+		worker.NoteFirst(s.Store, server.id, name, "config.postfix")
+		names = append(names, name)
 	}
-	if len(settings) > 0 {
-		if problems := worker.SendToOthers(s.Store, s.Agent, "config.postfix", map[string]any{"action": "write", "settings": settings}); len(problems) > 0 {
+	if len(names) > 0 {
+		if problems := worker.SendToOthers(s.Store, s.Agent, "config.postfix", map[string]any{"action": "write", "settings": settings}, names...); len(problems) > 0 {
 			result["otherServers"] = problems
 		}
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "config.postfix", "server", "", map[string]any{"settings": body.Settings})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "config.postfix", "server", "", onNode(r, map[string]any{"settings": body.Settings}))
 	writeJSON(w, 200, result)
 }
 
@@ -297,7 +361,10 @@ func (s *Server) phpFPMGlobal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		s.adminAgent(w, r, "php.fpm.global", map[string]any{"version": r.URL.Query().Get("version")}, false)
+		version := r.URL.Query().Get("version")
+		if result, ok := s.setting(w, r, "php.fpm.global:"+version, "php.fpm.global", map[string]any{"version": version}, false); ok {
+			writeJSON(w, 200, result)
+		}
 		return
 	}
 	var body struct {
@@ -311,10 +378,10 @@ func (s *Server) phpFPMGlobal(w http.ResponseWriter, r *http.Request) {
 	for key, value := range body.Settings {
 		settings[key] = value
 	}
-	result, ok := s.everyServer(w, "php.fpm.global:"+body.Version, "php.fpm.global", map[string]any{"version": body.Version, "action": "write", "settings": settings})
+	result, ok := s.setting(w, r, "php.fpm.global:"+body.Version, "php.fpm.global", map[string]any{"version": body.Version, "action": "write", "settings": settings}, true)
 	if !ok {
 		return
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "php.fpm.global", "server", body.Version, map[string]any{"settings": body.Settings})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "php.fpm.global", "server", body.Version, onNode(r, map[string]any{"settings": body.Settings}))
 	writeJSON(w, 200, result)
 }
