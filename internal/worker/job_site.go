@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 
 	"otonopanel/v3/internal/phprt"
@@ -164,10 +165,33 @@ func (w *Worker) endSiteApply(j *job, endpoint string, err error) {
 	_, _ = w.Store.DB.Exec("UPDATE sites SET status='active' WHERE id=? AND status NOT IN ('suspended','terminated')", j.payload.SiteID)
 	w.selfSignedFallback(endpoint, j.payload.SiteID)
 	var siteAccount int64
-	if w.Store.DB.QueryRow("SELECT account_id FROM sites WHERE id=?", j.payload.SiteID).Scan(&siteAccount) == nil {
+	var domain string
+	if w.Store.DB.QueryRow("SELECT account_id,domain FROM sites WHERE id=?", j.payload.SiteID).Scan(&siteAccount, &domain) == nil {
 		w.ensureMailDomains(siteAccount)
+		w.queueWWWOwner(domain)
 	}
 	j.done()
+}
+
+// wwwIsSite reports whether www.<domain> is a site of its own. The site of domain then does not
+// answer for it (agent site_www.go).
+func (w *Worker) wwwIsSite(domain string) (bool, error) {
+	var there bool
+	err := w.Store.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM sites WHERE domain=? AND status<>'terminated')", "www."+domain).Scan(&there)
+	return there, err
+}
+
+// queueWWWOwner applies the site of <domain> again after www.<domain> came or went as a site of its
+// own: it gives the name up, or answers for it again.
+func (w *Worker) queueWWWOwner(domain string) {
+	base, ok := strings.CutPrefix(domain, "www.")
+	if !ok {
+		return
+	}
+	if _, err := w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',JSON_OBJECT('siteId',id) FROM sites
+		WHERE domain=? AND status NOT IN ('suspended','terminated')`, base); err != nil {
+		log.Printf("site %s after a change of %s: %v", base, domain, err)
+	}
 }
 
 // jobSiteDelete removes one site from the web server, then its row.
@@ -188,6 +212,7 @@ func (w *Worker) jobSiteDelete(j *job) {
 	_, _ = w.Store.DB.Exec("DELETE FROM sites WHERE id=?", j.payload.SiteID)
 	// The agent removed the keys of its certificate requests with the site.
 	_, _ = w.Store.DB.Exec("DELETE FROM certificate_requests WHERE account_id=? AND domain=?", accountID, domain)
+	w.queueWWWOwner(domain)
 	// Its domain may be a mail.force_extra_parameters address of a sibling site.
 	if accountID > 0 {
 		w.Store.QueuePHPSiteApply(accountID)
@@ -425,7 +450,11 @@ func (w *Worker) sitePayload(siteID int64) (endpoint string, call map[string]any
 			return "", nil, false, err
 		}
 	}
-	return endpoint, map[string]any{"appPort": appPort, "domain": domain, "documentRoot": root, "phpVersion": phpVersion, "engine": engine, "account": username, "ipAddress": ipAddress, "cacheEnabled": cacheEnabled != 0, "cacheTTL": cacheTTL, "wafEnabled": wafEnabled != 0, "wafMode": wafMode, "siteType": siteType, "redirectTo": redirectTo, "entryProcesses": entryProcesses,
+	noWWW, err := w.wwwIsSite(domain)
+	if err != nil {
+		return "", nil, false, err
+	}
+	return endpoint, map[string]any{"appPort": appPort, "domain": domain, "noWww": noWWW, "documentRoot": root, "phpVersion": phpVersion, "engine": engine, "account": username, "ipAddress": ipAddress, "cacheEnabled": cacheEnabled != 0, "cacheTTL": cacheTTL, "wafEnabled": wafEnabled != 0, "wafMode": wafMode, "siteType": siteType, "redirectTo": redirectTo, "entryProcesses": entryProcesses,
 		"mimeTypes": mimeList, "handlers": handlerList, "compression": compression, "compressionTypes": compressionList,
 		"phpSettings": phpSettings, "phpExtOn": phpExtOn, "phpExtOff": phpExtOff, "phpDomains": phpDomains,
 		"lscache": lscache != 0, "lscacheSite": lscacheSite}, false, nil

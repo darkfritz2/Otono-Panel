@@ -34,8 +34,11 @@ case "$token" in *[!A-Za-z0-9_-]*) echo "invalid token" >&2; exit 1;; esac
 case "$value" in *[!A-Za-z0-9_.-]*) echo "invalid validation" >&2; exit 1;; esac
 command='umask 022; ` + command + `'
 sub=/.well-known/acme-challenge
-if [ -f "` + dir + `/$domain" ]; then
-  { read -r user; read -r root; } <"` + dir + `/$domain"
+# www.<domain> is served by the site of <domain>, unless it has a note of its own.
+note="$domain"
+[ -f "` + dir + `/$note" ] || note="${domain#www.}"
+if [ -f "` + dir + `/$note" ]; then
+  { read -r user; read -r root; } <"` + dir + `/$note"
   # As the account: a link it planted reaches only what the account can write itself.
   exec runuser -u "$user" -- /bin/sh -c "$command" acme "$root$sub" "$token" "$value"
 fi

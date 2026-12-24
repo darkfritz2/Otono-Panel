@@ -456,6 +456,7 @@ func (w *Worker) jobAccountProvision(j *job) {
 	_, _ = w.Store.DB.Exec("UPDATE sites SET status='active' WHERE account_id=?", j.payload.AccountID)
 	if siteID > 0 {
 		w.selfSignedFallback(endpoint, siteID)
+		w.queueWWWOwner(domain)
 	}
 	_, _ = w.Store.DB.Exec("UPDATE dns_zones SET status='active' WHERE account_id=?", j.payload.AccountID)
 	w.ensureMailDomains(j.payload.AccountID)
@@ -502,7 +503,7 @@ func (w *Worker) provisionPayload(accountID int64) (*provision, error) {
 	var serial int64
 	var dnssec bool // set when the account takes over a zone kept from an earlier one
 	var ddnsKey, ddnsSecret string
-	err := w.Store.DB.QueryRow(`SELECT a.username,a.domain,a.home_dir,a.feature_list_id,a.ip_address,n.endpoint,p.name,p.disk_mb,p.bandwidth_mb,p.max_inodes
+	err := w.Store.DB.QueryRow(`SELECT a.username,a.domain,a.home_dir,COALESCE(a.feature_list_id,0),a.ip_address,n.endpoint,p.name,p.disk_mb,p.bandwidth_mb,p.max_inodes
 			FROM accounts a JOIN nodes n ON n.id=a.node_id JOIN packages p ON p.id=a.package_id WHERE a.id=?`, accountID).Scan(
 		&username, &domain, &home, &featureListID, &ipAddress, &endpoint, &packageName, &diskMB, &bandwidthMB, &inodes)
 	var resellerID int64
@@ -524,7 +525,11 @@ func (w *Worker) provisionPayload(accountID int64) (*provision, error) {
 		agentPayload["newSitePage"] = page
 	}
 	if siteID > 0 {
-		agentPayload["site"] = map[string]any{"domain": siteDomain, "documentRoot": documentRoot, "phpVersion": phpVersion, "engine": siteEngine, "ipAddress": ipAddress, "entryProcesses": entryProcesses}
+		noWWW, err := w.wwwIsSite(siteDomain)
+		if err != nil {
+			return nil, err
+		}
+		agentPayload["site"] = map[string]any{"domain": siteDomain, "noWww": noWWW, "documentRoot": documentRoot, "phpVersion": phpVersion, "engine": siteEngine, "ipAddress": ipAddress, "entryProcesses": entryProcesses}
 	}
 	if zoneID > 0 {
 		agentPayload["dns"] = map[string]any{"domain": zoneDomain, "primaryNs": primaryNS, "adminEmail": adminEmail, "serial": serial, "records": dnsRecords, "dnssec": dnssec, "ddnsKeyName": ddnsKey, "ddnsSecret": ddnsSecret}
@@ -667,6 +672,11 @@ func (w *Worker) deleteAccountRecords(accountID int64) error {
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		return err
+	}
+	// The sites that answer for a www. name again once this account's site of that name is gone.
+	if _, err := tx.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',JSON_OBJECT('siteId',b.id) FROM sites s
+		JOIN sites b ON s.domain=CONCAT('www.',b.domain) WHERE s.account_id=? AND b.account_id<>? AND b.status NOT IN ('suspended','terminated')`, accountID, accountID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM accounts WHERE id=?", accountID); err != nil {

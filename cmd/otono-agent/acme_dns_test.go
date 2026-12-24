@@ -5,8 +5,8 @@ import "testing"
 func TestRewriteZoneUpdate(t *testing.T) {
 	const base = `zone "ex.com" { type master; file "/var/named/otono/ex.com.zone";`
 	const dnssec = ` dnssec-policy default; inline-signing yes; key-directory "/var/named/otono";`
-	const acme = ` update-policy { grant otono-acme.ex.com name _acme-challenge.ex.com. TXT; };`
-	const both = ` update-policy { grant otono-ex_com zonesub ANY; grant otono-acme.ex.com name _acme-challenge.ex.com. TXT; };`
+	const acme = ` update-policy { grant otono-acme.ex.com name _acme-challenge.ex.com. TXT; grant otono-acme.ex.com name _acme-challenge.www.ex.com. TXT; };`
+	const both = ` update-policy { grant otono-ex_com zonesub ANY; grant otono-acme.ex.com name _acme-challenge.ex.com. TXT; grant otono-acme.ex.com name _acme-challenge.www.ex.com. TXT; };`
 	cases := []struct {
 		in   string
 		acme bool
@@ -36,7 +36,7 @@ func TestRewriteAcmeConf(t *testing.T) {
 	const otherFixed = `zone "ex.com.au" { type master; file "/var/named/otono/ex.com.au.zone"; };`
 	const key = `key "otono-acme.ex.com" { algorithm hmac-sha256; secret "AAAA"; };`
 	prepared, found := rewriteAcmeConf(other+"\n"+ex+"\n", "ex.com", key)
-	want := other + "\n" + key + "\n" + `zone "ex.com" { type master; file "/var/named/otono/ex.com.zone"; update-policy { grant otono-acme.ex.com name _acme-challenge.ex.com. TXT; }; };` + "\n"
+	want := other + "\n" + key + "\n" + `zone "ex.com" { type master; file "/var/named/otono/ex.com.zone"; update-policy { grant otono-acme.ex.com name _acme-challenge.ex.com. TXT; grant otono-acme.ex.com name _acme-challenge.www.ex.com. TXT; }; };` + "\n"
 	if !found || prepared != want {
 		t.Fatalf("prepare:\n got %q\nwant %q", prepared, want)
 	}

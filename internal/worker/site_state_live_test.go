@@ -93,6 +93,37 @@ func TestRestoreSiteStateLive(t *testing.T) {
 	if got := one("SELECT COUNT(*) FROM jobs j JOIN sites s ON s.id=JSON_VALUE(j.payload,'$.siteId') WHERE j.type='site.apply' AND s.domain='zzoff.test'"); got != "0" {
 		t.Errorf("%s site.apply jobs for the suspended site", got)
 	}
+	// www.<domain> as a site of its own: the site of <domain> gives the name up and is applied again.
+	base := func() any {
+		t.Helper()
+		var id int64
+		if err := st.DB.QueryRow("SELECT id FROM sites WHERE domain='zzmine.test'").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		_, call, _, err := w.sitePayload(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return call["noWww"]
+	}
+	if got := base(); got != false {
+		t.Errorf("noWww without a www. site: %v", got)
+	}
+	exec("INSERT INTO sites(account_id,node_id,domain,document_root,engine,status) VALUES (?,?,'www.zzmine.test','/home/zzmine/www','apache','active')", mine, node)
+	if got := base(); got != true {
+		t.Errorf("noWww with a www. site: %v", got)
+	}
+	queued := "SELECT COUNT(*) FROM jobs j JOIN sites s ON s.id=JSON_VALUE(j.payload,'$.siteId') WHERE j.type='site.apply' AND s.domain='zzmine.test'"
+	before := one(queued)
+	w.queueWWWOwner("zzfast.test")
+	if got := one(queued); got != before {
+		t.Errorf("queued for another name: %s, before %s", got, before)
+	}
+	w.queueWWWOwner("www.zzmine.test")
+	if got := one(queued); got == before {
+		t.Error("the site of the domain was not queued")
+	}
+	exec("DELETE FROM sites WHERE domain='www.zzmine.test'")
 	saved := []any{"zzmine.test", "zzmail.test", "zztaken.test", "sub.zztheirs.test", "bad domain"}
 	if notes := w.restoreMailDomains(mine, saved, true); len(notes) != 4 {
 		t.Errorf("from an uploaded archive: %q", notes)
@@ -105,5 +136,22 @@ func TestRestoreSiteStateLive(t *testing.T) {
 	}
 	if got := one("SELECT COUNT(*) FROM jobs WHERE type='mail.domain' AND JSON_VALUE(payload,'$.domain')='zzmail.test'"); got != "1" {
 		t.Errorf("%s jobs for the mail domain", got)
+	}
+	// www.<domain> in another account: a new setup of the domain leaves the name alone, and the site is
+	// applied again once that account is gone.
+	exec("INSERT INTO sites(account_id,node_id,domain,document_root,engine,status) VALUES (?,?,'www.zzmine.test','/home/zztheirs/www','apache','active')", theirs, node)
+	p, err := w.provisionPayload(mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if site, _ := p.agent["site"].(map[string]any); site["domain"] != "zzmine.test" || site["noWww"] != true {
+		t.Errorf("provision: %v", site)
+	}
+	before = one(queued)
+	if err := w.deleteAccountRecords(theirs); err != nil {
+		t.Fatal(err)
+	}
+	if got := one(queued); got == before {
+		t.Error("not applied again after the other account went")
 	}
 }

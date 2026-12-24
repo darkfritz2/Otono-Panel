@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -35,6 +36,16 @@ func TestACMEHTTPHook(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(filepath.Join(mail, ".well-known/acme-challenge/tok_EN-1")); string(raw) != "tok_EN-1.thumb" {
 		t.Fatalf("%q", raw)
+	}
+	// www.<domain> takes the note of <domain>: the account named there does not exist, so runuser fails
+	// for it by name instead of the script ending with "no document root".
+	if err := os.WriteFile(filepath.Join(dir, "b.test"), []byte("zz-nobody\n/home/zz-nobody/public_html\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", script)
+	cmd.Env = append(os.Environ(), "CERTBOT_DOMAIN=www.b.test", "CERTBOT_TOKEN=tok", "CERTBOT_VALIDATION=v")
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "zz-nobody") {
+		t.Errorf("www. of a noted domain: %v %s", err, out)
 	}
 	for _, c := range [][3]string{{"a.test", "tok", "v"}, {"mail.a.test", "../../x", "v"}, {"mail.a.test", "tok", "v'$(id)"}, {"mail.../x", "tok", "v"}} {
 		if run(c[0], c[1], c[2]) == nil {

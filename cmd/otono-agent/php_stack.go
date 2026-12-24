@@ -678,6 +678,7 @@ var runtimeDirRE = regexp.MustCompile(`^(/(etc|var)/opt/remi/php[0-9]{2}|/usr/lo
 // placeholders and the vhost only answers with the redirect.
 type olsSite struct {
 	Domain, User, Root, Safe, ProxySecret, Redirect string
+	WWW                                             string // the www. name it answers for too (site_www.go)
 	Children                                        int
 	AppPort                                         int // an app serves the site (app_site.go)
 	// Access is the .htaccess access blocks (contexts, rewrites), rendered by olsApplySite
@@ -707,6 +708,10 @@ func olsSites() []olsSite {
 		if scanner.Scan() {
 			header = scanner.Text()
 		}
+		www := ""
+		if scanner.Scan() {
+			www, _ = strings.CutPrefix(scanner.Text(), olsWWWHeader)
+		}
 		file.Close()
 		m := olsHeaderRE.FindStringSubmatch(header)
 		if m == nil || !domainRE.MatchString(m[1]) || !usernameRE.MatchString(m[2]) {
@@ -716,7 +721,10 @@ func olsSites() []olsSite {
 		if filepath.Base(dir) != "otono-"+safe {
 			continue
 		}
-		sites = append(sites, olsSite{Domain: m[1], User: m[2], Root: m[3], Safe: safe})
+		if www != "www."+m[1] {
+			www = "" // any other line, as in a vhost from before
+		}
+		sites = append(sites, olsSite{Domain: m[1], WWW: www, User: m[2], Root: m[3], Safe: safe})
 	}
 	sort.Slice(sites, func(i, j int) bool { return sites[i].Domain < sites[j].Domain })
 	return sites
@@ -753,9 +761,10 @@ func olsRenderFor(config string, sites []olsSite, stack string) (string, error) 
 	block := olsBegin + "\n"
 	secure := ""
 	for _, site := range sites {
-		listener += "    map                      otono-" + site.Safe + " " + site.Domain + "\n"
+		names := olsNames(site, sites)
+		listener += "    map                      otono-" + site.Safe + " " + names + "\n"
 		if front && fileExists(filepath.Join("/etc/otono/ssl", site.Domain+".crt")) && fileExists(filepath.Join("/etc/otono/ssl", site.Domain+".key")) {
-			secure += "    map                      otono-" + site.Safe + " " + site.Domain + "\n"
+			secure += "    map                      otono-" + site.Safe + " " + names + "\n"
 		}
 		block += "virtualhost otono-" + site.Safe + " {\n" +
 			"  vhRoot                  " + site.Root + "/\n" +
@@ -1173,6 +1182,9 @@ func olsLogBlocks(safe string) string {
 func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# otono domain=%s user=%s root=%s\n", site.Domain, site.User, site.Root)
+	if site.WWW != "" {
+		b.WriteString(olsWWWHeader + site.WWW + "\n")
+	}
 	front := currentStack() == "openlitespeed"
 	if site.Redirect != "" {
 		// safeRedirect (site_apply.go) keeps spaces, quotes and $ out of the target.

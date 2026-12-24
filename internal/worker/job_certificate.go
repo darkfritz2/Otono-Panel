@@ -97,6 +97,12 @@ func (w *Worker) jobSSLCertificate(j *job) {
 			root = siteRoot
 		}
 		args["documentRoot"] = root
+		noWWW, err := w.wwwIsSite(domain)
+		if err != nil {
+			j.fail(err.Error())
+			return
+		}
+		args["noWww"] = noWWW
 		args["email"] = j.payload.Email
 		args["staging"] = j.payload.Staging
 		args["challenge"] = j.payload.Challenge

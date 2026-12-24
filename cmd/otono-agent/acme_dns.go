@@ -33,7 +33,7 @@ func acmeKeyPath(domain string) string { return filepath.Join(acmeKeyDir, domain
 func acmeKeyLine(domain string) string { return "key \"" + acmeKeyName(domain) + "\"" }
 
 // zoneUpdateOptions is the dynamic-update clause of a zone line. The DDNS key
-// may change the whole zone; the ACME key only the challenge TXT name. BIND
+// may change the whole zone; the ACME key only the challenge TXT names of domain and www. BIND
 // refuses allow-update together with update-policy, so with an ACME key both
 // grants go in one update-policy.
 func zoneUpdateOptions(domain, ddnsKey string, acme bool) string {
@@ -47,7 +47,7 @@ func zoneUpdateOptions(domain, ddnsKey string, acme bool) string {
 	if ddnsKey != "" {
 		grants = fmt.Sprintf(" grant %s zonesub ANY;", ddnsKey)
 	}
-	return fmt.Sprintf(" update-policy {%s grant %s name _acme-challenge.%s. TXT; };", grants, acmeKeyName(domain), domain)
+	return fmt.Sprintf(" update-policy {%[1]s grant %[2]s name _acme-challenge.%[3]s. TXT; grant %[2]s name _acme-challenge.www.%[3]s. TXT; };", grants, acmeKeyName(domain), domain)
 }
 
 var (
@@ -213,7 +213,9 @@ func acmeDNSPrepare(payload map[string]any) (map[string]any, error) {
 	// The hooks check their input: the domain names the key file to read.
 	check := `domain="${CERTBOT_DOMAIN:?}"
 case "$domain" in .*|*..*|*[!a-z0-9.-]*) echo "invalid domain" >&2; exit 1;; esac
-key="` + acmeKeyDir + `/${domain}.key"
+zone="$domain"
+[ -f "` + acmeKeyDir + `/${zone}.key" ] || zone="${domain#www.}"
+key="` + acmeKeyDir + `/${zone}.key"
 `
 	auth := `#!/bin/sh
 set -eu
@@ -221,7 +223,7 @@ set -eu
 case "$value" in *[!A-Za-z0-9_-]*) echo "invalid validation" >&2; exit 1;; esac
 nsupdate -k "$key" <<EOF
 server 127.0.0.1
-zone ${domain}.
+zone ${zone}.
 update delete _acme-challenge.${domain}. TXT
 update add _acme-challenge.${domain}. 60 TXT "${value}"
 send
@@ -232,7 +234,7 @@ sleep 2
 set -eu
 ` + check + `nsupdate -k "$key" <<EOF
 server 127.0.0.1
-zone ${domain}.
+zone ${zone}.
 update delete _acme-challenge.${domain}. TXT
 send
 EOF

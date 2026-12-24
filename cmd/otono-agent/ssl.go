@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -255,16 +256,18 @@ func sslIssue(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	// mail.<domain> on the same certificate, so mail apps asking for it get it (mail_tls.go).
-	mailName := ""
+	// www.<domain> when the site answers for it and, for http-01, DNS sends it here. mail.<domain> on
+	// the same certificate, so mail apps asking for it get it (mail_tls.go).
+	extra := []string{}
+	if www := siteWWW(payload, domain); www != "" && (challenge == "dns-01" || resolvesHere(www)) {
+		extra = append(extra, www)
+	}
 	if challenge != "dns-01" {
-		mailName = mailACMEName(domain)
+		if name := mailACMEName(domain); name != "" {
+			extra = append(extra, name)
+		}
 	}
-	withMail := args
-	if mailName != "" {
-		withMail = append(append([]string{}, args...), "-d", mailName)
-	}
-	// --cert-name keeps /etc/letsencrypt/live/<domain> when the names change; --expand adds mail.<domain> to an older one.
+	// --cert-name keeps /etc/letsencrypt/live/<domain> when the names change; --expand adds a name to an older one.
 	tail := []string{"--cert-name", domain, "--expand", "--non-interactive", "--agree-tos", "-m", email}
 	ca, removeEAB, err := acmeServerArgsFor(payload, staging, domain)
 	if err != nil {
@@ -282,23 +285,35 @@ func sslIssue(payload map[string]any) (map[string]any, error) {
 		tail = append(tail, "--keep-until-expiring")
 	}
 	// A certificate not yet due that already has every name stays: a name set that differs from
-	// the lineage's (mail name not checkable this time, dns-01) would otherwise reissue and drop it.
+	// the lineage's (an extra name not checkable this time, dns-01) would otherwise reissue and drop it.
 	live := "/etc/letsencrypt/live/" + domain + "/"
 	if pair, err := tls.LoadX509KeyPair(live+"fullchain.pem", live+"privkey.pem"); err == nil && !newCA {
 		if leaf, err := x509.ParseCertificate(pair.Certificate[0]); err == nil && time.Until(leaf.NotAfter) > 30*24*time.Hour &&
-			leaf.VerifyHostname(domain) == nil && (mailName == "" || leaf.VerifyHostname(mailName) == nil) {
+			leaf.VerifyHostname(domain) == nil && !slices.ContainsFunc(extra, func(name string) bool { return leaf.VerifyHostname(name) != nil }) {
 			certPEM, _ := os.ReadFile(live + "fullchain.pem")
 			keyPEM, _ := os.ReadFile(live + "privkey.pem")
 			return sslInstall(map[string]any{"domain": domain, "certificate": string(certPEM), "privateKey": string(keyPEM)})
 		}
 	}
+	certbot := func() ([]byte, error) {
+		all := slices.Clone(args)
+		for _, name := range extra {
+			all = append(all, "-d", name)
+		}
+		return exec.Command("certbot", append(append(all, tail...), ca...)...).CombinedOutput()
+	}
 	note := ""
-	out, err := exec.Command("certbot", append(append(withMail, tail...), ca...)...).CombinedOutput()
-	if err != nil && mailName != "" && strings.Contains(string(out), mailName) {
-		// The mail name is extra: the site must not lose its certificate over it.
-		note = mailName + " left out: its check failed (" + lastLines(string(out), 1) + ")"
+	out, err := certbot()
+	for err != nil {
+		// The site must not lose its certificate over an extra name.
+		left, dropped := certNamesLeft(extra, string(out))
+		if len(dropped) == 0 {
+			break
+		}
+		note = strings.TrimPrefix(note+"; "+strings.Join(dropped, ", ")+" left out: its check failed ("+lastLines(string(out), 1)+")", "; ")
 		log.Printf("ssl %s: %s", domain, note)
-		out, err = exec.Command("certbot", append(append(args, tail...), ca...)...).CombinedOutput()
+		extra = left
+		out, err = certbot()
 	}
 	if err != nil {
 		return nil, fmt.Errorf("certbot: %s", strings.TrimSpace(string(out)))

@@ -268,7 +268,7 @@ func writeSuspendedConfigs(stack string, sites []suspendedSite) error {
 func suspendedApache(site suspendedSite) string {
 	safe := strings.ReplaceAll(site.domain, ".", "_")
 	page := "ErrorDocument 403 /" + suspendedFile + "\n"
-	return "<VirtualHost *:80>\n    ServerName " + site.domain + "\n    DocumentRoot " + site.dir + "\n" + apacheACMEBlock +
+	return "<VirtualHost *:80>\n    ServerName " + apacheNames(site.domain, suspendedWWW(site.domain)) + "\n    DocumentRoot " + site.dir + "\n" + apacheACMEBlock +
 		"    <Directory " + site.dir + ">\n        Options None\n        AllowOverride None\n        Require all granted\n    </Directory>\n" +
 		"    RedirectMatch 403 \"^/(?!" + strings.ReplaceAll(suspendedFile, ".", "\\.") + "$|\\.well-known/acme-challenge/)\"\n" +
 		// Twice: welcome.conf sets a 403 page for "/" in a LocationMatch, which only a later
@@ -290,7 +290,7 @@ func suspendedNginx(site suspendedSite, current string) string {
 	if fileExists(crt) && fileExists(key) {
 		tls = "    listen " + wild + "443 ssl;\n    ssl_certificate " + crt + ";\n    ssl_certificate_key " + key + ";\n"
 	}
-	return "server {\n    listen " + wild + "80;\n" + tls + "    server_name " + site.domain + ";\n    root " + site.dir + ";\n" +
+	return "server {\n    listen " + wild + "80;\n" + tls + "    server_name " + nginxNames(site.domain, suspendedWWW(site.domain)) + ";\n    root " + site.dir + ";\n" +
 		"    error_page 403 /" + suspendedFile + ";\n" +
 		"    add_header X-Robots-Tag \"noindex, nofollow\" always;\n    add_header Cache-Control \"no-store\" always;\n" +
 		"    location / { return 403; }\n    location = /" + suspendedFile + " { internal; }\n" +
@@ -300,7 +300,11 @@ func suspendedNginx(site suspendedSite, current string) string {
 // suspendedOLS is the OpenLiteSpeed vhost of a suspended site. The first line keeps the owner: it is how a
 // terminate finds the account's vhosts (olsSites).
 func suspendedOLS(site suspendedSite) string {
-	return "# otono domain=" + site.domain + " user=" + site.user + " root=" + site.dir + "\n" +
+	www := ""
+	if name := suspendedWWW(site.domain); name != "" {
+		www = olsWWWHeader + name + "\n"
+	}
+	return "# otono domain=" + site.domain + " user=" + site.user + " root=" + site.dir + "\n" + www +
 		"docRoot                   " + site.dir + "/\nvhDomain                  " + site.domain + "\n\n" +
 		"errorpage 403 {\n  url                     /" + suspendedFile + "\n}\n\n" +
 		"rewrite  {\n  enable                  1\n  autoLoadHtaccess        0\n  rules                   <<<END_rules\n" +

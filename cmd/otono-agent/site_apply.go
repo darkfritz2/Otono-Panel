@@ -70,7 +70,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 	}
 	// Redirect-only sites need no account, document root or PHP.
 	if redirectTo := str(payload, "redirectTo"); redirectTo != "" {
-		return applyRedirectSite(batch, domain, redirectTo, listenHost)
+		return applyRedirectSite(batch, domain, siteWWW(payload, domain), redirectTo, listenHost)
 	}
 	if !usernameRE.MatchString(username) {
 		return nil, errors.New("invalid account")
@@ -135,6 +135,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		cacheLines = lscacheLines(stack, cacheDir)
 	}
 	safe := strings.ReplaceAll(domain, ".", "_")
+	www := siteWWW(payload, domain) // site_www.go
 	// poolKey names the site's PHP-FPM pool and socket: one pool per site, run as the account user.
 	poolKey := username + "-" + safe
 	poolSocket := ""
@@ -170,7 +171,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		} else {
 			_ = os.RemoveAll(olsScanRoot(safe))
 		}
-		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, Children: children, AppPort: appPort, Cache: cacheLines, FPMSocket: poolSocket, PHP: phpOpts, batch: batch}, runtime)
+		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, WWW: www, Children: children, AppPort: appPort, Cache: cacheLines, FPMSocket: poolSocket, PHP: phpOpts, batch: batch}, runtime)
 		if err != nil {
 			if !scanExisted {
 				_ = os.RemoveAll(olsScanRoot(safe))
@@ -254,7 +255,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 			}
 			phpHandler = appApache(appPort)
 		}
-		apacheVhost, err := apacheSiteVhost(domain, root, safe, poolSocket, phpHandler, wafDirective, ws.apache, lsws)
+		apacheVhost, err := apacheSiteVhost(apacheNames(domain, www), root, safe, poolSocket, phpHandler, wafDirective, ws.apache, lsws)
 		if err != nil {
 			return nil, err
 		}
@@ -265,19 +266,19 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 			restoreApache()
 			return nil, fmt.Errorf("httpd test: %s", strings.TrimSpace(string(out)))
 		}
-		config = cachePrelude + nginxApacheSite(listen, domain, cacheDirectives)
+		config = cachePrelude + nginxApacheSite(listen, nginxNames(domain, www), cacheDirectives)
 	} else if engine == "openlitespeed" || engine == "litespeed" {
 		// The site's OpenLiteSpeed vhost refuses requests without this secret (see olsProxySecret).
 		proxySecret, err := olsProxySecret(domain)
 		if err != nil {
 			return nil, err
 		}
-		config = cachePrelude + fmt.Sprintf("server {\n    listen %s;\n    server_name %s;\n    location / {\n%s        proxy_pass http://127.0.0.1:8088;\n        proxy_set_header Host $host;\n        proxy_set_header X-Otono-Proxy %s;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n    location ~ /\\.(?!well-known) { deny all; }\n}\n", listen, domain, cacheDirectives, proxySecret)
+		config = cachePrelude + fmt.Sprintf("server {\n    listen %s;\n    server_name %s;\n    location / {\n%s        proxy_pass http://127.0.0.1:8088;\n        proxy_set_header Host $host;\n        proxy_set_header X-Otono-Proxy %s;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n    location ~ /\\.(?!well-known) { deny all; }\n}\n", listen, nginxNames(domain, www), cacheDirectives, proxySecret)
 	} else {
 		if appPort > 0 { // only "/" goes to the app: no PHP or MIME rule may come before it
 			phpBlock, ws.nginxLocations = "", ""
 		}
-		config = nginxOwnSite(listen, domain, root, phpBlock)
+		config = nginxOwnSite(listen, nginxNames(domain, www), root, phpBlock)
 	}
 	if appPort > 0 {
 		config = appNginx(config, appPort)
@@ -422,9 +423,12 @@ func checkSiteEngine(engine string) error {
 }
 
 // applyRedirectSite writes a site that only redirects, one variant per front server.
-func applyRedirectSite(batch *olsBatch, domain, redirectTo, listenHost string) (map[string]any, error) {
+func applyRedirectSite(batch *olsBatch, domain, www, redirectTo, listenHost string) (map[string]any, error) {
 	if !safeRedirect(redirectTo) {
 		return nil, errors.New("invalid redirect target")
+	}
+	if u, err := url.Parse(redirectTo); err == nil && strings.EqualFold(u.Hostname(), www) {
+		www = "" // it would redirect www.<domain> to itself without end
 	}
 	if currentStack() == "openlitespeed" {
 		// A RewriteRule substitution reads %N as a back-reference (%20 would break).
@@ -432,7 +436,7 @@ func applyRedirectSite(batch *olsBatch, domain, redirectTo, listenHost string) (
 			return nil, errors.New("on the OpenLiteSpeed web stack a redirect target cannot contain %")
 		}
 		safe := strings.ReplaceAll(domain, ".", "_")
-		if _, err := olsApplySite(olsSite{Domain: domain, User: "nobody", Root: "/var/www/html", Safe: safe, Redirect: redirectTo, batch: batch}, nil); err != nil {
+		if _, err := olsApplySite(olsSite{Domain: domain, User: "nobody", Root: "/var/www/html", Safe: safe, WWW: www, Redirect: redirectTo, batch: batch}, nil); err != nil {
 			return nil, err
 		}
 		apachePath := "/etc/httpd/conf.d/otono-" + safe + ".conf"
@@ -449,7 +453,7 @@ func applyRedirectSite(batch *olsBatch, domain, redirectTo, listenHost string) (
 		} // a switch ran it already
 		apachePath := "/etc/httpd/conf.d/otono-" + strings.ReplaceAll(domain, ".", "_") + ".conf"
 		previous, _ := os.ReadFile(apachePath)
-		first := fmt.Sprintf("<VirtualHost *:80>\n    ServerName %s\n    RedirectMatch 301 ^ %s\n</VirtualHost>\n", domain, redirectTo)
+		first := fmt.Sprintf("<VirtualHost *:80>\n    ServerName %s\n    RedirectMatch 301 ^ %s\n</VirtualHost>\n", apacheNames(domain, www), redirectTo)
 		if err := writeApacheSite(apachePath, previous, withApacheTLS(first, domain)); err != nil {
 			return nil, err
 		}
@@ -465,7 +469,7 @@ func applyRedirectSite(batch *olsBatch, domain, redirectTo, listenHost string) (
 	if crt, key := filepath.Join("/etc/otono/ssl", domain+".crt"), filepath.Join("/etc/otono/ssl", domain+".key"); fileExists(crt) && fileExists(key) {
 		listen += fmt.Sprintf("\n    listen %s443 ssl;\n    ssl_certificate %s;\n    ssl_certificate_key %s;", wild, crt, key)
 	}
-	config := fmt.Sprintf("server {\n    %s\n    server_name %s;\n    return 301 %s;\n}\n", listen, domain, redirectTo)
+	config := fmt.Sprintf("server {\n    %s\n    server_name %s;\n    return 301 %s;\n}\n", listen, nginxNames(domain, www), redirectTo)
 	configPath := filepath.Join("/etc/nginx/conf.d", "otono-"+strings.ReplaceAll(domain, ".", "_")+".conf")
 	previous, readErr := os.ReadFile(configPath)
 	if err := writeFileSynced(configPath, []byte(config), 0644); err != nil {
@@ -698,7 +702,7 @@ func nginxCacheLines(cacheZone string, cacheTTL int) string {
 // scheme back for the site's own name. A redirect to the address just asked for is left alone: an
 // application that turns HTTPS into HTTP would loop. The map finds it, as proxy_redirect only
 // compares the start; every site file defines the same map, which NGINX allows.
-func nginxApacheSite(listen, domain, cacheLines string) string {
+func nginxApacheSite(listen, names, cacheLines string) string {
 	return fmt.Sprintf(`map "$request_uri $upstream_http_location" $otono_redirect_from {
     default "http://";
     "~^(\S+) http://[^/]+\1$" "-";
@@ -716,7 +720,7 @@ server {
     }
     location ~ /\.(?!well-known) { deny all; }
 }
-`, listen, domain, cacheLines)
+`, listen, names, cacheLines)
 }
 
 // nginxOwnSite is the server of a site NGINX serves itself. NGINX reads no .htaccess, so an address
@@ -724,7 +728,7 @@ server {
 // (wp-load.php), to that site's index.php: the nearest one. try_files cannot do the second part: it
 // would send the source of an index.php it finds.
 // shortcut: WordPress up to 3 folders below the document root; add a level in the loops for more.
-func nginxOwnSite(listen, domain, root, phpBlock string) string {
+func nginxOwnSite(listen, names, root, phpBlock string) string {
 	front := "    location @front {\n"
 	folder := ""
 	for depth := 1; depth <= 3; depth++ {
@@ -747,12 +751,12 @@ func nginxOwnSite(listen, domain, root, phpBlock string) string {
 %s%s    location ~ /\.(?!well-known) { deny all; }
     location ~ (^|/)error_log$ { deny all; }
 }
-`, listen, domain, root, symlinkBase(root), front, phpBlock)
+`, listen, names, root, symlinkBase(root), front, phpBlock)
 }
 
 // apacheSiteVhost renders the Apache vhost of a site; LiteSpeed Enterprise reads it too.
-// extra holds the lines of the site's web settings (siteWebSettings).
-func apacheSiteVhost(domain, root, safe, poolSocket, phpHandler, wafDirective, extra string, lsws bool) (string, error) {
+// names is apacheNames; extra holds the lines of the site's web settings (siteWebSettings).
+func apacheSiteVhost(names, root, safe, poolSocket, phpHandler, wafDirective, extra string, lsws bool) (string, error) {
 	// .htaccess keeps rewrites, auth, headers and types, but Options= leaves out ExecCGI
 	// and Includes: CGI and SSI exec would run as apache, which reads every app folder.
 	// FileInfo is replaced by AllowOverrideList without ProxyFCGISetEnvIf (an .htaccess
@@ -797,7 +801,7 @@ func apacheSiteVhost(domain, root, safe, poolSocket, phpHandler, wafDirective, e
 %s    ErrorLog /var/log/httpd/otono-%s-error.log
     CustomLog /var/log/httpd/otono-%s-access.log combined
 </VirtualHost>
-`, domain, root, root, htaccessOptions(), htaccessDirectives, ownHandler, phpHandler, wafDirective, extra, safe, safe)
+`, names, root, root, htaccessOptions(), htaccessDirectives, ownHandler, phpHandler, wafDirective, extra, safe, safe)
 	if lsws {
 		// LiteSpeed ignores AllowOverrideList and the Options= list of AllowOverride (an
 		// .htaccess could turn on CGI and SSI exec), and FastCGI params do not apply to
@@ -810,6 +814,7 @@ func apacheSiteVhost(domain, root, safe, poolSocket, phpHandler, wafDirective, e
 	// otonocombined (00-otono-stack.conf) logs the client address, also behind NGINX.
 	vhost = strings.Replace(vhost, "-access.log combined\n", "-access.log otonocombined\n", 1)
 	if !nginxFront() {
+		domain, _, _ := strings.Cut(names, "\n")
 		vhost = apacheDirect(vhost, domain)
 	}
 	return vhost, nil

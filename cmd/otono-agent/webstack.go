@@ -469,6 +469,12 @@ const proxyHTTPSEnv = "<IfModule setenvif_module>\n" +
 	"    SetEnvIfExpr \"(%{CONN_REMOTE_ADDR} -ipmatch '127.0.0.0/8' || %{CONN_REMOTE_ADDR} -ipmatch '::1/128') && req('X-Forwarded-Proto') == 'https'\" HTTPS=on\n" +
 	"</IfModule>\n"
 
+// nginxNamesHash: with the default bucket nginx -t fails on a name of about 47 characters or more,
+// which "www." makes more likely.
+const nginxNamesHash = "server_names_hash_bucket_size 256;\n"
+
+var nginxNamesHashRE = regexp.MustCompile(`(?m)^\s*server_names_hash_bucket_size\s`)
+
 // nginxStackConfig renders NGINX's 00-otono-stack.conf for nginx_apache: default servers on
 // 80, 443 (when there is a certificate) and the webmail port hand every name no site has to
 // Apache's catch-all on 127.0.0.1:8008 (apacheStackConfig), which serves phpMyAdmin, webmail
@@ -484,7 +490,7 @@ func nginxStackConfig(crt, key string, webmail bool) string {
 		"        proxy_redirect http://" + nginxCatchAllName + ":8008/ /;\n        proxy_redirect http://" + nginxCatchAllName + "/ /;\n" +
 		"    }\n    location ~ /\\.(?!well-known) { deny all; }\n"
 	b := "# Otono Panel web stack: nginx_apache (generated; edits are overwritten)\n" +
-		"# Default servers: names no site has go to Apache's catch-all host on 127.0.0.1:8008.\n" +
+		"# Default servers: names no site has go to Apache's catch-all host on 127.0.0.1:8008.\n" + nginxNamesHash +
 		"server {\n    listen 80 default_server;\n"
 	if crt != "" {
 		b += "    listen 443 ssl default_server;\n    ssl_certificate " + crt + ";\n    ssl_certificate_key " + key + ";\n"
@@ -521,6 +527,9 @@ func ensureNginxStack() (bool, error) {
 		crt, key = "", ""
 	}
 	want := nginxStackConfig(crt, key, webmailPortLabelled())
+	if nginxNamesHashRE.Match(mustRead(nginxConf)) {
+		want = strings.Replace(want, nginxNamesHash, "", 1) // set twice, NGINX refuses its config
+	}
 	stackConfMu.Lock()
 	defer stackConfMu.Unlock()
 	old, oldErr := os.ReadFile(nginxStackConf)
