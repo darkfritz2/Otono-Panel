@@ -186,6 +186,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		if runtime != nil {
 			opts, _, _, _ = phpSitePool(payload, *runtime, username, domain, home, root, tmpDir, "")
 			opts = phptraceLSOpts(poolKey, opts) // a running PHP trace (phptrace.go)
+			lswsOwnHandlers(username, home, root, runtime.Version)
 		}
 		phpBlock = lswsVhostPHP(username, runtime, opts, tmpDir)
 	} else if runtime != nil {
@@ -246,6 +247,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		if poolSocket != "" {
 			phpHandler = "    <FilesMatch \\.php$>\n        SetHandler \"proxy:unix:" + poolSocket + "|fcgi://localhost\"\n    </FilesMatch>\n"
 		}
+		phpHandler += phpSourceApache("    ", poolSocket != "")
 		if lsws {
 			phpHandler = phpBlock + cacheLines
 		}
@@ -275,6 +277,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		}
 		config = cachePrelude + fmt.Sprintf("server {\n    listen %s;\n    server_name %s;\n    location / {\n%s        proxy_pass http://127.0.0.1:8088;\n        proxy_set_header Host $host;\n        proxy_set_header X-Otono-Proxy %s;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n    location ~ /\\.(?!well-known) { deny all; }\n}\n", listen, nginxNames(domain, www), cacheDirectives, proxySecret)
 	} else {
+		phpBlock += "    location ~ \"" + phpSourceFiles(runtime != nil) + "\" { deny all; }\n"
 		if appPort > 0 { // only "/" goes to the app: no PHP or MIME rule may come before it
 			phpBlock, ws.nginxLocations = "", ""
 		}
@@ -351,6 +354,9 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 	// stays: another site on this document root may use it, and only root could make it again.
 	if _, err := lscacheEmpty(cacheSite); err != nil {
 		log.Printf("LiteSpeed cache of %s: %v", cacheSite, err)
+	}
+	if cachePrelude != "" { // a page stored under the old rules may be one the site refuses now
+		_, _ = nginxCachePurge(map[string]any{"domains": []any{domain}})
 	}
 	if err := layout.Default().WriteDomain(username, domain, root, phpVersion, siteEngine); err != nil {
 		return nil, fmt.Errorf("write site layout: %w", err)
@@ -752,6 +758,21 @@ func nginxOwnSite(listen, names, root, phpBlock string) string {
     location ~ (^|/)error_log$ { deny all; }
 }
 `, listen, names, root, symlinkBase(root), front, phpBlock)
+}
+
+// phpSourceFiles matches the PHP files no handler runs. A web server would send them as text, with the
+// passwords in them, so every site refuses them: .phtml, .php8 and .PHP, and .php as well on a site
+// without a PHP version. A script that includes such a file still can.
+func phpSourceFiles(phpRuns bool) string {
+	if phpRuns {
+		return `\.(?!php$)(?i:php[0-9]?|phtml|pht|phar)$`
+	}
+	return `\.(?i:php[0-9]?|phtml|pht|phar)$`
+}
+
+// phpSourceApache is that refusal for Apache and LiteSpeed Enterprise.
+func phpSourceApache(indent string, phpRuns bool) string {
+	return indent + "<FilesMatch \"" + phpSourceFiles(phpRuns) + "\">\n" + indent + "    Require all denied\n" + indent + "</FilesMatch>\n"
 }
 
 // apacheSiteVhost renders the Apache vhost of a site; LiteSpeed Enterprise reads it too.

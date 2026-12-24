@@ -12,7 +12,7 @@ import (
 
 func TestAppNginxKeepsCertificateCheck(t *testing.T) {
 	out := appNginx("server {\n    location / {\n        proxy_pass http://127.0.0.1:8008;\n    }\n    location ~ /\\.(?!well-known) { deny all; }\n}\n", 31001)
-	for _, want := range []string{"proxy_pass http://127.0.0.1:31001;", "location ^~ /.well-known/acme-challenge/ {\n        proxy_pass http://127.0.0.1:8008;", "location ~ /\\.(?!well-known)"} {
+	for _, want := range []string{"proxy_pass http://127.0.0.1:31001;", "location ^~ /.well-known/acme-challenge/ {\n        location ~ \"" + phpSourceFiles(false) + "\" { deny all; }\n", "        proxy_pass http://127.0.0.1:8008;", "location ~ /\\.(?!well-known)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}

@@ -34,6 +34,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +42,7 @@ import (
 	"syscall"
 	"time"
 
+	"otonopanel/v3/internal/layout"
 	"otonopanel/v3/internal/phprt"
 )
 
@@ -114,11 +116,12 @@ func lswsVhostPHP(username string, rt *phprt.Runtime, opts phpSiteOpts, tmpDir s
 	b.WriteString("    <IfModule LiteSpeed>\n")
 	if rt == nil {
 		// No PHP version: no handler may run a script, and none is sent as source either.
-		b.WriteString("        <FilesMatch \"\\.(php[0-9]?|phtml|phar|pht)$\">\n            Require all denied\n        </FilesMatch>\n    </IfModule>\n")
+		b.WriteString(phpSourceApache("        ", false) + "    </IfModule>\n")
 		return b.String()
 	}
 	fmt.Fprintf(&b, "        SuexecUserGroup %s %s\n", username, username)
 	fmt.Fprintf(&b, "        AddHandler application/x-httpd-%s .php\n", lswsHandlerID(rt.Version))
+	b.WriteString(phpSourceApache("        ", true))
 	fmt.Fprintf(&b, "        php_admin_value open_basedir \"%s\"\n", opts.Basedir)
 	for _, key := range []string{"upload_tmp_dir", "sys_temp_dir"} {
 		fmt.Fprintf(&b, "        php_admin_value %s \"%s\"\n", key, tmpDir)
@@ -130,6 +133,70 @@ func lswsVhostPHP(username string, rt *phprt.Runtime, opts phpSiteOpts, tmpDir s
 	b.WriteString(opts.vhostLines("        "))
 	b.WriteString("    </IfModule>\n")
 	return b.String()
+}
+
+// lswsHandlerRE matches the PHP handler an .htaccess line names, such as cPanel's
+// "AddHandler application/x-httpd-ea-php81 .php .phtml".
+var lswsHandlerRE = regexp.MustCompile(`(?im)^([ \t]*(?:AddHandler|SetHandler|AddType|ForceType)[ \t]+["']?)(application/x-httpd-[^\s"']*php[^\s"']*)`)
+
+// lswsUseVersion puts the site's own PHP version in place of the handlers. The line stays, with its
+// extensions: without a handler, a mapped .html file would be sent as source.
+func lswsUseVersion(htaccess, version string) string {
+	return lswsHandlerRE.ReplaceAllStringFunc(htaccess, func(line string) string {
+		m := lswsHandlerRE.FindStringSubmatch(line)
+		if strings.HasSuffix(strings.ToLower(m[2]), "-source") { // shows a script, does not run it
+			return line
+		}
+		return m[1] + "application/x-httpd-" + lswsHandlerID(version)
+	})
+}
+
+// siteRootsBelow lists the document roots of the account's other sites inside root (an addon domain in
+// public_html/shop). Each has its own PHP version and is written on its own.
+func siteRootsBelow(username, root string) (roots []string) {
+	dir, err := layout.Default().AccountDir(username)
+	if err != nil {
+		return nil
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "site-*.conf"))
+	for _, file := range files {
+		if site, err := layout.ReadKV(file); err == nil && strings.HasPrefix(site["document_root"], root+"/") {
+			roots = append(roots, site["document_root"])
+		}
+	}
+	return roots
+}
+
+// lswsOwnHandlers does that in the site's .htaccess files, as the user. Under Apache the site's own
+// handler wins over such a line. LiteSpeed follows it: without that version every page answers 403, and
+// with it the site runs on another version than the panel shows. The only setting of the vhost that
+// LiteSpeed puts above .htaccess (ForceType for every address) would run uploaded pictures as PHP.
+func lswsOwnHandlers(username, home, root, version string) {
+	out, err := userRun(username, home, 2*time.Minute, "", nil, "/bin/sh", "-c",
+		`find "$1" -xdev -type f -name .htaccess -exec grep -lZIiE '^[[:space:]]*(AddHandler|SetHandler|AddType|ForceType)[[:space:]].*application/x-httpd-[^[:space:]]*php' {} + 2>/dev/null; exit 0`, "find-handlers", root)
+	if err != nil {
+		log.Printf("lsws: PHP handler lines in .htaccess of %s: %v", root, err)
+	}
+	others := siteRootsBelow(username, root)
+	for _, file := range strings.Split(out, "\x00") {
+		if !strings.HasPrefix(file, root+"/") || strings.ContainsAny(file, "\n\r") ||
+			slices.ContainsFunc(others, func(other string) bool { return strings.HasPrefix(file, other+"/") }) {
+			continue
+		}
+		text, err := userRead(username, file)
+		if err == nil {
+			own := lswsUseVersion(string(text), version)
+			if own == string(text) {
+				continue
+			}
+			if err = userWrite(username, file, own, "0644"); err == nil {
+				log.Printf("lsws: the PHP handler line in %s names PHP %s now", file, version)
+			}
+		}
+		if err != nil {
+			log.Printf("lsws: PHP handler line in %s: %v", file, err)
+		}
+	}
 }
 
 var (
@@ -163,7 +230,7 @@ func lswsToolsPHP() string {
 	versions := lswsInstalledVersions()
 	if len(versions) == 0 {
 		// No lsphp: the stock PHP-FPM handler would make LiteSpeed send the source.
-		return "    <IfModule LiteSpeed>\n        <FilesMatch \"\\.(php[0-9]?|phtml|phar|pht)$\">\n            Require all denied\n        </FilesMatch>\n    </IfModule>\n"
+		return "    <IfModule LiteSpeed>\n" + phpSourceApache("        ", false) + "    </IfModule>\n"
 	}
 	v := versions[len(versions)-1]
 	return "    <IfModule LiteSpeed>\n        SuexecUserGroup apache apache\n        AddHandler application/x-httpd-" + lswsHandlerID(v) + " .php\n" +

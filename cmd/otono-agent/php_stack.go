@@ -1224,9 +1224,14 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	// As NGINX and Apache do: no dotfiles (.env, .git, .user.ini) and no CGI/Perl sources.
 	b.WriteString("RewriteCond %{REQUEST_URI} /\\.(?!well-known/)\nRewriteRule .* - [F,L]\nRewriteCond %{REQUEST_URI} \\.(cgi|pl)$ [NC]\nRewriteRule .* - [F,L]\nRewriteCond %{REQUEST_URI} (^|/)error_log$\nRewriteRule .* - [F,L]\n")
 	b.WriteString(accessFiles)
-	if rt == nil {
-		// No PHP version: never let a server-level handler run PHP without open_basedir.
-		b.WriteString("RewriteCond %{REQUEST_URI} \\.(php[0-9]?|phtml|phar|pht)$ [NC]\nRewriteRule .* - [F,L]\n")
+	// What follows the name is PATH_INFO (/a.phtml/x).
+	source := `\.(?i:php[0-9]?|phtml|pht|phar)(?=/|$)`
+	if rt != nil {
+		source = `\.(?!php(?:/|$))(?i:php[0-9]?|phtml|pht|phar)(?=/|$)`
+	}
+	b.WriteString("RewriteCond %{REQUEST_URI} " + source + "\nRewriteRule .* - [F,L]\n")
+	if rt == nil { // a folder whose index page is PHP: 403 as under Apache
+		b.WriteString("RewriteCond %{REQUEST_URI} /$\nRewriteCond %{DOCUMENT_ROOT}%{REQUEST_URI}index.php -f\nRewriteRule .* - [F,L]\n")
 	}
 	b.WriteString("END_rules\n}\n\n")
 	if front {
@@ -1235,7 +1240,13 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	b.WriteString(olsTLSBlock(site.Domain, front))
 	b.WriteString(accessContexts)
 	b.WriteString(site.Cache)
+	// A rule of the site's .htaccess can lead another address to such a file, and nothing above is asked
+	// again. This handler has nobody behind it: the visitor gets a 503, never the source. Without a PHP
+	// version it also takes the place of the server's own PHP, which has no open_basedir.
+	b.WriteString("extprocessor otono-refused {\n  type                    fcgi\n  address                 uds://tmp/lshttpd/otono-refused.sock\n  maxConns                1\n  initTimeout             1\n  retryTimeout            0\n  autoStart               0\n}\n\n")
+	const refused = "  add                     fcgi:otono-refused phtml,pht,phar,php3,php4,php5,php6,php7,php8,php9"
 	if rt == nil {
+		b.WriteString("scripthandler  {\n" + refused + ",php\n}\n")
 		return b.String()
 	}
 	children := site.Children
@@ -1251,7 +1262,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 		// More connections than workers: PHP-FPM queues the rest itself.
 		fmt.Fprintf(&b, "extprocessor %s {\n  type                    fcgi\n  address                 uds:/%s\n  maxConns                %d\n", backend, site.FPMSocket, 2*children)
 		b.WriteString("  initTimeout             60\n  retryTimeout            0\n  persistConn             0\n  respBuffer              0\n  autoStart               0\n}\n\n")
-		b.WriteString("scripthandler  {\n  add                     fcgi:" + backend + " php\n}\n")
+		b.WriteString("scripthandler  {\n" + refused + "\n  add                     fcgi:" + backend + " php\n}\n")
 		return b.String()
 	}
 	// /tmp/lshttpd is OpenLiteSpeed's own socket directory, created at start (PrivateTmp=false).
@@ -1265,7 +1276,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	b.WriteString("  backlog                 100\n  instances               1\n")
 	fmt.Fprintf(&b, "  extUser                 %s\n  extGroup                %s\n", site.User, site.User)
 	b.WriteString("  runOnStartUp            0\n  memSoftLimit            2047M\n  memHardLimit            2047M\n  procSoftLimit           400\n  procHardLimit           500\n}\n\n")
-	b.WriteString("scripthandler  {\n  add                     lsapi:" + backend + " php\n}\n\n")
+	b.WriteString("scripthandler  {\n" + refused + "\n  add                     lsapi:" + backend + " php\n}\n\n")
 	b.WriteString("phpIniOverride  {\n")
 	// The account's ~/tmp, not the shared /tmp (see siteApply).
 	tmp := "/nonexistent"

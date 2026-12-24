@@ -215,14 +215,14 @@ func csfRunInstaller(dir string) error {
 	if out, err := install.CombinedOutput(); err != nil {
 		return fmt.Errorf("CSF install: %v %s", err, lastLines(string(out), 3))
 	}
-	csfLabelCron()
+	csfLabelFiles()
 	return nil
 }
 
-// csfLabelCron: the installer copies its cron files with the label of the folder they were
-// unpacked in, and crond refuses a file with that one.
-func csfLabelCron() {
-	for _, file := range []string{"/etc/cron.d/csf-cron", "/etc/cron.d/lfd-cron"} {
+// csfLabelFiles: the installer copies its files with the label of the folder they were unpacked in.
+// crond refuses a cron file with that one, and mandb logs a denial for the manual page each night.
+func csfLabelFiles() {
+	for _, file := range []string{"/etc/cron.d/csf-cron", "/etc/cron.d/lfd-cron", "/usr/local/man/man1/csf.1"} {
 		if fileExists(file) {
 			_, _ = runFor(time.Minute, "restorecon", file)
 		}

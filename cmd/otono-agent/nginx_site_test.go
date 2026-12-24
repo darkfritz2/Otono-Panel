@@ -25,7 +25,7 @@ func TestNginxSiteConfigs(t *testing.T) {
 		strings.Index(own, "$otono_wp3/wp-load.php") > strings.Index(own, "$otono_wp1/wp-load.php") {
 		t.Fatal(own)
 	}
-	if app := appNginx(own, 31001); strings.Count(app, "location / {") != 1 || !strings.Contains(app, "location ^~ "+acmePrefix+" { try_files $uri $uri/ @front; }") || !strings.Contains(app, "location @front {") {
+	if app := appNginx(own, 31001); strings.Count(app, "location / {") != 1 || !strings.Contains(app, "location ^~ "+acmePrefix+" {\n        location ~ \""+phpSourceFiles(false)+"\" { deny all; }\n        try_files $uri $uri/ @front; }") || !strings.Contains(app, "location @front {") {
 		t.Fatal(app)
 	}
 }

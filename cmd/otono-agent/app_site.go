@@ -65,7 +65,7 @@ func appNginx(config string, port int) string {
         proxy_read_timeout 300s;
     }
 `, port)
-	return strings.Replace(config, "    location / {", app+"    location ^~ "+acmePrefix+" {", 1)
+	return strings.Replace(config, "    location / {", app+"    location ^~ "+acmePrefix+" {\n        location ~ \""+phpSourceFiles(false)+"\" { deny all; }\n       ", 1)
 }
 
 // appApache are the lines of an Apache site that sends everything to the gateway. ProxyPass at
@@ -78,7 +78,7 @@ func appApache(port int) string {
         CGIPassAuth On
     </Location>
     ProxyFCGISetEnvIf "true" OTONO_APP_PORT %d
-`, acmePrefix, appGateAddr, port)
+%s`, acmePrefix, appGateAddr, port, phpSourceApache("    ", false)) // for the folder that is not sent on
 }
 
 // appOLS are the blocks of an OpenLiteSpeed site served by the app.

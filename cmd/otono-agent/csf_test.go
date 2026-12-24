@@ -299,3 +299,13 @@ func TestCSFPanelLines(t *testing.T) {
 		t.Error("CSF is allowed without a way in for the panel")
 	}
 }
+
+func TestCSFIgnoreServices(t *testing.T) {
+	once := csfIgnoreServices("# a comment\nexe:/usr/sbin/httpd\nexe:/opt/mine")
+	if strings.Count(once, "exe:/usr/sbin/httpd\n") != 1 || !strings.Contains(once, "exe:/opt/mine\nexe:/usr/libexec/mariadbd\n") {
+		t.Errorf("csf.pignore: %q", once)
+	}
+	if csfIgnoreServices(once) != once {
+		t.Error("a second switch adds the lines again")
+	}
+}

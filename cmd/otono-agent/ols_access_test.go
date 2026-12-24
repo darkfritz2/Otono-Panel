@@ -383,7 +383,7 @@ func TestOLSVhostFPM(t *testing.T) {
 	names := map[string]bool{}
 	for _, c := range []string{conf, olsVhostConf(olsSite{Domain: "b.test", User: "nobody", Root: "/home/a/b", Safe: "b_test", FPMSocket: "/run/php-fpm/b.sock"}, &rt),
 		olsVhostConf(olsSite{Domain: "c.test", User: "nobody", Root: "/home/a/c", Safe: "c_test"}, &ls), olsVhostConf(olsSite{Domain: "d.test", User: "nobody", Root: "/home/a/d", Safe: "d_test"}, &ls)} {
-		m := regexp.MustCompile(`extprocessor (\S+) \{`).FindStringSubmatch(c)
+		m := regexp.MustCompile(`extprocessor (otono-php-\S+) \{`).FindStringSubmatch(c)
 		if m == nil || names[m[1]] || !strings.Contains(c, ":"+m[1]+" php\n") {
 			t.Errorf("backend name %q", m)
 			continue

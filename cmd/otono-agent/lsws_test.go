@@ -113,3 +113,19 @@ func TestLSWSRelease(t *testing.T) {
 		}
 	}
 }
+
+func TestLSWSUseVersion(t *testing.T) {
+	kept := "SetHandler none\nAddType text/plain .php\n# AddHandler application/x-httpd-ea-php81 .php\nAddHandler cgi-script .cgi\nAddType application/x-httpd-php-source .phps\n"
+	in := "<IfModule mime_module>\n  AddHandler application/x-httpd-ea-php81 .php .php8 .phtml\n</IfModule>\r\nSetHandler \"application/x-httpd-alt-php74___lsphp\"\naddtype application/x-httpd-php .html\r\n" + kept
+	want := "<IfModule mime_module>\n  AddHandler application/x-httpd-php83 .php .php8 .phtml\n</IfModule>\r\nSetHandler \"application/x-httpd-php83\"\naddtype application/x-httpd-php83 .html\r\n" + kept
+	got := lswsUseVersion(in, "8.3")
+	if got != want {
+		t.Errorf("got:\n%s", got)
+	}
+	if lswsUseVersion(got, "8.3") != got {
+		t.Error("a second run changes it again")
+	}
+	if !strings.Contains(lswsUseVersion(got, "8.4"), "x-httpd-php84 .html") {
+		t.Error("a new version of the site is not taken over")
+	}
+}

@@ -425,6 +425,15 @@ func csfEnable(alertTo string) ([]string, error) {
 	if _, err := csfAllowPanel(); err != nil {
 		return notes, err
 	}
+	raw, err := os.ReadFile(csfPignore)
+	if err != nil {
+		return notes, err
+	}
+	if text := csfIgnoreServices(string(raw)); text != string(raw) {
+		if err := writeKeepingOwner(csfPignore, []byte(text)); err != nil {
+			return notes, err
+		}
+	}
 	// The safety rollback first: if the switch locks the administrator out, firewalld returns.
 	_, _ = runFor(30*time.Second, "systemctl", "stop", csfRollbackUnit+".timer")
 	_, _ = runFor(30*time.Second, "systemctl", "reset-failed", csfRollbackUnit+".service")
@@ -448,6 +457,28 @@ func csfEnable(alertTo string) ([]string, error) {
 		return notes, fmt.Errorf("CSF did not start, firewalld is back: %s", lastLines(out, 3))
 	}
 	return append(notes, "CSF is active. Confirm within 5 minutes or firewalld comes back by itself."), nil
+}
+
+const csfPignore = "/etc/csf/csf.pignore"
+
+// csfServices are the programs of the panel's own services that run as a user of their own. lfd mails
+// about each such process that runs long or takes much memory, and its list for a server without cPanel
+// lacks these. A customer's PHP is left out on purpose.
+var csfServices = []string{
+	"exe:/usr/libexec/mariadbd", "exe:/usr/sbin/httpd", "exe:/usr/sbin/nginx", "exe:/usr/sbin/opendkim",
+	"exe:/usr/sbin/clamd", "exe:/usr/bin/redis-server", "exe:/usr/bin/valkey-server",
+	`pexe:^/usr/libexec/dovecot/[^/]+$`, `pexe:^/usr/libexec/postfix/[^/]+$`, `pexe:^/usr/local/lsws/bin/(litespeed|lshttpd|openlitespeed)(\.[0-9.]+)?$`,
+}
+
+// csfIgnoreServices adds the lines of csfServices that csf.pignore lacks.
+func csfIgnoreServices(text string) string {
+	have := strings.Split(text, "\n")
+	for _, line := range csfServices {
+		if !slices.Contains(have, line) {
+			text = strings.TrimRight(text, "\n") + "\n" + line + "\n"
+		}
+	}
+	return text
 }
 
 // csfConfirm makes the switch permanent: TESTING off, rollback timer stopped.
@@ -692,7 +723,7 @@ func csfDisable() ([]string, error) {
 func csfRecover() {
 	csfMu.Lock()
 	defer csfMu.Unlock()
-	csfLabelCron() // installs before 2026-12-20 left the label crond refuses
+	csfLabelFiles() // earlier installs left labels that crond and mandb may not read
 	// The agent stopped in the middle of CSF's installer, which turns firewalld off on its way.
 	_ = os.Remove(csfUndoFile + ".new")
 	if fileExists(csfUndoFile) {
