@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -760,6 +761,10 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
+	if sessionFrom(r) == nil { // it decides which program the panel trusts as root
+		writeError(w, 403, "forbidden", "Sign in to the panel for this")
+		return
+	}
 	var n store.Node
 	if !decode(w, r, &n) {
 		return
@@ -770,6 +775,9 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 	}
 	if n.Role == store.DNSRole { // it needs the installation that comes with the role
 		writeError(w, 400, "validation_failed", "A server for DNS only is added with Add server")
+		return
+	}
+	if !s.nodeEndpointFree(w, 0, n.Endpoint) {
 		return
 	}
 	res, err := s.Store.DB.Exec(`INSERT INTO nodes(name,hostname,role,endpoint,fingerprint,hmac_key,status,is_local) VALUES (?,?,?,?,?,'','unknown',0)`,
@@ -786,7 +794,31 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]any{"id": id})
 }
 
+// nodeEndpointRE is the address of another server's agent. Its own server's socket is set by the installer.
+var nodeEndpointRE = regexp.MustCompile(`^tls://([A-Za-z0-9.-]{1,253}|\[[0-9A-Fa-f:]{2,45}\]):[0-9]{1,5}$`)
+
+// nodeEndpointFree checks an address for a server: valid, and not the one of another server, since
+// the panel finds the keys for a connection by it.
+func (s *Server) nodeEndpointFree(w http.ResponseWriter, id int64, endpoint string) bool {
+	if !nodeEndpointRE.MatchString(endpoint) {
+		writeError(w, 400, "validation_failed", "The endpoint must be tls://<host>:<port>")
+		return false
+	}
+	var used int
+	if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes WHERE endpoint=? AND id<>?", endpoint, id).Scan(&used); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return false
+	}
+	if used > 0 {
+		writeError(w, 409, "conflict", "Another server has this endpoint")
+		return false
+	}
+	return true
+}
+
 // updateNode: PATCH /api/nodes/{id}. The panel's own server keeps its role: the installer sets it.
+// An endpoint or fingerprint left out stays. Jobs carry passwords to that address, so it changes only
+// before a server has joined or holds accounts, and only from a panel session.
 func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -802,20 +834,45 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	// The keys of a server are filed under its name (node.sign): with another one, its certificate
 	// could not be renewed.
-	var renamed int
-	if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes WHERE id=? AND name<>? AND cert_fingerprint<>''", id, n.Name).Scan(&renamed); err != nil {
-		writeError(w, 500, "internal_error", err.Error())
+	var name, endpoint, fingerprint string
+	var enrolled, inUse bool
+	if err := s.Store.DB.QueryRow(`SELECT name,endpoint,fingerprint,cert_fingerprint<>'',is_local=1 OR joined_at IS NOT NULL OR EXISTS(SELECT 1 FROM accounts WHERE node_id=nodes.id)
+		FROM nodes WHERE id=?`, id).Scan(&name, &endpoint, &fingerprint, &enrolled, &inUse); err != nil {
+		writeError(w, 404, "not_found", "Server not found")
 		return
 	}
-	if renamed > 0 {
+	if enrolled && n.Name != name {
 		writeError(w, 409, "conflict", "A server that has joined keeps its name")
 		return
+	}
+	if n.Endpoint == "" {
+		n.Endpoint = endpoint
+	}
+	if n.Fingerprint == "" {
+		n.Fingerprint = fingerprint
+	}
+	if n.Endpoint != endpoint || n.Fingerprint != fingerprint {
+		if sessionFrom(r) == nil {
+			writeError(w, 403, "forbidden", "Sign in to the panel for this")
+			return
+		}
+		if inUse {
+			writeError(w, 409, "conflict", "This server is in use: its endpoint and fingerprint stay. Add a server with Add server")
+			return
+		}
+		if n.Endpoint != endpoint && !s.nodeEndpointFree(w, id, n.Endpoint) {
+			return
+		}
 	}
 	// What is installed there decides whether a server is for DNS only.
 	if n.Role == store.DNSRole {
 		n.Role = "edge"
 	}
-	_, err := s.Store.DB.Exec(`UPDATE nodes SET name=?,hostname=?,role=IF(is_local=1 OR role='dns',role,?),endpoint=?,fingerprint=? WHERE id=?`, n.Name, n.Hostname, n.Role, n.Endpoint, n.Fingerprint, id)
+	_, err := s.Store.DB.Exec(`UPDATE nodes SET name=?,hostname=?,role=IF(is_local=1 OR role='dns',role,?) WHERE id=?`, n.Name, n.Hostname, n.Role, id)
+	if err == nil && (n.Endpoint != endpoint || n.Fingerprint != fingerprint) {
+		// Not over what a server that joins just now has written.
+		_, err = s.Store.DB.Exec("UPDATE nodes SET endpoint=?,fingerprint=? WHERE id=? AND endpoint=? AND joined_at IS NULL", n.Endpoint, n.Fingerprint, id, endpoint)
+	}
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

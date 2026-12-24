@@ -43,6 +43,16 @@ type remoteDir struct {
 	copy func(clock *copyClock, f remoteFile, to string) error
 }
 
+// fetchFits says whether a file of that size fits with 1 GB to spare; an encrypted one is there twice
+// while it is opened. The size is the destination's word: doubling it could overflow.
+func fetchFits(size, free int64, sealed bool) bool {
+	free -= 1 << 30
+	if sealed {
+		free /= 2
+	}
+	return size >= 0 && size <= free
+}
+
 // copyFor runs a copy that can write no file larger than the listed one: a destination that keeps
 // sending would fill the disk. 1 MB at least, for the program's own small files.
 func copyFor(clock *copyClock, size int64, name string, args ...string) (string, error) {
@@ -219,10 +229,6 @@ func remoteFetch(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFi
 	if panel != nil {
 		folder, name = panelRestoreDir, plain
 	}
-	need := f.Size
-	if sealed {
-		need *= 2
-	}
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		return "", err
 	}
@@ -233,7 +239,7 @@ func remoteFetch(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFi
 	if err := syscall.Statfs(folder, &disk); err != nil {
 		return "", err
 	}
-	if int64(disk.Bavail)*int64(disk.Bsize)-1<<30 < need {
+	if !fetchFits(f.Size, int64(disk.Bavail)*int64(disk.Bsize), sealed) {
 		return "", errors.New("not enough free disk space for " + f.Name)
 	}
 	part, final := filepath.Join(folder, "."+name+".part"), filepath.Join(folder, name)

@@ -30,6 +30,10 @@ func (s *Server) renewNode(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
+	if sessionFrom(r) == nil { // it changes the keys of a server the panel trusts as root
+		writeError(w, 403, "forbidden", "Sign in to the panel for this")
+		return
+	}
 	id, ok := parseID(r)
 	if !ok {
 		writeError(w, 400, "invalid_id", "Invalid server")

@@ -25,6 +25,24 @@ import (
 // backtick, as safeRedirectURL of the API). The column holds 500 characters.
 var redirectTargetRE = regexp.MustCompile(`^https?://[^\s"'<>\\;{}$\x60\x00-\x1f]+$`)
 
+// nodeStack is a server's web stack, "" while the panel does not know it.
+func (w *Worker) nodeStack(nodeID int64) string {
+	var stack string
+	if w.Store.DB.QueryRow("SELECT web_stack FROM nodes WHERE id=? AND is_local=0", nodeID).Scan(&stack) != nil {
+		stack, _ = w.Store.Setting("web.stack", "").(string)
+	}
+	return stack
+}
+
+// engineOn is the engine a site gets on a stack: the one it had where there is a choice (NGINX with
+// Apache behind it), else the stack's own.
+func engineOn(stack, had, own string) string {
+	if stack == "nginx_apache" && (had == "apache" || had == "nginx") {
+		return had
+	}
+	return own
+}
+
 func btoi(b bool) int {
 	if b {
 		return 1
@@ -44,6 +62,12 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 	var mainSiteID, nodeID int64
 	var engine string
 	_ = w.Store.DB.QueryRow("SELECT id,node_id,engine FROM sites WHERE account_id=? AND domain=?", accountID, mainDomain).Scan(&mainSiteID, &nodeID, &engine)
+	stack := w.nodeStack(nodeID)
+	if want := engineOn(stack, str(result, "mainEngine"), engine); want != engine && mainSiteID != 0 {
+		if _, err := w.Store.DB.Exec("UPDATE sites SET engine=? WHERE id=?", want, mainSiteID); err == nil {
+			_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('site.apply','queued',?)`, fmt.Sprintf(`{"siteId":%d}`, mainSiteID))
+		}
+	}
 	var maxDomains, count int
 	_ = w.Store.DB.QueryRow("SELECT p.max_domains FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?", accountID).Scan(&maxDomains)
 	domains := []string{mainDomain}
@@ -109,18 +133,27 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 			notImported = append(notImported, "domain "+domain+" (belongs to another account)")
 			continue
 		}
-		res, err := w.Store.DB.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status,site_type,parent_id,redirect_to) VALUES (?,?,?,?,?,?,?,'pending',?,?,?)`,
-			accountID, nodeID, domain, kind, root, php, engine, kind, parentID, redirect)
+		// A site that was suspended by itself stays so; site.apply writes nothing for it.
+		status := "pending"
+		if suspended, _ := site["siteSuspended"].(bool); suspended {
+			status = "suspended"
+		}
+		res, err := w.Store.DB.Exec(`INSERT INTO sites(account_id,node_id,domain,type,document_root,php_version,engine,status,site_type,parent_id,redirect_to) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+			accountID, nodeID, domain, kind, root, php, engineOn(stack, str(site, "engine"), engine), status, kind, parentID, redirect)
 		if err != nil {
 			notImported = append(notImported, "domain "+domain+" (exists already)")
 			continue
 		}
 		id, _ := res.LastInsertId()
-		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('site.apply','queued',?)`, fmt.Sprintf(`{"siteId":%d}`, id))
 		domains = append(domains, domain)
+		if status == "suspended" {
+			continue
+		}
+		// An older backup does not say whether the site or its whole account was suspended.
 		if suspended, _ := site["suspended"].(bool); suspended {
 			notImported = append(notImported, "suspension of "+domain+" (the site was suspended and is active again: suspend it again if needed)")
 		}
+		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('site.apply','queued',?)`, fmt.Sprintf(`{"siteId":%d}`, id))
 	}
 	// Only domains this import gave the account (the main one and the sites inserted above):
 	// a certificate or catch-all in the archive for another account's domain is dropped.

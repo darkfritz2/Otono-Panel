@@ -145,6 +145,30 @@ func TestLiveNodeJoin(t *testing.T) {
 		t.Errorf("status of a server that does not answer: %v", out)
 	}
 
+	// Where the panel connects to is not changed by a token, nor for a server that has joined.
+	path := "/api/nodes/" + security.Itoa(id)
+	var name, endpoint string
+	if err := l.s.Store.DB.QueryRow("SELECT name,endpoint FROM nodes WHERE id=?", id).Scan(&name, &endpoint); err != nil {
+		t.Fatal(err)
+	}
+	moved := map[string]any{"name": name, "hostname": "node2.example", "role": "edge", "endpoint": "tls://203.0.113.66:7443"}
+	made, _ := admin.want(201, "POST", "/api/tokens", map[string]any{"name": "zz", "scopes": []string{"admin"}})["token"].(string)
+	script := l.bearer(made)
+	script.userPort = false
+	script.want(403, "PATCH", path, moved)
+	script.want(403, "POST", path+"/renew", nil)
+	script.want(403, "POST", path+"/hosting", nil)
+	script.want(403, "POST", "/api/nodes", map[string]any{"name": "zz-x", "endpoint": "tls://203.0.113.66:7443"})
+	admin.want(409, "PATCH", path, moved)
+	local := security.Itoa(int64(l.count("SELECT id FROM nodes WHERE is_local=1")))
+	admin.want(409, "PATCH", "/api/nodes/"+local, map[string]any{"name": "local", "endpoint": "tls://203.0.113.66:7443"})
+	admin.want(400, "POST", "/api/nodes", map[string]any{"name": "zz-x", "endpoint": "https://203.0.113.66:7443/x"})
+	admin.want(409, "POST", "/api/nodes", map[string]any{"name": "zz-x", "endpoint": endpoint})
+	script.want(200, "PATCH", path, map[string]any{"name": name, "hostname": "node2.example", "role": "edge"})
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND endpoint=?", id, endpoint) != 1 {
+		t.Error("the endpoint changed")
+	}
+
 	// A server with accounts does not join again; an hour later the token is over.
 	accountID, _ := l.account("zzjoin")
 	l.exec("UPDATE accounts SET node_id=? WHERE id=?", id, accountID)

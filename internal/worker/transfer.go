@@ -337,7 +337,10 @@ func (w *Worker) switchTransfer(t *transfer) error {
 		}
 	}
 	exec("UPDATE accounts SET node_id=?,ip_address=? WHERE id=?", t.toNode, t.toIP, t.accountID)
-	exec("UPDATE sites SET node_id=?,engine=? WHERE account_id=?", t.toNode, t.engine, t.accountID)
+	stack := w.nodeStack(t.toNode)
+	for id, had := range u.Engines {
+		exec("UPDATE sites SET node_id=?,engine=? WHERE id=?", t.toNode, engineOn(stack, had, t.engine), id)
+	}
 	exec("UPDATE backups SET node_id=? WHERE account_id=? AND node_id IS NULL AND type<>'home'", t.fromNode, t.accountID)
 	for _, id := range u.Backups { // in the home, so they move with it
 		exec("UPDATE backups SET node_id=? WHERE id=?", t.toNode, id)

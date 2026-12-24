@@ -161,7 +161,17 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 		sites = append(sites, site)
 	}
 	if !existing {
-		notes = append(notes, w.importCPanelParts(endpoint, accountID, domain, map[string]any{"sites": sites, "mainPhpVersion": panel["mainPhpVersion"]})...)
+		parts := map[string]any{"sites": sites, "mainPhpVersion": panel["mainPhpVersion"]}
+		if imported {
+			for _, raw := range sites { // only an administrator chooses an engine
+				site, _ := raw.(map[string]any)
+				delete(site, "engine")
+			}
+		} else {
+			parts["mainEngine"] = panel["mainEngine"]
+		}
+		notes = append(notes, w.importCPanelParts(endpoint, accountID, domain, parts)...)
+		notes = append(notes, w.restoreMailDomains(accountID, anyList(panel["mailDomains"]), imported)...)
 	}
 	result, err := w.Agent.Call(endpoint, "backup.restore", map[string]any{"username": username, "homeDir": home, "path": folder, "databases": dbs, "ownedDatabases": owned, "domains": w.accountDomains(accountID), "recreate": true, "quota": w.quotaLimits(accountID)})
 	if err != nil {
@@ -505,12 +515,13 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) (map[strin
 		return rows
 	}
 	sites := []any{}
-	if rows := query(`SELECT s.domain,s.type,s.document_root,s.php_version,COALESCE(s.redirect_to,''),COALESCE((SELECT p.domain FROM sites p WHERE p.id=s.parent_id),''),s.status
-		FROM sites s WHERE s.account_id=? AND s.type<>'main' ORDER BY s.id`, accountID); rows != nil {
+	if rows := query(`SELECT s.domain,s.type,s.document_root,s.php_version,COALESCE(s.redirect_to,''),COALESCE((SELECT p.domain FROM sites p WHERE p.id=s.parent_id),''),s.status='suspended' AND a.suspended_at IS NULL AND a.status<>'suspended',s.engine
+		FROM sites s JOIN accounts a ON a.id=s.account_id WHERE s.account_id=? AND s.type<>'main' ORDER BY s.id`, accountID); rows != nil {
 		for rows.Next() {
-			var domain, typ, root, php, redirect, parent, status string
-			if rows.Scan(&domain, &typ, &root, &php, &redirect, &parent, &status) == nil {
-				sites = append(sites, map[string]any{"domain": domain, "type": typ, "documentRoot": root, "phpVersion": php, "redirectTo": redirect, "parent": parent, "suspended": status == "suspended"})
+			var domain, typ, root, php, redirect, parent, engine string
+			var suspended bool // the site alone, not with its account
+			if rows.Scan(&domain, &typ, &root, &php, &redirect, &parent, &suspended, &engine) == nil {
+				sites = append(sites, map[string]any{"domain": domain, "type": typ, "documentRoot": root, "phpVersion": php, "redirectTo": redirect, "parent": parent, "siteSuspended": suspended, "engine": engine})
 			}
 		}
 		failed = errors.Join(failed, rows.Err())
@@ -567,8 +578,8 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) (map[strin
 			catchall[fmt.Sprint(d)] = dest
 		}
 	}
-	var home, domain, mainPHP string
-	if err := w.Store.DB.QueryRow("SELECT a.home_dir,a.domain,COALESCE((SELECT s.php_version FROM sites s WHERE s.account_id=a.id AND s.type='main' ORDER BY s.id LIMIT 1),'') FROM accounts a WHERE a.id=?", accountID).Scan(&home, &domain, &mainPHP); err != nil && failed == nil {
+	var home, domain, mainPHP, mainEngine string
+	if err := w.Store.DB.QueryRow("SELECT a.home_dir,a.domain,COALESCE((SELECT s.php_version FROM sites s WHERE s.account_id=a.id AND s.type='main' ORDER BY s.id LIMIT 1),''),COALESCE((SELECT s.engine FROM sites s WHERE s.account_id=a.id AND s.type='main' ORDER BY s.id LIMIT 1),'') FROM accounts a WHERE a.id=?", accountID).Scan(&home, &domain, &mainPHP, &mainEngine); err != nil && failed == nil {
 		failed = fmt.Errorf("the account could not be read: %w", err)
 	}
 	ftp := []any{}
@@ -611,7 +622,47 @@ func (w *Worker) backupPanelRecords(accountID int64, endpoint string) (map[strin
 		failed = errors.Join(failed, rows.Err())
 		rows.Close()
 	}
-	return map[string]any{"version": 3, "settings": settings, "certificates": certificates, "certificateAuthorities": authorities, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "catchall": catchall, "ftp": ftp, "containers": w.backupContainers(accountID)}, failed
+	return map[string]any{"version": 3, "settings": settings, "certificates": certificates, "certificateAuthorities": authorities, "domain": domain, "home": home, "mainPhpVersion": mainPHP, "mainEngine": mainEngine, "mailDomains": domains, "sites": sites, "dnsRecords": zones, "mailboxes": boxes, "forwarders": forwarders, "catchall": catchall, "ftp": ftp, "containers": w.backupContainers(accountID)}, failed
+}
+
+// restoreMailDomains makes the account's mail domains that have no site (its sites have theirs by
+// now). The files' restore and the mailboxes after it need them.
+func (w *Worker) restoreMailDomains(accountID int64, saved []any, imported bool) []string {
+	notes := []string{}
+	for _, raw := range saved {
+		d := strings.ToLower(strings.TrimSpace(fmt.Sprint(raw)))
+		var own, taken int
+		if err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM mail_domains WHERE account_id=? AND domain=?", accountID, d).Scan(&own); err != nil {
+			notes = append(notes, "mail domain "+d+" ("+err.Error()+")")
+			continue
+		}
+		if own > 0 {
+			continue
+		}
+		// Its owner may have edited an uploaded archive, and could not add this domain.
+		if imported || !restoreDomainRE.MatchString(d) {
+			notes = append(notes, fmt.Sprintf("mail domain %q (without a site: add it again)", d))
+			continue
+		}
+		err := w.Store.DB.QueryRow("SELECT (SELECT COUNT(*) FROM sites WHERE domain=? AND account_id<>?)+(SELECT COUNT(*) FROM mail_domains WHERE domain=?)+(SELECT COUNT(*) FROM dns_zones WHERE domain=? AND account_id<>?)", d, accountID, d, d, accountID).Scan(&taken)
+		if err == nil && taken == 0 {
+			var other bool
+			if other, err = w.Store.DomainBelongsToOther(accountID, d); other {
+				taken++
+			}
+		}
+		if err == nil && taken > 0 {
+			err = errors.New("another account has it")
+		}
+		if err == nil {
+			_, err = w.Store.DB.Exec("INSERT INTO mail_domains(account_id,domain,status) VALUES (?,?,'pending')", accountID, d)
+		}
+		if err != nil {
+			notes = append(notes, "mail domain "+d+" ("+err.Error()+")")
+		}
+	}
+	w.ensureMailDomains(accountID) // queues their jobs
+	return notes
 }
 
 // catchallOf asks the server for a mail domain's catch-all destination, "" for none.

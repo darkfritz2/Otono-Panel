@@ -180,3 +180,19 @@ func TestPanelRestoreRefuses(t *testing.T) {
 		t.Error("an empty file is not a panel backup")
 	}
 }
+
+func TestFetchFits(t *testing.T) {
+	const gb = int64(1) << 30
+	for _, c := range []struct {
+		size, free int64
+		sealed     bool
+		want       bool
+	}{
+		{gb, 3 * gb, false, true}, {gb, 3 * gb, true, true}, {gb + 1, 3 * gb, true, false}, {3 * gb, 3 * gb, false, false},
+		{0, gb / 2, false, false}, {-1, 9 * gb, false, false}, {1<<62 + 1, 9 * gb, true, false}, {1<<63 - 1, 9 * gb, true, false},
+	} {
+		if got := fetchFits(c.size, c.free, c.sealed); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}

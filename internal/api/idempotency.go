@@ -115,8 +115,9 @@ func (s *Server) idempotent(w http.ResponseWriter, r *http.Request, key string, 
 }
 
 // idempotencySecretRE names the answer fields that hold a secret shown once (a new FTP or
-// database password, an API token, 2FA recovery codes, webhook and TSIG secrets).
-var idempotencySecretRE = regexp.MustCompile(`(?i)(password|passwd|secret|token|recovery|codes|privatekey|apikey|serverkey)`)
+// database password, an API token, 2FA recovery codes, webhook and TSIG secrets, the panel backup's
+// recovery key, the command with a token that joins a server).
+var idempotencySecretRE = regexp.MustCompile(`(?i)(password|passwd|secret|token|recovery|codes|privatekey|apikey|serverkey|clientkey|^key$|^command$)`)
 
 // idempotencyScrub is the answer as it is kept: secrets are replaced (a replay says the
 // secret was shown once) so none sits in the database. An answer that is not JSON is not

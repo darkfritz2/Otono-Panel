@@ -148,6 +148,21 @@ func TestTransferSwitchLive(t *testing.T) {
 	}
 	exec("DELETE FROM accounts WHERE id=?", namesake)
 	exec("UPDATE account_transfers SET status='running',undo_state=NULL WHERE id=?", id)
+	// Between servers with NGINX and Apache a site keeps the engine chosen for it.
+	exec("UPDATE nodes SET web_stack='nginx_apache' WHERE id=?", second)
+	exec("UPDATE sites SET engine='nginx' WHERE account_id=?", account)
+	if tr, err = w.loadTransfer(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.switchTransfer(tr); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(); !strings.Contains(got, "/nginx ") {
+		t.Errorf("the engine was not kept: %s", got)
+	}
+	if err := w.switchBack(tr); err != nil {
+		t.Fatal(err)
+	}
 	// A move whose job is gone goes back; one that has just begun does not.
 	exec("UPDATE jobs SET status='completed'")
 	w.releaseTransfers()

@@ -179,6 +179,11 @@ func main() {
 		} else if n > 0 {
 			log.Printf("backup destination logins: %d encrypted", n)
 		}
+		if n, err := sealNodeSecrets(db.DB); err != nil {
+			log.Printf("keys and settings of the servers: %v", err)
+		} else if n > 0 {
+			log.Printf("keys and settings of the servers: %d encrypted", n)
+		}
 		if err := db.ConvertACMEAuthority(); err != nil {
 			log.Printf("ACME certificate authority: %v", err)
 		}
@@ -271,6 +276,46 @@ func main() {
 	// The worker and the schedulers are not waited for.
 	<-stop
 	shutdown(gateSrv)
+}
+
+// sealNodeSecrets encrypts what was stored for other servers before the key existed: the panel's
+// client keys and the kept settings.
+func sealNodeSecrets(db *sql.DB) (int, error) {
+	done := 0
+	for _, t := range []struct{ table, id, column string }{{"nodes", "id", "agent_client_key"}, {"node_settings", "name", "payload"}} {
+		rows, err := db.Query("SELECT " + t.id + "," + t.column + " FROM " + t.table + " WHERE " + t.column + "<>'' AND " + t.column + " NOT LIKE 'enc:v1:%'")
+		if err != nil {
+			return done, err
+		}
+		plain := map[string]string{}
+		for rows.Next() {
+			var id, value string
+			if err := rows.Scan(&id, &value); err != nil {
+				rows.Close()
+				return done, err
+			}
+			plain[id] = value
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return done, err
+		}
+		for id, value := range plain {
+			sealed := security.SealNodeKey(value)
+			if _, err := security.OpenNodeKey(sealed); err != nil || sealed == value {
+				return done, errors.New("a value could not be encrypted")
+			}
+			// Only the value as read: one replaced meanwhile was sealed when it was stored.
+			res, err := db.Exec("UPDATE "+t.table+" SET "+t.column+"=? WHERE "+t.id+"=? AND "+t.column+"=?", sealed, id, value)
+			if err != nil {
+				return done, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				done++
+			}
+		}
+	}
+	return done, nil
 }
 
 // sealTOTPSecrets encrypts the user_totp secrets still stored in plain text.
