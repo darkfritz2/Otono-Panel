@@ -1,6 +1,7 @@
 package main
 
-// Restoring an archive in two reads, without an unpacked copy of the home: the first read takes the
+// Restoring an archive in pieces, for a server without the room for a normal restore (migration_full.go): it is read
+// twice, without an unpacked copy of the home. The first read takes the
 // settings, the mailbox passwords and the database dumps into a staging folder, the second sends the home
 // straight to tar, which runs as the account's user. A 31 GB archive so needs room for the account once.
 

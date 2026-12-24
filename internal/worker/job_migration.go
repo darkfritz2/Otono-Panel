@@ -296,6 +296,8 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 		j.fail(message)
 		return
 	}
+	// An older restore that waits for "in pieces" would put its archive over this one.
+	_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message='replaced by a later restore' WHERE account_id=? AND id<>? AND status='tight'", accountID, j.payload.MigrationID)
 	failMigration := func(message string) {
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", message, j.payload.MigrationID)
 		j.fail(message)
@@ -380,6 +382,9 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 	if remote != nil {
 		request["remote"] = remote
 	}
+	if j.payload.Pieces {
+		request["inPieces"] = true
+	}
 	result, err := w.Agent.Call(endpoint, "migration.restore", request)
 	if err != nil {
 		if remote != nil {
@@ -387,6 +392,12 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 		}
 		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='failed',message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), j.payload.MigrationID)
 		j.fail(err.Error())
+		return
+	}
+	if tight, _ := result["tight"].(string); tight != "" {
+		// The administrator decides on the Migration page (API restoreInPieces); nothing is restored yet.
+		_, _ = w.Store.DB.Exec("UPDATE migrations SET status='tight',progress=0,message=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", tight, j.payload.MigrationID)
+		j.fail(tight + " (Transfers & migration)")
 		return
 	}
 	mapped := 0

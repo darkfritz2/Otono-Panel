@@ -231,6 +231,7 @@ type jobPayload struct {
 	RestoreAs      int64          `json:"restoreAs"` // migration.transfer: the administrator whose list this is
 	Existing       bool           `json:"existing"`
 	Rebuild        bool           `json:"rebuild"`
+	Pieces         bool           `json:"pieces"`
 	DeploymentID   int64          `json:"deploymentId"`
 	Challenge      string         `json:"challenge"`
 	Version        string         `json:"version"`

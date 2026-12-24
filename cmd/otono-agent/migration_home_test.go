@@ -12,8 +12,13 @@ import (
 )
 
 // TestRestoreArchiveHomeAsUser: the home of an archive is unpacked as the account user. A link
-// the user planted in the home must not make root write outside it.
+// the user planted in the home must not make root write outside it. Both ways: unpacked as a whole, and in pieces.
 func TestRestoreArchiveHomeAsUser(t *testing.T) {
+	t.Run("whole", func(t *testing.T) { testRestoreHome(t, false) })
+	t.Run("pieces", func(t *testing.T) { testRestoreHome(t, true) })
+}
+
+func testRestoreHome(t *testing.T, pieces bool) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root")
 	}
@@ -38,6 +43,15 @@ func TestRestoreArchiveHomeAsUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	archive := filepath.Join(t.TempDir(), "cpmove-joe.tar.gz")
+	read := func() (dropped []string, copyHome func() error, err error) {
+		staging := t.TempDir()
+		if pieces {
+			staged, err := stageArchive(nil, archive, staging, false)
+			return staged.dropped, func() error { return staged.copyHome(nil, archive, name, home) }, err
+		}
+		dropped, err = unpackArchive(nil, archive, staging, staging, false)
+		return dropped, func() error { return copyUnpackedHome(nil, filepath.Join(staging, "cpmove-joe"), name, home, 0) }, err
+	}
 	writeTestArchive(t, archive, []tar.Header{
 		{Name: "./cpmove-joe/homedir/", Typeflag: tar.TypeDir, Mode: 0700},
 		{Name: "./cpmove-joe/homedir/public_html/index.html", Mode: 0640},
@@ -47,11 +61,11 @@ func TestRestoreArchiveHomeAsUser(t *testing.T) {
 		{Name: "./cpmove-joe/homedir/disk", Typeflag: tar.TypeBlock, Mode: 0600},
 		{Name: "./cpmove-joe/cp/joe", Mode: 0600},
 	})
-	staged, err := stageArchive(nil, archive, t.TempDir(), false)
-	if err != nil || len(staged.dropped) != 2 {
-		t.Fatalf("first read: %v, not imported %q", err, staged.dropped)
+	dropped, copyHome, err := read()
+	if err != nil || len(dropped) != 2 {
+		t.Fatalf("first read: %v, not imported %q", err, dropped)
 	}
-	if err := restoreArchiveHome(name, home, t.TempDir(), func() error { return staged.copyHome(nil, archive, name, home) }); err != nil {
+	if err := restoreArchiveHome(name, home, t.TempDir(), copyHome); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Lstat(filepath.Join(home, "public_html", "index.html"))
@@ -73,10 +87,10 @@ func TestRestoreArchiveHomeAsUser(t *testing.T) {
 		t.Fatalf("the home lost its mode: %v %v", info, err)
 	}
 	writeTestArchive(t, archive, []tar.Header{{Name: "cpmove-joe/homedir/planted/x.txt", Mode: 0644}})
-	if staged, err = stageArchive(nil, archive, t.TempDir(), false); err != nil {
+	if _, copyHome, err = read(); err != nil {
 		t.Fatal(err)
 	}
-	_ = restoreArchiveHome(name, home, t.TempDir(), func() error { return staged.copyHome(nil, archive, name, home) }) // an error is fine
+	_ = restoreArchiveHome(name, home, t.TempDir(), copyHome) // an error is fine
 	if _, err := os.Lstat(filepath.Join(outside, "x.txt")); err == nil {
 		t.Fatal("a file was written through the planted link")
 	}

@@ -400,6 +400,43 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 202, map[string]any{"id": id, "accountId": body.AccountID, "status": "queued"})
 }
 
+// restoreInPieces starts a restore again that stopped because the space is tight (status "tight"), this time
+// without an unpacked copy of the home (agent migration_stream.go).
+func (s *Server) restoreInPieces(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	id, ok := parseID(r)
+	if !ok {
+		writeError(w, 400, "invalid_id", "Invalid migration")
+		return
+	}
+	tx, err := s.Store.DB.Begin()
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE migrations SET status='queued',message='',finished_at=NULL WHERE id=? AND status='tight' AND account_id IS NOT NULL", id)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeError(w, 409, "conflict", "This restore is not waiting for that choice")
+		return
+	}
+	if _, err = tx.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'migration.restore','queued',JSON_OBJECT('migrationId',id,'accountId',account_id,'existing',TRUE,'pieces',TRUE) FROM migrations WHERE id=?`, id); err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.restore.pieces", "migration", security.Itoa(id), map[string]any{"ip": clientIP(r)})
+	writeJSON(w, 202, map[string]any{"id": id, "status": "queued"})
+}
+
 // reservedUsername lists the names reservedAccountName refuses.
 func (s *Server) reservedUsername(username string) bool {
 	switch username {

@@ -216,7 +216,29 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 	}
-	staged, err := stageArchive(payload, archive, extractTo, otonoAccount != "")
+	// The whole archive is unpacked first when there is room for that. In pieces only when the administrator
+	// chose it, after this answered "tight".
+	inPieces := payload["inPieces"] == true
+	var staged stagedArchive
+	var needs archiveSizes
+	if inPieces {
+		staged, err = stageArchive(payload, archive, extractTo, otonoAccount != "")
+	} else {
+		if needs, err = measureArchive(payload, archive); err != nil {
+			return nil, err
+		}
+		tight, err := needs.fit(staging, filepath.Dir(home), "/var/lib/mysql")
+		if err != nil {
+			return nil, err
+		}
+		if tight != "" {
+			return map[string]any{"tight": tight}, nil // nothing is written yet
+		}
+		staged.dropped, err = unpackArchive(payload, archive, staging, extractTo, otonoAccount != "")
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -225,8 +247,10 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := diskFits([]diskNeed{{filepath.Dir(home), staged.homeSize}, {"/var/lib/mysql", dumpsSize(filepath.Join(source, "mysql"))}}); err != nil {
-		return nil, err
+	if inPieces {
+		if err := diskFits([]diskNeed{{filepath.Dir(home), staged.homeSize}, {"/var/lib/mysql", dumpsSize(filepath.Join(source, "mysql"))}}); err != nil {
+			return nil, err
+		}
 	}
 	importDump := func(db, path string) error { return importSQLFile(clockOf(payload), db, path) }
 	if direct != nil {
@@ -243,8 +267,10 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	var copyHome func() error
 	if direct != nil {
 		copyHome = func() error { return direct.copyHome(payload, sizes, username, home) }
-	} else if staged.home != "" {
+	} else if inPieces && staged.home != "" {
 		copyHome = func() error { return staged.copyHome(payload, archive, username, home) }
+	} else if info, err := os.Stat(filepath.Join(source, "homedir")); !inPieces && err == nil && info.IsDir() {
+		copyHome = func() error { return copyUnpackedHome(payload, source, username, home, needs.home) }
 	}
 	if err := restoreArchiveHome(username, home, source, copyHome); err != nil {
 		return nil, err

@@ -3880,7 +3880,7 @@ const migrationRows = (items) =>
   items
     .map(
       (j) =>
-        `<tr><td>${esc(j.kind)}</td><td class="small">${esc(j.sourceHost || '—')} ${esc(j.sourceAccount || '')}</td><td>${esc(j.domain || j.username)}</td><td class="small">${esc(j.server || '—')}</td><td>${badge(j.status)}</td><td>${j.progress}%</td><td class="small">${esc(j.message)}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td></tr>`,
+        `<tr><td>${esc(j.kind)}</td><td class="small">${esc(j.sourceHost || '—')} ${esc(j.sourceAccount || '')}</td><td>${esc(j.domain || j.username)}</td><td class="small">${esc(j.server || '—')}</td><td>${badge(j.status === 'tight' ? 'space is tight' : j.status)}</td><td>${j.progress}%</td><td class="small">${esc(j.message)}${j.status === 'tight' ? `<br /><button class="btn" data-pieces="${Number(j.id)}">Restore in pieces</button>` : ''}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td></tr>`,
     )
     .join('') || '<tr><td colspan="8" class="muted">No migrations.</td></tr>';
 
@@ -3898,6 +3898,19 @@ async function renderMigrations(content) {
     `<button class="btn primary" id="mig-transfer">cPanel transfer</button> ${jobs.items.some((j) => j.kind === 'transfer' && j.status === 'queued') ? '<button class="btn" id="mig-cancel">Cancel waiting transfers</button>' : ''} <button class="btn" id="mig-restore">Restore archive</button>`,
   );
   content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Kind</th><th>Source</th><th>Account</th><th>Server</th><th>Status</th><th>Progress</th><th>Message</th><th>Created</th></tr></thead><tbody id="mig-rows">${migrationRows(jobs.items)}</tbody></table></div>`;
+  document.getElementById('mig-rows').onclick = async (e) => {
+    const button = e.target.closest('[data-pieces]');
+    if (
+      !button ||
+      !confirm(
+        'Restore this account in pieces? The files go straight from the archive into the account, without a complete unpacked copy first. Files and databases that the account has already are replaced by those of the archive. If it stops halfway, the account is left incomplete.',
+      )
+    )
+      return;
+    await api(`/api/migrations/${button.dataset.pieces}/pieces`, { method: 'POST', body: '{}' });
+    toast('Restore queued');
+    renderPage();
+  };
   // Live while something runs, until the page is left.
   const follow = async (items) => {
     const body = document.getElementById('mig-rows');

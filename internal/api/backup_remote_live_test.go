@@ -50,8 +50,16 @@ func TestRestoreRemoteLive(t *testing.T) {
 	if l.count("SELECT enabled FROM backup_destinations WHERE id=?", id) != 1 {
 		t.Error("the destination was not turned on")
 	}
+	// A restore that stopped as the space is tight starts again in pieces, once.
+	tight := l.exec("INSERT INTO migrations(kind,username,status,account_id) VALUES ('restore','zzremote','tight',?)", accountID)
+	pieces := "/api/migrations/" + security.Itoa(tight) + "/pieces"
+	admin.want(202, "POST", pieces, map[string]any{})
+	admin.want(409, "POST", pieces, map[string]any{})
+	if n := l.count("SELECT COUNT(*) FROM jobs WHERE type='migration.restore' AND JSON_VALUE(payload,'$.migrationId')=? AND JSON_VALUE(payload,'$.accountId')=? AND JSON_CONTAINS(payload,'true','$.pieces')", tight, accountID); n != 1 {
+		t.Errorf("%d restores in pieces queued, want 1", n)
+	}
 	owner := l.signedIn("zzremote", testPassword)
-	for _, call := range [][2]string{{"PATCH", "/api/backup-destinations/" + security.Itoa(id)}, {"GET", path("backups")}, {"POST", path("restore-accounts")}, {"POST", path("restore-panel")}, {"GET", "/api/server/panel-restore"}, {"POST", "/api/server/panel-restore"}, {"POST", "/api/backup-destinations/ssh-key"}} {
+	for _, call := range [][2]string{{"PATCH", "/api/backup-destinations/" + security.Itoa(id)}, {"GET", path("backups")}, {"POST", path("restore-accounts")}, {"POST", path("restore-panel")}, {"POST", pieces}, {"GET", "/api/server/panel-restore"}, {"POST", "/api/server/panel-restore"}, {"POST", "/api/backup-destinations/ssh-key"}} {
 		if status, out := owner.call(call[0], call[1], panel); status != 403 || strings.Contains(errorCode(out), "csrf") {
 			t.Errorf("an account owner at %s %s: status %d, %v", call[0], call[1], status, out)
 		}
