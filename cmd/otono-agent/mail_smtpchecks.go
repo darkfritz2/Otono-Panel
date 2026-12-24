@@ -477,7 +477,11 @@ func applySMTPChecks(c smtpChecks) error {
 		}
 	}
 	if c.TLSAuthOnly {
-		if err := probeSMTPAuthAfterTLS(); err != nil {
+		signIn, err := postconfValue("smtpd_sasl_auth_enable")
+		if err == nil {
+			err = probeSMTPAuthAfterTLS(signIn == "yes")
+		}
+		if err != nil {
 			return failed(fmt.Errorf("port 25 check failed, nothing changed: %w", err))
 		}
 	}
@@ -498,8 +502,9 @@ func mustJSON(v any) []byte {
 }
 
 // probeSMTPAuthAfterTLS checks what webmail and mail apps meet on 127.0.0.1:25: STARTTLS is
-// offered, no AUTH before it, AUTH after it.
-func probeSMTPAuthAfterTLS() error {
+// offered, no AUTH before it, AUTH after it. Without signIn (no mail domain yet, so Postfix
+// takes no passwords at all) AUTH is not expected after it.
+func probeSMTPAuthAfterTLS(signIn bool) error {
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:25", 10*time.Second)
 	if err != nil {
 		return err
@@ -524,7 +529,7 @@ func probeSMTPAuthAfterTLS() error {
 	if err := cl.StartTLS(&tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}); err != nil {
 		return fmt.Errorf("STARTTLS: %w", err)
 	}
-	if ok, _ := cl.Extension("AUTH"); !ok {
+	if ok, _ := cl.Extension("AUTH"); !ok && signIn {
 		return errors.New("no AUTH offered after STARTTLS")
 	}
 	_ = cl.Quit()
@@ -637,7 +642,7 @@ func mailSMTPChecks(payload map[string]any) (map[string]any, error) {
 	if c.RBLs == nil {
 		c.RBLs = []string{}
 	}
-	// TLS before passwords shows Postfix's own value: servers set up before this switch have it off.
+	// TLS before passwords shows Postfix's own value: install.sh turns it on for new servers.
 	authOnly, err := postconfValue("smtpd_tls_auth_only")
 	if err != nil {
 		return nil, err

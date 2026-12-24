@@ -36,9 +36,11 @@ cd /
 failed=0
 ok() { if "${@:2}" >/dev/null 2>&1; then echo "ok   $1"; else echo "FAIL $1"; failed=1; fi; }
 no() { ! "$@"; }
+tls_auth() { [ "$(postconf -h smtpd_tls_auth_only)" = "$1" ]; }
 # A server without the panel.
 rm -rf /etc/otono /opt/otono-v3 /usr/local/bin/otono* /var/lib/otono /var/backups/otono /etc/roundcubemail/config.inc.php \
 	/etc/firewalld/zones/* /root/otono-*
+postconf -X smtpd_sasl_auth_enable smtpd_tls_auth_only
 S=/stub
 mkdir -p $S /state
 cat >$S/systemctl <<'X'
@@ -170,6 +172,7 @@ ok "installed as a node meanwhile" test "$(cat /etc/otono/role 2>/dev/null)" = n
 ok "no panel, no panel database, no settings file" test ! -e /usr/local/bin/otonod -a ! -e /etc/otono/v3.env -a "$(/usr/bin/mysql -uroot -N -e 'SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name="otono_v3"')" = 0
 ok "the agent is installed and started, the panel service is not" bash -c 'grep -q "restart otono-agent" /state/calls && ! grep -q otonod /state/calls'
 ok "web is open, the panels' ports are not" bash -c "/usr/bin/firewall-offline-cmd --list-all | grep -q 'services:.*http' && ! /usr/bin/firewall-offline-cmd --list-all | grep -qE '2083|2087'"
+ok "port 25 takes no password without TLS on a new node" tls_auth yes
 ok "no key was kept without a certificate" test ! -e /etc/otono/agent-tls/server.key
 rm /state/csr-refused
 touch /state/wrong-cert; join; ok "a certificate for another key is refused" test $code -ne 0 -a ! -e /etc/otono/agent-tls/server.key
@@ -181,7 +184,10 @@ touch /state/joined; join; ok "the same command again ends well" test $code -eq 
 ok "with the key and certificate of the first run" bash -c 'grep -q "has its certificate already" <<<"$0" && [ "$(sha256sum /etc/otono/agent-tls/server.key)" = "$1" ]' "$out" "$sum"
 rm /state/signed /state/joined
 join; ok "a new command does not go on with the old certificate" bash -c 'grep -q "Asking the panel" <<<"$0" && [ "$(sha256sum /etc/otono/agent-tls/server.key)" != "$1" ]' "$out" "$sum"
+postconf -e smtpd_sasl_auth_enable=yes smtpd_tls_auth_only=no # mail is in use, and the administrator turned it off
 touch /state/joined; join; ok "and joins" test $code -eq 0; show
+ok "port 25 keeps the administrator's choice" tls_auth no
+postconf -X smtpd_sasl_auth_enable
 ok "the key is the server's own, closed to others" test "$(stat -c '%U:%G %a' /etc/otono/agent-tls/server.key)" = "root:root 600"
 ok "the certificate belongs to it and to the panel's CA" bash -c 'openssl verify -CAfile /etc/otono/agent-tls/ca.crt /etc/otono/agent-tls/server.crt && [ "$(openssl x509 -pubkey -noout -in /etc/otono/agent-tls/server.crt)" = "$(openssl pkey -pubout -in /etc/otono/agent-tls/server.key)" ]'
 ok "the key never went to the panel" no grep -q 'PRIVATE KEY' /state/panel /panel/in.csr
@@ -206,6 +212,7 @@ mv /state/rpm $S/rpm
 rm -rf /etc/otono /opt/otono-v3 /usr/local/bin/otono* /var/lib/otono /var/backups/otono /etc/firewalld/zones/* /root/otono-* /src/bin /state/calls /state/fwcalls /state/dnf /state/fw
 rm -f $S/df
 mv /state/curl.panel $S/curl
+postconf -X smtpd_tls_auth_only
 
 run() { out=$(bash /src/deploy/install.sh "$@" 2>&1); code=$?; }
 val() { sed -n "s/^$1=//p" /etc/otono/v3.env; }
@@ -240,6 +247,8 @@ hosting() { grep -qE '(^| )(dovecot|bind|named|pure-ftpd|opendkim|phpMyAdmin)( |
 ok "no mailbox, DNS, FTP or phpMyAdmin package" no hosting /state/dnf
 ok "and none of those services" no hosting /state/calls
 ok "the web server, PHP and Postfix are there" bash -c 'grep -qE "httpd.*php.*postfix" /state/dnf && grep -qx "enable --now firewalld httpd php-fpm postfix" /state/calls'
+ok "port 25 takes no password without TLS" tls_auth yes
+postconf -e smtpd_tls_auth_only=no
 ok "it is written down" test "$(val OTONO_PANEL_ONLY)" = 1
 ok "the wizard stays closed" test "$(val OTONO_SETUP)" = done
 ok "the server has its name" bash -c 'grep -qx "hostnamectl set-hostname panel.example.com" /state/calls && grep -q " panel.example.com panel # otono-hostname$" /etc/hosts && grep -q localhost /etc/hosts'
@@ -256,6 +265,7 @@ run --dns-servers=198.51.100.7; ok "an installed panel does not take others" tes
 /usr/bin/sleep 1 # each update names its backup by the second
 : >/state/dnf; run; ok "an update brings nothing else in" bash -c 'exit $0' $code
 ok "no hosting package after the update" no hosting /state/dnf
+ok "nor does it change what port 25 takes" tls_auth no
 ok "webmail and calendars are refused there" no bash /src/deploy/email-suite.sh
 /usr/bin/mysql -e "DROP DATABASE otono_v3; DROP USER otono@localhost"
 rm -rf /etc/otono /opt/otono-v3 /usr/local/bin/otono* /var/lib/otono /var/backups/otono /etc/firewalld/zones/* /root/otono-* /state/calls /state/fwcalls /state/dnf /state/fw /state/up
@@ -273,6 +283,7 @@ ok "after the wizard put everything here, an update keeps it" bash -c '[ $0 -eq 
 /usr/bin/mysql -e "DROP DATABASE otono_v3; DROP USER otono@localhost"
 rm -rf /etc/otono /opt/otono-v3 /usr/local/bin/otono* /var/lib/otono /var/backups/otono /etc/firewalld/zones/* /root/otono-* /state/calls /state/fwcalls /state/dnf /state/fw /state/up
 mv /state/rpm $S/rpm
+postconf -X smtpd_tls_auth_only
 
 echo "== a first run that stops half way (the database goes away)"
 touch /state/mysql-broken; run --all --dns=local; ok "it stops" test $code -ne 0
@@ -299,6 +310,7 @@ ok "and no longer on disk" no grep -q OTONO_ADMIN_PASSWORD /etc/otono/v3.env
 ok "own lines stay in v3.env" grep -q OTONO_COMPANY_NOTE=mine /etc/otono/v3.env
 ok "panel ports are open" fwhas '2087/tcp'
 ok "mail and FTP ports as well" bash -c "p=\$(/usr/bin/firewall-offline-cmd --list-ports); for w in 25 465 587 993 995 21 30000-30100; do [[ \" \$p \" == *\" \$w/tcp \"* ]] || exit 1; done"
+ok "port 25 takes no password without TLS with all services" tls_auth yes
 ok "all services, without the wizard" test "$(val OTONO_PANEL_ONLY)" = 0 -a "$(val OTONO_SETUP)" = done
 ok "only missing packages are installed" no grep -q mariadb-server /state/dnf
 ok "the missing one is" grep -q php-bcmath /state/dnf

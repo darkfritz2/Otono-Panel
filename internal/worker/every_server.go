@@ -206,10 +206,12 @@ func seedSettings(st *store.Store, a agent.Client) (notes []string) {
 		}
 		return payload
 	}
+	// Without tlsAuthOnly: nobody chose the value an older panel has (off), and it would undo what
+	// install.sh turns on for a new server.
 	for op, fields := range map[string][]string{
 		"logs.retention": {"period", "rotate", "compress"},
 		"mail.country":   {"refuse", "junk", "allow"},
-		"mail.smtpchecks": {"greylisting", "rbls", "archive", "sendLimitPerHour", "spamRcptPerHour", "tlsAuthOnly", "heloChecks",
+		"mail.smtpchecks": {"greylisting", "rbls", "archive", "sendLimitPerHour", "spamRcptPerHour", "heloChecks",
 			"slowFailures", "maxRecipients", "rejectHostname", "srs", "outgoingSpamScan", "autoHold"},
 	} {
 		if payload := read(op, "status", fields...); len(payload) > 0 {

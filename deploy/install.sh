@@ -370,6 +370,11 @@ if [[ $INSTALLED -eq 0 ]]; then
     semanage port -a -t http_port_t -p tcp 2090 2>/dev/null || true
     install -d -o root -g nginx -m 0750 /var/cache/nginx
     install -d -o nginx -g nginx -m 0750 /var/cache/nginx/otono
+    # Port 25 takes no mail password without TLS. Not where people sign in to mail already (a node
+    # that joins again): their devices would stop sending, and off may be the administrator's choice.
+    if [[ "$(postconf -h smtpd_sasl_auth_enable)" != yes ]]; then
+      postconf -e smtpd_tls_auth_only=yes
+    fi
   fi
   install -d -o root -g otono -m 0750 /var/backups/otono
   install -d -o root -g otono -m 0750 /var/backups/otono/encrypted /var/backups/otono/archives /var/backups/otono/partials
