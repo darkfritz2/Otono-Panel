@@ -153,7 +153,8 @@ func main() {
 	if err := ensureTOTPKey(); err != nil {
 		log.Printf("totp key: %v", err)
 	}
-	if dnsOnly() { // the rest of this function is about web, mail and databases
+	go catalogWatch() // zones of accounts that moved between other servers (dns_catalog_watch.go)
+	if dnsOnly() {    // the rest of this function is about web, mail and databases
 		go startAgentTLS()
 		go csfWatch()
 		go watchdogLoop()
