@@ -479,14 +479,13 @@ async function serverConfigPage(content, ui, section) {
   const mtls = await get('/api/mail/tls', mail);
   const stack = await get('/api/server/webstack', !mail);
   // The web server of every server at once, when there is another one.
-  const fleet = await get('/api/server/webstacks', own);
-  const many = fleet?.servers?.some((s) => !s.isLocal);
+  const fleet = await get('/api/server/webstacks', !mail);
+  const many = own && fleet?.servers?.some((s) => !s.isLocal);
   const ngx =
     stack && (many ? fleet.servers.some((s) => s.stack === 'nginx_apache') : stack.stack === 'nginx_apache')
       ? await ui.api('/api/server/nginx').catch(() => null)
       : null;
-  const lsws =
-    stack && (own || stack.stack === 'openlitespeed') ? await ui.api('/api/server/litespeed').catch(() => null) : null;
+  const lsws = stack ? await ui.api('/api/server/litespeed').catch(() => null) : null;
   const lsa = own && lsws && lsws.product ? await ui.api('/api/server/lsadmin').catch(() => null) : null;
   const watch = await get('/api/server/watchdog', !mail);
   content.innerHTML = mail
@@ -759,7 +758,7 @@ async function serverConfigPage(content, ui, section) {
     const shown = all.filter((x) => !isFPM(x) || x.state !== 'active' || !x.monitored || x.attempts);
     content.innerHTML += card(
       'Service watchdog',
-      `<p class="small muted">Every minute a crashed service is restarted (back-off 1 to 32 minutes, 6 tries). A service stopped on purpose is left alone.${fpm.length ? ` ${fpm.length} account service(s) (PHP-FPM masters, Redis) are watched too; only those that are down, restarted or not watched are listed.` : ''}</p>${rows(
+      `<p class="small muted">It watches the services of the server chosen above this page. Every server has a watchdog of its own, which is always on, also while the panel is away. Every minute a crashed service is restarted (back-off 1 to 32 minutes, 6 tries). A service stopped on purpose is left alone.${fpm.length ? ` ${fpm.length} account service(s) (PHP-FPM masters, Redis) are watched too; only those that are down, restarted or not watched are listed.` : ''}</p>${rows(
         ui,
         shown,
         ['Service', 'State', 'Restarts', 'Watched'],
@@ -837,28 +836,50 @@ async function serverConfigPage(content, ui, section) {
     const r = await ui.api('/api/server/litespeed?check=1').finally(() => (e.target.disabled = false));
     content.querySelector('#lsws-licence').innerHTML = (r.licence || []).map((l) => esc(l)).join('<br>') || 'No answer';
   });
-  bindWebServers(content, ui, fleet);
+  if (many) bindWebServers(content, ui, fleet);
   each(content, 'stack', async (v, el) => {
     const removesEnterprise = v === 'openlitespeed' && lsws?.installed;
     const target = (stack.options || []).find((o) => o.stack === v) || {};
     const lost = (target.phpExtensionSites || []).length;
-    if (
-      !confirm(
-        'Switch the web server for every site on this server? Sites are briefly unavailable while the servers restart.' +
-          (lost
-            ? `\n\n${lost} site(s) lose PHP choices of their own on this web server (named in the list). The choices stay stored and return with a switch back.`
-            : '') +
-          (removesEnterprise
-            ? '\n\nLiteSpeed Enterprise will be removed. Its files and licence key are moved to /var/lib/otono/lsws-removed-<time>/; going back needs a new install with your serial.'
-            : ''),
-      )
-    )
-      return;
-    el.disabled = true;
-    try {
-      await ui.api('/api/server/webstack', { method: 'POST', ...j({ stack: v }) });
+    const warning =
+      'Sites are briefly unavailable while the servers restart.' +
+      (lost
+        ? `\n\n${lost} site(s) lose PHP choices of their own on this web server (named in the list). The choices stay stored and return with a switch back.`
+        : '') +
+      (removesEnterprise
+        ? '\n\nLiteSpeed Enterprise will be removed. Its files and licence key are moved to /var/lib/otono/lsws-removed-<time>/; going back needs a new install with your serial.'
+        : '');
+    const start = async (nodes) => {
+      await ui.api('/api/server/webstack', { method: 'POST', ...j({ stack: v, nodes }) });
       ui.toast('Started: this can take several minutes');
       ui.renderSoon(4000);
+    };
+    // The other servers for accounts that run another web server. LiteSpeed Enterprise needs an install
+    // and a licence on each server first, so it is chosen there.
+    const here = ui.state.server || fleet?.servers?.find((s) => s.isLocal)?.id;
+    const others = (v === 'lsws' ? [] : fleet?.servers || []).filter((s) => s.id !== here && s.stack !== v);
+    if (others.length) {
+      const lostThere = fleet.choices.find((c) => c.stack === v)?.unavailable || [];
+      ui.openModal(
+        `Use ${target.label || v} on other servers too?`,
+        'Tick the servers that should follow this one. They are switched one after the other, each only when the one before it answers as before. With none ticked, only this server is switched.',
+        `<p class="small" style="white-space:pre-line">${esc(warning)}</p>${others
+          .map((s) => {
+            const online = s.isLocal || s.status === 'online';
+            return `<label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" name="node-${Number(s.id)}" ${online ? '' : 'disabled'}> <span><strong>${esc(s.name)}</strong> <span class="small muted">${esc(s.label)}, ${Number(s.sites)} site(s)${online ? '' : ', does not answer now'}</span></span></label>`;
+          })
+          .join(
+            '',
+          )}${lostThere.length ? `<p class="small muted">Not available on it: ${esc(lostThere.join(', '))}</p>` : ''}`,
+        (values) => start(others.filter((s) => values[`node-${s.id}`]).map((s) => s.id)),
+        'Switch',
+      );
+      return;
+    }
+    if (!confirm(`Switch the web server for every site on this server? ${warning}`)) return;
+    el.disabled = true;
+    try {
+      await start([]);
     } finally {
       el.disabled = false;
     }

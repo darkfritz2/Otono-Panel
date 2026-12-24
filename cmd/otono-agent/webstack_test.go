@@ -254,3 +254,31 @@ func TestLSWSStopLive(t *testing.T) {
 		t.Errorf("gone %v after %v", litespeedGone(0), took)
 	}
 }
+
+// Mail programs that ask autoconfig.<domain> are sent to the panel, on every stack.
+func TestMailPanelRedirect(t *testing.T) {
+	defer func(f string) { mailPanelFile = f }(mailPanelFile)
+	mailPanelFile = filepath.Join(t.TempDir(), "mail-panel")
+	stacks := []string{"apache", "lsws", "openlitespeed", "nginx_apache"}
+	for _, stack := range stacks {
+		if strings.Contains(apacheStackConfig(stack), "autodiscover") {
+			t.Errorf("%s: a redirect without a panel address", stack)
+		}
+	}
+	for _, bad := range []string{"https://panel.example.com:2083/\nInclude /x", "http://panel.example.com:2083", "https://192.0.2.1:2083", "https://a b:2083"} {
+		if _, err := mailAutoconfig(map[string]any{"url": bad}); err == nil {
+			t.Errorf("%q was taken", bad)
+		}
+	}
+	if err := os.WriteFile(mailPanelFile, []byte("https://panel.example.com:2083\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, stack := range stacks {
+		if got := apacheStackConfig(stack); !strings.Contains(got, "RedirectMatch 302 ^/mail/config-v1\\.1\\.xml$ https://panel.example.com:2083/mail/config-v1.1.xml\n") {
+			t.Errorf("%s:\n%s", stack, got)
+		}
+	}
+	if !strings.Contains(olsMailPanel(), "context /mail/config-v1.1.xml {") {
+		t.Error("OpenLiteSpeed does not hand the address on")
+	}
+}

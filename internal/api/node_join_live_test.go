@@ -169,6 +169,19 @@ func TestLiveNodeJoin(t *testing.T) {
 		t.Error("the endpoint changed")
 	}
 
+	// A new name: the keys stay filed under the first one, which no other server gets.
+	admin.want(200, "PATCH", path, map[string]any{"name": "Data 2"})
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND name='Data 2' AND key_name=? AND hostname='node2.example' AND endpoint=?", id, name, endpoint) != 1 {
+		t.Error("after a rename: another host name, endpoint or name of the keys")
+	}
+	admin.want(409, "PATCH", "/api/nodes/"+local, map[string]any{"name": "data 2"})
+	admin.want(409, "PATCH", "/api/nodes/"+local, map[string]any{"name": name})
+	admin.want(409, "POST", "/api/nodes", map[string]any{"name": name, "endpoint": "tls://203.0.113.67:7443"})
+	for _, bad := range []string{"a\nb", "<b>", "x'", strings.Repeat("x", 41)} {
+		admin.want(400, "PATCH", path, map[string]any{"name": bad})
+	}
+	admin.want(200, "PATCH", path, map[string]any{"name": name})
+
 	// A server with accounts does not join again; an hour later the token is over.
 	accountID, _ := l.account("zzjoin")
 	l.exec("UPDATE accounts SET node_id=? WHERE id=?", id, accountID)
@@ -186,6 +199,18 @@ func TestLiveNodeJoin(t *testing.T) {
 	late := l.bearer(newToken)
 	late.userPort = false
 	late.want(401, "GET", "/join/status", nil)
+
+	// With accounts, at another address: not the same server, and the command is not used up.
+	l.exec("UPDATE nodes SET join_expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 HOUR), address='198.51.100.7' WHERE id=?", id)
+	l.exec("UPDATE accounts SET node_id=? WHERE id=?", id, accountID)
+	late.ip = "198.51.100.8"
+	if out := late.want(409, "POST", "/join/csr", map[string]any{"csr": "request"}); !strings.Contains(toText(out), "198.51.100.7") {
+		t.Errorf("another machine for a server with accounts: %v", out)
+	}
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND joined_at IS NULL", id) != 1 {
+		t.Error("the refused machine used the command up")
+	}
+	l.exec("UPDATE accounts SET node_id=(SELECT id FROM nodes WHERE is_local=1) WHERE id=?", accountID)
 
 	// The same machine joins under a new command (it was installed again): it takes the
 	// place of its old entry, so that one endpoint has one set of keys.

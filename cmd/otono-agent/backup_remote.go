@@ -142,7 +142,11 @@ func remoteAction(action string, dir remoteDir, payload map[string]any) (map[str
 	}
 	for _, f := range files {
 		if f.Name == name {
-			path, err := remoteFetch(clockOf(payload), dir, files, f, str(payload, "recoveryKey"), str(payload, "fingerprint"))
+			key := str(payload, "recoveryKey")
+			if remoteAccountRE.MatchString(name) {
+				key = str(payload, "backupKey")
+			}
+			path, err := remoteFetch(clockOf(payload), dir, files, f, key, str(payload, "fingerprint"))
 			if err != nil {
 				return nil, err
 			}
@@ -317,6 +321,13 @@ func remoteOpen(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFil
 		}
 		defer os.Remove(path)
 		key = path
+	} else if typedKey != "" { // made by another server, or by this one before it was installed again
+		path, err := givenBackupKey(filepath.Dir(part), typedKey)
+		if err != nil {
+			return "", err
+		}
+		defer os.Remove(path)
+		key = path
 	} else if !fileExists(key) {
 		return "", errors.New("this server has no backup key: restore the panel first, its backup brings the key back")
 	}
@@ -333,6 +344,40 @@ func remoteOpen(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFil
 		return "", fmt.Errorf("%s: %w. Another server's archive opens after its panel is restored here", f.Name, err)
 	}
 	return out, nil
+}
+
+var backupKeyRE = regexp.MustCompile(`^[A-Za-z0-9+/]{43}=$`)
+
+// givenBackupKey writes the key of the server that made an archive to a file for this fetch. A server
+// without a key of its own takes it over: one that was installed again then opens its older archives.
+func givenBackupKey(folder, text string) (string, error) {
+	text = strings.TrimSpace(text)
+	if !backupKeyRE.MatchString(text) {
+		return "", errors.New("the panel's copy of the backup key is damaged")
+	}
+	raw := []byte(text + "\n") // as backupKey writes it: the MAC covers the whole file
+	if err := firstBackupKey(raw); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(folder, ".backup-key-")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(raw)
+	if err = errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// ownBackupKey gives the panel a copy of the key that this server's archives are encrypted with.
+func ownBackupKey() (map[string]any, error) {
+	raw, err := os.ReadFile(backupKeyPath)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"key": strings.TrimSpace(string(raw))}, nil
 }
 
 // remoteDrop removes an archive that remoteFetch brought here, after its restore.

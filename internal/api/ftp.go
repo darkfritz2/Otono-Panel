@@ -3,16 +3,19 @@ package api
 // FTP: server-wide settings (admin) and the FTP logins of accounts.
 
 import (
+	"fmt"
 	"net/http"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/worker"
 )
 
-// getFTPSettings returns the server-wide FTP limits and banner.
+// getFTPSettings returns the FTP limits and banner: of every server, or of the one in ?node=.
 func (s *Server) getFTPSettings(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -24,10 +27,29 @@ func (s *Server) getFTPSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
+	if s.ownValue(r) {
+		c, ok := s.chosenServer(w, r)
+		if !ok {
+			return
+		}
+		own, has, err := worker.OwnValue(s.Store, c.id, "ftp.settings")
+		if err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		if has { // the agent's form: numbers as text
+			for key, dst := range map[string]*int{"maxClients": &maxClients, "maxPerIP": &maxPerIP, "passiveMin": &passiveMin, "passiveMax": &passiveMax} {
+				*dst, _ = strconv.Atoi(fmt.Sprint(own[key]))
+			}
+			banner, _ = own["banner"].(string)
+			requireTLS = own["tls"] != "optional"
+		}
+	}
 	writeJSON(w, 200, map[string]any{"maxClients": maxClients, "maxPerIP": maxPerIP, "passiveMin": passiveMin, "passiveMax": passiveMax, "banner": banner, "requireTls": requireTLS})
 }
 
-// saveFTPSettings stores the limits and queues the FTP server reconfiguration.
+// saveFTPSettings stores the limits and queues the FTP server reconfiguration. With ?node= they
+// are that server's own, kept once it took them.
 func (s *Server) saveFTPSettings(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -56,11 +78,18 @@ func (s *Server) saveFTPSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	if _, err := s.Store.DB.Exec(`UPDATE ftp_settings SET max_clients=?,max_per_ip=?,passive_min=?,passive_max=?,banner=?,require_tls=? WHERE id=1`, body.MaxClients, body.MaxPerIP, body.PassiveMin, body.PassiveMax, body.Banner, requireTLS); err != nil {
+	job := map[string]any{"maxClients": body.MaxClients, "maxPerIP": body.MaxPerIP, "passiveMin": body.PassiveMin, "passiveMax": body.PassiveMax, "banner": body.Banner, "tlsOptional": !requireTLS}
+	if s.ownValue(r) {
+		c, ok := s.settingServer(w, r, "ftp.settings", "ftp.settings", nil, true)
+		if !ok {
+			return
+		}
+		job["nodeId"] = c.id
+	} else if _, err := s.Store.DB.Exec(`UPDATE ftp_settings SET max_clients=?,max_per_ip=?,passive_min=?,passive_max=?,banner=?,require_tls=? WHERE id=1`, body.MaxClients, body.MaxPerIP, body.PassiveMin, body.PassiveMax, body.Banner, requireTLS); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	if s.queueJob("ftp.settings", map[string]any{"maxClients": body.MaxClients, "maxPerIP": body.MaxPerIP, "passiveMin": body.PassiveMin, "passiveMax": body.PassiveMax, "banner": body.Banner, "tlsOptional": !requireTLS}) == 0 {
+	if s.queueJob("ftp.settings", job) == 0 {
 		writeError(w, 500, "internal_error", "Could not queue the job")
 		return
 	}

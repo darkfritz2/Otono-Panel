@@ -60,6 +60,9 @@ type Package struct {
 	ResellerID     int64  `json:"resellerId"`
 }
 
+// NodeKeyName selects the name a server's keys are filed under: its first one (migration 126).
+const NodeKeyName = "COALESCE(NULLIF(key_name,''),name)"
+
 type Node struct {
 	ID          int64      `json:"id"`
 	Name        string     `json:"name"`
@@ -79,6 +82,8 @@ type Node struct {
 	Version string `json:"version,omitempty"`
 	// CertExpiresAt is when the certificate between the panel and this server ends.
 	CertExpiresAt *time.Time `json:"certExpiresAt,omitempty"`
+	// ReplacedBy names the server that took the place of one that is gone.
+	ReplacedBy string `json:"replacedBy,omitempty"`
 }
 
 type Account struct {
@@ -615,12 +620,13 @@ func NeedsHosting(op string, payload map[string]any) bool {
 
 // SettingEndpoint is ControlEndpoint for a server-wide setting. When the panel's server lacks the
 // service, the first server that joined shows the setting and takes a change first; it is not
-// swapped for another one while it is offline, or two servers would hold different settings.
+// swapped for another one while it is offline, or two servers would hold different settings. One that
+// was replaced for good (api/node_replace.go) is left out.
 func (s *Store) SettingEndpoint(op string, payload map[string]any, dst *string) error {
 	if !NeedsHosting(op, payload) || !s.PanelOnly() {
 		return s.ControlEndpoint(dst)
 	}
-	err := s.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=0 AND status<>'joining' AND role<>'dns' ORDER BY id LIMIT 1").Scan(dst)
+	err := s.DB.QueryRow("SELECT endpoint FROM nodes WHERE is_local=0 AND status<>'joining' AND role<>'dns' AND replaced_by IS NULL ORDER BY id LIMIT 1").Scan(dst)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNoHosting
 	}
@@ -763,11 +769,13 @@ const DefaultDNSTTL = 14400
 var RetryableJobs = map[string]bool{"site.apply": true, "dns.apply": true, "mail.domain": true, "mail.auth": true, "mail.senderips": true, "account.package": true, "account.convert": true, "account.rename": true, "account.dblock": true, "web.pages": true, "backup.upload": true}
 
 // NameOfDatabaseUser is the account name, present or former, that a database user's name starts
-// with; the agent drops only users named after the account it is told.
+// with; the agent drops only users named after the account it is told. The last case is the
+// first 8 characters of a longer name, as cPanel names them (agent databaseUserOf).
 func (s *Store) NameOfDatabaseUser(accountID int64, user string) string {
 	var name string
 	_ = s.DB.QueryRow(`SELECT username FROM (SELECT username FROM accounts WHERE id=? UNION SELECT username FROM account_former_names WHERE account_id=?) n
-		WHERE ?=username OR LEFT(?,LENGTH(username)+1)=CONCAT(username,'_') ORDER BY LENGTH(username) DESC LIMIT 1`, accountID, accountID, user, user).Scan(&name)
+		WHERE ?=username OR LEFT(?,LENGTH(username)+1)=CONCAT(username,'_') OR LENGTH(username)>8 AND LEFT(?,9)=CONCAT(LEFT(username,8),'_')
+		ORDER BY ?=username OR LEFT(?,LENGTH(username)+1)=CONCAT(username,'_') DESC,LENGTH(username) DESC LIMIT 1`, accountID, accountID, user, user, user, user, user).Scan(&name)
 	return name
 }
 

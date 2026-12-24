@@ -629,37 +629,46 @@ func backupPartial(payload map[string]any) (map[string]any, error) {
 
 var backupKeyPath = "/etc/otono/backup.key" // a var for tests
 
-// backupKey returns the path of the server's backup encryption key and creates the key on
-// first use. O_EXCL: two backups starting together must not each write a key; restic
-// repository passwords derive from it (backup_restic.go).
+// backupKey returns the path of the server's backup encryption key and creates the key on first use.
+// restic repository passwords derive from it (backup_restic.go).
 func backupKey() (string, error) {
-	path := backupKeyPath
-	if _, err := os.Stat(path); err == nil {
-		return path, nil
+	if _, err := os.Stat(backupKeyPath); err == nil {
+		return backupKeyPath, nil
 	}
-	if err := os.MkdirAll("/etc/otono", 0750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(backupKeyPath), 0750); err != nil {
 		return "", err
 	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if errors.Is(err, os.ErrExist) {
-		return path, nil
-	}
+	return backupKeyPath, firstBackupKey([]byte(base64.StdEncoding.EncodeToString(raw) + "\n"))
+}
+
+// firstBackupKey puts the key in place unless there is one: two backups that start together must not
+// each write a key. The file appears whole (a link to a synced one): a half-written key after a power
+// cut would stay, and nothing made with it could be opened again.
+func firstBackupKey(raw []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(backupKeyPath), ".backup-key-") // mode 0600
 	if err != nil {
-		return "", err
+		return err
 	}
-	_, err = f.WriteString(base64.StdEncoding.EncodeToString(raw) + "\n")
-	if cerr := f.Close(); err == nil {
-		err = cerr
+	defer os.Remove(f.Name())
+	_, err = f.Write(raw)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
 	}
-	if err != nil {
-		_ = os.Remove(path)
-		return "", err
+	if err := os.Link(f.Name(), backupKeyPath); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
+		return err
 	}
-	return path, nil
+	if dir, err := os.Open(filepath.Dir(backupKeyPath)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
 }
 
 // backupMACPath is where the MAC of an encrypted archive is kept, here and at a destination.

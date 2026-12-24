@@ -535,6 +535,46 @@ func ensureSubmission() error {
 	return nil
 }
 
+// mailPanelFile holds the address of the panel's account port, "https://<host>:<port>", where
+// mail programs get their settings. The panel sends it (mail.autoconfig); no file: not known.
+var mailPanelFile = "/etc/otono/mail-panel"
+
+var mailPanelRE = regexp.MustCompile(`^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]:[0-9]{1,5}$`)
+
+func mailPanelURL() string {
+	raw, _ := os.ReadFile(mailPanelFile)
+	if u := strings.TrimSpace(string(raw)); mailPanelRE.MatchString(u) {
+		return u
+	}
+	return ""
+}
+
+// apacheMailPanel sends mail programs that ask autoconfig.<domain> or autodiscover.<domain>
+// (names no site has) on to the panel, which knows every server's mailboxes. The query is kept.
+func apacheMailPanel() string {
+	panel := mailPanelURL()
+	if panel == "" {
+		return ""
+	}
+	return "    RedirectMatch 302 ^/mail/config-v1\\.1\\.xml$ " + panel + "/mail/config-v1.1.xml\n" +
+		"    RedirectMatch 302 (?i)^/autodiscover/autodiscover\\.xml$ " + panel + "/autodiscover/autodiscover.xml\n"
+}
+
+// mailAutoconfig is the op mail.autoconfig: it stores the panel's address and brings the
+// server-wide host up to date.
+func mailAutoconfig(payload map[string]any) (map[string]any, error) {
+	panel := strings.ToLower(strings.TrimSpace(str(payload, "url")))
+	if panel != "" && !mailPanelRE.MatchString(panel) {
+		return nil, errors.New("invalid panel address")
+	}
+	if panel != mailPanelURL() {
+		if err := writeFileAtomic(mailPanelFile, []byte(panel+"\n"), 0644); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"url": panel}, ensureHostnameCheck()
+}
+
 const autoconfigConf = "/etc/nginx/conf.d/otono-autoconfig.conf"
 
 // ensureAutoconfig routes autoconfig.<domain> and autodiscover.<domain> to the
@@ -574,6 +614,13 @@ func ensureAutoconfig(panelPort int) error {
 	}
 	// The panel answers HTTPS unless OTONO_TLS=0; NGINX does not check the loopback certificate.
 	panel := fmt.Sprintf("%s://127.0.0.1:%d", panelSchemeEnv(), panelPort)
+	config, discover := "proxy_pass "+panel+"; proxy_set_header Host $host;", "rewrite ^ /autodiscover/autodiscover.xml break; proxy_pass "+panel+"; proxy_set_header Host $host;"
+	if isNode() { // no panel here: it is another server's
+		config, discover = "return 404;", "return 404;"
+		if panel := mailPanelURL(); panel != "" {
+			config, discover = "return 302 "+panel+"/mail/config-v1.1.xml$is_args$args;", "return 302 "+panel+"/autodiscover/autodiscover.xml;"
+		}
+	}
 	addrs := make([]string, 0, len(listens))
 	for addr := range listens {
 		addrs = append(addrs, "    listen "+addr+";")
@@ -585,8 +632,8 @@ func ensureAutoconfig(panelPort int) error {
 server {
 %s
     server_name ~^(autoconfig|autodiscover)\.;
-    location = /mail/config-v1.1.xml { limit_req zone=otono_autoconfig burst=20 nodelay; proxy_pass %s; proxy_set_header Host $host; }
-    location ~* ^/autodiscover/autodiscover\.xml$ { limit_req zone=otono_autoconfig burst=20 nodelay; rewrite ^ /autodiscover/autodiscover.xml break; proxy_pass %s; proxy_set_header Host $host; }
+    location = /mail/config-v1.1.xml { limit_req zone=otono_autoconfig burst=20 nodelay; %s }
+    location ~* ^/autodiscover/autodiscover\.xml$ { limit_req zone=otono_autoconfig burst=20 nodelay; %s }
     location / { return 404; }
 }
 server {
@@ -596,7 +643,7 @@ server {
     location /.well-known/acme-challenge/ { root %s; }
 %s    location / { return 404; }
 }
-`, strings.Join(addrs, "\n"), panel, panel, strings.Join(addrs, "\n"), hostName, acmeRoot, pma)
+`, strings.Join(addrs, "\n"), config, discover, strings.Join(addrs, "\n"), hostName, acmeRoot, pma)
 	old, oldErr := os.ReadFile(autoconfigConf)
 	if oldErr == nil && string(old) == conf {
 		return nil

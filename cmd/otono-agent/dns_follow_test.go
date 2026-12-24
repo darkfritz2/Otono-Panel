@@ -28,6 +28,10 @@ func TestDNSFollow(t *testing.T) {
 	if !strings.Contains(options, `zone "a.test.otono-cluster" default-primaries { 192.0.2.1 key "a.test.otono-cluster"; }`) || !strings.Contains(zones, "type secondary") {
 		t.Errorf("%s%s", options, zones)
 	}
+	_, both := followConf(append(got, followSource{"c.test.otono-cluster", secret, "192.0.2.3"}))
+	if followAction(zones, both) != "reload" || followAction("", zones) != "reload" || followAction(both, zones) != "restart" || followAction(zones, "") != "restart" {
+		t.Error("named is reloaded when a server is dropped, or restarted when none is")
+	}
 	kept := keepFollowed([]followSource{{"c.test.otono-cluster", secret, "192.0.2.3"}}, zones)
 	if len(kept) != 2 || kept[1] != got[0] {
 		t.Errorf("a partial list drops a server that was followed: %v", kept)

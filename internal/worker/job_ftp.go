@@ -24,11 +24,6 @@ func (w *Worker) jobFTPDelete(j *job) {
 
 // jobFTPSettings writes the FTP server's limits and banner.
 func (w *Worker) jobFTPSettings(j *job) {
-	var endpoint string
-	if err := w.Store.SettingEndpoint("ftp.settings", nil, &endpoint); err != nil {
-		j.fail(err.Error())
-		return
-	}
 	tls := "required"
 	if j.payload.TLSOptional {
 		tls = "optional"
@@ -38,12 +33,9 @@ func (w *Worker) jobFTPSettings(j *job) {
 		"passiveMin": strconv.Itoa(j.payload.PassiveMin), "passiveMax": strconv.Itoa(j.payload.PassiveMax),
 		"banner": j.payload.Banner, "tls": tls,
 	}
-	if _, err := w.Agent.Call(endpoint, "ftp.settings", call); err != nil {
-		j.fail(err.Error())
-		return
+	if w.applySetting(j, "ftp.settings", "ftp.settings", call) {
+		j.done()
 	}
-	w.toOtherServers(j, "ftp.settings", "ftp.settings", call)
-	j.done()
 }
 
 // jobFTPCreate creates an FTP login.

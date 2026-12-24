@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 )
 
 // stackEngines lists the per-site engines of each stack; the first is the default.
@@ -118,19 +119,19 @@ func (s *Server) stackPreflight(nodeID int64, target string) map[string]any {
 	if target == "apache" {
 		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1 AND node_id=?", nodeID)
 		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT w.account_id) FROM webdisk_accounts w JOIN accounts a ON a.id=w.account_id WHERE a.node_id=?", nodeID)
-		result["unavailable"] = []string{"NGINX page cache", "Web Disk", "mail client autoconfiguration (autoconfig.<domain>)"}
+		result["unavailable"] = []string{"NGINX page cache", "Web Disk"}
 	}
 	if target == "openlitespeed" {
 		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1 AND node_id=?", nodeID)
 		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT w.account_id) FROM webdisk_accounts w JOIN accounts a ON a.id=w.account_id WHERE a.node_id=?", nodeID)
-		result["unavailable"] = []string{"NGINX page cache", "Web Disk", "mail client autoconfiguration (autoconfig.<domain>)",
+		result["unavailable"] = []string{"NGINX page cache", "Web Disk",
 			".htaccess access rules it cannot express, such as Require host (a site with one blocks the switch)", "dedicated IP per site (every site answers on all addresses)",
 			"Apache handlers and custom MIME types", "ModSecurity (WAF)", "IP blocker", "custom error pages"}
 	}
 	if target == "lsws" {
 		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1 AND node_id=?", nodeID)
 		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT w.account_id) FROM webdisk_accounts w JOIN accounts a ON a.id=w.account_id WHERE a.node_id=?", nodeID)
-		result["unavailable"] = []string{"NGINX page cache", "Web Disk", "mail client autoconfiguration (autoconfig.<domain>)",
+		result["unavailable"] = []string{"NGINX page cache", "Web Disk",
 			"per-site PHP extensions (one php.ini per lsphp version)", "entry processes per site (LiteSpeed's own lsphp limits apply)", "PHP 8.6", "Options in .htaccess",
 			"SELinux confinement of web server and PHP (LiteSpeed runs unconfined, see LITESPEED.md)",
 			"sites beyond the licence's domain limit (the switch is undone)"}
@@ -139,7 +140,9 @@ func (s *Server) stackPreflight(nodeID int64, target string) map[string]any {
 }
 
 // GET  /api/server/webstack  stack, packages, task state and what each switch changes
-// POST /api/server/webstack  {"stack": "apache"|"nginx_apache"|"openlitespeed"|"lsws"}  queues web.stack
+// POST /api/server/webstack  {"stack": "apache"|"nginx_apache"|"openlitespeed"|"lsws"}  queues web.stack;
+//
+//	"nodes": [2,3] switches these servers after it
 func (s *Server) serverWebStack(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -166,9 +169,6 @@ func (s *Server) serverWebStack(w http.ResponseWriter, r *http.Request) {
 		}
 		options := []map[string]any{}
 		for _, name := range []string{"apache", "nginx_apache", "openlitespeed", "lsws"} {
-			if name == "lsws" && !server.local {
-				continue // its licence is entered on the panel's own server only
-			}
 			if panelOnly && name != "apache" && name != result["stack"] {
 				continue
 			}
@@ -178,7 +178,10 @@ func (s *Server) serverWebStack(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, result)
 		return
 	}
-	var body struct{ Stack string }
+	var body struct {
+		Stack string  `json:"stack"`
+		Nodes []int64 `json:"nodes"`
+	}
 	if !decode(w, r, &body) {
 		return
 	}
@@ -186,26 +189,44 @@ func (s *Server) serverWebStack(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "Stack must be apache, nginx_apache, openlitespeed or lsws")
 		return
 	}
-	if body.Stack == "lsws" && !server.local {
-		writeError(w, 409, "not_available", "LiteSpeed Enterprise can be used on the panel's own server only: its licence is entered there")
-		return
-	}
 	if panelOnly && body.Stack != "apache" {
 		writeError(w, 409, "no_hosting", "The panel's own server has no sites: switch the servers for accounts instead")
 		return
 	}
+	// Other servers that follow, each when the one before it is switched.
+	payload, entry := map[string]any{"stack": body.Stack, "nodeId": server.id}, map[string]any{"stack": body.Stack}
+	if len(body.Nodes) > 0 {
+		servers, err := s.webServers()
+		if err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		if body.Stack == "lsws" || slices.Contains(body.Nodes, server.id) {
+			writeError(w, 400, "validation_failed", "LiteSpeed Enterprise is chosen on each server, and a server does not follow itself")
+			return
+		}
+		next, names, ok := toSwitch(w, servers, body.Nodes, body.Stack)
+		if !ok {
+			return
+		}
+		// The choice for servers that join later, once every server has it (as in serverWebStacks).
+		all := !slices.ContainsFunc(servers, func(v webServer) bool {
+			return v.ID != server.id && !slices.Contains(body.Nodes, v.ID) && v.Stack != body.Stack
+		})
+		payload["nextNodes"], payload["forAll"], entry["servers"] = next, all, names
+	}
 	if s.stackBusy(w) {
 		return
 	}
-	from := s.nodeStack(server.id)
-	raw, _ := json.Marshal(map[string]any{"stack": body.Stack, "nodeId": server.id})
+	entry["from"] = s.nodeStack(server.id)
+	raw, _ := json.Marshal(payload)
 	res, err := s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('web.stack','queued',?)`, string(raw))
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	id, _ := res.LastInsertId()
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "web.stack", "server", "web", onNode(r, map[string]any{"stack": body.Stack, "from": from}))
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "web.stack", "server", "web", onNode(r, entry))
 	writeJSON(w, 202, map[string]any{"jobId": id})
 }
 
@@ -240,12 +261,6 @@ func (s *Server) serverLiteSpeed(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if server, ok := s.chosenServer(w, r); !ok {
-		return
-	} else if !server.local {
-		writeError(w, 409, "not_available", "LiteSpeed Enterprise can be used on the panel's own server only")
-		return
-	}
 	if body.Action != "install" && body.Action != "licence" {
 		writeError(w, 400, "validation_failed", "Action must be install, licence, restart or php-restart")
 		return
@@ -258,11 +273,11 @@ func (s *Server) serverLiteSpeed(w http.ResponseWriter, r *http.Request) {
 	if !body.Trial {
 		payload["serial"] = body.Serial
 	}
-	result, ok := s.serverCall(w, "lsws", payload)
+	result, ok := s.chosenCall(w, r, "lsws", payload)
 	if !ok {
 		return
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "litespeed."+body.Action, "server", "litespeed", map[string]any{"trial": body.Trial, "ip": clientIP(r)})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "litespeed."+body.Action, "server", "litespeed", onNode(r, map[string]any{"trial": body.Trial, "ip": clientIP(r)}))
 	writeJSON(w, 200, result)
 }
 

@@ -228,45 +228,7 @@ func (s *Server) startAccountTransfer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "not_possible", strings.Join(problems, ". "))
 		return
 	}
-	// An account from before the server's address was known has 127.0.0.1; its DNS records have the real one.
-	var from, node string
-	var local bool
-	if err := s.Store.DB.QueryRow("SELECT a.ip_address,n.address,n.is_local FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?", id).Scan(&from, &node, &local); err != nil {
-		writeError(w, 500, "internal_error", err.Error())
-		return
-	}
-	if worker.PublicAddress(from) == "" {
-		if from = node; local {
-			from = s.serverIP()
-		}
-	}
-	// The transfer, the account's state and the job, or none of them.
-	jobID, err := func() (int64, error) {
-		tx, err := s.Store.DB.Begin()
-		if err != nil {
-			return 0, err
-		}
-		defer tx.Rollback()
-		res, err := tx.Exec("UPDATE accounts SET status='transferring',updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='active' AND node_id<>?", id, target.ID)
-		if err != nil {
-			return 0, err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return 0, sql.ErrNoRows
-		}
-		res, err = tx.Exec(`INSERT INTO account_transfers(account_id,from_node,to_node,username,home_dir,from_ip,to_ip,engine,move_dns) SELECT id,node_id,?,username,home_dir,?,?,?,? FROM accounts WHERE id=?`,
-			target.ID, from, target.Address, s.defaultEngine(target.ID), body.MoveDNS, id)
-		if err != nil {
-			return 0, err
-		}
-		transfer, _ := res.LastInsertId()
-		res, err = tx.Exec("INSERT INTO jobs(type,status,payload) VALUES ('account.transfer','queued',JSON_OBJECT('accountId',?,'transferId',?))", id, transfer)
-		if err != nil {
-			return 0, err
-		}
-		job, _ := res.LastInsertId()
-		return job, tx.Commit()
-	}()
+	jobID, err := s.queueTransfer(id, target.ID, body.MoveDNS, 0)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, 409, "conflict", "The account's state changed: try again")
 		return
@@ -305,7 +267,7 @@ func (s *Server) deleteOldCopy(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 409, "conflict", "The server "+old.Server+" answers: delete the old copy there")
 			return
 		}
-		if _, err := s.Store.DB.Exec("UPDATE account_transfers SET status='forgotten' WHERE account_id=? AND status='moved'", id); err != nil {
+		if _, err := s.Store.DB.Exec("UPDATE account_transfers SET status='forgotten' WHERE account_id=? AND status='moved' AND from_node=?", id, old.node); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}

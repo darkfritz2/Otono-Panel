@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/store"
 )
 
 // nodeRenewBefore is how long before the end a server's certificate is renewed.
@@ -78,7 +79,7 @@ func (s *Server) renewNodeCert(id int64) (string, error) {
 	nodeRenewMu.Lock()
 	defer nodeRenewMu.Unlock()
 	var name, hostname, address, endpoint, ca, oldCert, oldKey, pins string
-	if err := s.Store.DB.QueryRow(`SELECT name,hostname,address,endpoint,COALESCE(agent_ca,''),COALESCE(agent_client_cert,''),COALESCE(agent_client_key,''),cert_fingerprint
+	if err := s.Store.DB.QueryRow(`SELECT `+store.NodeKeyName+`,hostname,address,endpoint,COALESCE(agent_ca,''),COALESCE(agent_client_cert,''),COALESCE(agent_client_key,''),cert_fingerprint
 		FROM nodes WHERE id=? AND is_local=0 AND status<>'joining'`, id).Scan(&name, &hostname, &address, &endpoint, &ca, &oldCert, &oldKey, &pins); err != nil {
 		return "", errors.New("this is not another server that has joined")
 	}

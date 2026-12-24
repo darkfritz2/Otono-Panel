@@ -106,11 +106,6 @@ func ownValuesLive(t *testing.T, l *liveTest, admin *person, own, other *limitsA
 	}
 	admin.want(200, "DELETE", settings+"?name=mail.relay", nil)
 
-	// The same rules everywhere: this page shows the panel's list.
-	if code, _ := admin.call("PUT", "/api/security/host-access"+node, map[string]any{"rules": []any{}}); code != 409 {
-		t.Errorf("host access rules of one server: %d", code)
-	}
-
 	// A scanner of one server.
 	l.exec("DELETE FROM jobs WHERE type='mail.scanners'")
 	admin.want(202, "POST", "/api/mail/scanners"+node, map[string]any{"spam": true})
@@ -178,6 +173,7 @@ func ownValuesLive(t *testing.T, l *liveTest, admin *person, own, other *limitsA
 	}
 
 	oneServerLive(t, l, admin, own, other, second)
+	exceptionsLive(t, l, admin, own, other, second)
 	addressesLive(t, l, admin, own, other, second)
 
 	// The rule set goes to every server with Apache, or to the chosen one.
@@ -353,6 +349,29 @@ func webServersLive(t *testing.T, l *liveTest, admin *person, own, other *limits
 	if l.count("SELECT COUNT(*) FROM jobs WHERE type='web.stack'") != 1 {
 		t.Error("the servers are not switched one after the other")
 	}
+	// The switch of the panel's own server takes the others along when asked.
+	l.exec("DELETE FROM jobs WHERE type='web.stack'")
+	one := "/api/server/webstack"
+	admin.want(400, "POST", one, map[string]any{"stack": "apache", "nodes": []int64{local}})
+	admin.want(400, "POST", one, map[string]any{"stack": "apache", "nodes": []int64{999999}})
+	admin.want(400, "POST", one+"?node="+security.Itoa(second), map[string]any{"stack": "lsws", "nodes": []int64{third}})
+	l.exec("UPDATE nodes SET status='offline' WHERE id=?", third)
+	admin.want(409, "POST", one, map[string]any{"stack": "apache", "nodes": []int64{third}})
+	l.exec("UPDATE nodes SET status='online',web_stack='openlitespeed' WHERE id=?", third)
+	if n := l.count("SELECT COUNT(*) FROM jobs WHERE type='web.stack'"); n != 0 {
+		t.Errorf("a refused switch queued %d jobs", n)
+	}
+	admin.want(202, "POST", one, map[string]any{"stack": "apache", "nodes": []int64{second, third}})
+	if err := l.s.Store.DB.QueryRow("SELECT payload FROM jobs WHERE type='web.stack' AND status='queued'").Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	// second runs Apache already: only third follows, and every server has it then.
+	for _, part := range []string{`"nextNodes":[` + security.Itoa(third) + `]`, `"nodeId":` + security.Itoa(local), `"forAll":true`} {
+		if !strings.Contains(strings.ReplaceAll(payload, " ", ""), part) {
+			t.Errorf("no %s in the switch of the panel's server and another: %s", part, payload)
+		}
+	}
+	l.exec("UPDATE nodes SET web_stack='apache' WHERE id=?", third)
 	if code, _ := admin.call("POST", path, map[string]any{"stack": "apache", "nodes": []int64{second}}); code != 409 {
 		t.Errorf("a second switch meanwhile: %d", code)
 	}
@@ -502,4 +521,58 @@ func addressesLive(t *testing.T, l *liveTest, admin *person, own, other *limitsA
 	if own.took("network.move", `"detach"`) != 0 || other.took("network.move", `"detach"`) != 1 {
 		t.Error("the address was not removed from the chosen server only")
 	}
+}
+
+// exceptionsLive: FTP, php.ini, extensions and host access rules of one server alone.
+func exceptionsLive(t *testing.T, l *liveTest, admin *person, own, other *limitsAgent, second int64) {
+	node := "?node=" + security.Itoa(second)
+	queued := func(kind, text string) int {
+		return l.count("SELECT COUNT(*) FROM jobs WHERE type=? AND status='queued' AND JSON_VALUE(payload,'$.nodeId')=? AND payload LIKE ?", kind, second, "%"+text+"%")
+	}
+	ftp := map[string]any{"maxClients": 7, "maxPerIP": 2, "passiveMin": 30000, "passiveMax": 30010, "banner": "zz"}
+	before := toText(admin.want(200, "GET", "/api/ftp/settings", nil))
+	admin.want(202, "PATCH", "/api/ftp/settings"+node, ftp)
+	if queued("ftp.settings", `"maxClients":7`) != 1 || toText(admin.want(200, "GET", "/api/ftp/settings", nil)) != before {
+		t.Error("one server's FTP settings changed the common ones, or its job does not name it")
+	}
+	if err := worker.SaveOwn(l.s.Store, second, "ftp.settings", "ftp.settings", map[string]any{"maxClients": "7", "maxPerIP": "2", "passiveMin": "30000", "passiveMax": "30010", "banner": "zz", "tls": "optional"}); err != nil {
+		t.Fatal(err)
+	}
+	if out := admin.want(200, "GET", "/api/ftp/settings"+node, nil); out["maxClients"] != float64(7) || out["requireTls"] != false {
+		t.Errorf("the server's own FTP settings show as %v", out)
+	}
+
+	l.exec("UPDATE nodes SET php_runtimes='8.3/fpm' WHERE id=?", second)
+	ini := map[string]any{"ini": map[string]any{"memory_limit": "333M"}}
+	admin.want(202, "PATCH", "/api/php/versions/8.3"+node, ini)
+	admin.want(202, "POST", "/api/php/extensions"+node, map[string]any{"version": "8.3", "extension": "intl", "enabled": true})
+	admin.want(409, "POST", "/api/php/extensions"+node, map[string]any{"version": "8.4", "extension": "intl", "enabled": true})
+	if queued("php.configure", "333M") != 1 || queued("php.extension", "intl") != 1 || l.count("SELECT COUNT(*) FROM php_versions WHERE ini LIKE '%333M%'") != 0 {
+		t.Error("one server's PHP settings changed the common ones, or their jobs do not name it")
+	}
+	if err := worker.SaveOwn(l.s.Store, second, "php.configure:8.3/fpm", "php.configure", map[string]any{"version": "8.3", "handler": "fpm", "ini": ini["ini"]}); err != nil {
+		t.Fatal(err)
+	}
+	if got := toText(admin.want(200, "GET", "/api/php/versions"+node, nil)); !strings.Contains(got, "333M") {
+		t.Errorf("the server's own php.ini shows as %s", got)
+	}
+	if strings.Contains(toText(admin.want(200, "GET", "/api/php/versions", nil)), "333M") {
+		t.Error("one server's php.ini shows as the common one")
+	}
+
+	own.took("", "")
+	other.took("", "")
+	rules := map[string]any{"rules": []any{map[string]any{"service": "ftp", "address": "192.0.2.9", "action": "deny", "comment": "zz why"}}}
+	admin.want(200, "PUT", "/api/security/host-access"+node, rules)
+	if own.took("security.hostaccess", "") != 0 || other.took("security.hostaccess", "192.0.2.9") != 1 {
+		t.Error("one server's host access rules did not go to it alone")
+	}
+	if strings.Contains(toText(admin.want(200, "GET", "/api/security/host-access", nil)), "192.0.2.9") ||
+		!strings.Contains(toText(admin.want(200, "GET", "/api/security/host-access"+node, nil)), "zz why") {
+		t.Error("one server's host access rules show in the wrong place, or lost their comment")
+	}
+	l.exec("DELETE FROM jobs WHERE status='queued'")
+	l.exec("DELETE FROM node_setting_servers WHERE node_id=? AND payload<>'' AND (name LIKE 'php.%' OR name IN ('ftp.settings','security.hostaccess'))", second)
+	own.took("", "")
+	other.took("", "")
 }

@@ -49,6 +49,8 @@ func serverPagesLive(t *testing.T, l *liveTest, admin *person, own, other *limit
 		{"GET", "/api/firewall", "firewall.status", nil},
 		{"POST", "/api/firewall/action", "firewall.port", map[string]any{"port": "8080/tcp", "action": "open"}},
 		{"GET", "/api/firewall/fail2ban", "fail2ban", nil},
+		{"GET", "/api/firewall/csf", "csf", nil},
+		{"POST", "/api/firewall/csf", "csf", map[string]any{"action": "update"}},
 		{"GET", "/api/databases/queries", "database.queries", nil},
 		{"GET", "/api/mail/queue", "mail.queue", nil},
 		{"GET", "/api/mail/tracking", "mail.tracking", nil},
@@ -86,21 +88,28 @@ func serverPagesLive(t *testing.T, l *liveTest, admin *person, own, other *limit
 		t.Error("the audit log does not say on which server a rule was switched off")
 	}
 
-	// What would cut the other server off from the panel, or runs on the panel's server only.
+	// LiteSpeed Enterprise is queued for the chosen server.
+	other.results = map[string]map[string]any{"lsws": {"installed": true, "licensed": true}}
+	forget()
+	admin.want(202, "POST", "/api/server/webstack?"+node, map[string]any{"stack": "lsws"})
+	if l.count("SELECT COUNT(*) FROM jobs WHERE type='web.stack' AND JSON_VALUE(payload,'$.stack')='lsws' AND JSON_VALUE(payload,'$.nodeId')=?", second) != 1 || own.took("lsws", "") != 0 {
+		t.Error("the switch to LiteSpeed Enterprise is not for the chosen server alone")
+	}
+	l.exec("DELETE FROM jobs WHERE type='web.stack'")
+
+	// What would cut the other server off from the panel.
 	forget()
 	for _, c := range []struct {
 		path string
 		body any
 	}{
 		{"/api/firewall/action", map[string]any{"ip": "127.0.0.1", "action": "deny"}},
-		{"/api/firewall/csf", map[string]any{"action": "enable"}},
-		{"/api/server/webstack", map[string]any{"stack": "lsws"}},
 	} {
 		if code, _ := admin.call("POST", c.path+"?"+node, c.body); code != 409 {
 			t.Errorf("%s on another server answered %d, want 409", c.path, code)
 		}
 	}
-	if other.took("firewall.ip", "") != 0 || other.took("csf", "") != 0 {
+	if other.took("firewall.ip", "") != 0 {
 		t.Error("a refused firewall change reached the other server")
 	}
 

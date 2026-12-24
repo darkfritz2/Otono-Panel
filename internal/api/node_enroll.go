@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/store"
 )
 
 // enrollNode creates a per-node CA, server certificate and client certificate.
@@ -28,7 +29,7 @@ func (s *Server) enrollNode(w http.ResponseWriter, r *http.Request) {
 	}
 	var name, hostname string
 	var joined bool
-	if err := s.Store.DB.QueryRow("SELECT name,hostname,joined_at IS NOT NULL FROM nodes WHERE id=?", id).Scan(&name, &hostname, &joined); err != nil {
+	if err := s.Store.DB.QueryRow("SELECT "+store.NodeKeyName+",hostname,joined_at IS NOT NULL FROM nodes WHERE id=?", id).Scan(&name, &hostname, &joined); err != nil {
 		writeError(w, 404, "not_found", "Node not found")
 		return
 	}

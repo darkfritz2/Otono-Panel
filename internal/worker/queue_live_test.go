@@ -106,6 +106,26 @@ func TestBackupQueueOrderLive(t *testing.T) {
 		t.Fatalf("after the backup job %d runs, want retention %d", got, retention)
 	}
 
+	// Moves: one at a time onto a server, beside one onto another.
+	exec("UPDATE jobs SET status='completed'")
+	first := exec("INSERT INTO nodes(name,hostname,role,endpoint,status) VALUES ('zz-q1','','all','q1','online')")
+	second := exec("INSERT INTO nodes(name,hostname,role,endpoint,status) VALUES ('zz-q2','','all','q2','online')")
+	move := func(account, to int64) int64 {
+		id := exec("INSERT INTO account_transfers(account_id,from_node,to_node,username,home_dir,from_ip,to_ip,engine) SELECT id,node_id,?,username,home_dir,'','','apache' FROM accounts WHERE id=?", to, account)
+		return exec("INSERT INTO jobs(type,status,payload) VALUES ('account.transfer','queued',JSON_OBJECT('accountId',?,'transferId',?))", account, id)
+	}
+	three := account("zzqthree")
+	running, held, elsewhere := move(one, first), move(two, first), move(three, second)
+	exec("UPDATE jobs SET status='running' WHERE id=?", running)
+	if got := next(); got != elsewhere {
+		t.Fatalf("beside a move onto the same server job %d runs, want %d onto another", got, elsewhere)
+	}
+	exec("UPDATE jobs SET status='completed' WHERE id IN (?,?)", running, elsewhere)
+	if got := next(); got != held {
+		t.Fatalf("after the move job %d runs, want the next one %d", got, held)
+	}
+	exec("DELETE FROM account_transfers")
+
 	// Restore from destination: one archive at a time, and not while a restore waits or an account is made.
 	exec("UPDATE jobs SET status='completed'")
 	fetch := exec("INSERT INTO jobs(type,status,payload) VALUES ('backup.fetch','queued','{}')")
@@ -140,7 +160,7 @@ func TestBackupQueueOrderLive(t *testing.T) {
 	// An account's later jobs do not overtake its waiting archive, and each server unpacks its own.
 	exec("UPDATE jobs SET status='completed'")
 	exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','running',JSON_OBJECT('accountId',?))", one)
-	held := exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',JSON_OBJECT('accountId',?))", two)
+	held = exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',JSON_OBJECT('accountId',?))", two)
 	exec("INSERT INTO jobs(type,status,payload) VALUES ('account.package','queued',JSON_OBJECT('accountId',?))", two)
 	if got := next(); got != 0 {
 		t.Errorf("job %d runs, want none before the archive %d of its account", got, held)

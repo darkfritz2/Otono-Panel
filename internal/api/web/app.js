@@ -36,7 +36,7 @@ const esc = (value) =>
 
 // badge: a coloured status pill. The class comes from a fixed set; the text is escaped.
 const badge = (status) =>
-  `<span class="badge ${status === 'active' || status === 'online' ? 'ok' : status === 'suspended' || status === 'offline' ? 'danger' : 'warn'}">${esc(status)}</span>`;
+  `<span class="badge ${status === 'active' || status === 'online' ? 'ok' : ['suspended', 'offline', 'critical'].includes(status) ? 'danger' : 'warn'}">${esc(status)}</span>`;
 
 // fmt: a number with thousands separators. The result is never markup.
 const fmt = (v) => Number(v || 0).toLocaleString();
@@ -74,8 +74,7 @@ const resellerPath = (path) =>
 
 // Which server a page is about (docs/REMOTE_NODES.md). serverPages: the pages that show one server
 // at a time and the requests that name it (?node=); commonPages: settings that all servers get, or
-// one server as its own; everyServer: settings without such a choice; panelOnly: pages about the
-// panel's own server. The strip above the page says which one it is.
+// one server as its own; panelOnly: pages about the panel's own server. The strip above the page says which one it is.
 const serverPages = {
   services: /^\/api\/server\/(services|processes)\b/,
   serverlogs: /^\/api\/server\/logs\b/,
@@ -89,6 +88,7 @@ const serverPages = {
   waf: /^\/api\/server\/waf\b/,
   redis: /^\/api\/server\/redis\b/,
   firewall: /^\/api\/firewall\b/,
+  csf: /^\/api\/firewall\/csf$/,
   queries: /^\/api\/databases\/queries\b/,
   mailqueue: /^\/api\/mail\/queue\b/,
   mailtracking: /^\/api\/mail\/tracking\b/,
@@ -97,7 +97,9 @@ const serverPages = {
 };
 const commonPages = {
   mailserver: /^\/api\/(mail\/(country-filter|smtp-checks|relay|scanners|mailscanner|tls)|server\/config\/postfix)\b/,
-  securitycenter: /^\/api\/security\/center\b/,
+  securitycenter: /^\/api\/security\/(center|host-access)\b/,
+  ftp: /^\/api\/ftp\/settings$/,
+  php: /^\/api\/php\/(versions|extensions)\b/,
   isolation: /^\/api\/security\/isolation$/,
   crs: /^\/api\/security\/crs\b/,
 };
@@ -115,9 +117,10 @@ const hostingPages = [
   'securitycenter',
   'isolation',
   'crs',
+  'ftp',
+  'php',
 ];
-const everyServer = { php: 'These settings apply to every server.' };
-const panelOnly = ['networking', 'csf'];
+const panelOnly = ['networking'];
 const serverPath = (path) =>
   state.server && state.user?.role === 'admin' && (serverPages[state.route] || commonPages[state.route])?.test(path)
     ? `${path}${path.includes('?') ? '&' : '?'}node=${state.server}`
@@ -128,10 +131,14 @@ const serverPath = (path) =>
 async function serverStrip(route) {
   const common = Object.hasOwn(commonPages, route);
   const choice = common || Object.hasOwn(serverPages, route);
-  const shown =
-    state.user.role === 'admin' && (choice || Object.hasOwn(everyServer, route) || panelOnly.includes(route));
+  const shown = state.user.role === 'admin' && (choice || panelOnly.includes(route));
   // A failed list is an error of the page: without it the page would be about the wrong server.
-  let list = shown ? (await api('/api/nodes')).items.filter((n) => n.status !== 'joining' && n.role !== 'dns') : [];
+  let list = shown
+    ? (await api('/api/nodes')).items.filter(
+        // A server for DNS only has logs and nothing else that a page here shows.
+        (n) => n.status !== 'joining' && (n.role !== 'dns' || route === 'serverlogs'),
+      )
+    : [];
   if (state.route !== route) return; // the user went on meanwhile
   document.getElementById('server-strip')?.remove();
   // A server that was removed must not leave its number behind: the next page would ask for it.
@@ -189,7 +196,7 @@ async function serverStrip(route) {
       renderPage();
     };
   } else {
-    strip.textContent = everyServer[route] || 'This page is about the panel’s own server.';
+    strip.textContent = 'This page is about the panel’s own server.';
   }
   document.getElementById('content')?.before(strip);
 }
@@ -1772,7 +1779,7 @@ async function renderRoute(route, content) {
   if (route === 'resellers') return renderResellers(content);
   if (route === 'packages') return renderPackages(content);
   if (route === 'nodes') return (await import('./nodes.js')).nodes(content, extraUI());
-  if (route === 'metrics') return renderMetrics(content);
+  if (route === 'metrics') return (await import('./metrics.js')).metrics(content, extraUI());
   if (route === 'migrations') return renderMigrations(content);
   if (route === 'firewall') return renderFirewall(content);
   if (route === '2fa') return renderTwoFactor(content);
@@ -1823,10 +1830,36 @@ async function renderDashboard(content) {
       'Server overview, common tasks and every tool in one place.',
       `<a class="btn primary" href="/accounts?do=add-account">${svg('plus')}Create account</a>`,
     ) +
-    `<div class="grid cols-4">${statCard('Accounts', fmt(c.accounts), 'Hosting accounts', '/accounts')}${statCard('Sites', fmt(c.sites), 'Domains served', '/accounts')}${statCard('Databases', fmt(c.databases), 'Customer databases', '/databases')}${statCard('Servers', fmt(c.nodes), 'Agents online', '/nodes')}</div>` +
+    `<div class="grid cols-4">${statCard('Accounts', fmt(c.accounts), 'Hosting accounts', '/accounts')}${statCard('Sites', fmt(c.sites), 'Domains served', '/accounts')}${statCard('Databases', fmt(c.databases), 'Customer databases', '/databases')}${statCard('Servers', fmt(c.nodes), '<span id="servers-online">Agents and their state</span>', '/nodes')}</div><div id="server-problems" role="status"></div>` +
     `<h2 class="section-title">Common tasks</h2>${quickActions()}` +
     `<div class="dash-split"><div><h2 class="section-title">All tools</h2>${toolDirectory()}</div>
       <aside><h2 class="section-title">Recent jobs <a class="small" href="/jobs">View all</a></h2><div class="card list-card">${data.jobs?.length ? data.jobs.map((j) => `<div class="list-row"><strong>${esc(j.type)}</strong> ${badge(j.status)}${j.error ? `<div class="small muted">${esc(j.error)}</div>` : ''}</div>`).join('') : '<p class="muted small">No jobs yet.</p>'}</div></aside></div>`;
+  watchServers(content);
+}
+
+// watchServers: what is wrong on the servers now, asked again every minute while Home is open. Only
+// this box is drawn anew: the page has a search field.
+async function watchServers(content) {
+  const box = content.querySelector('#server-problems');
+  const now = await api('/api/server/problems').catch(() => null);
+  if (now) {
+    content.querySelector('#servers-online').textContent = `${now.online} of ${now.servers} online`;
+    const html = now.items.length
+      ? `<div class="alert" style="margin:14px 0 0"><strong>${now.items.length === 1 ? 'A server needs a look' : `${now.items.length} things on your servers need a look`}</strong><ul>${now.items
+          .map(
+            (p) =>
+              `<li>${badge(p.severity)} <strong>${esc(p.server)}</strong>: ${esc(p.message)} <span class="small">since ${esc(new Date(p.since).toLocaleString())}</span></li>`,
+          )
+          .join(
+            '',
+          )}</ul><p class="small" style="margin:8px 0 0"><a href="/nodes">Servers</a>, <a href="/metrics">Metrics</a></p></div>`
+      : '';
+    if (box.dataset.shown !== html) {
+      box.innerHTML = html;
+      box.dataset.shown = html;
+    }
+  }
+  setTimeout(() => box.isConnected && watchServers(content), 60000);
 }
 
 // ---- Admin: hosting accounts (/accounts) ---------------------------------------------------
@@ -3518,7 +3551,10 @@ async function renderPHP(content) {
     versions.items[0];
   // Redirects and aliases run no PHP of their own; a suspended site is applied again when it comes back.
   const phpSites = sites.items.filter(
-    (x) => !['redirect', 'alias'].includes(x.type) && !['suspended', 'terminated'].includes(x.status),
+    (x) =>
+      (!state.server || x.nodeId === state.server) &&
+      !['redirect', 'alias'].includes(x.type) &&
+      !['suspended', 'terminated'].includes(x.status),
   );
   // Every site in one table, so that the old versions among hundreds are found at a glance.
   const defaultVersion = (versions.items.find((v) => v.default) || {}).version || '';
@@ -3660,7 +3696,7 @@ async function renderPHP(content) {
           body: JSON.stringify({ ini, extensions: [] }),
         });
         toast('PHP settings queued');
-        renderPage();
+        renderSoon(4000); // a server's own values are kept once it took them
       }),
   );
   content.querySelectorAll('[data-ext]').forEach(
@@ -4168,75 +4204,6 @@ async function renderTwoFactor(content) {
     });
 }
 
-// metricChart: a small SVG line chart of items[key]. items arrive newest first and are drawn oldest
-// first. Only numbers and the escaped label enter the markup.
-function metricChart(items, key, label, suffix = '%') {
-  const points = items
-    .slice()
-    .reverse()
-    .map((x) => Number(x[key]) || 0);
-  if (!points.length) return `<div class="card"><h2>${esc(label)}</h2><p class="muted small">No samples.</p></div>`;
-  const max = Math.max(1, ...points);
-  const width = 720,
-    height = 150,
-    pad = 8;
-  const coords = points
-    .map((v, i) => {
-      const x = pad + (i / Math.max(1, points.length - 1)) * (width - pad * 2);
-      const y = height - pad - (v / max) * (height - pad * 2);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
-  return `<div class="card"><h2>${esc(label)}</h2><svg viewBox="0 0 ${width} ${height}" style="width:100%;height:160px;background:var(--panel,#f8fafc);border-radius:8px"><polyline fill="none" style="stroke:var(--teal)" stroke-width="2" points="${coords}"/><line x1="${pad}" y1="${height - pad}" x2="${width - pad}" y2="${height - pad}" style="stroke:var(--line)" stroke-width="1"/><text x="${pad}" y="18" font-size="12" style="fill:var(--muted)">max ${max.toFixed(1)}${suffix}</text></svg><p class="small muted">${points.length} samples · latest ${points[points.length - 1].toFixed(1)}${suffix}</p></div>`;
-}
-
-// ---- Admin: metrics and monitoring (/metrics) ----------------------------------------------
-async function renderMetrics(content) {
-  const [latest, settings] = await Promise.all([api('/api/metrics/latest'), api('/api/monitoring/settings')]);
-  // One server's history at a time: the samples of several make no line.
-  const shown = latest.nodes.find((n) => n.nodeId === state.metricsNode) || latest.nodes[0];
-  const history = await api(`/api/metrics?hours=24&nodeId=${shown?.nodeId || 0}`);
-  content.innerHTML = head(
-    'Metrics',
-    'Node CPU, memory, disk, load and monitoring events.',
-    `<button class="btn" id="collect-metrics">Collect now</button>`,
-  );
-  content.innerHTML += `<div class="card" id="monitoring-settings" style="margin-bottom:14px"><h2>Monitoring settings</h2><div class="grid cols-4"><label class="small"><input type="checkbox" id="mon-enabled" ${settings.enabled ? 'checked' : ''}> Enabled</label>${field('mon-disk', 'Disk warn %', settings.diskWarnPct, 'number')}${field('mon-memory', 'Memory warn %', settings.memoryWarnPct, 'number')}${field('mon-retention', 'Retention days', settings.retentionDays, 'number')}</div><div class="grid cols-2" style="margin-top:8px">${field('mon-webhook', 'Alert webhook URL', settings.alertWebhook || '', 'text', false)}${field('mon-email', 'Alert email', settings.alertEmail || '', 'email', false)}</div><button class="btn primary" id="save-monitor">Save settings</button> <button class="btn" id="test-monitor">Send test alert</button></div>`;
-  if (latest.nodes.length > 1)
-    content.innerHTML += `<div class="field" style="max-width:320px"><label for="metrics-node">Charts of the server</label><select id="metrics-node">${latest.nodes.map((n) => `<option value="${n.nodeId}" ${n === shown ? 'selected' : ''}>${esc(n.name)}</option>`).join('')}</select></div>`;
-  content.innerHTML += `<div class="grid cols-2" style="margin-bottom:14px">${metricChart(history.items, 'cpuPct', 'CPU history')}${metricChart(history.items, 'diskUsedPct', 'Disk history')}</div>`;
-  content.innerHTML += `<div class="grid cols-3">${latest.nodes.map((n) => `<div class="card"><div style="display:flex;justify-content:space-between"><h2>${esc(n.name)}</h2>${badge(n.status)}</div><div class="small muted mono">${esc(n.endpoint)}</div><div class="stat">${n.cpuPct.toFixed(1)}% CPU</div><div class="small">${fmt(n.memoryUsedMb)} / ${fmt(n.memoryTotalMb)} MB memory<br>${n.diskUsedPct.toFixed(1)}% disk · ${fmt(n.diskFreeMb)} MB free<br>load ${n.load1.toFixed(2)} · uptime ${Math.floor(n.uptimeSeconds / 3600)}h</div></div>`).join('') || '<p class="muted">No nodes.</p>'}</div>`;
-  content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Monitoring events</h2><div class="table-wrap"><table><thead><tr><th>Node</th><th>Severity</th><th>Kind</th><th>Message</th><th>Created</th><th>Resolved</th></tr></thead><tbody>${latest.events.map((e) => `<tr><td>${esc(e.node)}</td><td>${badge(e.severity)}</td><td>${esc(e.kind)}</td><td class="small">${esc(e.message)}</td><td class="small">${new Date(e.createdAt).toLocaleString()}</td><td class="small">${e.resolvedAt && e.resolvedAt !== '0001-01-01T00:00:00Z' ? new Date(e.resolvedAt).toLocaleString() : 'open'}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No events.</td></tr>'}</tbody></table></div></div>`;
-  content.querySelector('#metrics-node')?.addEventListener('change', (event) => {
-    state.metricsNode = Number(event.target.value);
-    renderPage();
-  });
-  document.getElementById('collect-metrics').onclick = async () => {
-    await api('/api/monitoring/collect', { method: 'POST' });
-    toast('Metrics collected');
-    renderPage();
-  };
-  document.getElementById('test-monitor').onclick = async () => {
-    await api('/api/monitoring/test-alert', { method: 'POST' });
-    toast('Test alert sent');
-  };
-  document.getElementById('save-monitor').onclick = async () => {
-    await api('/api/monitoring/settings', {
-      method: 'PATCH',
-      body: JSON.stringify({
-        enabled: document.getElementById('mon-enabled').checked,
-        diskWarnPct: Number(content.querySelector('[name="mon-disk"]').value),
-        memoryWarnPct: Number(content.querySelector('[name="mon-memory"]').value),
-        retentionDays: Number(content.querySelector('[name="mon-retention"]').value),
-        alertWebhook: content.querySelector('[name="mon-webhook"]').value,
-        alertEmail: content.querySelector('[name="mon-email"]').value,
-      }),
-    });
-    toast('Monitoring settings saved');
-    renderPage();
-  };
-}
-
 // ---- Account: resource usage (/metrics) ----------------------------------------------------
 async function renderAccountMetrics(content) {
   const data = await api('/api/account/metrics?hours=24');
@@ -4245,8 +4212,18 @@ async function renderAccountMetrics(content) {
     'My metrics',
     'Memory, CPU, processes and disk I/O of your hosting account, one sample a minute over the last 24 hours.',
   );
-  content.innerHTML += `<div class="grid cols-2">${metricChart(data.items, 'memoryMb', 'Memory', ' MB')}${metricChart(data.items, 'cpuPct', 'CPU')}${metricChart(data.items, 'ep', 'Entry processes (PHP requests at once)', '')}${metricChart(data.items, 'nproc', 'Processes (NPROC)', '')}${metricChart(data.items, 'ioKBs', 'Disk I/O (read + write)', ' KB/s')}${metricChart(data.items, 'iops', 'IOPS', '')}</div>`;
+  content.innerHTML += `<div class="grid cols-2" id="account-charts"></div>`;
   content.innerHTML += `<div class="card"><h2>Latest sample</h2>${latest ? `<p>${latest.memoryMb} MB memory · limit ${latest.memoryLimitMb ? `${latest.memoryLimitMb} MB` : 'none'} · ${Number(latest.cpuPct).toFixed(1)}% CPU · ${latest.ep} entry processes · ${latest.nproc} processes (limit ${latest.nprocMax || 'none'}) · I/O ${Number(latest.ioReadKBs).toFixed(1)} KB/s read, ${Number(latest.ioWriteKBs).toFixed(1)} KB/s write · ${Number(latest.iops).toFixed(1)} IOPS</p>` : '<p class="muted">No samples yet.</p>'}<p class="small muted">Entry processes are the PHP workers running for your sites; a worker stays up to 10 seconds after its request. Processes count every process and thread of the account.</p></div>`;
+  const { sampleCharts } = await import('./metrics.js');
+  const unit = (suffix) => (v) => `${fmt(Math.round(v * 10) / 10)}${suffix}`;
+  sampleCharts(content.querySelector('#account-charts'), data.items || [], [
+    ['memoryMb', 'Memory', unit(' MB')],
+    ['cpuPct', 'CPU', unit('%')],
+    ['ep', 'Entry processes (PHP requests at once)'],
+    ['nproc', 'Processes (NPROC)'],
+    ['ioKBs', 'Disk I/O (read + write)', unit(' KB/s')],
+    ['iops', 'IOPS'],
+  ]);
 }
 
 // ---- Databases (/databases, administrators and accounts) -----------------------------------
@@ -5215,7 +5192,7 @@ async function renderFTP(content) {
         }),
       });
       toast('FTP settings queued');
-      renderPage();
+      renderSoon(4000); // a server's own values are kept once it took them
     };
   content.querySelectorAll('[data-del-ftp]').forEach(
     (b) =>
@@ -6199,16 +6176,16 @@ async function renderServerAdmin(content, section = 'all') {
       )
       .join('')}</tbody></table></div></div>`;
   if (want('dnscluster'))
-    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>DNS cluster</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Peer</th><th>Status</th><th></th></tr></thead><tbody>${(clusters.items || []).map((c) => `<tr><td>${esc(c.name)}</td><td class="mono small">${esc(c.peer)}</td><td>${badge(c.status)}${c.lastError ? `<div class="small muted">${esc(c.lastError)}</div>` : ''}</td><td><button class="btn sm" data-cluster-test="${c.id}">Test</button> <button class="btn sm danger" data-cluster-delete="${c.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No peers.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-cluster" style="margin-top:8px">Add peer</button>${clusters.public === false ? `<p class="small" style="margin-top:14px">The name server answers only this server now, so no peer can copy a zone and nobody can look one up.</p><button class="btn sm" id="dns-public">Answer the internet</button>` : ''}${clusters.copies ? `<p class="small" style="margin-top:14px">The servers of this panel (Servers page) copy each other’s zones by themselves: each answers for every domain. They need no entry here.</p>${clusters.hidden?.length ? `<p class="small"><strong>Not copied:</strong> the zones on ${esc(clusters.hidden.join(', '))}. A server needs a public address before others can copy its zones.</p>` : ''}` : ''}${
-      (clusters.servers || []).some((n) => n.dnsOnly)
-        ? `<p class="small">For DNS only: ${esc(
-            clusters.servers
-              .filter((n) => n.dnsOnly)
-              .map((n) => n.name)
-              .join(', '),
-          )}.</p>`
+    content.innerHTML += `${
+      clusters.own?.length > 1
+        ? `<div class="card" style="margin-top:14px"><h2>Name servers of this panel</h2><p class="small muted">Each one answers for every domain. A change is saved on the server of the account, and the others copy it by themselves within seconds. Nothing is set up here.</p><div class="table-wrap"><table><thead><tr><th>Server</th><th>Address</th><th>Holds</th><th>Status</th></tr></thead><tbody>${clusters.own
+            .map(
+              (n) =>
+                `<tr><td><strong>${esc(n.name)}</strong></td><td class="mono small">${esc(n.address || '')}</td><td class="small">${n.dnsOnly ? 'Copies of all zones, for DNS only' : 'The zones of its accounts, and copies of the others'}</td><td>${badge(n.online ? 'online' : 'offline')}</td></tr>`,
+            )
+            .join('')}</tbody></table></div></div>`
         : ''
-    }${clusters.setup && clusters.items.length ? `<h3 style="margin-top:14px">Set up a peer</h3><p class="small muted">Once per peer, in its named.conf (BIND 9.18 or later). New, changed and removed zones then follow by themselves. The key is a secret.</p><textarea class="mono small" rows="16" style="width:100%" readonly>${esc(clusters.setup)}</textarea>` : ''}${(clusters
+    }<div class="card" style="margin-top:14px"><h2>${clusters.own?.length > 1 ? 'Name servers outside this panel' : 'DNS cluster'}</h2><div class="table-wrap"><table><thead><tr><th>Name</th><th>Peer</th><th>Status</th><th></th></tr></thead><tbody>${(clusters.items || []).map((c) => `<tr><td>${esc(c.name)}</td><td class="mono small">${esc(c.peer)}</td><td>${badge(c.status)}${c.lastError ? `<div class="small muted">${esc(c.lastError)}</div>` : ''}</td><td><button class="btn sm" data-cluster-test="${c.id}">Test</button> <button class="btn sm danger" data-cluster-delete="${c.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No peers.</td></tr>'}</tbody></table></div><button class="btn sm" id="add-cluster" style="margin-top:8px">Add peer</button>${clusters.public === false ? `<p class="small" style="margin-top:14px">The name server answers only this server now, so no peer can copy a zone and nobody can look one up.</p><button class="btn sm" id="dns-public">Answer the internet</button>` : ''}${clusters.copies ? `${clusters.hidden?.length ? `<p class="small"><strong>Not copied:</strong> the zones on ${esc(clusters.hidden.join(', '))}. A server needs a public address before others can copy its zones.</p>` : ''}` : ''}${clusters.setup && clusters.items.length ? `<h3 style="margin-top:14px">Set up a peer</h3><p class="small muted">Once per peer, in its named.conf (BIND 9.18 or later). New, changed and removed zones then follow by themselves. The key is a secret.</p><textarea class="mono small" rows="16" style="width:100%" readonly>${esc(clusters.setup)}</textarea>` : ''}${(clusters
       .items?.length
       ? clusters.servers || []
       : []
@@ -6728,7 +6705,7 @@ async function renderStats(content) {
   );
   content.innerHTML += `<div class="card">${isAccount ? `<span class="mono small">${esc(domain)}</span>` : `<label class="small">Account <select id="stats-account">${accounts.items.map((a) => `<option value="${a.id}" ${a.id === accountId ? 'selected' : ''}>${esc(a.domain)}</option>`).join('')}</select></label>`}<div class="mono small muted" style="margin-top:8px">${esc(data.logPath || '')}</div></div>`;
   content.innerHTML += `<div class="grid cols-3"><div class="card"><div class="stat-label">Hits</div><div class="stat">${total.hits}</div></div><div class="card"><div class="stat-label">Visitors</div><div class="stat">${total.visitors}</div></div><div class="card"><div class="stat-label">Bandwidth</div><div class="stat">${fmt(total.bytes)}</div></div></div>`;
-  content.innerHTML += `<div class="grid cols-2" style="margin-top:14px">${metricChart(data.daily || [], 'hits', 'Daily hits', '')}${metricChart(data.daily || [], 'visitors', 'Daily visitors', '')}</div>`;
+  content.innerHTML += `<div class="grid cols-2" style="margin-top:14px" id="stats-charts"></div>`;
   content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Daily</h2><div class="table-wrap"><table><thead><tr><th>Day</th><th>Hits</th><th>Visitors</th><th>Bytes</th><th>2xx</th><th>3xx</th><th>4xx</th><th>5xx</th></tr></thead><tbody>${(data.daily || []).map((d) => `<tr><td>${esc(d.day)}</td><td>${d.hits}</td><td>${d.visitors}</td><td>${fmt(d.bytes)}</td><td>${d.status2xx}</td><td>${d.status3xx}</td><td>${d.status4xx}</td><td>${d.status5xx}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">No access-log entries.</td></tr>'}</tbody></table></div></div>`;
   content.innerHTML += `<div class="grid cols-2" style="margin-top:14px"><div class="card"><h2>Top paths</h2>${(data.topPaths || []).map((p) => `<div class="mono small">${p.count} ${esc(p.value)}</div>`).join('') || '<p class="muted small">No paths.</p>'}</div><div class="card"><h2>Top referrers</h2>${(data.topReferrers || []).map((p) => `<div class="mono small">${p.count} ${esc(p.value)}</div>`).join('') || '<p class="muted small">No referrers.</p>'}</div></div>`;
   if (!isAccount)
@@ -6737,6 +6714,10 @@ async function renderStats(content) {
       renderPage();
     };
   document.getElementById('stats-refresh').onclick = () => renderPage();
+  (await import('./metrics.js')).sampleCharts(content.querySelector('#stats-charts'), data.daily || [], [
+    ['hits', 'Daily hits'],
+    ['visitors', 'Daily visitors'],
+  ]);
 }
 
 // ---- Cron jobs (/cron) ---------------------------------------------------------------------

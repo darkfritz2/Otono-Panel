@@ -123,7 +123,16 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 			notes = append(notes, "database "+db+" (another account has it)")
 			continue
 		}
-		if imported && db != username && !strings.HasPrefix(db, username+"_") && !slices.Contains(owned, raw) {
+		named := db == username || strings.HasPrefix(db, username+"_")
+		if !named && len(username) > 8 && strings.HasPrefix(db, username[:8]+"_") {
+			// cPanel's form of a longer name, unless an account has just those 8 characters.
+			var other int
+			if err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM accounts WHERE username=?", username[:8]).Scan(&other); err != nil {
+				return nil, err
+			}
+			named = other == 0
+		}
+		if imported && !named && !slices.Contains(owned, raw) {
 			notes = append(notes, "database "+db+" (not a name of this account)")
 			continue
 		}

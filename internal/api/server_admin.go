@@ -237,7 +237,13 @@ func (s *Server) adminDNSClusters(w http.ResponseWriter, r *http.Request) {
 		// lines of every server.
 		servers, hidden := []map[string]any{}, []string{} // hidden: without a public address nobody can copy their zones
 		ownDNS := info != nil
+		// own: every server of this panel that answers for the domains.
+		own := []map[string]any{}
+		if !s.Store.PanelOnly() {
+			own = append(own, map[string]any{"name": "The panel's own server", "address": s.serverIP(), "online": info != nil})
+		}
 		for _, n := range s.otherNodes() {
+			own = append(own, map[string]any{"name": n.name, "address": n.address, "online": n.online, "dnsOnly": n.dnsOnly})
 			if n.dnsOnly {
 				servers = append(servers, map[string]any{"name": n.name, "dnsOnly": true})
 				continue
@@ -265,7 +271,7 @@ func (s *Server) adminDNSClusters(w http.ResponseWriter, r *http.Request) {
 		if ownDNS && worker.PublicAddress(s.serverIP()) == "" {
 			hidden = append(hidden, "the panel's own server")
 		}
-		writeJSON(w, 200, map[string]any{"items": items, "hidden": hidden, "public": info["public"], "setup": info["setup"], "servers": servers, "copies": info["public"] == true && len(servers) > 0})
+		writeJSON(w, 200, map[string]any{"items": items, "own": own, "hidden": hidden, "public": info["public"], "setup": info["setup"], "servers": servers, "copies": info["public"] == true && len(servers) > 0})
 	case http.MethodPost:
 		var body struct{ Name, Peer string }
 		if !decode(w, r, &body) {
@@ -350,9 +356,10 @@ type otherNode struct {
 	dnsOnly                 bool // answers DNS and has no accounts, so no zones of its own
 }
 
-// otherNodes are the servers besides the panel's own that have joined.
+// otherNodes are the servers besides the panel's own that have joined and were not replaced
+// (node_replace.go).
 func (s *Server) otherNodes() []otherNode {
-	rows, err := s.Store.DB.Query("SELECT name,endpoint,address,status='online',role='dns' FROM nodes WHERE is_local=0 AND status<>'joining' ORDER BY id")
+	rows, err := s.Store.DB.Query("SELECT name,endpoint,address,status='online',role='dns' FROM nodes WHERE is_local=0 AND status<>'joining' AND replaced_by IS NULL ORDER BY id")
 	if err != nil {
 		return nil
 	}

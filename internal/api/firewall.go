@@ -17,17 +17,9 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
-
-// firewallCall runs a firewall operation on the first node.
-func (s *Server) firewallCall(op string, payload map[string]any) (map[string]any, error) {
-	var endpoint string
-	if err := s.Store.ControlEndpoint(&endpoint); err != nil {
-		return nil, err
-	}
-	return s.Agent.Call(endpoint, op, payload)
-}
 
 // firewallFail2ban: GET/POST /api/firewall/fail2ban. Login-failure blocking under firewalld.
 // POST {action: enable|disable|unban, ip}. Enabling never bans the administrator's own address.
@@ -148,11 +140,8 @@ func (s *Server) firewallCSF(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	if server, ok := s.chosenServer(w, r); !ok {
-		return
-	} else if !server.local {
-		// Its rules would have to keep the agent's port open for the panel, which CSF does not know.
-		writeError(w, 409, "not_available", "CSF can be used on the panel's own server only")
+	server, ok := s.chosenServer(w, r)
+	if !ok {
 		return
 	}
 	payload := map[string]any{"action": "status"}
@@ -179,16 +168,16 @@ func (s *Server) firewallCSF(w http.ResponseWriter, r *http.Request) {
 			alertTo = strings.TrimSpace(own)
 		}
 		payload["alertTo"] = alertTo
-		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "firewall.csf."+body.Action, "server", "firewall", map[string]any{"ip": clientIP(r)})
+		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "firewall.csf."+body.Action, "server", "firewall", onNode(r, map[string]any{"ip": clientIP(r)}))
 	}
-	result, err := s.firewallCall("csf", payload)
+	result, err := s.Agent.Call(server.endpoint, "csf", payload)
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return
 	}
 	// The CSF page frames CSF's own interface with this key (firewallCSFUI).
 	if sess := sessionFrom(r); sess != nil && result != nil {
-		result["uiKey"] = csfFrameKey(sess)
+		result["uiKey"] = csfFrameKey(sess, server.id)
 	}
 	writeJSON(w, 200, result)
 }
@@ -196,15 +185,23 @@ func (s *Server) firewallCSF(w http.ResponseWriter, r *http.Request) {
 // csfFramePrefix is where CSF's own interface is served (firewallCSFUI).
 const csfFramePrefix = "/api/firewall/csf/ui/"
 
-var csfFrameKeyRE = regexp.MustCompile(`^([0-9a-f]{64})\.([0-9a-f]{32})$`)
+var csfFrameKeyRE = regexp.MustCompile(`^([0-9a-f]{64})\.([0-9a-f]{32})\.(\d{1,18})$`)
 
-// csfFrameKey is the sign-in of the CSF frame for this session: the session's token hash and an
-// HMAC keyed with its CSRF token. The frame is sandboxed and gets no cookie, so this key alone
+// csfFrameKey is the sign-in of the CSF frame for this session and one server: the session's token
+// hash, an HMAC keyed with its CSRF token, and the server's id. The frame is sandboxed and gets no cookie, so this key alone
 // lets it in; another site cannot know it, and it ends with the session.
-func csfFrameKey(sess *session) string {
+func csfFrameKey(sess *session, node int64) string {
 	mac := hmac.New(sha256.New, []byte(sess.CSRF))
-	mac.Write([]byte("csf-ui"))
-	return sess.TokenHash + "." + hex.EncodeToString(mac.Sum(nil))[:32]
+	fmt.Fprintf(mac, "csf-ui:%d", node)
+	return fmt.Sprintf("%s.%s.%d", sess.TokenHash, hex.EncodeToString(mac.Sum(nil))[:32], node)
+}
+
+// csfFrameNode is the server a frame key is for, "" when it is not a key.
+func csfFrameNode(key string) string {
+	if m := csfFrameKeyRE.FindStringSubmatch(key); m != nil {
+		return m[3]
+	}
+	return ""
 }
 
 // csfFrameSession returns the session whose key is in the address of r, or nil.
@@ -215,7 +212,11 @@ func (s *Server) csfFrameSession(r *http.Request) *session {
 		return nil
 	}
 	sess, err := s.sessionByHash(r, m[1])
-	if err != nil || subtle.ConstantTimeCompare([]byte(key), []byte(csfFrameKey(sess))) != 1 {
+	if err != nil {
+		return nil
+	}
+	node, _ := strconv.ParseInt(m[3], 10, 64)
+	if subtle.ConstantTimeCompare([]byte(key), []byte(csfFrameKey(sess, node))) != 1 {
 		return nil
 	}
 	return sess
@@ -244,13 +245,20 @@ func (s *Server) firewallCSFUI(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "null")
 	}
 	w.Header().Add("Vary", "Origin")
+	// The server is in the key; CSF's own form fields are the query, so it is not looked for there.
+	chosen := r.Clone(r.Context())
+	chosen.URL.RawQuery = "node=" + csfFrameNode(r.PathValue("key"))
+	server, ok := s.chosenServer(w, chosen)
+	if !ok {
+		return
+	}
 	path := r.PathValue("path")
 	if path != "index" {
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method_not_allowed", "Files are read only")
 			return
 		}
-		result, err := s.firewallCall("csf.ui.asset", map[string]any{"path": path})
+		result, err := s.Agent.Call(server.endpoint, "csf.ui.asset", map[string]any{"path": path})
 		if err != nil {
 			writeError(w, 404, "not_found", "No such file")
 			return
@@ -298,9 +306,9 @@ func (s *Server) firewallCSFUI(w http.ResponseWriter, r *http.Request) {
 				detail[key] = v[:min(len(v), 200)]
 			}
 		}
-		_ = s.Store.Audit(sess.User.ID, sess.User.Username, "firewall.csf.ui", "server", "firewall", detail)
+		_ = s.Store.Audit(sess.User.ID, sess.User.Username, "firewall.csf.ui", "server", "firewall", onNode(chosen, detail))
 	}
-	result, err := s.firewallCall("csf.ui", map[string]any{"query": r.URL.RawQuery, "body": string(body), "remoteAddr": clientIP(r)})
+	result, err := s.Agent.Call(server.endpoint, "csf.ui", map[string]any{"query": r.URL.RawQuery, "body": string(body), "remoteAddr": clientIP(r)})
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return

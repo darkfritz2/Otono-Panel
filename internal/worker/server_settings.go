@@ -45,11 +45,49 @@ func HasOwn(st *store.Store, nodeID int64, name string) bool {
 	return own || err != nil
 }
 
+// OwnValue is a server's own value of a setting; ok is false when it follows the common one.
+func OwnValue(st *store.Store, nodeID int64, name string) (payload map[string]any, ok bool, err error) {
+	_, payload, _, ok, err = ownSetting(st, nodeID, name)
+	return payload, ok, err
+}
+
+// applySetting is the save of a setting in a job, and reports whether the job may go on. Without
+// a nodeId in the job it is the common value, which the other servers get too; with one it is
+// that server's own.
+func (w *Worker) applySetting(j *job, name, op string, call map[string]any) bool {
+	if j.payload.NodeID != 0 {
+		nodes, err := settingsNodes(w.Store, "id=? AND status<>'joining'", j.payload.NodeID)
+		if err == nil && (len(nodes) == 0 || !nodes[0].takes(op, call)) {
+			err = errors.New("this server is not in the panel any more, or does not have what this setting is about")
+		}
+		if err == nil {
+			_, err = w.Agent.Call(nodes[0].endpoint, op, call)
+		}
+		if err == nil {
+			err = SaveOwn(w.Store, j.payload.NodeID, name, op, call)
+		}
+		if err != nil {
+			j.fail(err.Error())
+		}
+		return err == nil
+	}
+	_, endpoint, err := SettingServer(w.Store, name, op, call)
+	if err == nil {
+		_, err = w.Agent.Call(endpoint, op, call)
+	}
+	if err != nil {
+		j.fail(err.Error())
+		return false
+	}
+	w.toOtherServers(j, name, op, call)
+	return true
+}
+
 // SettingServer is the server that shows the common value of a setting and takes a change first:
 // the one of store.SettingEndpoint, or the next one without a value of its own. NGINX settings
 // need a server that runs NGINX, PHP settings one with that version. With ErrAllOwn it still names the first one, for reading.
 func SettingServer(st *store.Store, name, op string, payload map[string]any) (id int64, endpoint string, err error) {
-	where := "status<>'joining' AND role<>'dns'"
+	where := "status<>'joining' AND role<>'dns' AND replaced_by IS NULL"
 	if store.NeedsHosting(op, payload) && st.PanelOnly() {
 		where += " AND is_local=0"
 	}

@@ -7,6 +7,7 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -724,7 +725,7 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 		ready = " WHERE n.status<>'joining'"
 	}
 	rows, err := s.Store.DB.Query(`SELECT n.id,n.name,n.hostname,n.role,n.endpoint,n.fingerprint,n.status,n.is_local,n.last_seen_at,n.address,n.new_accounts,n.join_step,n.cert_expires_at,
-		(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id) FROM nodes n` + ready + ` ORDER BY n.is_local DESC,n.id`)
+		(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id),COALESCE((SELECT b.name FROM nodes b WHERE b.id=n.replaced_by),'') FROM nodes n` + ready + ` ORDER BY n.is_local DESC,n.id`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -735,7 +736,7 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 		var n store.Node
 		var local int
 		var lastSeen, certExpires sql.NullTime
-		if rows.Scan(&n.ID, &n.Name, &n.Hostname, &n.Role, &n.Endpoint, &n.Fingerprint, &n.Status, &local, &lastSeen, &n.Address, &n.NewAccounts, &n.JoinStep, &certExpires, &n.Accounts) == nil {
+		if rows.Scan(&n.ID, &n.Name, &n.Hostname, &n.Role, &n.Endpoint, &n.Fingerprint, &n.Status, &local, &lastSeen, &n.Address, &n.NewAccounts, &n.JoinStep, &certExpires, &n.Accounts, &n.ReplacedBy) == nil {
 			n.IsLocal = local != 0
 			// Kept until the server answers: "the panel cannot reach port 7443" is the
 			// likeliest way a join ends, and it ends after the certificate.
@@ -778,7 +779,7 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "A server for DNS only is added with Add server")
 		return
 	}
-	if !s.nodeEndpointFree(w, 0, n.Endpoint) {
+	if !s.nodeEndpointFree(w, 0, n.Endpoint) || !s.nodeNameFree(w, 0, n.Name) {
 		return
 	}
 	res, err := s.Store.DB.Exec(`INSERT INTO nodes(name,hostname,role,endpoint,fingerprint,hmac_key,status,is_local) VALUES (?,?,?,?,?,'','unknown',0)`,
@@ -817,8 +818,30 @@ func (s *Server) nodeEndpointFree(w http.ResponseWriter, id int64, endpoint stri
 	return true
 }
 
+// nodeNameRE is what a server may be called: shown in the panel, mails and logs only.
+var nodeNameRE = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,38}[\p{L}\p{N}]$|^[\p{L}\p{N}]$`)
+
+// nodeNameFree checks a name for a server. A name another server's keys are filed under is taken
+// too: a new server with it would overwrite them.
+func (s *Server) nodeNameFree(w http.ResponseWriter, id int64, name string) bool {
+	if !nodeNameRE.MatchString(name) {
+		writeError(w, 400, "validation_failed", "A server's name has 1 to 40 letters, digits, spaces, dots, - or _, and starts and ends with a letter or digit")
+		return false
+	}
+	var used int
+	if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes WHERE id<>? AND (name=? OR key_name=?)", id, name, name).Scan(&used); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return false
+	}
+	if used > 0 {
+		writeError(w, 409, "conflict", "Another server has or had this name: choose another one")
+		return false
+	}
+	return true
+}
+
 // updateNode: PATCH /api/nodes/{id}. The panel's own server keeps its role: the installer sets it.
-// An endpoint or fingerprint left out stays. Jobs carry passwords to that address, so it changes only
+// What is left out stays. Jobs carry passwords to that address, so it changes only
 // before a server has joined or holds accounts, and only from a panel session.
 func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
@@ -833,18 +856,25 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &n) {
 		return
 	}
-	// The keys of a server are filed under its name (node.sign): with another one, its certificate
-	// could not be renewed.
-	var name, endpoint, fingerprint string
-	var enrolled, inUse bool
-	if err := s.Store.DB.QueryRow(`SELECT name,endpoint,fingerprint,cert_fingerprint<>'',is_local=1 OR joined_at IS NOT NULL OR EXISTS(SELECT 1 FROM accounts WHERE node_id=nodes.id)
-		FROM nodes WHERE id=?`, id).Scan(&name, &endpoint, &fingerprint, &enrolled, &inUse); err != nil {
+	var name, hostname, role, endpoint, fingerprint string
+	var inUse bool
+	if err := s.Store.DB.QueryRow(`SELECT name,hostname,role,endpoint,fingerprint,is_local=1 OR joined_at IS NOT NULL OR EXISTS(SELECT 1 FROM accounts WHERE node_id=nodes.id)
+		FROM nodes WHERE id=?`, id).Scan(&name, &hostname, &role, &endpoint, &fingerprint, &inUse); err != nil {
 		writeError(w, 404, "not_found", "Server not found")
 		return
 	}
-	if enrolled && n.Name != name {
-		writeError(w, 409, "conflict", "A server that has joined keeps its name")
+	n.Name = strings.TrimSpace(n.Name)
+	if n.Name == "" {
+		n.Name = name
+	}
+	if n.Name != name && !s.nodeNameFree(w, id, n.Name) {
 		return
+	}
+	if n.Hostname == "" {
+		n.Hostname = hostname
+	}
+	if n.Role == "" {
+		n.Role = role
 	}
 	if n.Endpoint == "" {
 		n.Endpoint = endpoint
@@ -869,7 +899,10 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if n.Role == store.DNSRole {
 		n.Role = "edge"
 	}
-	_, err := s.Store.DB.Exec(`UPDATE nodes SET name=?,hostname=?,role=IF(is_local=1 OR role='dns',role,?) WHERE id=?`, n.Name, n.Hostname, n.Role, id)
+	// The first name stays the one its keys are filed under (node.sign): with another one, its
+	// certificate could not be renewed. key_name is set before name, which it reads.
+	_, err := s.Store.DB.Exec(`UPDATE nodes SET key_name=IF(name<>? AND key_name='' AND (cert_fingerprint<>'' OR status='joining'),name,key_name),
+		name=?,hostname=?,role=IF(is_local=1 OR role='dns',role,?) WHERE id=?`, n.Name, n.Name, n.Hostname, n.Role, id)
 	if err == nil && (n.Endpoint != endpoint || n.Fingerprint != fingerprint) {
 		// Not over what a server that joins just now has written.
 		_, err = s.Store.DB.Exec("UPDATE nodes SET endpoint=?,fingerprint=? WHERE id=? AND endpoint=? AND joined_at IS NULL", n.Endpoint, n.Fingerprint, id, endpoint)
@@ -881,7 +914,9 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// deleteNode: DELETE /api/nodes/{id}. The local node stays.
+// deleteNode: DELETE /api/nodes/{id}. The local node stays. ?lost=1 with {password}: the server is
+// gone for good, so what the panel noted of its old copies and local backups goes too. Backups that
+// were uploaded stay in the list, under the server their account is on now.
 func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -897,11 +932,43 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", "The local node cannot be removed")
 		return
 	}
+	lost := r.URL.Query().Get("lost") == "1"
+	var body struct{ Password string }
+	if lost {
+		if sessionFrom(r) == nil {
+			writeError(w, 403, "session_required", "Sign in to the panel for this")
+			return
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		extendWriteDeadline(w, 5*time.Minute)
+		if _, ok := s.lostServer(w, id); !ok {
+			return
+		}
+	}
+	// A move's record goes with the server's entry, and only the move ends the account's state.
+	var moves int
+	if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM account_transfers WHERE ? IN (from_node,to_node) AND status IN ('running','undoing')", id).Scan(&moves); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if moves > 0 {
+		writeError(w, 409, "conflict", fmt.Sprintf("%d accounts are being moved or restored from or to this server: wait until that is done (Jobs)", moves))
+		return
+	}
 	// The panel's reverse zones are not tied to a server: without one of its own for DNS, the first
-	// other server serves them (store.SettingEndpoint).
+	// other server serves them (store.SettingEndpoint). leaveServer hands those of a lost one over.
 	var endpoint, first string
+	var target sql.NullInt64
+	if lost {
+		if err := s.Store.DB.QueryRow("SELECT MIN(id) FROM nodes WHERE id<>? AND (status='online' OR is_local=1) AND role NOT IN ('dns','panel') AND replaced_by IS NULL", id).Scan(&target); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+	}
 	_ = s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=?", id).Scan(&endpoint)
-	if s.Store.PanelOnly() && s.Store.SettingEndpoint("dns.apply", nil, &first) == nil && first == endpoint {
+	if !target.Valid && s.Store.PanelOnly() && s.Store.SettingEndpoint("dns.apply", nil, &first) == nil && first == endpoint {
 		var zones int
 		_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM reverse_zones").Scan(&zones)
 		if zones > 0 {
@@ -913,8 +980,34 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 	var accounts int
 	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM accounts WHERE node_id=?", id).Scan(&accounts)
 	if accounts > 0 {
-		writeError(w, 409, "conflict", fmt.Sprintf("This server holds %d accounts: move or remove them first", accounts))
+		writeError(w, 409, "conflict", fmt.Sprintf("This server holds %d accounts: move or remove them first", accounts)+map[bool]string{true: ". Replace brings them back on another server"}[lost])
 		return
+	}
+	if lost {
+		if !s.confirmPassword(w, r, currentUser(r), body.Password) {
+			return
+		}
+		var err error
+		if target.Valid {
+			err = s.leaveServer(id, target.Int64) // zones and settings that still lead to it
+		}
+		for _, query := range []string{
+			// 0: made with a key the panel never got. The server they are listed under next has another one
+			// (worker keepBackupKey).
+			`UPDATE backup_uploads u JOIN backups b ON b.id=u.backup_id SET u.key_id=0 WHERE b.node_id=? AND u.key_id IS NULL AND u.remote_path LIKE '%.enc'`,
+			`UPDATE backups b LEFT JOIN accounts a ON a.id=b.account_id SET b.node_id=COALESCE(a.node_id,(SELECT MIN(id) FROM nodes WHERE is_local=1))
+				WHERE b.node_id=? AND EXISTS (SELECT 1 FROM backup_uploads u WHERE u.backup_id=b.id AND u.status='completed')`,
+			"DELETE FROM backups WHERE node_id=?",
+			"UPDATE account_transfers SET status='forgotten' WHERE from_node=? AND status='moved'",
+		} {
+			if err == nil {
+				_, err = s.Store.DB.Exec(query, id)
+			}
+		}
+		if err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
 	}
 	// An old copy of a moved account: its mail is still brought over, and only this entry leads to it.
 	var copies int
@@ -932,8 +1025,15 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var name, role, address string
-	_ = s.Store.DB.QueryRow("SELECT name,role,address FROM nodes WHERE id=?", id).Scan(&name, &role, &address)
-	if _, err := s.Store.DB.Exec("DELETE FROM nodes WHERE id=?", id); err != nil {
+	_ = s.Store.DB.QueryRow("SELECT "+store.NodeKeyName+",role,address FROM nodes WHERE id=?", id).Scan(&name, &role, &address)
+	res, err := s.Store.DB.Exec(`DELETE FROM nodes WHERE id=? AND NOT EXISTS (SELECT 1 FROM account_transfers t
+		WHERE nodes.id IN (t.from_node,t.to_node) AND t.status IN ('running','undoing'))`, id)
+	if err == nil {
+		if gone, _ := res.RowsAffected(); gone == 0 { // a move started meanwhile
+			err = errors.New("not removed")
+		}
+	}
+	if err != nil {
 		log.Printf("remove node %d: %v", id, err)
 		writeError(w, 409, "conflict", "This server is still in use: sites, DNS zones or history point to it")
 		return

@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -380,6 +381,12 @@ func csfEnable(alertTo string) ([]string, error) {
 	// Simple source rules carry over; anything else is listed for the administrator.
 	var allow, deny []string
 	for _, r := range rich {
+		if isNode() && strings.Contains(r, `port port="7443"`) {
+			if !csfIsPanelRule(r) { // the panel's way in comes from csfAllowPanel
+				notes = append(notes, "not carried over: "+r)
+			}
+			continue
+		}
 		m := richRuleRE.FindStringSubmatch(r)
 		valid := m != nil
 		if valid {
@@ -397,6 +404,9 @@ func csfEnable(alertTo string) ([]string, error) {
 			deny = append(deny, m[1]+" # otono: from firewalld")
 		}
 	}
+	if err := csfPanelCheck(); err != nil {
+		return notes, err
+	}
 	for file, lines := range map[string][]string{"/etc/csf/csf.allow": allow, "/etc/csf/csf.deny": deny} {
 		raw, err := os.ReadFile(file)
 		if err != nil {
@@ -411,6 +421,9 @@ func csfEnable(alertTo string) ([]string, error) {
 		if err := writeKeepingOwner(file, []byte(strings.Join(append(kept, lines...), "\n")+"\n")); err != nil {
 			return notes, err
 		}
+	}
+	if _, err := csfAllowPanel(); err != nil {
+		return notes, err
 	}
 	// The safety rollback first: if the switch locks the administrator out, firewalld returns.
 	_, _ = runFor(30*time.Second, "systemctl", "stop", csfRollbackUnit+".timer")
@@ -482,7 +495,141 @@ func csfRulesLoaded() bool {
 			}
 		}
 	}
+	return csfPanelLive(out)
+}
+
+// csfPanelLive reports whether the live rules let the panel in to a server of it. rules is what
+// "iptables -S" printed.
+func csfPanelLive(rules string) bool {
+	rules6, asked := "", false
+	for _, ip := range csfPanelAddresses() {
+		list := rules
+		if ip.Is6() {
+			if !asked {
+				asked = true
+				raw, _ := os.ReadFile(csfConf)
+				if m := csfListRE("IPV6").FindStringSubmatch(string(raw)); m == nil || m[2] != "1" {
+					rules6 = "" // CSF leaves IPv6 alone
+				} else {
+					out, err := runFor(30*time.Second, "ip6tables", "-S")
+					if err != nil {
+						return false
+					}
+					rules6 = out
+				}
+			}
+			if list = rules6; list == "" {
+				continue
+			}
+		}
+		if !csfPanelAllowed(list, ip) {
+			return false
+		}
+	}
 	return true
+}
+
+var csfRuleSourceRE = regexp.MustCompile(`source address="([^"]+)"`)
+
+// csfIsPanelRule reports whether a firewalld rule lets this server's panel in, and nobody else.
+func csfIsPanelRule(rule string) bool {
+	m := csfRuleSourceRE.FindStringSubmatch(rule)
+	if m == nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(m[1])
+	if err != nil {
+		prefix, err := netip.ParsePrefix(m[1])
+		if err != nil || !prefix.IsSingleIP() {
+			return false
+		}
+		ip = prefix.Addr()
+	}
+	return slices.Contains(csfPanelAddresses(), ip.Unmap())
+}
+
+// csfPanelFile holds the addresses this server's panel calls from; join.sh leaves it.
+var csfPanelFile = "/etc/otono/agent-tls/panel-addresses"
+
+// csfPanelMark ends the lines of csfAllowPanel.
+const csfPanelMark = " # otono: the panel, do not remove"
+
+// csfPanelAddresses is empty on the panel's own server.
+func csfPanelAddresses() []netip.Addr {
+	if !isNode() {
+		return nil
+	}
+	raw, _ := os.ReadFile(csfPanelFile)
+	var out []netip.Addr
+	for _, line := range strings.Fields(string(raw)) {
+		if ip, err := netip.ParseAddr(line); err == nil && ip.Zone() == "" {
+			out = append(out, ip.Unmap())
+		}
+	}
+	return out
+}
+
+// csfPanelCheck refuses CSF where it would cut this server off from its panel.
+func csfPanelCheck() error {
+	if isNode() && len(csfPanelAddresses()) == 0 {
+		return errors.New("the address of the panel is not known here (" + csfPanelFile + "), and CSF would shut it out")
+	}
+	return nil
+}
+
+// csfAllowPanel keeps the agent's port open for the panel, and lfd from blocking the panel. It
+// reports whether a list changed; the caller loads the rules.
+func csfAllowPanel() (changed bool, err error) {
+	ips := csfPanelAddresses()
+	if len(ips) == 0 {
+		return false, nil
+	}
+	for file, format := range map[string]string{"/etc/csf/csf.allow": "tcp|in|d=7443|s=%s", "/etc/csf/csf.ignore": "%s"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return changed, err
+		}
+		if text := csfPanelLines(string(raw), format, ips); text != string(raw) {
+			if err := writeKeepingOwner(file, []byte(text)); err != nil {
+				return changed, err
+			}
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
+// csfPanelLines is a CSF list with the panel's lines as they must be.
+func csfPanelLines(list, format string, ips []netip.Addr) string {
+	want := ""
+	for _, ip := range ips {
+		want += fmt.Sprintf(format, ip) + csfPanelMark + "\n"
+	}
+	kept, had := "", ""
+	for _, line := range strings.SplitAfter(list, "\n") {
+		if strings.HasSuffix(strings.TrimRight(line, "\r\n"), csfPanelMark) {
+			had += line
+		} else {
+			kept += line
+		}
+	}
+	if had == want {
+		return list
+	}
+	if kept != "" && !strings.HasSuffix(kept, "\n") {
+		kept += "\n"
+	}
+	return kept + want
+}
+
+// csfPanelAllowed reports whether the live rules let ip in on the agent's port.
+func csfPanelAllowed(rules string, ip netip.Addr) bool {
+	for _, line := range strings.Split(rules, "\n") {
+		if strings.HasPrefix(line, fmt.Sprintf("-A ALLOWIN -s %s/%d ", ip, ip.BitLen())) && strings.Contains(line, " --dport 7443 ") && strings.HasSuffix(line, " -j ACCEPT") {
+			return true
+		}
+	}
+	return false
 }
 
 var csfInputRE = regexp.MustCompile(`(?m)^-A INPUT .*-p tcp .*--dport (\d+(?::\d+)?) .*-j ACCEPT$`)
@@ -632,14 +779,35 @@ func csfWatch() {
 	}
 }
 
+// csfPanelLoaded is when csfKeepSMTP last loaded the rules only for the panel's way in; csfMu guards it.
+var csfPanelLoaded time.Time
+
 // csfKeepSMTP opens port 25 again when csf.conf lost it: with it closed, mail from other servers
-// stops without any error here. csfWatch and each request to CSF's own page call it.
+// stops without any error here. On a server of a panel it also puts back the panel's way in
+// (csfAllowPanel). csfWatch and each request to CSF's own page call it.
 func csfKeepSMTP() {
 	csfMu.Lock()
 	defer csfMu.Unlock()
 	// Not while CSF loads its rules at boot, nor when somebody turned it off ("csf -x").
 	if !csfActive() || !unitActive("csf") || fileExists("/etc/csf/csf.disable") {
 		return
+	}
+	changed, err := csfAllowPanel()
+	if err != nil {
+		log.Printf("csf: keep the panel's way in: %v", err)
+	}
+	if !changed && len(csfPanelAddresses()) > 0 && time.Since(csfPanelLoaded) > time.Hour {
+		// In the lists, but a reload that failed may have left it out of the live rules. At most once an
+		// hour: a rule that iptables refuses each time must not reload the firewall all day.
+		if out, err := runFor(30*time.Second, "iptables", "-S"); err == nil && !csfPanelLive(out) {
+			changed, csfPanelLoaded = true, time.Now()
+		}
+	}
+	if changed {
+		log.Print("csf: the panel was missing in CSF's rules and is allowed again")
+		if err := csfReload(); err != nil {
+			log.Printf("csf: load the panel's way in: %v", err)
+		}
 	}
 	raw, err := os.ReadFile(csfConf)
 	if err != nil || !csfLacksSMTP(string(raw)) {

@@ -681,6 +681,11 @@ func (w *Worker) jobBackupUpload(j *job) {
 	if how, _ := result["verified"].(string); how != "" {
 		j.log.step("the copy at the destination is the same (checked by %s)", how)
 	}
+	if strings.HasSuffix(remote, ".enc") {
+		if err := w.keepBackupKey(endpoint, j.payload.UploadID); err != nil {
+			j.log.step("the panel has no copy of this server's backup key: this archive opens only on this server (%v)", err)
+		}
+	}
 	_, _ = w.Store.DB.Exec("UPDATE backup_uploads SET status='completed',remote_path=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", remote, j.payload.UploadID)
 	if j.payload.DropArchive {
 		// The upload is done either way; retention deletes the file later.

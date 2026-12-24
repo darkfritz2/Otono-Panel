@@ -60,6 +60,10 @@ func (w *Worker) nextJobQuery() (string, error) {
 		// One archive from a destination at a time, and only when the one before it is restored: a whole
 		// server's archives do not fit on the disk beside the accounts.
 		` AND (q.type<>'backup.fetch' OR NOT EXISTS (SELECT 1 FROM jobs m WHERE (m.type='backup.fetch' AND m.status='running') OR (m.type IN ('migration.restore','account.provision') AND m.status IN ('queued','running'))))` +
+		// One account at a time onto a server, by a move or from the backup of a lost server: each brings an
+		// archive, and together they could fill the disk beside the accounts that live there.
+		` AND (q.type<>'account.transfer' OR NOT EXISTS (SELECT 1 FROM jobs m JOIN account_transfers mt ON mt.id=JSON_VALUE(m.payload,'$.transferId')
+			JOIN account_transfers qt ON qt.id=JSON_VALUE(q.payload,'$.transferId') AND qt.to_node=mt.to_node WHERE m.type='account.transfer' AND m.status='running'))` +
 		// Retention counts the finished backups: it waits for the ones queued before it.
 		// A backup or an archive held by these limits keeps its place: the account's later jobs (a restore, a
 		// terminate) do not overtake it.

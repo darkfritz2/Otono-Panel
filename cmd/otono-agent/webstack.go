@@ -64,7 +64,7 @@ var webStackSwitching atomic.Bool
 
 // webStackOps change web server configs.
 var webStackOps = map[string]bool{"account.provision": true, "site.apply": true, "site.apply.many": true, "site.remove": true, "ssl.install": true, "ssl.issue": true, "ssl.hostname": true, "ssl.selfsigned": true, "account.ip": true,
-	"account.terminate": true, "account.terminate.keephome": true, "account.suspend": true, "account.unsuspend": true, "webdisk.sync": true, "web.pages": true, "backup.restore": true, "mail.domain": true, "mail.mailbox": true, "nginx.settings": true, "waf.rule": true}
+	"account.terminate": true, "account.terminate.keephome": true, "account.suspend": true, "account.unsuspend": true, "webdisk.sync": true, "web.pages": true, "backup.restore": true, "mail.domain": true, "mail.mailbox": true, "nginx.settings": true, "waf.rule": true, "mail.autoconfig": true}
 
 // stackTask is the state of the running or last switch, shown by the status action.
 var stackTask struct {
@@ -210,7 +210,7 @@ func apacheStackConfig(stack string) string {
 		// takes the client address from the front server.
 		// The hostname's certificate check comes through the front server too (NGINX's
 		// default server, OpenLiteSpeed's otonotools context): certbot's webroot is acmeRoot.
-		body := "    DocumentRoot /var/www/html\n" + apacheDotfileOnly + apacheToolsBlock + apacheACMEBlock
+		body := "    DocumentRoot /var/www/html\n" + apacheDotfileOnly + apacheToolsBlock + apacheMailPanel() + apacheACMEBlock
 		name := host
 		if stack == "nginx_apache" {
 			name = nginxCatchAllName
@@ -251,7 +251,7 @@ func apacheStackConfig(stack string) string {
 	}
 	// The catch-all host also answers Let's Encrypt's check for the server hostname
 	// (sslHostname), which has no site of its own.
-	catchAll := "    DocumentRoot /var/www/html\n" + tools + apacheACMEBlock
+	catchAll := "    DocumentRoot /var/www/html\n" + tools + apacheMailPanel() + apacheACMEBlock
 	b += "# The first *:80 host answers names no site has (like NGINX's default_server).\n" +
 		"<VirtualHost *:80>\n    ServerName " + host + "\n" + catchAll + "</VirtualHost>\n"
 	if sslModuleLoaded() {

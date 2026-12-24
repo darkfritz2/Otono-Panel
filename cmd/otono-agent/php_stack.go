@@ -1521,6 +1521,20 @@ func olsTLSBlock(domain string, front bool) string {
 	return "\nvhssl  {\n  keyFile                 " + key + "\n  certFile                " + cert + "\n  certChain               1\n}\n"
 }
 
+// olsMailPanel hands the two addresses mail programs ask for to Apache's catch-all, which sends
+// them on to the panel (apacheMailPanel). The names are case-sensitive here: Outlook writes the
+// second one either way.
+func olsMailPanel() string {
+	if mailPanelURL() == "" {
+		return ""
+	}
+	conf := ""
+	for _, path := range []string{"/mail/config-v1.1.xml", "/autodiscover/", "/Autodiscover/", "/AutoDiscover/"} {
+		conf += "context " + path + " {\n  type                    proxy\n  handler                 otonotools-apache\n  addDefaultCharset       off\n}\n\n"
+	}
+	return conf
+}
+
 // olsToolsVhost serves phpMyAdmin and webmail on the server's own names by proxying to
 // Apache on 127.0.0.1:8008 (00-otono-stack.conf), which keeps running their PHP; the
 // default certificate covers 443 for names without one.
@@ -1547,7 +1561,7 @@ func olsToolsVhost() error {
 		// The hostname's Let's Encrypt check (certbot webroot /var/lib/otono-acme): Apache's
 		// catch-all on 8008 serves the folder, as behind NGINX; without it renewal fails here.
 		"context /.well-known/acme-challenge/ {\n  type                    proxy\n  handler                 otonotools-apache\n  addDefaultCharset       off\n}\n\n" +
-		olsToolsRoot(catchAllPageSet())
+		olsMailPanel() + olsToolsRoot(catchAllPageSet())
 	if err := os.MkdirAll(filepath.Dir(olsToolsConf), 0750); err != nil {
 		return err
 	}

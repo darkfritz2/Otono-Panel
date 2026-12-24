@@ -10,6 +10,7 @@ const post = (body) => ({ method: 'POST', body: JSON.stringify(body || {}) });
 
 // joinDialog: the command for one server, and what that server reports while it runs. ask is
 // {id} for a server that is listed, else {role, address}. Returns the server's id.
+// again: the password for a machine that was installed again while the panel still has its accounts.
 export const joinDialog = async (ui, ask) => {
   const { api, esc, toast } = ui;
   let join;
@@ -20,6 +21,7 @@ export const joinDialog = async (ui, ask) => {
     return;
   }
   const dnsOnly = ask.role === 'dns';
+  const again = !!ask.password;
   ui.openModal(
     `Add server: ${join.name}`,
     'Sign in to the new server as root and paste this command. It is valid for one hour and for one server.',
@@ -53,7 +55,7 @@ export const joinDialog = async (ui, ask) => {
       const now = ((await api('/api/nodes')).items || []).find((n) => n.id === join.id);
       if (!now) return;
       if (now.status === 'online') {
-        state.textContent = `Done: ${now.name} (${now.hostname}) is connected. ${dnsOnly ? 'It copies the DNS zones of all accounts.' : 'New accounts can be placed on it.'}`;
+        state.textContent = `Done: ${now.name} (${now.hostname}) is connected. ${dnsOnly ? 'It copies the DNS zones of all accounts.' : again ? 'Now restore its accounts: Backups, Destinations, Restore from destination.' : 'New accounts can be placed on it.'}`;
         clearInterval(watch);
       } else if (now.status === 'joining') state.textContent = now.joinStep || state.textContent;
       else state.textContent = now.joinStep || 'Certificate issued; waiting for the server to answer';
@@ -62,6 +64,72 @@ export const joinDialog = async (ui, ask) => {
     }
   }, 3000);
   return join.id;
+};
+
+// replaceDialog: a server that is gone for good. Its accounts come back on another server from their
+// last uploaded backups.
+const replaceDialog = async (ui, node) => {
+  const { api, esc, field, toast } = ui;
+  const url = `/api/nodes/${node.id}/replace`;
+  let d;
+  try {
+    d = await api(url);
+  } catch (error) {
+    toast(error.message);
+    return ui.renderSoon(0);
+  }
+  const list = (server) => {
+    const state = (a) => [...a.problems, ...(a.on[server] || [])];
+    return `<div class="table-wrap"><table><thead><tr><th>Account</th><th>Comes back from</th></tr></thead><tbody>${d.accounts
+      .map((a) => {
+        const problems = state(a);
+        return `<tr><td>${esc(a.domain)}</td><td class="small">${
+          problems.length
+            ? `<strong>Not restored:</strong> ${problems.map(esc).join('. ')}`
+            : `Backup of ${esc(new Date(a.backupAt).toLocaleString())} at ${esc(a.destination)}`
+        }</td></tr>`;
+      })
+      .join('')}</tbody></table></div>`;
+  };
+  const again = () =>
+    ui.openModal(
+      `Install ${d.name} again`,
+      'For the same machine, or a new one at the same address, with a fresh and empty AlmaLinux.',
+      `<ul class="small"><li>You get a command to run on it. It joins under its old name and address.</li>
+       <li>Its accounts are still listed, but it is empty: restore them afterwards under Backups, Destinations, Restore from destination.</li>
+       <li>If the old installation answers again, do not do this: it would lose its connection to the panel.</li></ul>${field('password', 'Your password', '', 'password')}`,
+      (values) => joinDialog(ui, { id: node.id, role: node.role, password: values.password }),
+      'Get the command',
+    );
+  const targets = d.servers.map((s) => ({ value: s.id, label: s.name }));
+  ui.openModal(
+    `Replace ${d.name}`,
+    'For a server that is gone for good. If it is only off for a while, wait for it.',
+    `${
+      targets.length
+        ? field('nodeId', 'New server for its accounts', targets[0].value, 'text', true, targets)
+        : '<p>There is no other server for accounts: add one first, or install this one again.</p>'
+    }<div id="lost-accounts">${targets.length ? list(targets[0].value) : ''}</div>
+     <ul class="small"><li>What changed after a backup is lost: files, mail, orders in a shop.</li>
+     <li>Its DNS zones move to the new server at once. A domain with name servers elsewhere needs the new address there.</li>
+     ${d.signed.length ? `<li><strong>DNSSEC is turned off</strong> for ${d.signed.map(esc).join(', ')}: its keys are gone. Remove the DS record at the registrar, or the domain does not resolve.</li>` : ''}
+     <li>Accounts that are not restored stay in the list. Run this again when the reason is solved, or delete them.</li>
+     <li>If the old server comes back, the panel closes the restored accounts on it.</li></ul>
+     <p><button type="button" class="btn sm" id="lost-again">Install the same machine again instead</button></p>
+     ${targets.length ? field('password', 'Your password', '', 'password') : ''}`,
+    async (values) => {
+      const got = await api(url, post({ nodeId: Number(values.nodeId), password: values.password }));
+      toast(
+        `Accounts being restored: ${got.queued.length}${got.skipped.length ? `. Not restored: ${got.skipped.length}, press Replace again to see why` : ''}`,
+      );
+      ui.renderSoon(0);
+    },
+    'Replace the server',
+  );
+  document.getElementById('lost-again').onclick = again;
+  const choice = document.querySelector('#modal-form select[name=nodeId]');
+  if (choice) choice.onchange = () => (document.getElementById('lost-accounts').innerHTML = list(choice.value));
+  else document.querySelector('#modal-form button[type=submit]').disabled = true;
 };
 
 export async function nodes(content, ui) {
@@ -78,7 +146,7 @@ export async function nodes(content, ui) {
     const where = n.isLocal ? 'This server: the panel runs here' : n.hostname || n.address || '';
     const line = joining
       ? `<div class="small" style="margin-top:6px">${esc(n.joinStep || 'Waiting for the command to run on the new server')}</div>`
-      : `<div class="small" style="margin-top:6px">${esc(where)}${n.address && n.address !== where ? ' · ' + esc(n.address) : ''}</div><div class="small muted">${dnsOnly ? 'DNS only' : `${Number(n.accounts)} accounts`}${n.version ? ` · agent ${esc(n.version)}${n.version !== data.panelVersion ? ` (the panel runs ${esc(data.panelVersion)}; the server updates itself within the hour)` : ''}` : ''}</div>${n.certExpiresAt ? `<div class="small muted">Certificate between the panel and this server: until ${esc(new Date(n.certExpiresAt).toLocaleDateString())}, renewed by itself</div>` : ''}${n.joinStep ? `<div class="small" style="margin-top:6px">${esc(n.joinStep)}</div>` : ''}${
+      : `<div class="small" style="margin-top:6px">${esc(where)}${n.address && n.address !== where ? ' · ' + esc(n.address) : ''}</div><div class="small muted">${dnsOnly ? 'DNS only' : `${Number(n.accounts)} accounts`}${n.version ? ` · agent ${esc(n.version)}${n.version !== data.panelVersion ? ` (the panel runs ${esc(data.panelVersion)}; the server updates itself within the hour)` : ''}` : ''}</div>${n.replacedBy ? `<div class="small">Replaced by ${esc(n.replacedBy)}${n.accounts ? '' : ': it can be removed'}</div>` : ''}${n.certExpiresAt ? `<div class="small muted">Certificate between the panel and this server: until ${esc(new Date(n.certExpiresAt).toLocaleDateString())}, renewed by itself</div>` : ''}${n.joinStep ? `<div class="small" style="margin-top:6px">${esc(n.joinStep)}</div>` : ''}${
           n.isLocal || dnsOnly || hasPublicName(n.hostname || '')
             ? ''
             : `<div class="small" style="margin-top:6px"><strong>No host name yet:</strong> mail programs cannot send through this server. Point a name such as server2.example.com at ${esc(n.address || 'its address')}, run <code>hostnamectl set-hostname server2.example.com</code> on the server, then press Mail certificate.</div>`
@@ -88,8 +156,8 @@ export async function nodes(content, ui) {
       ? `<button class="btn sm" data-cert="${n.id}" title="The certificate for this server's own name: the panel's sign-in page uses it. Port 80 must reach this server for that name.">Panel certificate</button>${n.role === 'panel' ? ` <button class="btn sm" id="host-here" title="Installs mail, DNS, FTP and phpMyAdmin on the panel's own server">Host accounts here too</button>` : ''}`
       : (joining
           ? `<button class="btn sm" data-join="${n.id}" data-role="${esc(n.role)}">New command</button> `
-          : `<button class="btn sm" data-test="${n.id}">Test</button> ${dnsOnly ? '' : `<button class="btn sm" data-cert="${n.id}" title="The certificate for the server's own name, which mail programs need. The panel also gets it by itself.">Mail certificate</button> `}${n.certExpiresAt ? `<button class="btn sm" data-renew="${n.id}" title="A new certificate for the connection between the panel and this server. Nothing stops meanwhile.">Renew certificate</button> ` : ''}`) +
-        `<button class="btn sm danger" data-remove="${n.id}" data-name="${esc(n.name)}">Remove</button>`;
+          : `<button class="btn sm" data-test="${n.id}">Test</button> ${n.status === 'offline' && !dnsOnly && n.accounts ? `<button class="btn sm" data-replace="${n.id}" title="The server is gone for good: bring its accounts back on another one">Replace</button> ` : ''}${dnsOnly ? '' : `<button class="btn sm" data-cert="${n.id}" title="The certificate for the server's own name, which mail programs need. The panel also gets it by itself.">Mail certificate</button> `}${n.certExpiresAt ? `<button class="btn sm" data-renew="${n.id}" title="A new certificate for the connection between the panel and this server. Nothing stops meanwhile.">Renew certificate</button> ` : ''}`) +
+        `<button class="btn sm danger" data-remove="${n.id}">Remove</button>`;
     // Off keeps the accounts that are there: the panel's own server can then only run the panel.
     const placing =
       n.isLocal && n.role === 'panel'
@@ -97,7 +165,8 @@ export async function nodes(content, ui) {
         : dnsOnly
           ? '<p class="small" style="margin-top:10px">For DNS only: it copies the zones of all accounts and answers for them.</p>'
           : `<p class="small" style="margin-top:10px"><label><input type="checkbox" data-placing="${n.id}" ${n.newAccounts ? 'checked' : ''}> New accounts can be created on this server</label></p>`;
-    return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><h2>${esc(n.name)} ${n.isLocal ? '<span class="badge">panel</span>' : ''}</h2>${ui.badge(n.status)}</div>${line}${placing}<div style="margin-top:10px">${buttons}</div></div>`;
+    const rename = `<button class="btn sm" data-rename="${n.id}" title="What this panel calls the server. Its host name stays.">Rename</button> `;
+    return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><h2>${esc(n.name)} ${n.isLocal ? '<span class="badge">panel</span>' : ''}</h2>${ui.badge(n.status)}</div>${line}${placing}<div style="margin-top:10px">${rename}${buttons}</div></div>`;
   };
   // Servers named in the setup or the installer that have not joined yet.
   const plannedCard = ({ ip, role }) =>
@@ -144,6 +213,28 @@ export async function nodes(content, ui) {
       (values) => joinDialog(ui, { role: values.role }),
       'Get the command',
     );
+  content.querySelectorAll('[data-rename]').forEach((b) => {
+    const n = items.find((item) => item.id === Number(b.dataset.rename));
+    b.onclick = () =>
+      ui.openModal(
+        `Rename ${n.name}`,
+        `The name shown in this panel for ${n.hostname || n.address || 'this server'}. Its host name, address and accounts stay as they are.`,
+        `<div class="field"><label for="node-name">Name</label><input id="node-name" name="name" value="${esc(n.name)}" maxlength="40" required></div>`,
+        async (values) => {
+          await api(`/api/nodes/${n.id}`, { method: 'PATCH', body: JSON.stringify({ name: values.name }) });
+          toast('Renamed');
+          ui.renderSoon(0);
+        },
+        'Save',
+      );
+  });
+  content.querySelectorAll('[data-replace]').forEach((b) => {
+    b.onclick = () =>
+      replaceDialog(
+        ui,
+        items.find((n) => n.id === Number(b.dataset.replace)),
+      );
+  });
   content.querySelectorAll('[data-planned]').forEach((b) => {
     b.onclick = () => joinDialog(ui, { role: b.dataset.role, address: b.dataset.planned });
   });
@@ -291,9 +382,28 @@ export async function nodes(content, ui) {
   content.querySelectorAll('[data-remove]').forEach(
     (b) =>
       (b.onclick = async () => {
-        if (!confirm(`Remove the server ${b.dataset.name} from the panel? The server itself is not changed.`)) return;
+        const n = items.find((item) => item.id === Number(b.dataset.remove));
+        const lost = n.status === 'offline' && n.role !== 'dns';
+        if (lost) {
+          ui.openModal(
+            `Remove ${n.name}`,
+            'Only for a server that is gone for good. If it is only off for a while, wait for it.',
+            `<p>The panel forgets the server, the old copies of moved accounts on it and the backups on its disk. Uploaded backups stay in the list and at the destination.</p>${ui.field('password', 'Your password', '', 'password')}`,
+            async (values) => {
+              await ui.api(`/api/nodes/${n.id}?lost=1`, {
+                method: 'DELETE',
+                body: JSON.stringify({ password: values.password }),
+              });
+              toast('Removed');
+              ui.renderSoon(0);
+            },
+            'Remove the server',
+          );
+          return;
+        }
+        if (!confirm(`Remove the server ${n.name} from the panel? The server itself is not changed.`)) return;
         try {
-          await api(`/api/nodes/${b.dataset.remove}`, { method: 'DELETE' });
+          await api(`/api/nodes/${n.id}`, { method: 'DELETE' });
           toast('Removed');
           ui.renderSoon(0);
         } catch (error) {

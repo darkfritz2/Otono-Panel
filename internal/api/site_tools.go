@@ -3,8 +3,12 @@ package api
 import (
 	"encoding/xml"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Phase 2 account tools: .htaccess managers, SSH keys, default address and mail
@@ -198,6 +202,41 @@ func (s *Server) mailHost(r *http.Request, domain string) (host string, ok bool)
 		host = host[:i]
 	}
 	return host, true
+}
+
+// mailPanelSent holds, by server (0: the panel's own), what sendMailPanel sent last.
+var mailPanelSent sync.Map
+
+type sentMailPanel struct {
+	url string
+	at  time.Time
+	ok  bool
+}
+
+// sendMailPanel tells a server where the panel answers mail programs: autoconfig.<domain> and
+// autodiscover.<domain> point at the account's server, which sends them on to the two routes
+// below. Once for each start of the panel and each new address; a refusal is tried again after an hour.
+func (s *Server) sendMailPanel(id int64, endpoint string) {
+	var dnsOnly bool
+	if id != 0 && (s.Store.DB.QueryRow("SELECT role='dns' FROM nodes WHERE id=?", id).Scan(&dnsOnly) != nil || dnsOnly) {
+		return
+	}
+	target := ""
+	_, port, _ := net.SplitHostPort(s.Cfg.UserAddr)
+	if host := s.panelHost(); port != "" && net.ParseIP(host) == nil && domainNameRE.MatchString(host) {
+		target = "https://" + net.JoinHostPort(host, port) // a mail program refuses the certificate of a bare address
+	}
+	if last, ok := mailPanelSent.Load(id); ok {
+		if sent := last.(sentMailPanel); sent.url == target && (sent.ok || time.Since(sent.at) < time.Hour) {
+			return
+		}
+	}
+	mailPanelSent.Store(id, sentMailPanel{target, time.Now(), false}) // the next check may come before the answer
+	_, err := s.Agent.Call(endpoint, "mail.autoconfig", map[string]any{"url": target})
+	if err != nil {
+		log.Printf("mail program setup on the server %d: %v", id, err)
+	}
+	mailPanelSent.Store(id, sentMailPanel{target, time.Now(), err == nil})
 }
 
 // knownMailAddress returns the lower-cased address and domain when the domain is hosted here.

@@ -83,12 +83,19 @@ func (s *Server) listPHPVersions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"items": items})
 		return
 	}
+	node := int64(0) // one server's versions, with its own settings
+	if s.ownValue(r) {
+		c, ok := s.chosenServer(w, r)
+		if !ok {
+			return
+		}
+		node = c.id
+	}
 	rows, err := s.Store.DB.Query("SELECT version,handler,fpm_binary,fpm_service,ini_path,extensions,ini,is_default,updated_at FROM php_versions ORDER BY handler,version")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	defer rows.Close()
 	items := []map[string]any{}
 	for rows.Next() {
 		var version, handler, binary, service, iniPath string
@@ -103,10 +110,31 @@ func (s *Server) listPHPVersions(w http.ResponseWriter, r *http.Request) {
 			items = append(items, map[string]any{"version": version, "handler": handler, "binary": binary, "service": service, "iniPath": iniPath, "extensions": ext, "ini": iniMap, "default": isDefault != 0, "openlitespeed": phprt.HandlerFor("openlitespeed", version) == handler, "updatedAt": updated})
 		}
 	}
+	rows.Close()
+	if node != 0 {
+		there := []map[string]any{}
+		for _, item := range items {
+			version, handler := item["version"].(string), item["handler"].(string)
+			if has, known := s.nodeHasPHP(node, version, handler); known && !has {
+				continue
+			}
+			own, has, err := worker.OwnValue(s.Store, node, "php.configure:"+version+"/"+handler)
+			if err != nil {
+				writeError(w, 500, "internal_error", err.Error())
+				return
+			}
+			if has {
+				item["ini"], item["own"] = own["ini"], true
+			}
+			there = append(there, item)
+		}
+		items = there
+	}
 	writeJSON(w, 200, map[string]any{"items": items})
 }
 
-// updatePHPVersion stores php.ini settings of one runtime and queues their apply (admin).
+// updatePHPVersion stores php.ini settings of one runtime and queues their apply (admin): for every
+// server, or as the own ones of the server in ?node=.
 func (s *Server) updatePHPVersion(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -139,16 +167,39 @@ func (s *Server) updatePHPVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "PHP version not found")
 		return
 	}
+	job := map[string]any{"version": version, "handler": handler, "ini": body.INI}
 	rawINI, _ := json.Marshal(body.INI)
 	rawExt, _ := json.Marshal(body.Extensions)
-	if _, err := s.Store.DB.Exec("UPDATE php_versions SET ini=?, extensions=? WHERE version=? AND handler=?", rawINI, rawExt, version, handler); err != nil {
+	if node, ok := s.ownPHP(w, r, "php.configure:"+version+"/"+handler, "php.configure", job); !ok {
+		return
+	} else if node != 0 {
+		job["nodeId"] = node
+	} else if _, err := s.Store.DB.Exec("UPDATE php_versions SET ini=?, extensions=? WHERE version=? AND handler=?", rawINI, rawExt, version, handler); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{"version": version, "handler": handler, "ini": body.INI})
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('php.configure','queued',?)`, payload)
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "php.settings.update", "php", version+"/"+handler, map[string]any{"keys": len(body.INI)})
+	if s.queueJob("php.configure", job) == 0 {
+		writeError(w, 500, "internal_error", "Could not queue the job")
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "php.settings.update", "php", version+"/"+handler, onNode(r, map[string]any{"keys": len(body.INI)}))
 	writeJSON(w, 202, map[string]any{"status": "queued"})
+}
+
+// ownPHP is the server a PHP setting is saved for alone, 0 for all of them.
+func (s *Server) ownPHP(w http.ResponseWriter, r *http.Request, name, op string, payload map[string]any) (int64, bool) {
+	if !s.ownValue(r) {
+		return 0, true
+	}
+	c, ok := s.settingServer(w, r, name, op, payload, true)
+	if !ok {
+		return 0, false
+	}
+	if has, known := s.nodeHasPHP(c.id, fmt.Sprint(payload["version"]), fmt.Sprint(payload["handler"])); known && !has {
+		writeError(w, 409, "not_available", "This server does not have this PHP version")
+		return 0, false
+	}
+	return c.id, true
 }
 
 func (s *Server) listPHPExtensions(w http.ResponseWriter, r *http.Request) {
@@ -195,11 +246,21 @@ func (s *Server) setPHPExtension(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "Invalid extension")
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{"version": body.Version, "handler": body.Handler, "extension": body.Extension, "enable": body.Enabled})
-	_, _ = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('php.extension','queued',?)`, payload)
+	job := map[string]any{"version": body.Version, "handler": body.Handler, "extension": body.Extension, "enable": body.Enabled}
+	node, ok := s.ownPHP(w, r, "php.extension:"+body.Version+"/"+body.Handler+"/"+body.Extension, "php.extension", job)
+	if !ok {
+		return
+	}
+	if node != 0 {
+		job["nodeId"] = node
+	}
+	if s.queueJob("php.extension", job) == 0 {
+		writeError(w, 500, "internal_error", "Could not queue the job")
+		return
+	}
 	// A server-wide change for every site on that version: who made it must be findable.
 	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "php.extension", "php", body.Version+"/"+body.Handler,
-		map[string]any{"extension": body.Extension, "enabled": body.Enabled})
+		onNode(r, map[string]any{"extension": body.Extension, "enabled": body.Enabled}))
 	writeJSON(w, 202, map[string]any{"status": "queued"})
 }
 

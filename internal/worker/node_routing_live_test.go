@@ -134,6 +134,50 @@ func TestNodeRoutingLive(t *testing.T) {
 	if own, other := took("php.configure", "200M"); own != 1 || other != 1 {
 		t.Errorf("php.configure: %d and %d calls, want 1 on each server", own, other)
 	}
+	// A server's own value goes to it alone, and the next common one leaves it out.
+	own := `,"nodeId":` + security.Itoa(second) + `}`
+	run("php.configure", `{"version":"8.3","handler":"fpm","ini":{"memory_limit":"300M"}`+own)
+	there("php.ini of one server", "php.configure", "300M")
+	run("php.extension", `{"version":"8.3","handler":"fpm","extension":"intl","enable":true`+own)
+	there("extension of one server", "php.extension", "intl")
+	run("ftp.settings", `{"maxClients":7,"maxPerIP":2,"passiveMin":30000,"passiveMax":30010,"banner":"zz"`+own)
+	there("FTP server of one server", "ftp.settings", `"maxClients":"7"`)
+	run("php.configure", `{"version":"8.3","handler":"fpm","ini":{"memory_limit":"210M"}}`)
+	run("ftp.settings", `{"maxClients":9,"maxPerIP":2,"passiveMin":30000,"passiveMax":30010,"banner":"zz"}`)
+	if v, ok, err := OwnValue(st, second, "ftp.settings"); !ok || err != nil || v["maxClients"] != "7" {
+		t.Errorf("the server's own FTP settings: %v %v %v", v, ok, err)
+	}
+	if err := ConfigureNodePHP(st, w.Agent, w.endpointOf(t, second), "8.3", "fpm"); err != nil {
+		t.Error(err)
+	}
+	mu.Lock()
+	calls = map[string][]string{}
+	mu.Unlock()
+	if err := ConfigureNodePHP(st, w.Agent, w.endpointOf(t, second), "8.3", "lsphp"); err != nil {
+		t.Error(err)
+	}
+	mu.Lock()
+	if last := calls["other"]; len(last) != 1 || !strings.Contains(last[0], "300M") || !strings.Contains(last[0], `"handler":"lsphp"`) {
+		t.Errorf("LiteSpeed's PHP on a server with its own PHP-FPM settings: %v", last)
+	}
+	calls = map[string][]string{}
+	mu.Unlock()
+	if err := ConfigureNodePHP(st, w.Agent, w.endpointOf(t, second), "8.3", "fpm"); err != nil {
+		t.Error(err)
+	}
+	mu.Lock()
+	for _, c := range calls["other"] {
+		if strings.Contains(c, "210M") || strings.Contains(c, `"maxClients":"9"`) {
+			t.Errorf("a common value reached a server with its own: %s", c)
+		}
+	}
+	if last := calls["other"]; len(last) != 1 || !strings.Contains(last[0], "300M") {
+		t.Errorf("a PHP version installed again did not get the server's own settings: %v", last)
+	}
+	calls = map[string][]string{}
+	mu.Unlock()
+	exec("DELETE FROM node_setting_servers WHERE node_id=? AND payload<>''", second)
+
 	run("php.configure", `{"version":"8.1","handler":"fpm","ini":{"memory_limit":"200M"}}`)
 	if own, other := took("php.configure", "200M"); own != 1 || other != 0 {
 		t.Errorf("php.configure of a version the other server lacks: %d and %d calls, want 1 and 0", own, other)
@@ -437,4 +481,12 @@ func importedArchives(t *testing.T, w *Worker, exec func(string, ...any) int64, 
 	if own, other := took("migration.transfer", ""); own != 0 || other != 0 {
 		t.Error("a transfer to a server that is gone was started elsewhere")
 	}
+}
+
+func (w *Worker) endpointOf(t *testing.T, node int64) (endpoint string) {
+	t.Helper()
+	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=?", node).Scan(&endpoint); err != nil {
+		t.Fatal(err)
+	}
+	return endpoint
 }

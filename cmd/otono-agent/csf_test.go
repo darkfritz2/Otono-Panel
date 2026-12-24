@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -252,5 +253,49 @@ func TestCSFUILive(t *testing.T) {
 	}
 	if _, err := csfUI(map[string]any{"remoteAddr": "x;id"}); err == nil {
 		t.Error("a bad address was accepted")
+	}
+}
+
+// The panel keeps its way into a server that runs CSF.
+func TestCSFPanelLines(t *testing.T) {
+	ips := []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")}
+	allow := "tcp|in|d=7443|s=%s"
+	first := csfPanelLines("# list\n198.51.100.7 # mine", allow, ips)
+	want := "# list\n198.51.100.7 # mine\ntcp|in|d=7443|s=192.0.2.1" + csfPanelMark + "\ntcp|in|d=7443|s=2001:db8::1" + csfPanelMark + "\n"
+	if first != want || csfPanelLines(first, allow, ips) != first {
+		t.Errorf("got %q", first)
+	}
+	if got := csfPanelLines(first, allow, ips[:1]); strings.Contains(got, "2001:db8") || !strings.Contains(got, "192.0.2.1") {
+		t.Errorf("an old address of the panel stays: %q", got)
+	}
+	rules := "-N ALLOWIN\n-A ALLOWIN -s 192.0.2.1/32 ! -i lo -p tcp -m tcp --dport 7443 -j ACCEPT\n-A ALLOWIN -s 192.0.2.10/32 ! -i lo -p tcp -m tcp --dport 22 -j ACCEPT"
+	if !csfPanelAllowed(rules, ips[0]) || csfPanelAllowed(rules, netip.MustParseAddr("192.0.2.10")) || csfPanelAllowed(rules, netip.MustParseAddr("192.0.2.11")) {
+		t.Error("the live rules are read wrong")
+	}
+
+	dir := t.TempDir()
+	oldRole, oldFile := roleFile, csfPanelFile
+	t.Cleanup(func() { roleFile, csfPanelFile = oldRole, oldFile })
+	roleFile, csfPanelFile = filepath.Join(dir, "role"), filepath.Join(dir, "panel")
+	_ = os.WriteFile(csfPanelFile, []byte("192.0.2.1\nnonsense|x\n"), 0o600)
+	if len(csfPanelAddresses()) != 0 || csfPanelCheck() != nil {
+		t.Error("the panel's own server has no panel elsewhere")
+	}
+	_ = os.WriteFile(roleFile, []byte("node\n"), 0o600)
+	if got := csfPanelAddresses(); len(got) != 1 || got[0] != ips[0] || csfPanelCheck() != nil {
+		t.Errorf("addresses: %v", got)
+	}
+	if !csfPanelLive(rules) || csfPanelLive("-N ALLOWIN") {
+		t.Error("the panel's way in, in the live rules")
+	}
+	rule := `rule family="ipv4" source address="%s" port port="7443" protocol="tcp" accept`
+	for source, want := range map[string]bool{"192.0.2.1": true, "192.0.2.1/32": true, "192.0.2.0/24": false, "198.51.100.9": false} {
+		if csfIsPanelRule(fmt.Sprintf(rule, source)) != want {
+			t.Errorf("a rule for %s: not %v", source, want)
+		}
+	}
+	_ = os.Remove(csfPanelFile)
+	if csfPanelCheck() == nil {
+		t.Error("CSF is allowed without a way in for the panel")
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+
+	"otonopanel/v3/internal/worker"
 )
 
 // Host access control: an ordered list of per-service allow/deny rules for client
@@ -24,8 +26,12 @@ type hostAccessRule struct {
 
 // hostAccessRules reads the saved rules.
 func (s *Server) hostAccessRules() []hostAccessRule {
-	rules := []hostAccessRule{}
 	raw, _ := s.Store.Setting(settingHostAccess, []any{}).([]any)
+	return readHostRules(raw)
+}
+
+func readHostRules(raw []any) []hostAccessRule {
+	rules := []hostAccessRule{}
 	for _, item := range raw {
 		entry, _ := item.(map[string]any)
 		rule := hostAccessRule{}
@@ -73,13 +79,29 @@ func hostAccessDenies(rules []hostAccessRule, service string, addr netip.Addr) b
 }
 
 // hostAccess: GET or PUT /api/security/host-access. The agent applies the rules first;
-// they are saved only when that worked.
+// they are saved only when that worked. With ?node= the rules are that server's own.
 func (s *Server) hostAccess(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		writeJSON(w, 200, map[string]any{"rules": s.hostAccessRules(), "services": []string{"all", "ssh", "ftp", "smtp", "pop3", "imap", "panel"}})
+		rules := s.hostAccessRules()
+		if s.ownValue(r) {
+			c, ok := s.chosenServer(w, r)
+			if !ok {
+				return
+			}
+			own, has, err := worker.OwnValue(s.Store, c.id, "security.hostaccess")
+			if err != nil {
+				writeError(w, 500, "internal_error", err.Error())
+				return
+			}
+			if has {
+				raw, _ := own["rules"].([]any)
+				rules = readHostRules(raw)
+			}
+		}
+		writeJSON(w, 200, map[string]any{"rules": rules, "services": []string{"all", "ssh", "ftp", "smtp", "pop3", "imap", "panel"}})
 		return
 	}
 	var body struct {
@@ -131,21 +153,19 @@ func (s *Server) hostAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	payload := []any{}
 	for _, rule := range rules {
-		payload = append(payload, map[string]any{"service": rule.Service, "address": rule.Address, "action": rule.Action})
-	}
-	if r.URL.Query().Get("node") != "" { // the page shows the panel's own list, not a server's
-		writeError(w, 409, "not_available", "These rules are the same on every server")
-		return
+		payload = append(payload, map[string]any{"service": rule.Service, "address": rule.Address, "action": rule.Action, "comment": rule.Comment}) // the agent does not use the comment
 	}
 	result, ok := s.setting(w, r, "security.hostaccess", "security.hostaccess", map[string]any{"rules": payload}, true)
 	if !ok {
 		return
 	}
-	if err := s.Store.SetSetting(settingHostAccess, rules); err != nil {
-		writeError(w, 500, "internal_error", err.Error())
-		return
+	if !s.ownValue(r) {
+		if err := s.Store.SetSetting(settingHostAccess, rules); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "security.hostaccess", "server", "", map[string]any{"rules": len(rules), "force": body.Force})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "security.hostaccess", "server", "", onNode(r, map[string]any{"rules": len(rules), "force": body.Force}))
 	result["rules"] = rules
 	writeJSON(w, 200, result)
 }

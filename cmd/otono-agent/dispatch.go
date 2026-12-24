@@ -478,6 +478,8 @@ func dispatch(req request) (map[string]any, error) {
 		return accountMeasure(req.Payload)
 	case "metrics.snapshot":
 		return metricsSnapshot(req.Payload)
+	case "mail.autoconfig":
+		return mailAutoconfig(req.Payload)
 	case "mail.tls": // status only: the certificates are chosen by name (mail_tls.go)
 		return mailTLSStatus()
 	case "mail.dkim":

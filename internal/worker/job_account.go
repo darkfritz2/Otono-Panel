@@ -105,7 +105,14 @@ func (w *Worker) jobAccountState(j *job) {
 		}
 	}
 	people, peopleErr := w.accountPeople(j.payload.AccountID)
-	result, err := w.Agent.Call(endpoint, op, agentPayload)
+	var result map[string]any
+	// Its server was replaced and does not answer: only the panel's records are left to delete.
+	gone := j.kind == "account.terminate" && w.serverGone(j.payload.AccountID)
+	if gone {
+		endpoint = ""
+	} else {
+		result, err = w.Agent.Call(endpoint, op, agentPayload)
+	}
 	if err != nil {
 		restore := j.payload.PreviousStatus
 		if restore == "" {
@@ -122,7 +129,10 @@ func (w *Worker) jobAccountState(j *job) {
 		return
 	}
 	action := map[string]string{"account.suspend": "lock", "account.unsuspend": "unlock", "account.terminate": "forget"}[j.kind]
-	lockJob := w.queueDatabaseLocks(j.payload.AccountID, action)
+	var lockJob int64
+	if !gone {
+		lockJob = w.queueDatabaseLocks(j.payload.AccountID, action)
+	}
 	switch j.kind {
 	case "account.suspend":
 		_, _ = w.Store.DB.Exec("UPDATE accounts SET status='suspended', suspended_at=UTC_TIMESTAMP(3) WHERE id=?", j.payload.AccountID)
@@ -147,7 +157,9 @@ func (w *Worker) jobAccountState(j *job) {
 			note = w.endPMA(people)
 		}
 	}
-	if text := w.databaseLocksNow(endpoint, j.payload.AccountID, action, lockJob); text != "" {
+	if gone {
+		note = strings.TrimPrefix(note+"; its server is gone: only the panel's records were deleted", "; ")
+	} else if text := w.databaseLocksNow(endpoint, j.payload.AccountID, action, lockJob); text != "" {
 		note = strings.TrimPrefix(note+"; "+text, "; ")
 	}
 	_ = w.Store.Audit(0, "system", j.kind+".applied", "account", strconv.FormatInt(j.payload.AccountID, 10), result)
@@ -173,6 +185,16 @@ func (w *Worker) jobAccountState(j *job) {
 		notify.Admin(w.Store.DB, "account_terminated", "account "+username+" terminated", "Account "+username+" ("+domain+") was terminated.")
 	}
 	j.finish("completed", note)
+}
+
+// serverGone reports whether an account is on a server that was replaced and does not answer.
+func (w *Worker) serverGone(accountID int64) bool {
+	var endpoint string
+	if w.Store.DB.QueryRow("SELECT n.endpoint FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=? AND n.replaced_by IS NOT NULL AND n.is_local=0 AND n.status='offline'", accountID).Scan(&endpoint) != nil {
+		return false
+	}
+	_, err := w.Agent.Call(endpoint, "node.ping", map[string]any{})
+	return err != nil
 }
 
 // addTerminateScope adds to the agent's payload the sites and zones that go with the account
@@ -726,11 +748,16 @@ func (w *Worker) applyResources(accountID int64, sites bool) error {
 
 // terminateServices removes the account's FTP users, databases and mail domains, which
 // live outside the home directory and would otherwise keep working after termination.
-// Rows whose agent call fails are kept so an admin can retry; the errors are returned.
+// Rows whose agent call fails are kept so an admin can retry; the errors are returned. An empty
+// endpoint is a server that is gone: only the rows go.
 func (w *Worker) terminateServices(endpoint string, accountID int64) []string {
 	items, errs := w.accountServices(accountID)
 	kept := map[string]bool{} // main users that had rights on another database too
 	for _, it := range items {
+		if endpoint == "" {
+			_, _ = w.Store.DB.Exec(it.del, it.ID)
+			continue
+		}
 		result, err := w.Agent.Call(endpoint, it.Op, it.Payload)
 		if err != nil {
 			errs = append(errs, it.Op+": "+err.Error())

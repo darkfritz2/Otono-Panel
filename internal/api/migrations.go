@@ -400,12 +400,14 @@ func (s *Server) reservedUsername(username string) bool {
 		return true
 	}
 	// The old name of a renamed account (migration 087), or another account's database user. An account that
-	// came from cPanel may have a database user named like itself.
+	// came from cPanel may have a database user named like itself, and names with the first 8 characters of
+	// its own: a new account with just those would own them (agent databaseUserOf).
 	var taken int
 	err := s.Store.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM account_former_names WHERE username=?)
 		+(SELECT COUNT(*) FROM (SELECT account_id,username FROM account_databases UNION ALL SELECT account_id,name FROM account_databases
 			UNION ALL SELECT account_id,username FROM account_database_users UNION ALL SELECT account_id,db_user FROM app_services) d
-			JOIN accounts a ON a.id=d.account_id WHERE d.username=? AND a.username<>d.username)`, username, username).Scan(&taken)
+			JOIN accounts a ON a.id=d.account_id WHERE d.username=? AND a.username<>d.username
+				OR CHAR_LENGTH(?)=8 AND CHAR_LENGTH(a.username)>8 AND LEFT(a.username,8)=? AND LEFT(d.username,9)=CONCAT(?,'_'))`, username, username, username, username, username).Scan(&taken)
 	return err != nil || taken > 0
 }
 

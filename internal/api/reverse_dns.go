@@ -1,7 +1,9 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/mail"
@@ -66,20 +68,31 @@ func (s *Server) reverseZoneByID(id int64) (reverseZoneRow, error) {
 
 // applyReverseZone bumps the serial and writes the zone through the local agent.
 func (s *Server) applyReverseZone(w http.ResponseWriter, id int64) (map[string]any, bool) {
-	if _, err := s.Store.DB.Exec("UPDATE reverse_zones SET serial=serial+1 WHERE id=?", id); err != nil {
+	payload, err := s.reverseZonePayload(id)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, 404, "not_found", "Zone not found")
+		return nil, false
+	}
+	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return nil, false
 	}
+	return s.serverCall(w, "dns.apply", payload)
+}
+
+// reverseZonePayload bumps the serial and is what the agent writes the zone from.
+func (s *Server) reverseZonePayload(id int64) (map[string]any, error) {
+	if _, err := s.Store.DB.Exec("UPDATE reverse_zones SET serial=serial+1 WHERE id=?", id); err != nil {
+		return nil, err
+	}
 	z, err := s.reverseZoneByID(id)
 	if err != nil {
-		writeError(w, 404, "not_found", "Zone not found")
-		return nil, false
+		return nil, err
 	}
 	records := []map[string]any{{"name": "@", "type": "NS", "content": z.primaryNS, "ttl": store.DefaultDNSTTL}}
 	rows, err := s.Store.DB.Query("SELECT address,ptr FROM reverse_records WHERE zone_id=? ORDER BY id", id)
 	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
-		return nil, false
+		return nil, err
 	}
 	for rows.Next() {
 		var address, ptr string
@@ -94,7 +107,7 @@ func (s *Server) applyReverseZone(w http.ResponseWriter, id int64) (map[string]a
 		records = append(records, map[string]any{"name": name, "type": "PTR", "content": ptr, "ttl": store.DefaultDNSTTL})
 	}
 	rows.Close()
-	return s.serverCall(w, "dns.apply", map[string]any{"domain": z.zone, "primaryNs": z.primaryNS, "adminEmail": z.adminEmail, "serial": z.serial, "records": records, "reverse": true})
+	return map[string]any{"domain": z.zone, "primaryNs": z.primaryNS, "adminEmail": z.adminEmail, "serial": z.serial, "records": records, "reverse": true}, nil
 }
 
 func (s *Server) reverseZones(w http.ResponseWriter, r *http.Request) {

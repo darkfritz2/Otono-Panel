@@ -3,7 +3,9 @@
 package worker
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -37,18 +39,15 @@ func (w *Worker) jobBackupFetch(j *job) {
 		fail(err.Error())
 		return
 	}
-	var cfg map[string]any
-	_ = json.Unmarshal(config, &cfg)
-	sec, err := security.OpenDestination(secret)
-	if err != nil {
-		fail("the destination's login does not open: " + err.Error())
-		return
-	}
 	_, _ = w.Store.DB.Exec("UPDATE migrations SET status='running',progress=5,message='fetching the backup from the destination' WHERE id=?", id)
-	call := map[string]any{"action": "fetch", "type": typ, "config": cfg, "secret": sec, "name": path.Base(name)}
 	var accountID, node int64 // node 0: the panel's own server
 	var domain, own string
 	known := w.Store.DB.QueryRow("SELECT a.id,a.domain,IF(n.is_local=1,0,n.id),n.endpoint FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.username=? AND a.status<>'terminated'", username).Scan(&accountID, &domain, &node, &own) == nil
+	call, err := w.fetchCall(typ, config, secret, path.Base(name), j.payload.DestinationID)
+	if err != nil {
+		fail(err.Error())
+		return
+	}
 	var result map[string]any
 	if node != 0 {
 		// The account's server first: it encrypted the backup with its own key, and nothing has to
@@ -93,6 +92,92 @@ func (w *Worker) jobBackupFetch(j *job) {
 		return
 	}
 	j.done()
+}
+
+// fetchCall is the agent call that fetches an archive from a destination. The panel's copy of the key
+// an encrypted one was made with opens it on any server; without a copy the server tries its own.
+func (w *Worker) fetchCall(typ string, config, secret []byte, name string, destination int64) (map[string]any, error) {
+	var cfg map[string]any
+	_ = json.Unmarshal(config, &cfg)
+	sec, err := security.OpenDestination(secret)
+	if err != nil {
+		return nil, fmt.Errorf("the destination's login does not open: %w", err)
+	}
+	call := map[string]any{"action": "fetch", "type": typ, "config": cfg, "secret": sec, "name": name}
+	if strings.HasSuffix(name, ".enc") {
+		var sealed string
+		err := w.Store.DB.QueryRow(`SELECT k.backup_key FROM backup_uploads u JOIN backup_keys k ON k.id=u.key_id
+			WHERE u.destination_id=? AND SUBSTRING_INDEX(u.remote_path,'/',-1)=? ORDER BY u.id DESC LIMIT 1`, destination, name).Scan(&sealed)
+		if errors.Is(err, sql.ErrNoRows) {
+			return call, nil
+		}
+		if err == nil {
+			call["backupKey"], err = security.OpenNodeKey(sealed)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the panel's copy of the backup key: %w", err)
+		}
+	}
+	return call, nil
+}
+
+// keepBackupKey keeps a sealed copy of the key a server encrypted an upload with, and notes it on the
+// upload. A server that was installed again has a new key: its older copies stay, for the archives
+// made with them. The panel's own server's key is in the panel backup.
+func (w *Worker) keepBackupKey(endpoint string, upload int64) error {
+	var node int64
+	err := w.Store.DB.QueryRow("SELECT id FROM nodes WHERE endpoint=? AND is_local=0", endpoint).Scan(&node)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	result, err := w.Agent.Call(endpoint, "backup.destination", map[string]any{"action": "key"})
+	if err != nil {
+		return err
+	}
+	key, _ := result["key"].(string)
+	if key == "" {
+		return errors.New("the server gave no key")
+	}
+	rows, err := w.Store.DB.Query("SELECT id,backup_key FROM backup_keys WHERE node_id=? ORDER BY id", node)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var id, others int64
+	for rows.Next() {
+		var had int64
+		var sealed string
+		if err := rows.Scan(&had, &sealed); err != nil {
+			return err
+		}
+		if text, err := security.OpenNodeKey(sealed); err == nil && text == key {
+			id = had
+		} else {
+			others++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if id == 0 {
+		res, err := w.Store.DB.Exec("INSERT INTO backup_keys(node_id,backup_key) VALUES (?,?)", node, security.SealNodeKey(key))
+		if err != nil {
+			return err
+		}
+		id, _ = res.LastInsertId()
+		if others == 0 {
+			// Its uploads from before the panel kept keys were made with this one.
+			if _, err := w.Store.DB.Exec(`UPDATE backup_uploads u JOIN backups b ON b.id=u.backup_id SET u.key_id=?
+				WHERE u.key_id IS NULL AND u.status='completed' AND u.remote_path LIKE '%.enc' AND b.node_id=?`, id, node); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = w.Store.DB.Exec("UPDATE backup_uploads SET key_id=? WHERE id=?", id, upload)
+	return err
 }
 
 // dropFetched removes an archive from this server once it is restored. One the administrator

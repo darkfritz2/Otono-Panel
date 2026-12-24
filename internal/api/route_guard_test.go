@@ -212,7 +212,11 @@ func TestAdminOnlyPrefixes(t *testing.T) {
 func TestCSFFrameKey(t *testing.T) {
 	a := &session{TokenHash: strings.Repeat("ab", 32), CSRF: "one"}
 	b := &session{TokenHash: a.TokenHash, CSRF: "two"}
-	if !csfFrameKeyRE.MatchString(csfFrameKey(a)) || csfFrameKey(a) == csfFrameKey(b) || !strings.HasPrefix(csfFrameKey(a), a.TokenHash+".") {
-		t.Errorf("%s %s", csfFrameKey(a), csfFrameKey(b))
+	if !csfFrameKeyRE.MatchString(csfFrameKey(a, 3)) || csfFrameKey(a, 3) == csfFrameKey(b, 3) || !strings.HasPrefix(csfFrameKey(a, 3), a.TokenHash+".") {
+		t.Errorf("%s %s", csfFrameKey(a, 3), csfFrameKey(b, 3))
+	}
+	// The key of one server does not open another one's CSF.
+	if csfFrameNode(csfFrameKey(a, 3)) != "3" || strings.TrimSuffix(csfFrameKey(a, 3), "3")+"4" == csfFrameKey(a, 4) {
+		t.Error("the server of the key can be changed")
 	}
 }

@@ -92,6 +92,9 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID            int64 `json:"id"`
 		Role, Address string
+		// Password: the server is gone and the same machine was installed again, empty. Its accounts are
+		// then restored from their uploaded backups (Backups, Restore from destination).
+		Password string
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body)
 	if body.Role != store.DNSRole {
@@ -152,6 +155,10 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 		_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes").Scan(&count)
 		for try := 1; ; try++ {
 			nodeName = fmt.Sprintf("node-%d", count+try)
+			var keys int // of a server that was renamed since
+			if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes WHERE key_name=?", nodeName).Scan(&keys); err == nil && keys > 0 {
+				continue
+			}
 			res, err := s.Store.DB.Exec(`INSERT INTO nodes(name,hostname,role,address,new_accounts,endpoint,fingerprint,hmac_key,status,is_local,join_token_hash,join_expires_at,join_step)
 				VALUES (?,'',?,?,?,?,'','','joining',0,?,DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 HOUR),'Waiting for the command to run on the new server')`, nodeName, body.Role, body.Address, body.Role != store.DNSRole, "joining://"+nodeName, hash)
 			if err == nil {
@@ -172,11 +179,18 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		// Not for a server that holds accounts or backups: a new certificate request would hand their
-		// server to whoever runs the command.
-		res, err := s.Store.DB.Exec(`UPDATE nodes SET join_token_hash=?, join_expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 HOUR), joined_at=NULL, status='joining',
+		// server to whoever runs the command. The owner's password says that it is gone.
+		if body.Password != "" {
+			if _, ok := s.lostServer(w, body.ID); !ok || !s.confirmPassword(w, r, currentUser(r), body.Password) {
+				return
+			}
+		}
+		// It stays offline, not joining: it is still asked, so that the old installation can come back,
+		// and it can still be replaced or removed.
+		res, err := s.Store.DB.Exec(`UPDATE nodes SET join_token_hash=?, join_expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 HOUR), joined_at=NULL, status=IF(?,'offline','joining'),
 			join_step='Waiting for the command to run on the new server'
-			WHERE id=? AND is_local=0 AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.node_id=nodes.id)
-			AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.node_id=nodes.id)`, hash, body.ID)
+			WHERE id=? AND is_local=0 AND (? OR NOT EXISTS (SELECT 1 FROM accounts a WHERE a.node_id=nodes.id)
+			AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.node_id=nodes.id))`, hash, body.Password != "", body.ID, body.Password != "")
 		if err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
@@ -199,6 +213,7 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 type joining struct {
 	id     int64
 	name   string
+	key    string // the name its keys are filed under
 	joined bool
 	token  string // its hash: a newer command ends the older one also in the middle of a request
 }
@@ -218,8 +233,8 @@ func (s *Server) joiningNode(w http.ResponseWriter, r *http.Request) (joining, b
 	if raw, err := hex.DecodeString(token); err == nil && len(raw) == 32 {
 		sum := sha256.Sum256([]byte(token))
 		node.token = hex.EncodeToString(sum[:])
-		err = s.Store.DB.QueryRow("SELECT id,name,joined_at IS NOT NULL FROM nodes WHERE join_token_hash=? AND join_expires_at>UTC_TIMESTAMP(3) AND is_local=0",
-			node.token).Scan(&node.id, &node.name, &node.joined)
+		err = s.Store.DB.QueryRow("SELECT id,name,"+store.NodeKeyName+",joined_at IS NOT NULL FROM nodes WHERE join_token_hash=? AND join_expires_at>UTC_TIMESTAMP(3) AND is_local=0",
+			node.token).Scan(&node.id, &node.name, &node.key, &node.joined)
 		if err == nil {
 			return node, true
 		}
@@ -330,6 +345,18 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	} else {
 		hostname = address
 	}
+	// The accounts of a server that is installed again have its address in their DNS records. Another
+	// machine is another server.
+	var had string
+	var holds int
+	if err := s.Store.DB.QueryRow("SELECT address,(SELECT COUNT(*) FROM accounts a WHERE a.node_id=nodes.id) FROM nodes WHERE id=? AND hostname<>''", node.id).Scan(&had, &holds); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if holds > 0 && had != "" && had != address {
+		writeError(w, 409, "conflict", fmt.Sprintf("This command is for the server %s (%s), which holds %d accounts, and this machine is %s. Run it at the old address, or add this machine as a new server and press Replace on the old one", node.name, had, holds, address))
+		return
+	}
 	// One request per command: a second one would replace the key the panel trusts.
 	res, err := s.Store.DB.Exec("UPDATE nodes SET joined_at=UTC_TIMESTAMP(3) WHERE id=? AND joined_at IS NULL AND join_token_hash=?", node.id, node.token)
 	if err != nil {
@@ -348,10 +375,10 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	// installed again takes the place of its old row; one that holds accounts is not replaced.
 	nodeEndpoint := "tls://" + net.JoinHostPort(address, "7443")
 	var oldID int64
-	var oldName string
+	var oldName, oldKey string
 	var oldAccounts, oldBackups int
-	err = s.Store.DB.QueryRow(`SELECT n.id,n.name,(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id),(SELECT COUNT(*) FROM backups b WHERE b.node_id=n.id)
-		FROM nodes n WHERE n.endpoint=? AND n.id<>?`, nodeEndpoint, node.id).Scan(&oldID, &oldName, &oldAccounts, &oldBackups)
+	err = s.Store.DB.QueryRow(`SELECT id,name,`+store.NodeKeyName+`,(SELECT COUNT(*) FROM accounts a WHERE a.node_id=nodes.id),(SELECT COUNT(*) FROM backups b WHERE b.node_id=nodes.id)
+		FROM nodes WHERE endpoint=? AND id<>?`, nodeEndpoint, node.id).Scan(&oldID, &oldName, &oldKey, &oldAccounts, &oldBackups)
 	if err == nil {
 		// Its backups count too: their rows find their files through the server's entry.
 		if oldAccounts+oldBackups > 0 {
@@ -367,7 +394,7 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 		fail(500, "internal_error", err.Error())
 		return
 	}
-	signed, err := s.Agent.Call(endpoint, "node.sign", map[string]any{"name": node.name, "csr": body.CSR, "dns": dns, "ips": []any{address}})
+	signed, err := s.Agent.Call(endpoint, "node.sign", map[string]any{"name": node.key, "csr": body.CSR, "dns": dns, "ips": []any{address}})
 	if err != nil {
 		fail(400, "csr_refused", "The certificate request was not accepted: "+err.Error())
 		return
@@ -397,12 +424,12 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 			fail(409, "conflict", fmt.Sprintf("This machine (%s) is the server %s in the panel already: remove that server on the Servers page first", address, oldName))
 			return
 		}
-		s.forgetNode(oldName)
+		s.forgetNode(oldKey)
 	}
 	var before string
 	_ = s.Store.DB.QueryRow("SELECT address FROM nodes WHERE id=? AND role=?", node.id, store.DNSRole).Scan(&before)
 	res, err = s.Store.DB.Exec(`UPDATE nodes SET agent_ca=?,agent_client_cert=?,agent_client_key=?,cert_fingerprint=?,cert_expires_at=?,
-		endpoint=?,hostname=?,address=?,status='unknown',join_step='Certificate issued; waiting for the server to answer' WHERE id=? AND join_token_hash=?`,
+		endpoint=?,hostname=?,address=?,status='unknown',replaced_by=NULL,join_step='Certificate issued; waiting for the server to answer' WHERE id=? AND join_token_hash=?`,
 		ca, clientCert, security.SealNodeKey(clientKey), fingerprint, expires.UTC(), nodeEndpoint, hostname, address, node.id, node.token)
 	if err != nil {
 		fail(500, "internal_error", err.Error())
@@ -411,6 +438,10 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		writeError(w, 409, "conflict", "A newer command was made for this server meanwhile: use that one")
 		return
+	}
+	// Installed again, so the accounts that came back elsewhere are not on it any more: nothing to close.
+	if _, err := s.Store.DB.Exec("UPDATE account_transfers SET status='forgotten',undo_state=JSON_SET(COALESCE(undo_state,'{}'),'$.closed',TRUE) WHERE from_node=? AND upload_id IS NOT NULL AND status IN ('moved','forgotten')", node.id); err != nil {
+		log.Printf("old copies on server %s: %v", node.name, err)
 	}
 	if err := s.replacePlannedDNS(before, address); err != nil {
 		log.Printf("planned DNS server %s, now %s: %v", before, address, err)
@@ -611,6 +642,9 @@ func (s *Server) checkNodes(misses map[int64]int) {
 			delete(misses, id) // a server that was removed
 		}
 	}
+	if endpoint, err := s.localEndpoint(); err == nil && !s.Store.PanelOnly() {
+		go s.sendMailPanel(0, endpoint)
+	}
 	// All at once: a server that does not answer must not hold up the others' check
 	// (node.ping gives up after 10 seconds, agent callDeadline).
 	answers := map[int64]bool{}
@@ -623,6 +657,9 @@ func (s *Server) checkNodes(misses map[int64]int) {
 			_, err := s.Agent.Call(endpoint, "node.ping", map[string]any{})
 			if err == nil {
 				s.nodeVersion(id, endpoint)
+				go s.sendMailPanel(id, endpoint) // it reloads the web server: the check does not wait
+			} else {
+				mailPanelSent.Delete(id) // it may come back newly installed
 			}
 			mu.Lock()
 			answers[id] = err == nil

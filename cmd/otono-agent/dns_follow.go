@@ -66,6 +66,17 @@ func keepFollowed(sources []followSource, zones string) []followSource {
 	return sources
 }
 
+// followAction is how named takes the new list. BIND 9.18.33 ends with a failed assertion (view.c,
+// zonetable) seconds after a reload that takes a catalog away; a restart is over in a second.
+func followAction(before, after string) string {
+	for _, m := range followedRE.FindAllStringSubmatch(before, -1) {
+		if !strings.Contains(after, `zone "`+m[1]+`" `) {
+			return "restart"
+		}
+	}
+	return "reload"
+}
+
 // followConf renders the two files.
 func followConf(sources []followSource) (options, zones string) {
 	if len(sources) == 0 {
@@ -138,19 +149,23 @@ func dnsClusterFollow(payload map[string]any) (map[string]any, error) {
 		}
 		return writeNamedConf(conf)
 	}
+	action := followAction(string(oldZones), zones)
 	if err = write([]byte(options), []byte(zones), []byte(conf)); err == nil {
 		// Also refuses a second catalog-zones, one that the administrator wrote.
 		if out, checkErr := exec.Command("named-checkconf").CombinedOutput(); checkErr != nil {
 			err = fmt.Errorf("named-checkconf: %s", strings.TrimSpace(string(out)))
-		} else if out, reloadErr := exec.Command("systemctl", "reload", "named").CombinedOutput(); reloadErr != nil {
-			err = fmt.Errorf("reload named: %s", strings.TrimSpace(string(out)))
+		} else if out, reloadErr := exec.Command("systemctl", action, "named").CombinedOutput(); reloadErr != nil {
+			err = fmt.Errorf("%s named: %s", action, strings.TrimSpace(string(out)))
 		}
 	}
 	if err != nil {
 		if back := write(oldOptions, oldZones, oldConf); back != nil {
 			return nil, fmt.Errorf("%w; and named.conf could not be put back: %v", err, back)
 		}
-		_ = exec.Command("systemctl", "reload", "named").Run()
+		if action == "reload" {
+			action = followAction(zones, string(oldZones))
+		}
+		_ = exec.Command("systemctl", action, "named").Run()
 		return nil, err
 	}
 	return result, nil

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/user"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -359,7 +360,7 @@ func cpDatabaseUsers(source, username string, created []string) (primary map[str
 		if u.hash == "" || len(dbs) == 0 {
 			continue
 		}
-		if (name != username && !strings.HasPrefix(name, username+"_")) || !databaseIdent(name) || len(name) > 80 {
+		if !databaseUserOf(username, name) || !databaseIdent(name) || len(name) > 80 {
 			skipped = append(skipped, "database user "+name+" (not of this account)")
 			continue
 		}
@@ -424,13 +425,30 @@ func cpDatabaseUsers(source, username string, created []string) (primary map[str
 	return primary, extra, skipped
 }
 
+// localUserExists is replaced in tests.
+var localUserExists = func(name string) bool {
+	_, err := user.Lookup(name)
+	return err == nil
+}
+
+// databaseUserOf reports whether a database user is named after an account: "<account>",
+// "<account>_x", or the form cPanel gives an account with a longer name, "<first 8 characters>_x".
+// That one could also be of an account whose whole name is those 8 characters: while there is one
+// on this server, it is that account's.
+func databaseUserOf(account, name string) bool {
+	if name == account || strings.HasPrefix(name, account+"_") {
+		return true
+	}
+	return len(account) > 8 && strings.HasPrefix(name, account[:8]+"_") && !localUserExists(account[:8])
+}
+
 // databaseUserDelete is the database.user.delete operation: it drops a MariaDB user an
 // import created beyond the one per database (account termination).
 func databaseUserDelete(payload map[string]any) (map[string]any, error) {
 	name := str(payload, "username")
 	account := str(payload, "account")
 	// Only a user of this account: a tampered row must not drop root or another account's user.
-	if !usernameRE.MatchString(account) || !databaseIdent(name) || len(name) > 80 || (name != account && !strings.HasPrefix(name, account+"_")) {
+	if !usernameRE.MatchString(account) || !databaseIdent(name) || len(name) > 80 || !databaseUserOf(account, name) {
 		return nil, fmt.Errorf("invalid database user")
 	}
 	if err := dropDBUser(name); err != nil {

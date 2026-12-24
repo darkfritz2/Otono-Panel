@@ -477,9 +477,9 @@ func importArchiveDatabases(source, otonoAccount string, ownedDatabases []string
 		// Never a system schema or a database that exists already (it may be another
 		// account's): CREATE DATABASE IF NOT EXISTS would import into it.
 		sqlPath := filepath.Join(source, "mysql", entry.Name())
-		// The panel's databases are named <account> or <account>_<name>; a dump under
+		// The panel's databases are named after the account (databaseUserOf); a dump under
 		// another name in its own backup is not this account's to create.
-		if otonoAccount != "" && db != otonoAccount && !strings.HasPrefix(db, otonoAccount+"_") {
+		if otonoAccount != "" && !databaseUserOf(otonoAccount, db) {
 			result.skipped = append(result.skipped, db)
 			continue
 		}

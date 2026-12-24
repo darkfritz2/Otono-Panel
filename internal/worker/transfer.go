@@ -27,14 +27,21 @@ type transfer struct {
 	fromIP, toIP, engine, status    string
 	from, to, fromName              string // the agents, and the old server's name
 	moveDNS                         bool
+	upload                          int64 // the backup to restore from, when the old server is gone (lost)
 	undo                            transferUndo
 	cleanup                         transferCleanup
 }
 
+// lost: the old server is gone for good (api/node_replace.go). The account comes from its last
+// uploaded backup, and nothing is asked of the old server.
+func (t *transfer) lost() bool { return t.upload != 0 }
+
 // transferUndo is what a failed move puts back.
 type transferUndo struct {
-	Switched bool             `json:"switched"` // the panel's records point to the new server
-	Target   bool             `json:"target"`   // the new server may have a part of the account
+	Status   string           `json:"status,omitempty"` // lost: the account's state before, when not active
+	Closed   bool             `json:"closed,omitempty"` // lost: the old server came back and its copy was closed
+	Switched bool             `json:"switched"`         // the panel's records point to the new server
+	Target   bool             `json:"target"`           // the new server may have a part of the account
 	Engines  map[int64]string `json:"engines"`
 	Records  []transferRecord `json:"records"`
 	Zones    map[int64]int64  `json:"zones"` // moved with the account, and the server each was on
@@ -58,10 +65,10 @@ type transferCleanup struct {
 func (w *Worker) loadTransfer(id int64) (*transfer, error) {
 	t := &transfer{}
 	var undo, cleanup []byte
-	err := w.Store.DB.QueryRow(`SELECT t.id,t.account_id,t.from_node,t.to_node,t.username,t.home_dir,a.domain,t.from_ip,t.to_ip,t.engine,t.status,t.move_dns,
+	err := w.Store.DB.QueryRow(`SELECT t.id,t.account_id,t.from_node,t.to_node,t.username,t.home_dir,a.domain,t.from_ip,t.to_ip,t.engine,t.status,t.move_dns,COALESCE(t.upload_id,0),
 		f.endpoint,n.endpoint,f.name,COALESCE(t.undo_state,'{}'),COALESCE(t.cleanup,'{}')
 		FROM account_transfers t JOIN accounts a ON a.id=t.account_id JOIN nodes f ON f.id=t.from_node JOIN nodes n ON n.id=t.to_node WHERE t.id=?`, id).Scan(
-		&t.id, &t.accountID, &t.fromNode, &t.toNode, &t.username, &t.home, &t.domain, &t.fromIP, &t.toIP, &t.engine, &t.status, &t.moveDNS,
+		&t.id, &t.accountID, &t.fromNode, &t.toNode, &t.username, &t.home, &t.domain, &t.fromIP, &t.toIP, &t.engine, &t.status, &t.moveDNS, &t.upload,
 		&t.from, &t.to, &t.fromName, &undo, &cleanup)
 	if err == nil {
 		err = errors.Join(json.Unmarshal(undo, &t.undo), json.Unmarshal(cleanup, &t.cleanup))
@@ -81,7 +88,7 @@ func (w *Worker) jobAccountTransfer(j *job) {
 	}
 	notes, err := w.transferAccount(j, t)
 	if err != nil {
-		j.log.step("going back to the old server")
+		j.log.step("putting the panel's records back")
 		message := err.Error()
 		if left := w.undoTransfer(t, message); left != "" {
 			message += ". " + left
@@ -96,6 +103,12 @@ func (w *Worker) jobAccountTransfer(j *job) {
 
 // transferAccount does the move; notes name what the owner or the administrator has to look at.
 func (w *Worker) transferAccount(j *job, t *transfer) (notes []string, err error) {
+	if t.lost() {
+		// It may have come back since the move was asked for: its files are newer than the backup.
+		if _, err := w.Agent.Call(t.from, "node.ping", map[string]any{}); err == nil {
+			return nil, fmt.Errorf("the server %s answers again: nothing was restored over its accounts. Take it back into use under Servers, or move the account from it", t.fromName)
+		}
+	}
 	// What the old copy is made of, now: afterwards the records belong to the new server.
 	t.cleanup.Terminate = map[string]any{"username": t.username, "homeDir": t.home, "domain": t.domain}
 	if err := w.addTerminateScope(t.cleanup.Terminate, t.accountID, t.domain, !t.moveDNS, false); err != nil {
@@ -130,58 +143,12 @@ func (w *Worker) transferAccount(j *job, t *transfer) (notes []string, err error
 		return nil, err
 	}
 
-	j.log.step("closing the account on %s", t.fromName)
-	people, _ := w.accountPeople(t.accountID)
-	if _, err := w.Agent.Call(t.from, "account.suspend", map[string]any{"username": t.username, "homeDir": t.home, "domain": t.domain, "mailDomains": mailDomains}); err != nil {
-		return nil, err
+	var copied string
+	if t.lost() {
+		copied, err = w.fetchLost(j, t)
+	} else {
+		copied, notes, err = w.copyFromOld(j, t, mailDomains)
 	}
-	// Nothing may write to the databases once they are copied.
-	if err := w.databaseLocks(t.from, t.accountID, "lock"); err != nil {
-		return nil, fmt.Errorf("database users: %w", err)
-	}
-	if note := w.endPMA(people); note != "" {
-		notes = append(notes, note)
-	}
-	w.showMovingPage(t)
-
-	request, err := w.backupRequest(t.accountID, t.from, t.username, t.home)
-	if err != nil {
-		return nil, err
-	}
-	previous := ""
-	_ = w.Store.DB.QueryRow(previousSnapshotSQL, t.accountID).Scan(&previous)
-	request["incremental"], request["previousPath"], request["compressed"], request["ioPriority"] = previous != "", previous, true, w.Store.TweakString("system.background_io")
-	request["ownBackups"] = true // ~/backups/backup-*: deleted with the old copy
-	// Compressed: the archive goes over the network twice, to the panel and from it.
-	saved, err := w.Agent.Call(t.from, "backup.create", request)
-	if err != nil {
-		return nil, fmt.Errorf("copy of the account: %w", err)
-	}
-	snapshot, _ := saved["path"].(string)
-	archive, _ := saved["archivePath"].(string)
-	// For a move cut off by a panel restart, where nothing deferred runs.
-	t.undo.Copies = []string{snapshot, archive}
-	if raw, err := json.Marshal(t.undo); err == nil {
-		_, _ = w.Store.DB.Exec("UPDATE account_transfers SET undo_state=? WHERE id=?", raw, t.id)
-	}
-	defer func() {
-		if _, err := w.Agent.Call(t.from, "backup.prune", map[string]any{"paths": []any{snapshot, archive}}); err != nil {
-			log.Printf("transfer %d: the copy on the old server stays: %v", t.id, err)
-		}
-	}()
-	if archive == "" {
-		return nil, errors.New("the old server made no archive of the account")
-	}
-	if warning, _ := saved["warning"].(string); warning != "" {
-		// The old copy is deleted later, and with it the only copy of these files.
-		return nil, errors.New("not everything can be moved; delete these files or give them to the account, or try again when they only vanished meanwhile: " + warning)
-	}
-	copied, err := w.copyArchive(t.from, t.to, archive, t.username, func(step string, percent int) {
-		jobActive(j.id, 0)
-		if percent%5 == 0 {
-			j.log.agentLines([]string{time.Now().Format("15:04:05") + " " + step}, percent)
-		}
-	})
 	if err != nil {
 		return nil, err
 	}
@@ -233,11 +200,105 @@ func (w *Worker) transferAccount(j *job, t *transfer) (notes []string, err error
 	if _, err := tx.Exec("UPDATE accounts SET status='active',updated_at=UTC_TIMESTAMP(3) WHERE id=? AND status='transferring'", t.accountID); err != nil {
 		return nil, err
 	}
+	if t.lost() {
+		// An older copy on a third server sends its mail to where the account is now.
+		if _, err := tx.Exec("UPDATE account_transfers SET to_node=? WHERE account_id=? AND to_node=? AND status='moved' AND id<>?", t.toNode, t.accountID, t.fromNode, t.id); err != nil {
+			return nil, err
+		}
+		if t.undo.Status == "suspended" {
+			if _, err := tx.Exec("INSERT INTO jobs(type,status,payload) VALUES ('account.suspend','queued',JSON_OBJECT('accountId',?,'previousStatus','active','quiet',TRUE))", t.accountID); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	w.queueSenderIPs(false)
 	return notes, nil // the mail kept meanwhile follows with the next forwardHeldMail
+}
+
+// copyFromOld closes the account on its old server and copies it, as an archive, to the new one.
+func (w *Worker) copyFromOld(j *job, t *transfer, mailDomains []any) (copied string, notes []string, err error) {
+	j.log.step("closing the account on %s", t.fromName)
+	people, _ := w.accountPeople(t.accountID)
+	if _, err := w.Agent.Call(t.from, "account.suspend", map[string]any{"username": t.username, "homeDir": t.home, "domain": t.domain, "mailDomains": mailDomains}); err != nil {
+		return "", nil, err
+	}
+	// Nothing may write to the databases once they are copied.
+	if err := w.databaseLocks(t.from, t.accountID, "lock"); err != nil {
+		return "", nil, fmt.Errorf("database users: %w", err)
+	}
+	if note := w.endPMA(people); note != "" {
+		notes = append(notes, note)
+	}
+	w.showMovingPage(t)
+
+	request, err := w.backupRequest(t.accountID, t.from, t.username, t.home)
+	if err != nil {
+		return "", nil, err
+	}
+	previous := ""
+	_ = w.Store.DB.QueryRow(previousSnapshotSQL, t.accountID).Scan(&previous)
+	request["incremental"], request["previousPath"], request["compressed"], request["ioPriority"] = previous != "", previous, true, w.Store.TweakString("system.background_io")
+	request["ownBackups"] = true // ~/backups/backup-*: deleted with the old copy
+	// Compressed: the archive goes over the network twice, to the panel and from it.
+	saved, err := w.Agent.Call(t.from, "backup.create", request)
+	if err != nil {
+		return "", nil, fmt.Errorf("copy of the account: %w", err)
+	}
+	snapshot, _ := saved["path"].(string)
+	archive, _ := saved["archivePath"].(string)
+	// For a move cut off by a panel restart, where nothing deferred runs.
+	t.undo.Copies = []string{snapshot, archive}
+	if raw, err := json.Marshal(t.undo); err == nil {
+		_, _ = w.Store.DB.Exec("UPDATE account_transfers SET undo_state=? WHERE id=?", raw, t.id)
+	}
+	defer func() {
+		if _, err := w.Agent.Call(t.from, "backup.prune", map[string]any{"paths": []any{snapshot, archive}}); err != nil {
+			log.Printf("transfer %d: the copy on the old server stays: %v", t.id, err)
+		}
+	}()
+	if archive == "" {
+		return "", nil, errors.New("the old server made no archive of the account")
+	}
+	if warning, _ := saved["warning"].(string); warning != "" {
+		// The old copy is deleted later, and with it the only copy of these files.
+		return "", nil, errors.New("not everything can be moved; delete these files or give them to the account, or try again when they only vanished meanwhile: " + warning)
+	}
+	copied, err = w.copyArchive(t.from, t.to, archive, t.username, func(step string, percent int) {
+		jobActive(j.id, 0)
+		if percent%5 == 0 {
+			j.log.agentLines([]string{time.Now().Format("15:04:05") + " " + step}, percent)
+		}
+	})
+	return copied, notes, err
+}
+
+// fetchLost gets the account's last uploaded backup to the new server.
+func (w *Worker) fetchLost(j *job, t *transfer) (string, error) {
+	var remote, typ string
+	var destination int64
+	var config, secret []byte
+	if err := w.Store.DB.QueryRow("SELECT u.remote_path,d.id,d.type,d.config,d.secret FROM backup_uploads u JOIN backup_destinations d ON d.id=u.destination_id WHERE u.id=? AND u.status='completed'", t.upload).
+		Scan(&remote, &destination, &typ, &config, &secret); err != nil {
+		return "", fmt.Errorf("the uploaded backup is no longer in the panel's list: %w", err)
+	}
+	call, err := w.fetchCall(typ, config, secret, path.Base(remote), destination)
+	if err != nil {
+		return "", err
+	}
+	j.log.step("fetching the last backup, %s", call["name"])
+	result, err := w.Agent.Call(t.to, "backup.destination", call)
+	if err != nil {
+		w.dropFetched(t.to, fetchedPrefix+strings.TrimSuffix(path.Base(remote), ".enc")) // only its answer may be lost
+		return "", fmt.Errorf("fetch the backup: %w", err)
+	}
+	copied, _ := result["path"].(string)
+	if copied == "" {
+		return "", errors.New("the backup did not arrive")
+	}
+	return copied, nil
 }
 
 // switchTransfer points the panel's records at the new server, all together.
@@ -251,7 +312,7 @@ func (w *Worker) switchTransfer(t *transfer) error {
 		return err
 	}
 	defer tx.Rollback()
-	u := transferUndo{Switched: true, Target: true, Engines: map[int64]string{}, Zones: map[int64]int64{}, Records: []transferRecord{}, Copies: t.undo.Copies}
+	u := transferUndo{Switched: true, Target: true, Engines: map[int64]string{}, Zones: map[int64]int64{}, Records: []transferRecord{}, Copies: t.undo.Copies, Status: t.undo.Status}
 	rows, err := tx.Query("SELECT id,engine FROM sites WHERE account_id=? FOR UPDATE", t.accountID)
 	if err != nil {
 		return err
@@ -286,7 +347,7 @@ func (w *Worker) switchTransfer(t *transfer) error {
 			}
 			if zones {
 				u.Zones[id] = node
-			} else {
+			} else if !t.lost() { // those in the home are gone with the old server
 				u.Backups = append(u.Backups, id)
 			}
 		}
@@ -341,7 +402,7 @@ func (w *Worker) switchTransfer(t *transfer) error {
 	for id, had := range u.Engines {
 		exec("UPDATE sites SET node_id=?,engine=? WHERE id=?", t.toNode, engineOn(stack, had, t.engine), id)
 	}
-	exec("UPDATE backups SET node_id=? WHERE account_id=? AND node_id IS NULL AND type<>'home'", t.fromNode, t.accountID)
+	exec("UPDATE backups SET node_id=? WHERE account_id=? AND node_id IS NULL AND (type<>'home' OR ?)", t.fromNode, t.accountID, t.lost())
 	for _, id := range u.Backups { // in the home, so they move with it
 		exec("UPDATE backups SET node_id=? WHERE id=?", t.toNode, id)
 	}
@@ -377,6 +438,9 @@ func (w *Worker) transferRest(t *transfer, mailDomains []any) (notes []string) {
 		if _, err := w.Store.DB.Exec("INSERT INTO jobs(type,status,payload) SELECT '"+kind+"','queued',"+query, t.accountID); err != nil {
 			notes = append(notes, kind+" ("+err.Error()+")")
 		}
+	}
+	if t.lost() {
+		return notes // the mail domains get new DKIM keys, and their records, from the restore
 	}
 	for _, domain := range mailDomains {
 		key, err := w.Agent.Call(t.from, "mail.dkim.export", map[string]any{"domain": domain})
@@ -450,6 +514,20 @@ func (w *Worker) undoTransfer(t *transfer, reason string) string {
 		} else {
 			t.undo.Copies = nil
 		}
+	}
+	if t.lost() {
+		status := "active"
+		if t.undo.Status != "" {
+			status = t.undo.Status
+		}
+		message := strings.Join(append([]string{reason}, left...), ". ")
+		if err := w.endUndo(t, status, message); err != nil {
+			return "The panel's records could not be put back yet: " + err.Error()
+		}
+		if status == "suspended" {
+			_, _ = w.Store.DB.Exec("UPDATE sites SET status='suspended' WHERE account_id=?", t.accountID)
+		}
+		return strings.Join(left, ". ")
 	}
 	status := "active"
 	_, err := w.Agent.Call(t.from, "account.unsuspend", map[string]any{"username": t.username, "homeDir": t.home, "domain": t.domain})
@@ -783,15 +861,60 @@ func (w *Worker) forwardHeldMail() {
 		log.Printf("mail of moved accounts: %v", err)
 		return
 	}
+	// The panel forgot these copies while their server was away (api deleteOldCopy). They are still open
+	// there; not when the account has moved back to that server since.
+	forgotten, err := w.column(`SELECT t.id FROM account_transfers t JOIN accounts a ON a.id=t.account_id JOIN nodes f ON f.id=t.from_node
+		WHERE t.status='forgotten' AND t.upload_id IS NOT NULL AND COALESCE(JSON_VALUE(t.undo_state,'$.closed'),'') NOT IN ('1','true') AND a.node_id<>t.from_node AND f.status='online'`)
+	if err != nil {
+		log.Printf("copies on servers that came back: %v", err)
+	}
+	for _, raw := range forgotten {
+		if id, err := strconv.ParseInt(fmt.Sprint(raw), 10, 64); err == nil {
+			ids = append(ids, id)
+		}
+	}
 	for _, id := range ids {
 		t, err := w.loadTransfer(id)
-		if err == nil {
+		if err == nil && t.lost() && !t.undo.Closed {
+			err = w.closeReturned(t)
+		}
+		if err == nil && t.status == "moved" {
 			err = w.forwardMail(t)
 		}
 		if err != nil {
 			log.Printf("mail of moved account %d: %v", id, err)
 		}
 	}
+}
+
+// closeReturned closes the old copy of an account on a server that was replaced as lost and answers
+// again: two servers must not both serve the account, take its mail or answer for its zones.
+func (w *Worker) closeReturned(t *transfer) error {
+	mailDomains, err := w.column("SELECT domain FROM mail_domains WHERE account_id=?", t.accountID)
+	if err != nil {
+		return err
+	}
+	if _, err := w.Agent.Call(t.from, "account.suspend", map[string]any{"username": t.username, "homeDir": t.home, "domain": t.domain, "mailDomains": mailDomains}); err != nil {
+		return err
+	}
+	if err := w.databaseLocks(t.from, t.accountID, "lock"); err != nil {
+		return fmt.Errorf("database users: %w", err)
+	}
+	w.showMovingPage(t)
+	for _, zone := range anyStrings(t.cleanup.Terminate["zones"]) {
+		var here int
+		if err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM dns_zones WHERE domain=? AND node_id=?", zone, t.fromNode).Scan(&here); err != nil {
+			return err
+		}
+		if here == 0 {
+			if _, err := w.Agent.Call(t.from, "dns.remove", map[string]any{"domain": zone}); err != nil {
+				return fmt.Errorf("DNS zone %s: %w", zone, err)
+			}
+		}
+	}
+	t.undo.Closed = true
+	_, err = w.Store.DB.Exec("UPDATE account_transfers SET undo_state=JSON_SET(undo_state,'$.closed',TRUE) WHERE id=?", t.id)
+	return err
 }
 
 // forwardMail brings the mail the old copy keeps to the account's server, which delivers it.

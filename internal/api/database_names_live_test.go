@@ -21,7 +21,10 @@ func TestLiveDatabaseNames(t *testing.T) {
 	}
 	pending := live.exec("INSERT INTO account_databases(account_id,engine,name,username,status,charset,remote_hosts) VALUES (?,'mariadb','zzbob_app','zzbob_app','pending','utf8mb4','[]')", bob)
 	live.exec("INSERT INTO account_database_users(account_id,username) VALUES (?,'zzbob_user'),(?,'zzbob')", bob, bob)
-	for name, reserved := range map[string]bool{"zzbob_app": true, "zzbob_user": true, "zzbob_old": true, "zzbob": false, "zzcarl": false} {
+	// cPanel's names of a longer account: a new account with just its first 8 characters would own them.
+	long, _ := live.account("zzlongname")
+	live.exec("INSERT INTO account_database_users(account_id,username) VALUES (?,'zzlongna_wp')", long)
+	for name, reserved := range map[string]bool{"zzlongna": true, "zzlongn": false, "zzlongnb": false, "zzbob_app": true, "zzbob_user": true, "zzbob_old": true, "zzbob": false, "zzcarl": false} {
 		if live.s.reservedUsername(name) != reserved {
 			t.Errorf("%s reserved: %v", name, !reserved)
 		}

@@ -93,6 +93,30 @@ func (s *Server) stackBusy(w http.ResponseWriter) bool {
 	return err != nil || running > 0
 }
 
+// toSwitch picks the servers with these ids: the ones that do not run the stack yet, and the names of all.
+// It writes the refusal of an unknown server or one that does not answer.
+func toSwitch(w http.ResponseWriter, servers []webServer, ids []int64, stack string) (switching []int64, names []string, ok bool) {
+	switching, names = []int64{}, []string{}
+	for _, server := range servers {
+		if !slices.Contains(ids, server.ID) {
+			continue
+		}
+		if !server.IsLocal && server.Status != "online" {
+			writeError(w, 409, "server_offline", server.Name+" does not answer: leave it out, or try again when it is back")
+			return nil, nil, false
+		}
+		names = append(names, server.Name)
+		if server.Stack != stack {
+			switching = append(switching, server.ID)
+		}
+	}
+	if len(names) != len(ids) {
+		writeError(w, 400, "validation_failed", "One of the servers is not a server for accounts")
+		return nil, nil, false
+	}
+	return switching, names, true
+}
+
 // serverWebStacks: GET /api/server/webstacks lists the web server of every server;
 // POST {"stack":"openlitespeed","nodes":[2,3]} switches the named ones, one after the other: the
 // next one starts only when the one before it serves its sites. A choice for all of them is
@@ -126,21 +150,11 @@ func (s *Server) serverWebStacks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "Stack must be apache, nginx_apache or openlitespeed")
 		return
 	}
-	chosen, names := []int64{}, []string{}
-	for _, server := range servers {
-		if !slices.Contains(body.Nodes, server.ID) {
-			continue
-		}
-		if !server.IsLocal && server.Status != "online" {
-			writeError(w, 409, "server_offline", server.Name+" does not answer: leave it out, or try again when it is back")
-			return
-		}
-		names = append(names, server.Name)
-		if server.Stack != body.Stack {
-			chosen = append(chosen, server.ID)
-		}
+	chosen, names, ok := toSwitch(w, servers, body.Nodes, body.Stack)
+	if !ok {
+		return
 	}
-	if len(names) == 0 || len(names) != len(body.Nodes) {
+	if len(names) == 0 {
 		writeError(w, 400, "validation_failed", "Choose at least one server for accounts")
 		return
 	}

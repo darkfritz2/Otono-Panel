@@ -3,9 +3,11 @@ package api
 // Which servers take new accounts (docs/REMOTE_NODES.md, "Servers without new accounts").
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 	"slices"
+	"time"
 
 	"otonopanel/v3/internal/store"
 	"otonopanel/v3/internal/worker"
@@ -152,9 +154,10 @@ func (s *Server) setNodeAccounts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "validation_failed", "enabled is required")
 		return
 	}
-	var name, role string
+	var name, role, status string
 	var local bool
-	if err := s.Store.DB.QueryRow("SELECT name,is_local,role FROM nodes WHERE id=?", id).Scan(&name, &local, &role); err != nil {
+	var by sql.NullInt64
+	if err := s.Store.DB.QueryRow("SELECT name,is_local,role,status,replaced_by FROM nodes WHERE id=?", id).Scan(&name, &local, &role, &status, &by); err != nil {
 		writeError(w, 404, "not_found", "Node not found")
 		return
 	}
@@ -166,7 +169,17 @@ func (s *Server) setNodeAccounts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "no_hosting", "This server only answers DNS: it has no web server, mailboxes or databases for accounts")
 		return
 	}
-	if _, err := s.Store.DB.Exec("UPDATE nodes SET new_accounts=? WHERE id=?", *body.Enabled, id); err != nil {
+	if *body.Enabled && by.Valid {
+		if status != "online" {
+			writeError(w, 409, "conflict", "The server "+name+" was replaced and does not answer: it can take accounts again once it is online")
+			return
+		}
+		extendWriteDeadline(w, 5*time.Minute)
+		if err := s.takeBackServer(id, by.Int64); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+	} else if _, err := s.Store.DB.Exec("UPDATE nodes SET new_accounts=? WHERE id=?", *body.Enabled, id); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}

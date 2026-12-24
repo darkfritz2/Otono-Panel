@@ -189,3 +189,26 @@ func TestCPanelFTPAndAutoresponders(t *testing.T) {
 		t.Fatalf("skipped %v", skippedAR)
 	}
 }
+
+// cPanel cuts the prefix of a long account name to 8 characters. Such a user is the account's
+// unless an account of exactly that name lives here.
+func TestDatabaseUserOf(t *testing.T) {
+	defer func(f func(string) bool) { localUserExists = f }(localUserExists)
+	localUserExists = func(string) bool { return false }
+	for _, c := range []struct {
+		account, name string
+		want          bool
+	}{
+		{"zzaccount", "zzaccount", true}, {"zzaccount", "zzaccount_wp", true}, {"zzaccount", "zzaccoun_wp", true},
+		{"zzaccount", "zzaccoun", false}, {"zzaccount", "zzaccou_wp", false}, {"zzaccount", "root", false},
+		{"zzaccoun", "zzaccou_wp", false}, {"zzaccoun", "zzaccount_wp", false},
+	} {
+		if got := databaseUserOf(c.account, c.name); got != c.want {
+			t.Errorf("%s of %s: %v", c.name, c.account, got)
+		}
+	}
+	localUserExists = func(name string) bool { return name == "zzaccoun" }
+	if databaseUserOf("zzaccount", "zzaccoun_wp") || !databaseUserOf("zzaccoun", "zzaccoun_wp") {
+		t.Error("a user of the account with the short name was given to the long one")
+	}
+}

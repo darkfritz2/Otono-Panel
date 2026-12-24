@@ -276,11 +276,16 @@ func TestSealedAccountBackup(t *testing.T) {
 	if _, err := remoteAction("fetch", folderRemote(made), map[string]any{"name": filepath.Base(later)}); err == nil || !strings.Contains(err.Error(), "not when its name says") {
 		t.Errorf("a renamed old archive: %v", err)
 	}
+	madeWith, _ := os.ReadFile(backupKeyPath)
 	if err := os.WriteFile(backupKeyPath, []byte("another server's\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := remoteAction("fetch", folderRemote(made), payload); err == nil || !strings.Contains(err.Error(), "panel is restored") {
 		t.Errorf("another server's key: %v", err)
+	}
+	payload["backupKey"] = strings.TrimSpace(string(madeWith))
+	if _, err := remoteAction("fetch", folderRemote(made), payload); err != nil {
+		t.Errorf("another server's archive with its key: %v", err)
 	}
 }
 
@@ -380,4 +385,37 @@ func TestUploadVerified(t *testing.T) {
 	check(false)
 	_ = os.Remove(filepath.Join(there, "a.tar"))
 	check(false)
+}
+
+// An archive of another server opens with the key the panel kept of it. A server without a key takes
+// that one over; one that has a key keeps its own.
+func TestGivenBackupKey(t *testing.T) {
+	old := backupKeyPath
+	backupKeyPath = filepath.Join(t.TempDir(), "backup.key")
+	t.Cleanup(func() { backupKeyPath = old })
+	key := strings.Repeat("A", 43) + "="
+	for _, bad := range []string{"x", key + "\nfile", "../" + key} {
+		if _, err := givenBackupKey(t.TempDir(), bad); err == nil {
+			t.Errorf("%q was taken as a key", bad)
+		}
+	}
+	path, err := givenBackupKey(t.TempDir(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{path, backupKeyPath} {
+		raw, _ := os.ReadFile(file)
+		if info, err := os.Stat(file); err != nil || string(raw) != key+"\n" || info.Mode().Perm() != 0600 {
+			t.Errorf("%s: %q, %v", file, raw, err)
+		}
+	}
+	other := strings.Repeat("B", 43) + "="
+	if path, err = givenBackupKey(t.TempDir(), other); err != nil {
+		t.Fatal(err)
+	}
+	given, _ := os.ReadFile(path)
+	kept, _ := os.ReadFile(backupKeyPath)
+	if string(given) != other+"\n" || string(kept) != key+"\n" {
+		t.Errorf("given %q, kept %q", given, kept)
+	}
 }

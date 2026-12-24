@@ -16,39 +16,24 @@ import (
 	"otonopanel/v3/internal/updatesched"
 )
 
-// jobPHPConfigure writes the server-wide php.ini settings of one PHP version.
+// jobPHPConfigure writes the php.ini settings of one PHP version, for every server or one.
 func (w *Worker) jobPHPConfigure(j *job) {
 	call := map[string]any{"version": j.payload.Version, "handler": j.payload.Handler, "ini": j.payload.INI}
 	name := "php.configure:" + j.payload.Version + "/" + j.payload.Handler
-	_, endpoint, err := SettingServer(w.Store, name, "php.configure", call)
-	if err != nil {
-		j.fail(err.Error())
-		return
+	if w.applySetting(j, name, "php.configure", call) {
+		j.done()
 	}
-	if _, err := w.Agent.Call(endpoint, "php.configure", call); err != nil {
-		j.fail(err.Error())
-		return
-	}
-	w.toOtherServers(j, name, "php.configure", call)
-	j.done()
 }
 
-// jobPHPExtension turns a PHP extension on or off for the whole server.
+// jobPHPExtension turns a PHP extension on or off, on every server or one.
 func (w *Worker) jobPHPExtension(j *job) {
 	call := map[string]any{"version": j.payload.Version, "handler": j.payload.Handler, "extension": j.payload.Extension, "enable": j.payload.Enable}
 	name := "php.extension:" + j.payload.Version + "/" + j.payload.Handler + "/" + j.payload.Extension
-	_, endpoint, err := SettingServer(w.Store, name, "php.extension", call)
-	if err != nil {
-		j.fail(err.Error())
+	if !w.applySetting(j, name, "php.extension", call) {
 		return
 	}
-	if _, err := w.Agent.Call(endpoint, "php.extension", call); err != nil {
-		j.fail(err.Error())
-		return
-	}
-	w.toOtherServers(j, name, "php.extension", call)
 	// Sites that load it per pool drop it (now on server-wide) or may load it again (now off).
-	_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',CONCAT('{"siteId":',site_id,'}') FROM site_php_settings WHERE extensions<>'[]'`)
+	_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',CONCAT('{"siteId":',site_id,'}') FROM site_php_settings WHERE extensions<>'[]' AND (?=0 OR site_id IN (SELECT id FROM sites WHERE node_id=?))`, j.payload.NodeID, j.payload.NodeID)
 	j.done()
 }
 

@@ -461,8 +461,27 @@ func StoreNodePHP(st *store.Store, nodeID int64, status map[string]any) {
 // ConfigureNodePHP gives a runtime on a server the php.ini settings the panel shows for that
 // version. LiteSpeed's build gets those of PHP-FPM when the panel's own server has no such build.
 func ConfigureNodePHP(st *store.Store, a agent.Client, endpoint, version, handler string) error {
+	var node int64
+	_ = st.DB.QueryRow("SELECT id FROM nodes WHERE endpoint=?", endpoint).Scan(&node)
+	if own, ok, err := OwnValue(st, node, "php.configure:"+version+"/"+handler); err != nil {
+		return err
+	} else if ok {
+		_, err := a.Call(endpoint, "php.configure", own)
+		return err
+	}
 	var raw []byte
-	if st.DB.QueryRow("SELECT ini FROM php_versions WHERE version=? AND handler IN (?,'fpm') ORDER BY handler=? DESC LIMIT 1", version, handler, handler).Scan(&raw) != nil {
+	var from string
+	found := st.DB.QueryRow("SELECT ini,handler FROM php_versions WHERE version=? AND handler IN (?,'fpm') ORDER BY handler=? DESC LIMIT 1", version, handler, handler).Scan(&raw, &from) == nil
+	if from != handler { // this server's own PHP-FPM settings before the common ones
+		if own, ok, err := OwnValue(st, node, "php.configure:"+version+"/"+phprt.FPM); err != nil {
+			return err
+		} else if ok {
+			own["handler"] = handler
+			_, err := a.Call(endpoint, "php.configure", own)
+			return err
+		}
+	}
+	if !found {
 		return nil // the panel's own server does not have it: the runtime's defaults
 	}
 	var ini map[string]any

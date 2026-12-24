@@ -189,6 +189,9 @@ func backupDestination(payload map[string]any) (map[string]any, error) {
 	if str(payload, "action") == "drop" {
 		return remoteDrop(payload)
 	}
+	if str(payload, "action") == "key" {
+		return ownBackupKey()
+	}
 	typ, config, secret, err := destinationConfig(payload)
 	if err != nil {
 		return nil, err
