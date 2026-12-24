@@ -47,3 +47,13 @@ func TestDNSFollow(t *testing.T) {
 		t.Errorf("included twice:\n%s", again)
 	}
 }
+
+func TestZoneLoadedFrom(t *testing.T) {
+	status := "name: a.test\ntype: primary\nfiles: /var/named/otono/a.test.zone\nserial: 3\n"
+	if !zoneLoadedFrom(status, "/var/named/otono/a.test.zone") {
+		t.Error("the removed zone is not recognised")
+	}
+	if zoneLoadedFrom("name: a.test\ntype: secondary\nfiles: slaves/__catz__x_a.test.db\n", "/var/named/otono/a.test.zone") {
+		t.Error("the copy from another server is taken for the removed zone")
+	}
+}

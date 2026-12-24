@@ -432,11 +432,15 @@ func jailShellUnmount(username, home string) {
 			_ = hostRun("umount", "-l", list[i].dst)
 		}
 	}
-	if root := filepath.Join(jailShellRoot, username); mounted[root] {
+	root := filepath.Join(jailShellRoot, username)
+	if mounted[root] {
 		if hostRun("umount", root) != nil {
 			_ = hostRun("umount", "-l", root)
 		}
 	}
+	// The agent has a mount namespace of its own (PrivateTmp), with a copy of the jails that were mounted
+	// when it started. That copy kept /usr read-only there, and a jail for the same name could not be built.
+	_ = syscall.Unmount(root, syscall.MNT_DETACH)
 }
 
 // jailEnter is the command prefix that runs a panel terminal in the jail: in the host mount

@@ -236,9 +236,18 @@ func TestTransferLostLive(t *testing.T) {
 	// Also when the panel was told to forget the copy meanwhile.
 	set("dead", false)
 	exec("UPDATE account_transfers SET status='forgotten' WHERE id=?", id)
+	if w.copyReturned() {
+		t.Error("a server that is still away has come back")
+	}
 	exec("UPDATE nodes SET status='online' WHERE id=?", dead)
+	if !w.copyReturned() {
+		t.Error("the server that came back is not noticed")
+	}
 	w.forwardHeldMail()
 	w.forwardHeldMail()
+	if w.copyReturned() {
+		t.Error("the closed copy is closed again and again")
+	}
 	if took("dead", "account.suspend", "zzlost") != 1 || took("dead", "dns.remove", "zzlost.test") != 1 {
 		t.Errorf("the copy on the server that came back: %v", calls["dead"])
 	}

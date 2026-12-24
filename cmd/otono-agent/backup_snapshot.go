@@ -1073,8 +1073,8 @@ func restoreSnapshotZones(parts string, owned map[string]bool) (skipped []string
 				return skipped, fmt.Errorf("named-checkzone: %s", strings.TrimSpace(string(out)))
 			}
 		}
-		if err := exec.Command("systemctl", "reload", "named").Run(); err != nil {
-			return skipped, fmt.Errorf("reload named: %w", err)
+		if err := reloadNamed(); err != nil {
+			return skipped, err
 		}
 	}
 	return skipped, nil

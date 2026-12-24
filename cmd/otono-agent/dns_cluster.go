@@ -217,10 +217,14 @@ func applyDNSCluster(c dnsCluster) error {
 		_ = writeDNSCluster(before)
 		return err
 	}
-	if out, err := exec.Command("systemctl", "reload", "named").CombinedOutput(); err != nil {
+	running := namedRuns()
+	if err := reloadNamed(); err != nil {
 		_ = writeDNSCluster(before)
 		_ = commitZonesConf(raw, raw)
-		return fmt.Errorf("reload named: %s", strings.TrimSpace(string(out)))
+		if running && !namedRuns() {
+			err = errors.Join(err, restartNamed())
+		}
+		return err
 	}
 	return nil
 }
@@ -383,10 +387,13 @@ func dnsPublic(map[string]any) (map[string]any, error) {
 			_ = writeNamedConf(previous)
 			return nil, fmt.Errorf("named-checkconf: %s", strings.TrimSpace(string(out)))
 		}
-		if out, err := exec.Command("systemctl", "reload", "named").CombinedOutput(); err != nil {
+		running := namedRuns()
+		if err := reloadNamed(); err != nil {
 			_ = writeNamedConf(previous)
-			_ = exec.Command("systemctl", "reload", "named").Run()
-			return nil, fmt.Errorf("reload named: %s", strings.TrimSpace(string(out)))
+			if running {
+				err = errors.Join(err, restartNamed())
+			}
+			return nil, err
 		}
 	}
 	for _, port := range []string{"53/tcp", "53/udp"} {

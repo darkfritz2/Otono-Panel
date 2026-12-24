@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -92,6 +93,45 @@ func secureZonesConf() {
 	}
 }
 
+// reloadNamed makes named read its configuration again. BIND refuses ("already exists") while a zone of
+// ours is also in the catalog of another server, as in every move of an account: a restart takes it then,
+// and our own zone wins. A named that does not run is not started.
+func reloadNamed() error {
+	out, err := exec.Command("systemctl", "reload", "named").CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	if !namedRuns() {
+		return fmt.Errorf("reload named: %s", strings.TrimSpace(string(out)))
+	}
+	if err := restartNamed(); err != nil {
+		return fmt.Errorf("reload named: %s; %w", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
+func namedRuns() bool {
+	return exec.Command("systemctl", "is-active", "--quiet", "named").Run() == nil
+}
+
+// restartNamed restarts named only when it would start again: its unit refuses to with one broken zone
+// file, which a reload leaves out. A row of removals must not run into systemd's start limit either.
+func restartNamed() error {
+	if out, err := exec.Command("named-checkconf", "-z", namedConf).CombinedOutput(); err != nil {
+		return fmt.Errorf("named not restarted: %s", lastLines(string(out), 3))
+	}
+	_ = exec.Command("systemctl", "reset-failed", "named").Run()
+	if out, err := exec.Command("systemctl", "restart", "named").CombinedOutput(); err != nil {
+		return fmt.Errorf("restart named: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// zoneLoadedFrom reports whether "rndc zonestatus" shows a zone read from that file.
+func zoneLoadedFrom(status, file string) bool {
+	return slices.Contains(strings.Split(status, "\n"), "files: "+file)
+}
+
 // cleanupDNS removes a zone from the include file, then deletes its files and keys.
 func cleanupDNS(domain string) {
 	domain = strings.ToLower(domain)
@@ -128,9 +168,17 @@ func cleanupDNS(domain string) {
 	// Reload first: with inline signing, named keeps writing the signed copy
 	// and its journal while the zone is still loaded. If named did not drop
 	// the zone, keep its files and keys.
-	if err := exec.Command("systemctl", "reload", "named").Run(); err != nil && exec.Command("systemctl", "is-active", "--quiet", "named").Run() == nil {
-		log.Printf("cleanup DNS %s: reload named: %v; zone files kept", domain, err)
+	if err := reloadNamed(); err != nil && namedRuns() {
+		log.Printf("cleanup DNS %s: %v; zone files kept", domain, err)
 		return
+	}
+	// A zone that another server's catalog names too (the account's new server) survives the reload: BIND
+	// 9.18 hands the loaded one on to the catalog, and would answer with the old addresses until a restart.
+	if out, err := exec.Command("rndc", "zonestatus", domain).CombinedOutput(); err == nil && zoneLoadedFrom(string(out), zonePath) {
+		if err := restartNamed(); err != nil {
+			log.Printf("cleanup DNS %s: it still answers with the old addresses, zone files kept: %v", domain, err)
+			return
+		}
 	}
 	// An explicit list: ".zone" is a TLD, so a glob would reach other domains.
 	for _, suffix := range []string{"", ".tmp", ".jnl", ".jbk", ".signed", ".signed.jnl", ".signed.jbk"} {
@@ -309,8 +357,8 @@ func dnsApply(payload map[string]any) (map[string]any, error) {
 	if err := exec.Command("systemctl", "enable", "--now", "named").Run(); err != nil {
 		return nil, fmt.Errorf("start named: %w", err)
 	}
-	if err := exec.Command("systemctl", "reload", "named").Run(); err != nil {
-		return nil, fmt.Errorf("reload named: %w", err)
+	if err := reloadNamed(); err != nil {
+		return nil, err
 	}
 	return map[string]any{"domain": domain, "records": len(records), "zoneFile": zonePath, "serial": serial}, nil
 }

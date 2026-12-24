@@ -193,13 +193,13 @@ func (w *Worker) Start(ctx context.Context) {
 					w.queueDriftCheck()
 					w.pruneJobLogs()
 					w.pruneSiteLogs()
+					if time.Since(lastHeldMail) >= time.Minute && w.copyReturned() {
+						lastHeldMail = time.Time{} // forwardHeldMail closes it, now
+					}
 				}
 				if time.Since(lastHeldMail) >= heldMailEvery {
 					lastHeldMail = time.Now()
-					if heldMailMu.TryLock() { // a long run is still at it otherwise
-						heldMailMu.Unlock()
-						go w.forwardHeldMail()
-					}
+					go w.forwardHeldMail()
 				}
 			}
 		}

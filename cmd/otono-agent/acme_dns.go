@@ -102,10 +102,7 @@ func commitAcmeConf(conf string, raw []byte) error {
 	if err := commitZonesConf([]byte(conf), raw); err != nil {
 		return err
 	}
-	if err := exec.Command("systemctl", "reload", "named").Run(); err != nil {
-		return fmt.Errorf("reload named: %w", err)
-	}
-	return nil
+	return reloadNamed()
 }
 
 // secureAcmeUpdates runs at agent start. It removes address grants such as the

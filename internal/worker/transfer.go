@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"otonopanel/v3/internal/webpages"
@@ -851,11 +852,18 @@ func (w *Worker) oldCopies(where string, args ...any) ([]int64, error) {
 // heldMailMu: a message taken by two runs would be delivered twice.
 var heldMailMu sync.Mutex
 
+// heldMailRuns is set while forwardHeldMail works, closing copies included.
+var heldMailRuns atomic.Bool
+
 // heldMailEvery is how often the mail that still reaches the old servers is brought over.
 const heldMailEvery = 10 * time.Minute
 
 // forwardHeldMail does it for every account with an old copy.
 func (w *Worker) forwardHeldMail() {
+	if !heldMailRuns.CompareAndSwap(false, true) { // a long run is still at it
+		return
+	}
+	defer heldMailRuns.Store(false)
 	ids, err := w.oldCopies("(f.is_local=1 OR f.status='online') AND (n.is_local=1 OR n.status='online')")
 	if err != nil {
 		log.Printf("mail of moved accounts: %v", err)
@@ -885,6 +893,16 @@ func (w *Worker) forwardHeldMail() {
 			log.Printf("mail of moved account %d: %v", id, err)
 		}
 	}
+}
+
+// copyReturned reports whether a server that was replaced as lost answers again with a copy still open.
+func (w *Worker) copyReturned() bool {
+	var n int
+	if err := w.Store.DB.QueryRow(`SELECT COUNT(*) FROM account_transfers t JOIN accounts a ON a.id=t.account_id JOIN nodes f ON f.id=t.from_node JOIN nodes n ON n.id=t.to_node
+		WHERE (t.status='forgotten' OR t.status='moved' AND (n.is_local=1 OR n.status='online')) AND t.upload_id IS NOT NULL AND COALESCE(JSON_VALUE(t.undo_state,'$.closed'),'') NOT IN ('1','true') AND a.node_id<>t.from_node AND f.status='online'`).Scan(&n); err != nil {
+		log.Printf("copies on servers that came back: %v", err)
+	}
+	return n > 0
 }
 
 // closeReturned closes the old copy of an account on a server that was replaced as lost and answers
