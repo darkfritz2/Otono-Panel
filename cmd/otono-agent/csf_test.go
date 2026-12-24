@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -142,6 +143,82 @@ func TestCSFRuleOpen(t *testing.T) {
 			t.Errorf("port %d", port)
 		}
 	}
+}
+
+func TestCSFAddPort(t *testing.T) {
+	for list, want := range map[string]string{"22, 80,30000:35000": "22,25,80,30000:35000", "": "25", "25": "25"} {
+		if got := csfAddPort(list, "25"); got != want {
+			t.Errorf("%q: %q, want %q", list, got, want)
+		}
+	}
+}
+
+func TestCSFLacksSMTP(t *testing.T) {
+	for conf, want := range map[string]bool{
+		"TCP_IN = \"22,25,80\"\nTCP6_IN = \"22,25,80\"\n": false,
+		"TCP_IN = \"20:30\"\nTCP6_IN = \"25\"\n":          false,
+		"TCP_IN = \"22,80\"\nTCP6_IN = \"22,25,80\"\n":    true,
+		"TCP_IN = \"22,25,80\"\nTCP6_IN = \"22,2525\"\n":  true,
+		"TCP_IN = \"\"\nTCP6_IN = \"\"\n":                 true,
+	} {
+		if csfLacksSMTP(conf) != want {
+			t.Errorf("%q: want %v", conf, want)
+		}
+	}
+}
+
+// TestCSFKeepSMTPLive takes port 25 out of the real csf.conf and expects it back, in the file and in the
+// live rules. Run it as root on a server where CSF is the firewall.
+func TestCSFKeepSMTPLive(t *testing.T) {
+	if os.Getenv("OTONO_CSF_SMTP_LIVE") == "" || !csfActive() {
+		t.Skip("needs OTONO_CSF_SMTP_LIVE=1 and CSF as the firewall")
+	}
+	before, err := os.ReadFile(csfConf)
+	if err != nil || csfLacksSMTP(string(before)) {
+		t.Fatalf("port 25 must be open before the test: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := writeKeepingOwner(csfConf, before); err != nil {
+			t.Errorf("csf.conf was not put back: %v", err)
+		}
+		if err := csfReload(); err != nil {
+			t.Errorf("the rules were not put back: %v", err)
+		}
+	})
+	if err := csfSetValues(map[string]string{"TCP_IN": without25(t, before, "TCP_IN"), "TCP6_IN": without25(t, before, "TCP6_IN")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := csfReload(); err != nil {
+		t.Fatal(err)
+	}
+	if rules, _ := exec.Command("iptables", "-S").Output(); csfRuleOpen(string(rules), 25) {
+		t.Fatal("port 25 is still open before the check runs")
+	}
+	csfKeepSMTP()
+	after, _ := os.ReadFile(csfConf)
+	rules, _ := exec.Command("iptables", "-S").Output()
+	if csfLacksSMTP(string(after)) || !csfRuleOpen(string(rules), 25) {
+		t.Error("port 25 did not come back")
+	}
+	if err := firewallOpen("25/tcp", false); err == nil {
+		t.Error("closing port 25 was accepted")
+	}
+}
+
+// without25 is a list of csf.conf without port 25.
+func without25(t *testing.T, conf []byte, key string) string {
+	t.Helper()
+	m := csfListRE(key).FindStringSubmatch(string(conf))
+	if m == nil {
+		t.Fatalf("csf.conf has no %s line", key)
+	}
+	kept := []string{}
+	for _, p := range strings.Split(m[2], ",") {
+		if p != "25" {
+			kept = append(kept, p)
+		}
+	}
+	return strings.Join(kept, ",")
 }
 
 // TestCSFUIAssetPaths: csf.ui.asset reads as root, so a path outside CSF's pictures and charts is

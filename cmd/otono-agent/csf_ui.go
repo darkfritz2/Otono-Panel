@@ -72,6 +72,7 @@ func csfUI(payload map[string]any) (map[string]any, error) {
 	// On a timeout only perl is stopped, not what it started: killing csf while it loads the rules
 	// would leave the firewall half loaded.
 	_, err := runCmdFor(cmd, csfUITimeout)
+	go csfKeepSMTP() // the page can save csf.conf without port 25
 	page := out.String()
 	if err != nil && !strings.Contains(page, "\n\n") && !strings.Contains(page, "\r\n\r\n") {
 		return nil, fmt.Errorf("CSF's page failed: %v: %s", err, truncate(errOut.String(), 2000))

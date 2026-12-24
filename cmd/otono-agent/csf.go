@@ -368,6 +368,7 @@ func csfEnable(alertTo string) ([]string, error) {
 	if len(tcp) < 2 {
 		return nil, errors.New("firewalld lists almost no open ports; refusing to switch")
 	}
+	tcp["25"] = true // see csfKeepSMTP; after the check above, which counts what firewalld lists
 	if err := csfSetValues(map[string]string{"TCP_IN": csfJoin(tcp), "TCP6_IN": csfJoin(tcp), "UDP_IN": csfJoin(udp), "UDP6_IN": csfJoin(udp), "TESTING": "1", "LF_ALERT_TO": alertTo}); err != nil {
 		return nil, err
 	}
@@ -571,6 +572,9 @@ func firewallOpen(spec string, open bool) error {
 		return fmt.Errorf("invalid port %q", spec)
 	}
 	if csfActive() {
+		if spec == "25/tcp" && !open {
+			return errors.New("port 25 stays open under CSF: without it no other server can deliver mail here")
+		}
 		csfMu.Lock()
 		defer csfMu.Unlock()
 		raw, err := os.ReadFile(csfConf)
@@ -616,6 +620,68 @@ func firewallOpen(spec string, open bool) error {
 	_ = exec.Command("firewall-cmd", "--reload").Run()
 	go mailBansReapply()
 	return nil
+}
+
+// csfWatch runs csfRecover once and csfKeepSMTP from then on.
+func csfWatch() {
+	csfRecover()
+	csfKeepSMTP()
+	for range time.Tick(10 * time.Minute) {
+		csfKeepSMTP()
+	}
+}
+
+// csfKeepSMTP opens port 25 again when csf.conf lost it: with it closed, mail from other servers
+// stops without any error here. csfWatch and each request to CSF's own page call it.
+func csfKeepSMTP() {
+	csfMu.Lock()
+	defer csfMu.Unlock()
+	// Not while CSF loads its rules at boot, nor when somebody turned it off ("csf -x").
+	if !csfActive() || !unitActive("csf") || fileExists("/etc/csf/csf.disable") {
+		return
+	}
+	raw, err := os.ReadFile(csfConf)
+	if err != nil || !csfLacksSMTP(string(raw)) {
+		return
+	}
+	lists := map[string]string{}
+	for _, key := range []string{"TCP_IN", "TCP6_IN"} {
+		if m := csfListRE(key).FindStringSubmatch(string(raw)); m != nil && !csfPortOpen(m[2], 25) {
+			lists[key] = csfAddPort(m[2], "25")
+		}
+	}
+	if err = csfSetValues(lists); err == nil {
+		err = csfReload()
+	}
+	if err != nil {
+		// Back to the settings that worked; the next round tries again.
+		_ = writeKeepingOwner(csfConf, raw)
+		_ = csfReload()
+		log.Printf("csf: open port 25: %v", err)
+		return
+	}
+	log.Print("csf: port 25 was missing in csf.conf and is open again")
+}
+
+// csfAddPort adds a port to a TCP_IN-style list.
+func csfAddPort(list, port string) string {
+	set := map[string]bool{port: true}
+	for _, p := range strings.Split(list, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			set[p] = true
+		}
+	}
+	return csfJoin(set)
+}
+
+// csfLacksSMTP reports whether the IPv4 or the IPv6 list of a csf.conf leaves port 25 out.
+func csfLacksSMTP(conf string) bool {
+	for _, key := range []string{"TCP_IN", "TCP6_IN"} {
+		if m := csfListRE(key).FindStringSubmatch(conf); m != nil && !csfPortOpen(m[2], 25) {
+			return true
+		}
+	}
+	return false
 }
 
 // csfHash names a version of a file, so a change can tell whether it saw the latest one.

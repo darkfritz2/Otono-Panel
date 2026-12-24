@@ -155,7 +155,7 @@ func main() {
 	}
 	if dnsOnly() { // the rest of this function is about web, mail and databases
 		go startAgentTLS()
-		go csfRecover()
+		go csfWatch()
 		go watchdogLoop()
 		serveSocket()
 		return
@@ -227,7 +227,7 @@ func main() {
 			migrateSharedPools()
 		}()
 	}
-	go csfRecover()       // an unconfirmed CSF switch whose timer is gone goes back to firewalld
+	go csfWatch()         // an unconfirmed CSF switch whose timer is gone goes back to firewalld
 	go ipRemoveRecover()  // an address removal nobody confirmed and whose timer is gone is taken back
 	go olsHtaccessWatch() // OpenLiteSpeed: a changed .htaccess is live within 10 s (ols_htaccess.go)
 	go func() {           // jailed-shell mounts are lost on reboot, and each jail's /etc copy is refreshed (jailshell.go)
