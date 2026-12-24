@@ -92,6 +92,19 @@ zone "%[1]s" { type secondary; primaries { %[3]s key "%[1]s"; }; file "slaves/%[
 	return options + "};\n", zones
 }
 
+// followRates lets named fetch many zones at once: its default asks for 20 a second, and a server that
+// takes over hundreds would not answer for the last ones for a quarter of a minute. What the
+// administrator set in named.conf stays.
+func followRates(ours, conf string) string {
+	out := ""
+	for _, line := range []string{"serial-query-rate 100;", "transfers-per-ns 5;"} {
+		if strings.Contains(ours, line) || !strings.Contains(conf, strings.Fields(line)[0]) {
+			out += line + "\n"
+		}
+	}
+	return out
+}
+
 // followIncludes adds the two files to named.conf.
 func followIncludes(conf string) (string, error) {
 	if !strings.Contains(conf, followOptions) {
@@ -130,6 +143,10 @@ func dnsClusterFollow(payload map[string]any) (map[string]any, error) {
 	}
 	result := map[string]any{"servers": len(sources)}
 	options, zones := followConf(sources)
+	if options != "" {
+		full, _ := exec.Command("named-checkconf", "-p", "-x").Output() // with every included file
+		options += followRates(string(oldOptions), string(oldConf)+string(full))
+	}
 	included := strings.Contains(string(oldConf), followOptions) && strings.Contains(string(oldConf), followZones)
 	if included && string(oldOptions) == options && string(oldZones) == zones || !included && len(sources) == 0 {
 		return result, nil

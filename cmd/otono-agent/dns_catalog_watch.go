@@ -25,6 +25,10 @@ const (
 
 var catalogMemberRE = regexp.MustCompile(`(?m)^[0-9a-f]{40}\.zones\.\S+\s+\d+\s+IN\s+PTR\s+(\S+)\.$`)
 
+// ownZonesGone are zones this server just gave up. Another server may have them (the account moved
+// there); BIND does not always take that copy by itself.
+var ownZonesGone = make(chan string, 1000)
+
 // catalogMembers reads the zones out of a catalog in text form.
 func catalogMembers(text string) []string {
 	zones := []string{}
@@ -107,6 +111,18 @@ func catalogWatch() {
 				atRisk[zone] = time.Now().Add(catalogSettle)
 			}
 			known = now
+		}
+		for more := true; more; {
+			select {
+			case zone := <-ownZonesGone:
+				for _, zones := range known {
+					if slices.Contains(zones, zone) {
+						atRisk[zone] = time.Now().Add(catalogSettle)
+					}
+				}
+			default:
+				more = false
+			}
 		}
 		check := slices.Collect(maps.Keys(atRisk))
 		if !firstLook.IsZero() && time.Now().After(firstLook) { // once: what went missing before this start

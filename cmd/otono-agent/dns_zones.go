@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 const (
@@ -93,10 +94,15 @@ func secureZonesConf() {
 	}
 }
 
+// namedCurrent: named took the include as it is on disk. False after a failed reload and after a start of
+// the agent: then a grant or key that is gone from the file may still be live, and one zone is not enough.
+var namedCurrent atomic.Bool
+
 // reloadNamed makes named read its configuration again. BIND refuses ("already exists") while a zone of
 // ours is also in the catalog of another server, as in every move of an account: a restart takes it then,
 // and our own zone wins. A named that does not run is not started.
-func reloadNamed() error {
+func reloadNamed() (failed error) {
+	defer func() { namedCurrent.Store(failed == nil) }()
 	out, err := exec.Command("systemctl", "reload", "named").CombinedOutput()
 	if err == nil {
 		return nil
@@ -125,6 +131,14 @@ func restartNamed() error {
 		return fmt.Errorf("restart named: %s", strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// sameLines reports whether two includes differ in the order of their lines at most.
+func sameLines(a, b string) bool {
+	x, y := strings.Split(strings.TrimSpace(a), "\n"), strings.Split(strings.TrimSpace(b), "\n")
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(x, y)
 }
 
 // zoneLoadedFrom reports whether "rndc zonestatus" shows a zone read from that file.
@@ -188,6 +202,10 @@ func cleanupDNS(domain string) {
 	keys, _ := filepath.Glob(filepath.Join(zoneDir, "K"+domain+".+*"))
 	for _, key := range keys {
 		_ = os.Remove(key)
+	}
+	select {
+	case ownZonesGone <- domain:
+	default: // nobody reads it in a test
 	}
 }
 
@@ -357,8 +375,17 @@ func dnsApply(payload map[string]any) (map[string]any, error) {
 	if err := exec.Command("systemctl", "enable", "--now", "named").Run(); err != nil {
 		return nil, fmt.Errorf("start named: %w", err)
 	}
-	if err := reloadNamed(); err != nil {
-		return nil, err
+	// Changed records only: that zone alone is read again. A full reload would be a restart for every
+	// domain here while one of them is still on another server too (reloadNamed).
+	alone := namedCurrent.Load() && zoneOptions == "" && sameLines(string(existing), string(mustRead(zonesConfPath)))
+	if alone {
+		out, err := exec.Command("rndc", "zonestatus", domain).CombinedOutput()
+		alone = err == nil && zoneLoadedFrom(string(out), zonePath) && exec.Command("rndc", "reload", domain).Run() == nil
+	}
+	if !alone {
+		if err := reloadNamed(); err != nil {
+			return nil, err
+		}
 	}
 	return map[string]any{"domain": domain, "records": len(records), "zoneFile": zonePath, "serial": serial}, nil
 }

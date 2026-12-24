@@ -29,6 +29,19 @@ func TestCatalogWatch(t *testing.T) {
 	}
 }
 
+func TestSameLinesAndRates(t *testing.T) {
+	if !sameLines("a\nb\n", "b\na\n") || sameLines("a\nb\n", "a\nb;\n") || sameLines("a\n", "a\na\n") {
+		t.Error("sameLines")
+	}
+	if got := followRates("", "options { serial-query-rate 50; };"); got != "transfers-per-ns 5;\n" {
+		t.Errorf("rates: %q", got)
+	}
+	both := followRates("", "")
+	if got := followRates(both, "options { "+both+" };"); got != both {
+		t.Errorf("our own rates are dropped the second time: %q", got)
+	}
+}
+
 // TestCatalogWatchLive runs the watch for that long on a name server that follows two others, while a
 // zone is put on both and taken off the first by hand: CATALOG_WATCH=50s.
 func TestCatalogWatchLive(t *testing.T) {
