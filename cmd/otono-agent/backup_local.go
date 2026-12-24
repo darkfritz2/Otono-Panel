@@ -83,11 +83,17 @@ func insideFolder(base, dir string, create bool) (string, error) {
 	if resolved != base && !strings.HasPrefix(resolved, base+"/") {
 		return "", errors.New("the sub-folder leads outside the destination folder")
 	}
-	if err := notSystemFolder(resolved); err != nil {
-		return "", err
+	// The agent's own NFS mount is below /run, itself a system folder.
+	if !strings.HasPrefix(resolved, nfsRoot+"/") {
+		if err := notSystemFolder(resolved); err != nil {
+			return "", err
+		}
 	}
 	return resolved, nil
 }
+
+// nfsRoot holds the mount points of NFS destinations; a variable for the test.
+var nfsRoot = "/run/otono-nfs"
 
 // nfsMount mounts the destination's export and returns the folder to use and a function
 // that unmounts it.
@@ -107,7 +113,7 @@ func nfsMount(config map[string]any) (string, func(), error) {
 		}
 	}
 	sum := sha256.Sum256([]byte(host + ":" + export))
-	point := filepath.Join("/run/otono-nfs", hex.EncodeToString(sum[:6]))
+	point := filepath.Join(nfsRoot, hex.EncodeToString(sum[:6]))
 	if err := os.MkdirAll(point, 0700); err != nil {
 		return "", nil, err
 	}

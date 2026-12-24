@@ -82,3 +82,19 @@ func TestCatalogZone(t *testing.T) {
 		t.Error(zone)
 	}
 }
+
+// Two servers with the same host name must not share a catalog name, and a renamed catalog takes its
+// old key out of the configuration.
+func TestCatalogName(t *testing.T) {
+	a, b := catalogName("localhost.localdomain", []byte("one")), catalogName("localhost.localdomain", []byte("two"))
+	if a == b || !catalogNameRE.MatchString(a) || !catalogNameRE.MatchString(b) || strings.HasPrefix(a, "localhost.") {
+		t.Errorf("%s, %s", a, b)
+	}
+	c := dnsCluster{Catalog: "localhost.localdomain.otono-cluster", Secret: "b2xk", Peers: []string{"192.0.2.5 53"}, Public: true}
+	conf, _ := clusterZonesConf(`zone "a.test" { type master; file "/var/named/otono/a.test.zone"; };`+"\n", c)
+	c.Catalog, c.Secret = a, "bmV3"
+	conf, _ = clusterZonesConf(conf, c)
+	if strings.Contains(conf, `"localhost.localdomain.otono-cluster"`) || strings.Contains(conf, "b2xk") || strings.Count(conf, "\nkey ")+strings.Count(conf[:4], "key ") != 1 {
+		t.Errorf("old key left:\n%s", conf)
+	}
+}

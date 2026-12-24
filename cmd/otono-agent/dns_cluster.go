@@ -124,6 +124,9 @@ func transferClause(c dnsCluster) string {
 	return out + " };"
 }
 
+// clusterKeyRE matches the key line of any catalog: a renamed one leaves no old key behind.
+var clusterKeyRE = regexp.MustCompile(`^key "[^"]*\.otono-cluster" `)
+
 // clusterZonesConf gives every zone line of the include the clause, and adds or removes the
 // cluster's key and catalog zone. It returns the zones too, sorted.
 func clusterZonesConf(conf string, c dnsCluster) (string, []string) {
@@ -131,7 +134,7 @@ func clusterZonesConf(conf string, c dnsCluster) (string, []string) {
 	lines, zones := []string{}, []string{}
 	for _, line := range strings.Split(conf, "\n") {
 		t := strings.TrimSpace(line)
-		if t == "" || c.Catalog != "" && strings.HasPrefix(t, keyStart) || strings.Contains(t, `"`+catalogZoneFile+`"`) {
+		if t == "" || clusterKeyRE.MatchString(t) || strings.Contains(t, `"`+catalogZoneFile+`"`) {
 			continue
 		}
 		// A hand-wrapped zone of several lines is left as it is.
@@ -222,6 +225,13 @@ func applyDNSCluster(c dnsCluster) error {
 	return nil
 }
 
+// catalogName is the name of a new catalog zone and its key. Servers that copy several catalogs need
+// different names, also when the servers have the same host name.
+func catalogName(host string, secret []byte) string {
+	sum := sha1.Sum(secret)
+	return hex.EncodeToString(sum[:4]) + "." + host + ".otono-cluster"
+}
+
 // dnsClusterApply is the op dns.cluster.apply: it makes peers the whole list of peers.
 func dnsClusterApply(payload map[string]any) (map[string]any, error) {
 	peers := []string{}
@@ -242,7 +252,8 @@ func dnsClusterApply(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	c.Peers = peers
-	if c.Secret == "" {
+	// Until 2026-12-24 the name was the host name alone, the same on every freshly installed server.
+	if c.Secret == "" || strings.HasPrefix(c.Catalog, "localhost.") {
 		host, _ := os.Hostname()
 		host = strings.ToLower(host)
 		if !domainRE.MatchString(host) {
@@ -252,7 +263,7 @@ func dnsClusterApply(payload map[string]any) (map[string]any, error) {
 		if _, err := rand.Read(secret); err != nil {
 			return nil, err
 		}
-		c.Catalog, c.Secret = host+".otono-cluster", base64.StdEncoding.EncodeToString(secret)
+		c.Catalog, c.Secret = catalogName(host, secret), base64.StdEncoding.EncodeToString(secret)
 	}
 	if err := applyDNSCluster(c); err != nil {
 		return nil, err
