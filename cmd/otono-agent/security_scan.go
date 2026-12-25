@@ -155,7 +155,8 @@ func clamScan(username, home string, spec malwareSpec) (r clamResult) {
 		r.note = fmt.Sprintf("ClamAV was left out: %d MB of memory are free, it needs about %d MB", mb, clamScanMinMB)
 		return r
 	}
-	args := []string{"--infected", "--cross-fs=no", "--follow-dir-symlinks=0", "--follow-file-symlinks=0", "--alert-exceeds-max=yes",
+	// No image hashes: for them ClamAV unpacks every picture, and one of 100 megapixels breaks the memory limit below.
+	args := []string{"--infected", "--scan-image-fuzzy-hash=no", "--cross-fs=no", "--follow-dir-symlinks=0", "--follow-file-symlinks=0", "--alert-exceeds-max=yes",
 		"--max-filesize=25M", "--max-scansize=100M", "--max-files=2000", "--max-recursion=8", "--max-dir-recursion=40"}
 	list, count := bytes.Buffer{}, 0
 	if spec.Since > 0 {
