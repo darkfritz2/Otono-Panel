@@ -14,9 +14,15 @@ import (
 	"otonopanel/v3/internal/store"
 )
 
-// registeredRoutes reads every route of the panel from server.go, the prefix loop included, with
-// whether its handler starts with requireAdmin.
-func registeredRoutes(t *testing.T) map[string]bool {
+// routeHandler is what a route runs: a method's name, or "" for a function written in place.
+type routeHandler struct {
+	name  string
+	admin bool // starts with requireAdmin
+}
+
+// registeredRoutes reads every route of the panel from its source, the prefix loop included. A
+// registration it cannot read fails the test: one that is passed over is one nobody checks.
+func registeredRoutes(t *testing.T) map[string]routeHandler {
 	t.Helper()
 	fset := token.NewFileSet()
 	pkgs, err := parser.ParseDir(fset, ".", nil, 0)
@@ -48,7 +54,7 @@ func registeredRoutes(t *testing.T) map[string]bool {
 			}
 		}
 	}
-	routes := map[string]bool{}
+	routes := map[string]routeHandler{}
 	for name, file := range pkgs["api"].Files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -63,14 +69,15 @@ func registeredRoutes(t *testing.T) map[string]bool {
 				return true
 			}
 			if mux, ok := sel.X.(*ast.Ident); !ok || mux.Name != "mux" {
+				t.Errorf("%s: a route registered on something other than mux: teach this test to read it", name)
 				return true
 			}
-			isAdmin := false
+			var handler routeHandler
 			switch h := call.Args[1].(type) {
 			case *ast.SelectorExpr:
-				isAdmin = admin[h.Sel.Name]
+				handler = routeHandler{h.Sel.Name, admin[h.Sel.Name]}
 			case *ast.FuncLit:
-				isAdmin = startsWithAdmin(h.Body)
+				handler.admin = startsWithAdmin(h.Body)
 			}
 			text, variable := "", false
 			var walk func(e ast.Expr)
@@ -93,10 +100,10 @@ func registeredRoutes(t *testing.T) map[string]bool {
 			}
 			walk(call.Args[0])
 			if variable {
-				routes[strings.Replace(text, "PREFIX", "/api/account", 1)] = isAdmin
-				routes[strings.Replace(text, "PREFIX", "/api/admin", 1)] = isAdmin
+				routes[strings.Replace(text, "PREFIX", "/api/account", 1)] = handler
+				routes[strings.Replace(text, "PREFIX", "/api/admin", 1)] = handler
 			} else {
-				routes[text] = isAdmin
+				routes[text] = handler
 			}
 			return true
 		})
@@ -134,16 +141,16 @@ func TestAccountRoutesClassified(t *testing.T) {
 		}
 	}
 	var open []string
-	for pattern, isAdmin := range routes {
+	for pattern, handler := range routes {
 		_, path, _ := strings.Cut(pattern, " ")
 		_, listed := accountRoutes[pattern]
 		_, owner := ownerOnlyRoutes[pattern]
 		// Routes below these are for administrators or resellers, by path.
 		other := adminOnlyPath(path) || strings.HasPrefix(path, "/api/accounts") || strings.HasPrefix(path, "/api/reseller/") || strings.HasPrefix(path, "/api/admin/")
-		if listed && (isAdmin || adminOnlyPath(path)) {
+		if listed && (handler.admin || adminOnlyPath(path)) {
 			t.Errorf("%s is for administrators and must not be in accountRoutes", pattern)
 		}
-		if !listed && !owner && !isAdmin && !other && !publicRoutes[pattern] && strings.HasPrefix(path, "/api/") {
+		if !listed && !owner && !handler.admin && !other && !publicRoutes[pattern] && strings.HasPrefix(path, "/api/") {
 			open = append(open, pattern)
 		}
 	}
