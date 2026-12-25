@@ -169,7 +169,9 @@ var (
 	// PHP off in a folder is protection, not an attack.
 	htEngineOffRE = regexp.MustCompile(`(?i)\bengine\s+["']?(off|0)\b`)
 	// A file that ends before it does anything: plugins keep data behind this line, so that nobody can read it.
-	phpEndsRE = regexp.MustCompile(`^<\?php\s+(?i:exit|die)\s*(\(\s*\d{0,3}\s*\))?\s*;`)
+	// Comment lines may come first (Sucuri's data files), without a "?": "?>" ends a comment line as well.
+	// [ \t\r\n] and not \s: after a form feed PHP sees no open tag here, and runs a later one.
+	phpEndsRE = regexp.MustCompile(`^<\?php[ \t\r\n]+(?://[^\r\n?]*\r?\n[ \t\r\n]*)*(?i:exit|die)[ \t\r\n]*(\([ \t\r\n]*\d{0,3}[ \t\r\n]*\))?[ \t\r\n]*;`)
 	// Extensions that are never PHP: a handler naming one of these is a disguise.
 	htFakeExtRE  = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|ico|bmp|webp|svg|txt|css|js|html?|xml|json|zip|pdf)\b`)
 	wpVersionRE  = regexp.MustCompile(`\$wp_version\s*=\s*'([0-9][0-9a-z.\-]{0,20})'`)
@@ -205,9 +207,9 @@ func inUploads(dir string) bool {
 
 // harmlessUpload: a PHP file in an upload folder that does nothing: empty, one that ends at its first line, or a small
 // placeholder index.php.
-// A .phar goes on after its first line: another file can run what is packed in it.
+// A .phar (also x.phar.php) goes on after its first line: another file can run what is packed in it.
 func harmlessUpload(name string, size int64, head []byte) bool {
-	return size == 0 || phpEndsRE.Match(head) && !strings.EqualFold(filepath.Ext(name), ".phar") || strings.EqualFold(name, "index.php") && size < 4096 && !phpRiskyRE.Match(head)
+	return size == 0 || phpEndsRE.Match(head) && !strings.Contains(strings.ToLower(name), ".phar") || strings.EqualFold(name, "index.php") && size < 4096 && !phpRiskyRE.Match(head)
 }
 
 // checkHtaccess returns the dangerous lines of one .htaccess, or nothing.

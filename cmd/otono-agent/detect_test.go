@@ -132,10 +132,10 @@ func TestDetectUploadsAndHtaccess(t *testing.T) {
 	if sev, _ := checkHtaccess("wp-content/uploads/x/.htaccess", strings.Repeat("php_flag engine off\n", 6)+"php_value auto_prepend_file \"/home/a/engine 0/x.php\"\n"); sev != "warning" {
 		t.Errorf("prepend behind engine off: %q", sev)
 	}
-	if phar := "<?php exit; __HALT_COMPILER(); ?>"; harmlessUpload("a.PHAR", int64(len(phar)), []byte(phar)) {
+	if phar := "<?php exit; __HALT_COMPILER(); ?>"; harmlessUpload("a.PHAR", int64(len(phar)), []byte(phar)) || harmlessUpload("a.phar.php", int64(len(phar)), []byte(phar)) {
 		t.Error("a phar that ends at its first line can still hold code")
 	}
-	for code, want := range map[string]bool{"": true, "<?php exit(0); ?>\n{\"a\":1}": true, "<?php die;": true, "<?php exits(); x();": false, " <?php exit; ?>": false, "<?php if ($a) exit; b();": false} {
+	for code, want := range map[string]bool{"": true, "<?php exit(0); ?>\n{\"a\":1}": true, "<?php die;": true, "<?php\fexit;\n<?php x();": false, "<?php\n// a=b;\n// c=d;\nexit(0);\n?>\nx:1": true, "<?php\n// ?><?php x();\nexit;": false, "<?php\n// a\rx();\nexit;": false, "<?php\n// a\nx();\nexit;": false, "<?php exits(); x();": false, " <?php exit; ?>": false, "<?php if ($a) exit; b();": false} {
 		if harmlessUpload("a.php", int64(len(code)), []byte(code)) != want {
 			t.Errorf("harmless %q: want %v", code, want)
 		}
