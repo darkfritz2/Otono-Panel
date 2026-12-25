@@ -27,6 +27,12 @@ func TestCatalogWatch(t *testing.T) {
 	if got := leftCatalog(nil, after); len(got) != 0 {
 		t.Errorf("first look: %q", got)
 	}
+	if got := newInCatalog(before, after); !slices.Equal(got, []string{"added.test"}) {
+		t.Errorf("new: %q", got)
+	}
+	if got := newInCatalog(nil, after); len(got) != 0 {
+		t.Errorf("new at the first look: %q", got)
+	}
 }
 
 func TestSameLinesAndRates(t *testing.T) {

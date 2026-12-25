@@ -45,6 +45,19 @@ func TestNginxServesSites(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// cPanel's way to run PHP under another name: NGINX must refuse it, not send its source.
+	for f, text := range map[string]string{"old/.htaccess": "AddHandler application/x-httpd-ea-php82 .html .inc2\n", "old/a.html": "<?php secret", "old/deep/b.HTML": "<?php secret", "old/a.txt": "text", "a.html": "page"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, f)), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, f), []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refuse := nginxPHPNameRules(root+"/old/.htaccess\x00"+string(mustRead(root+"/old/.htaccess")), root)
+	if refuse == "" {
+		t.Fatal("the .htaccess was not found")
+	}
 	if out, err := exec.Command("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=zz-test.test", "-keyout", dir+"/k", "-out", dir+"/c").CombinedOutput(); err != nil {
 		t.Fatalf("openssl: %s", out)
 	}
@@ -86,7 +99,7 @@ func TestNginxServesSites(t *testing.T) {
 		"client_body_temp_path " + dir + "/t1;\nproxy_temp_path " + dir + "/t2;\nfastcgi_temp_path " + dir + "/t3;\nuwsgi_temp_path " + dir + "/t4;\nscgi_temp_path " + dir + "/t5;\n" +
 		strings.Replace(render("apache", nginxApacheSite("80", "zz-test.test", "")), "127.0.0.1:8008", apache.Addr().String(), 1) +
 		nginxApacheSite("127.0.0.1:1", "zz-other.test", "") + // the same map twice
-		render("own", nginxOwnSite("80", "zz-test.test", root, block)) + "}\n"
+		render("own", nginxOwnSite("80", "zz-test.test", root, block+refuse)) + "}\n"
 	if err := os.WriteFile(dir+"/nginx.conf", []byte(conf), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +157,11 @@ func TestNginxServesSites(t *testing.T) {
 	} {
 		if res, body := get("own", path, ""); res.StatusCode != 200 || body != want {
 			t.Errorf("%s: %d %q, want %q", path, res.StatusCode, body, want)
+		}
+	}
+	for path, want := range map[string]int{"/old/a.html": 403, "/old/a.html?x": 403, "/old/deep/b.HTML": 403, "/old/%61.html": 403, "/old//a.html": 403, "/x/../old/a.html": 403, "/old/a.txt": 200, "/a.html": 200} {
+		if res, body := get("own", path, ""); res.StatusCode != want || strings.Contains(body, "secret") {
+			t.Errorf("%s: %d %q, want %d", path, res.StatusCode, body, want)
 		}
 	}
 	if raw := string(mustRead(dir + "/error.log")); regexp.MustCompile(`\[(emerg|alert|crit)\]`).MatchString(raw) {

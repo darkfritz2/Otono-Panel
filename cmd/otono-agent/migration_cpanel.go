@@ -194,9 +194,18 @@ func cpSplitPEM(text string) (keyPEM, chainPEM []byte) {
 
 // cpCertificates returns the archive's apache_tls/<domain> certificates (key and chain in
 // one file) whose key matches, whose leaf covers the domain and that have not expired.
+// A domain without a usable one of its own (cPanel keeps none for a parked domain) gets the archive's
+// certificate that names it as well: often a wildcard of the main domain.
 // Nothing is installed here: the worker queues ssl.install only for domains this import
 // gave the account, so an archive cannot replace another account's certificate.
 func cpCertificates(source string, domains []string) (certs []map[string]any, skipped []string) {
+	type bundle struct {
+		domain           string
+		keyPEM, chainPEM []byte
+		chain            [][]byte
+		leaf             *x509.Certificate
+	}
+	usable, problem := []bundle{}, map[string]string{}
 	for _, domain := range domains {
 		text, ok := cpReadSmall(filepath.Join(source, "apache_tls", domain))
 		if !ok {
@@ -205,19 +214,37 @@ func cpCertificates(source string, domains []string) (certs []map[string]any, sk
 		keyPEM, chainPEM := cpSplitPEM(text)
 		pair, err := tls.X509KeyPair(chainPEM, keyPEM)
 		if err != nil || len(pair.Certificate) == 0 {
-			skipped = append(skipped, "certificate "+domain+" (key does not match)")
+			problem[domain] = "key does not match"
 			continue
 		}
 		leaf, err := x509.ParseCertificate(pair.Certificate[0])
-		if err != nil || leaf.VerifyHostname(domain) != nil || time.Now().After(leaf.NotAfter) {
-			skipped = append(skipped, "certificate "+domain+" (expired or for another name)")
+		if err != nil || time.Now().After(leaf.NotAfter) {
+			problem[domain] = "expired or for another name"
 			continue
 		}
-		if domainRE.MatchString(domain) && betterCert(loadRanked([2]string{filepath.Join("/etc/otono/ssl", domain+".crt"), filepath.Join("/etc/otono/ssl", domain+".key")}), rankCert(pair.Certificate)) {
+		if leaf.VerifyHostname(domain) != nil {
+			problem[domain] = "expired or for another name"
+		}
+		usable = append(usable, bundle{domain, keyPEM, chainPEM, pair.Certificate, leaf})
+	}
+	for _, domain := range domains {
+		var own *bundle
+		for i, b := range usable {
+			if b.leaf.VerifyHostname(domain) == nil && (own == nil || b.domain == domain) {
+				own = &usable[i]
+			}
+		}
+		if own == nil {
+			if why := problem[domain]; why != "" {
+				skipped = append(skipped, "certificate "+domain+" ("+why+")")
+			}
+			continue
+		}
+		if domainRE.MatchString(domain) && betterCert(loadRanked([2]string{filepath.Join("/etc/otono/ssl", domain+".crt"), filepath.Join("/etc/otono/ssl", domain+".key")}), rankCert(own.chain)) {
 			skipped = append(skipped, "certificate "+domain+" (this server has a better one)")
 			continue
 		}
-		certs = append(certs, map[string]any{"domain": domain, "certificate": string(chainPEM), "privateKey": string(keyPEM)})
+		certs = append(certs, map[string]any{"domain": domain, "certificate": string(own.chainPEM), "privateKey": string(own.keyPEM)})
 	}
 	return certs, skipped
 }

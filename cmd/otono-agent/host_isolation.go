@@ -405,3 +405,30 @@ func setTmpNamespace(on bool) error {
 	}
 	return nil
 }
+
+// secretFiles are settings files of web apps with a database password or a key in them.
+var secretFiles = []string{"wp-config.php", "configuration.php", "config.php", "config.inc.php", "settings.php", "settings.inc.php", "env.php",
+	"parameters.php", "configure.php", "LocalSettings.php", "conf_global.php", ".env", ".env.*"}
+
+// closeSecretFiles takes the settings files of a site from everybody but the account. Its PHP runs as the account,
+// so the web server never has to read them; and it could be made to: Apache checks the owner of a symlink
+// before it opens the file, and another account can swap the link in between.
+func closeSecretFiles(username, home, root string) {
+	args := []string{"find", root, "-xdev", "-maxdepth", "4", "(", "-name", "wp-content", "-o", "-name", "node_modules", "-o", "-name", "vendor", ")", "-prune",
+		"-o", "-type", "f", "-perm", "/0077", "("}
+	for i, name := range secretFiles {
+		if i > 0 {
+			args = append(args, "-o")
+		}
+		args = append(args, "-name", name)
+	}
+	args = append(args, ")", "-exec", "chmod", "go-rwx", "--", "{}", "+")
+	// As the user: a folder swapped meanwhile leads to nothing the account does not own.
+	if out, err := userRun(username, home, 2*time.Minute, "", nil, args...); err != nil {
+		log.Printf("settings files of %s: %v: %s", root, err, lastLines(out, 1))
+	}
+	// Laravel and others keep .env one folder above the public one, and WordPress accepts wp-config.php there.
+	if above := filepath.Dir(root); above == home || strings.HasPrefix(above, home+"/") {
+		_, _ = userRun(username, home, time.Minute, "", nil, "find", above, "-maxdepth", "1", "-type", "f", "-perm", "/0077", "(", "-name", ".env*", "-o", "-name", "wp-config.php", ")", "-exec", "chmod", "go-rwx", "--", "{}", "+")
+	}
+}

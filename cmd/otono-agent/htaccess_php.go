@@ -78,6 +78,11 @@ func nginxPHPNames(username, home, root string) string {
 	if err != nil {
 		log.Printf("nginx: PHP handler lines in .htaccess of %s: %v", root, err)
 	}
+	return nginxPHPNameRules(out, root)
+}
+
+// nginxPHPNameRules renders the rules from what grep found.
+func nginxPHPNameRules(out, root string) string {
 	names := grepPHPNames(out, root)
 	if len(names) == 0 {
 		return ""

@@ -166,6 +166,10 @@ var (
 	htHandlerRE = regexp.MustCompile(`(?im)^\s*(AddHandler|SetHandler|AddType|ForceType)\s+[^\n]*(php|x-httpd|lsapi|proxy:fcgi|cgi-script)[^\n]*$`)
 	// Directives that make PHP load another file with every request, or turn the engine on.
 	htPrependRE = regexp.MustCompile(`(?im)^\s*php_(?:admin_)?(?:value|flag)\s+(auto_prepend_file|auto_append_file|engine)\b[^\n]*$`)
+	// PHP off in a folder is protection, not an attack.
+	htEngineOffRE = regexp.MustCompile(`(?i)\bengine\s+["']?(off|0)\b`)
+	// A file that ends before it does anything: plugins keep data behind this line, so that nobody can read it.
+	phpEndsRE = regexp.MustCompile(`^<\?php\s+(?i:exit|die)\s*(\(\s*\d{0,3}\s*\))?\s*;`)
 	// Extensions that are never PHP: a handler naming one of these is a disguise.
 	htFakeExtRE  = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|ico|bmp|webp|svg|txt|css|js|html?|xml|json|zip|pdf)\b`)
 	wpVersionRE  = regexp.MustCompile(`\$wp_version\s*=\s*'([0-9][0-9a-z.\-]{0,20})'`)
@@ -199,17 +203,24 @@ func inUploads(dir string) bool {
 	return loc != nil && !codeDirRE.MatchString(dir[:loc[0]])
 }
 
+// harmlessUpload: a PHP file in an upload folder that does nothing: empty, one that ends at its first line, or a small
+// placeholder index.php.
+// A .phar goes on after its first line: another file can run what is packed in it.
+func harmlessUpload(name string, size int64, head []byte) bool {
+	return size == 0 || phpEndsRE.Match(head) && !strings.EqualFold(filepath.Ext(name), ".phar") || strings.EqualFold(name, "index.php") && size < 4096 && !phpRiskyRE.Match(head)
+}
+
 // checkHtaccess returns the dangerous lines of one .htaccess, or nothing.
 func checkHtaccess(rel, text string) (severity, detail string) {
 	uploads := inUploads(filepath.Dir(rel))
-	for _, line := range htHandlerRE.FindAllString(text, 5) {
+	for _, line := range htHandlerRE.FindAllString(text, -1) {
 		line = strings.TrimSpace(line)
 		if htFakeExtRE.MatchString(line) || uploads {
 			return "critical", cleanText(line, 200)
 		}
 	}
-	for _, m := range htPrependRE.FindAllStringSubmatch(text, 5) {
-		if uploads || !strings.EqualFold(m[1], "engine") {
+	for _, m := range htPrependRE.FindAllStringSubmatch(text, -1) {
+		if !strings.EqualFold(m[1], "engine") || uploads && !htEngineOffRE.MatchString(m[0]) {
 			return "warning", cleanText(strings.TrimSpace(m[0]), 200)
 		}
 	}
@@ -237,6 +248,7 @@ func detectFiles(payload map[string]any) (map[string]any, error) {
 			continue
 		}
 		seen[root] = true
+		closeSecretFiles(username, home, root)
 		wpRoots := map[string]bool{}
 		err := walkNoFollow(root, 300000, func(e walkEntry) {
 			abs := root + "/" + e.rel
@@ -247,8 +259,7 @@ func detectFiles(payload map[string]any) (map[string]any, error) {
 					findings = append(findings, fileFinding{"htaccess-handler", sev, "Dangerous .htaccess directive", abs, line})
 				}
 			case phpExtRE.MatchString(base) && inUploads(filepath.Dir(e.rel)):
-				// Small placeholder index.php files are harmless; anything else is not.
-				if base == "index.php" && e.size < 4096 && !phpRiskyRE.Match(headOf(e, 4096)) {
+				if harmlessUpload(base, e.size, headOf(e, 4096)) {
 					return
 				}
 				findings = append(findings, fileFinding{"php-in-uploads", "critical", "PHP file in an upload folder", abs, fmt.Sprintf("%d bytes", e.size)})

@@ -362,6 +362,9 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 	if err := layout.Default().WriteDomain(username, domain, root, phpVersion, siteEngine); err != nil {
 		return nil, fmt.Errorf("write site layout: %w", err)
 	}
+	if account, err := user.Lookup(username); err == nil {
+		closeSecretFiles(username, filepath.Clean(account.HomeDir), root)
+	}
 	return map[string]any{"domain": domain, "documentRoot": root, "phpVersion": phpVersion, "engine": siteEngine, "config": configPath, "active": true}, nil
 }
 

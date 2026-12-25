@@ -123,6 +123,23 @@ func TestDetectUploadsAndHtaccess(t *testing.T) {
 	if sev, _ := checkHtaccess("wp-content/uploads/.htaccess", "SetHandler application/x-httpd-php\n"); sev != "critical" {
 		t.Errorf("handler in uploads: %q", sev)
 	}
+	if sev, _ := checkHtaccess("wp-content/uploads/x/.htaccess", "SetHandler none\nphp_flag engine off\n"); sev != "" {
+		t.Errorf("PHP switched off in uploads: %q", sev)
+	}
+	if sev, _ := checkHtaccess("wp-content/uploads/x/.htaccess", "php_flag engine on\n"); sev != "warning" {
+		t.Errorf("PHP switched on in uploads: %q", sev)
+	}
+	if sev, _ := checkHtaccess("wp-content/uploads/x/.htaccess", strings.Repeat("php_flag engine off\n", 6)+"php_value auto_prepend_file \"/home/a/engine 0/x.php\"\n"); sev != "warning" {
+		t.Errorf("prepend behind engine off: %q", sev)
+	}
+	if phar := "<?php exit; __HALT_COMPILER(); ?>"; harmlessUpload("a.PHAR", int64(len(phar)), []byte(phar)) {
+		t.Error("a phar that ends at its first line can still hold code")
+	}
+	for code, want := range map[string]bool{"": true, "<?php exit(0); ?>\n{\"a\":1}": true, "<?php die;": true, "<?php exits(); x();": false, " <?php exit; ?>": false, "<?php if ($a) exit; b();": false} {
+		if harmlessUpload("a.php", int64(len(code)), []byte(code)) != want {
+			t.Errorf("harmless %q: want %v", code, want)
+		}
+	}
 	if sev, _ := checkHtaccess(".htaccess", "php_value auto_prepend_file /home/a/x.php\n"); sev != "warning" {
 		t.Errorf("prepend: %q", sev)
 	}

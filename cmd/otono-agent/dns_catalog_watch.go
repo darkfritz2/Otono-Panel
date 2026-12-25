@@ -60,6 +60,21 @@ func leftCatalog(before, after map[string][]string) []string {
 	return out
 }
 
+// newInCatalog lists the zones a catalog names that it did not name before; a catalog seen for the first time has
+// none.
+func newInCatalog(before, after map[string][]string) []string {
+	out := []string{}
+	for catalog, zones := range after {
+		old, seen := before[catalog]
+		for _, zone := range zones {
+			if seen && !slices.Contains(old, zone) {
+				out = append(out, zone)
+			}
+		}
+	}
+	return out
+}
+
 // followedCatalogs reads the catalogs this server copies, but only those whose file changed: seen has
 // the state of each file. A catalog that cannot be read keeps the list it had.
 func followedCatalogs(seen map[string]string, known map[string][]string) (now map[string][]string, changed bool) {
@@ -115,6 +130,10 @@ func catalogWatch() {
 		if changed {
 			for _, zone := range leftCatalog(known, now) {
 				atRisk[zone] = time.Now().Add(catalogSettle)
+			}
+			// BIND may have a copy of that zone from an earlier time, with a serial that is not lower.
+			for _, zone := range newInCatalog(known, now) {
+				refresh[zone] = time.Now().Add(catalogSettle / 2)
 			}
 			known = now
 		}
