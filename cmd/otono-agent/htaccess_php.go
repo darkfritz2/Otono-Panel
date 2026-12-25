@@ -13,21 +13,20 @@ import (
 	"time"
 )
 
-// phpNames are the extensions that the .htaccess of one folder gives to PHP.
+// phpNames are the extensions and the names that the .htaccess of one folder gives to PHP.
 type phpNames struct {
 	uri        string // "/old/"
 	extensions []string
+	files      []string // regexps of filesRegexp: <FilesMatch> blocks with a SetHandler
 }
 
-// maxPHPNameFolders: with more folders than this the whole site refuses the extensions.
-const maxPHPNameFolders = 500
+// maxPHPNameRules: with more rules than this the whole site refuses the names of all folders.
+const maxPHPNameRules = 500
 
 var phpExtensionRE = regexp.MustCompile(`^\.?([a-z0-9_]{1,16})$`)
 
 // htaccessPHPExtensions reads from .htaccess text which extensions it gives to PHP. The site's own .php
 // is not among them.
-// shortcut: a SetHandler inside <FilesMatch> is not seen here (Apache does refuse it); read those blocks
-// when a site has one.
 func htaccessPHPExtensions(text string) (found []string) {
 	for _, line := range strings.Split(text, "\n") {
 		m := lswsHandlerRE.FindString(line)
@@ -45,28 +44,76 @@ func htaccessPHPExtensions(text string) (found []string) {
 	return found
 }
 
+// htaccessPHPFiles reads which names .htaccess text gives to PHP with a SetHandler (or ForceType) in a
+// <Files> or <FilesMatch> block, as regexps of filesRegexp.
+// shortcut: a pattern that filesRegexp cannot translate is passed over, and so is one that also fits a plain
+// word, or a SetHandler outside such a block: here a rule on names would refuse every address without
+// an extension (/about) that a rewrite leads to index.php.
+func htaccessPHPFiles(text string) (found []string) {
+	var open []string // the regexps of the blocks around this line
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if m := htSectionRE.FindStringSubmatch(line); m != nil {
+			switch name := strings.ToLower(m[2]); {
+			case name != "files" && name != "filesmatch":
+			case m[1] == "":
+				open = append(open, filesRegexp(name, strings.Trim(m[3], `"'`)))
+			case len(open) > 0:
+				open = open[:len(open)-1]
+			}
+			continue
+		}
+		if len(open) == 0 || !lswsHandlerRE.MatchString(line) || !phpFilesHandlerRE.MatchString(line) {
+			continue
+		}
+		if re := open[len(open)-1]; re != "" && !fitsPlainWord(re) && !slices.Contains(found, re) && len(found) < 100 {
+			found = append(found, re)
+		}
+	}
+	return found
+}
+
+var phpFilesHandlerRE = regexp.MustCompile(`(?i)^(SetHandler|ForceType)\s`)
+
+// fitsPlainWord: the regexp of filesRegexp fits an address without an extension. One that Go cannot read counts.
+func fitsPlainWord(re string) bool {
+	plain, err := regexp.Compile(strings.NewReplacer("(?<=/)", "(?:/)", "(?=/|$)", "(?:/|$)").Replace(re))
+	return err != nil || plain.MatchString("/about") || plain.MatchString("/a-page_2")
+}
+
 // mergePHPNames keeps the rules short enough for the web servers. A folder name that is very long or full of
 // characters a config cannot hold (each makes the regexp slower) counts as the whole site, and so do too many folders.
 func mergePHPNames(names []phpNames, whole bool) []phpNames {
 	names = slices.Clone(names)
-	all := []string{}
+	all, files, rules := []string{}, []string{}, 0
 	for i, n := range names {
 		if len(n.uri) > 1000 || len(htUnsafeRE.FindAllString(n.uri, 9)) > 8 {
 			names[i].uri = "/"
 		}
-		all = append(all, n.extensions...)
+		all, files = append(all, n.extensions...), append(files, n.files...)
+		rules += 1 + len(n.files)
 	}
-	if !whole && len(names) <= maxPHPNameFolders {
+	if !whole && rules <= maxPHPNameRules {
 		return names
 	}
 	slices.Sort(all)
 	all = slices.Compact(all)
-	return []phpNames{{"/", all[:min(len(all), 100)]}}
+	slices.Sort(files)
+	files = slices.Compact(files)
+	return []phpNames{{"/", all[:min(len(all), 100)], files[:min(len(files), 100)]}}
 }
 
-// regexp matches the path of such a file in the folder or below it, up to the end of its name.
-func (n phpNames) regexp() string {
-	return olsURIRegexp(n.uri) + `(?:.*/)?[^/]+\.(?i:` + strings.Join(n.extensions, "|") + ")"
+// regexps match the path of such a file in the folder or below it, up to the end of its name. A block often
+// names .php beside the others: .php does run here, so an address with a .php file in it never matches.
+// shortcut: nor does a file of a folder whose own name ends in .php; an address does not show the difference.
+func (n phpNames) regexps() (found []string) {
+	if len(n.extensions) > 0 {
+		found = append(found, olsURIRegexp(n.uri)+`(?:.*/)?[^/]+\.(?i:`+strings.Join(n.extensions, "|")+")(?=/|$)")
+	}
+	for _, re := range n.files {
+		found = append(found, olsURIRegexp(n.uri)+`(?!(?:.*/)?[^/]*\.php(?:/|$))(?:.*/)?[^/]*`+re)
+	}
+	return found
 }
 
 // nginxPHPNames is that refusal for a site that NGINX serves by itself; NGINX reads no .htaccess.
@@ -74,7 +121,7 @@ func (n phpNames) regexp() string {
 // that NGINX serves alone become common.
 func nginxPHPNames(username, home, root string) string {
 	out, err := userRun(username, home, 2*time.Minute, "", nil, "/bin/sh", "-c",
-		`find "$1" -xdev -type f -name .htaccess -exec grep -HZaiE '^[[:space:]]*(AddHandler|AddType)[[:space:]].*application/x-httpd-[^[:space:]]*php' {} + 2>/dev/null; exit 0`, "find-handlers", root)
+		`find "$1" -xdev -type f -name .htaccess -exec grep -HZaiE '^[[:space:]]*((AddHandler|AddType|SetHandler|ForceType)[[:space:]].*application/x-httpd-[^[:space:]]*php|<[[:space:]]*/?[[:space:]]*Files)' {} + 2>/dev/null; exit 0`, "find-handlers", root)
 	if err != nil {
 		log.Printf("nginx: PHP handler lines in .htaccess of %s: %v", root, err)
 	}
@@ -89,9 +136,16 @@ func nginxPHPNameRules(out, root string) string {
 	}
 	b := strings.Builder{}
 	for _, n := range mergePHPNames(names, len(out) >= 1<<20) { // userRun cuts there
-		b.WriteString("    location ~ \"" + n.regexp() + "$\" { deny all; }\n")
+		for _, re := range n.regexps() {
+			// Inside quotes NGINX reads two backslashes as one.
+			b.WriteString("    location ~ \"" + strings.ReplaceAll(re, `\\`, `\\\\`) + "\" { deny all; }\n")
+		}
 	}
 	return b.String()
+}
+
+func htaccessPHPNames(uri, text string) phpNames {
+	return phpNames{uri, htaccessPHPExtensions(text), htaccessPHPFiles(text)}
 }
 
 // grepPHPNames reads "file NUL line" pairs, as grep -HZ prints them.
@@ -104,8 +158,8 @@ func grepPHPNames(out, root string) (names []phpNames) {
 		}
 	}
 	for uri, text := range lines {
-		if extensions := htaccessPHPExtensions(text); len(extensions) > 0 {
-			names = append(names, phpNames{uri, extensions})
+		if n := htaccessPHPNames(uri, text); len(n.extensions)+len(n.files) > 0 {
+			names = append(names, n)
 		}
 	}
 	slices.SortFunc(names, func(a, b phpNames) int { return strings.Compare(a.uri, b.uri) })
@@ -126,7 +180,9 @@ func olsPHPNames(names []phpNames) (handler, rules string) {
 	h, r := strings.Builder{}, strings.Builder{}
 	h.WriteString(olsPHPNamesBegin + "\n")
 	for _, n := range mergePHPNames(names, false) {
-		r.WriteString("RewriteCond %{REQUEST_URI} " + n.regexp() + "(?=/|$)\nRewriteRule .* - [F,L]\n")
+		for _, re := range n.regexps() {
+			r.WriteString("RewriteCond %{REQUEST_URI} " + re + "\nRewriteRule .* - [F,L]\n")
+		}
 		if n.uri != "/" {
 			continue
 		}

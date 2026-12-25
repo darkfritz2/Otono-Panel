@@ -556,6 +556,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/security/malware/settings", s.malwareSettings)
 	mux.HandleFunc("POST /api/security/malware/scan", s.malwareScanStart)
 	mux.HandleFunc("POST /api/security/malware/signatures/{action}", s.malwareSignatures)
+	mux.HandleFunc("GET /api/security/malware/clamav", s.malwareClamAV) // malware_clamav.go
+	mux.HandleFunc("POST /api/security/malware/clamav", s.malwareClamAV)
 	mux.HandleFunc("GET /api/security/malware/{list}", s.malwareLists)
 	mux.HandleFunc("POST /api/security/malware/findings/{id}/{action}", s.malwareFindingAction)
 	mux.HandleFunc("POST /api/security/malware/quarantine/{id}/restore", s.malwareQuarantineItem)

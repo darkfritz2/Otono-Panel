@@ -185,13 +185,14 @@ var longOps = map[string]bool{
 	// Detections that walk whole homes, many databases or many sites (docs/DETECTIONS.md).
 	"detect.files": true, "detect.wpverify": true, "detect.wphash": true, "detect.db": true, "detect.weblog": true, "detect.cloak": true,
 	"panel.update": true, "node.update": true, // dnf, when a release needs a new package
-	"server.hosting":     true, // dnf installs mail, DNS, FTP and phpMyAdmin
-	"webmail.install":    true, // dnf and pip install Roundcube and Radicale
-	"site.apply.many":    true, // up to ten sites, each with its folder rights and pools
-	"mariadb.upgrade":    true, // every table is checked before anything changes
-	"account.measure":    true, // du of a large home
-	"malware.signatures": true, // three downloads and the trial, up to 5 minutes each
-	"phptrace.install":   true, // dnf plus an Excimer build from source (docs/MONITOR.md)
+	"server.hosting":         true, // dnf installs mail, DNS, FTP and phpMyAdmin
+	"webmail.install":        true, // dnf and pip install Roundcube and Radicale
+	"site.apply.many":        true, // up to ten sites, each with its folder rights and pools
+	"mariadb.upgrade":        true, // every table is checked before anything changes
+	"account.measure":        true, // du of a large home
+	"malware.clamav.install": true, // packages and the first signatures
+	"malware.signatures":     true, // three downloads and the trial, up to 5 minutes each
+	"phptrace.install":       true, // dnf plus an Excimer build from source (docs/MONI
 }
 
 // LongOp reports whether op is one of longOps (the agent keeps such a connection open as long).

@@ -87,6 +87,7 @@ var (
 	htUnsafeRE   = regexp.MustCompile(`[^A-Za-z0-9._~/-]+`)
 	// Modules that this Apache has: only inside these does an <IfModule> block let anyone in.
 	htModuleRE    = regexp.MustCompile(`^(mod_(authz_core|authz_host|access_compat|rewrite|headers|setenvif|mime|dir)\.c|(authz_core|authz_host|access_compat|rewrite|headers|setenvif|mime|dir)_module)$`)
+	noRepeatRE    = regexp.MustCompile(`(\\b|\(\?[a-zA-Z-]*\))$`) // Go lets these be repeated, PCRE does not
 	htRegexSafeRE = regexp.MustCompile(`^[^\s"'{}<>]{1,200}$`)
 	// Any line that may be about access (wider than htaccessAccessRE): a "Require local"
 	// left out here would leave its folder open on OLS.
@@ -581,6 +582,9 @@ func filesRegexp(kind, arg string) string {
 	class := false
 	for i := 0; i < len(arg); i++ {
 		c := arg[i]
+		if !class && strings.IndexByte("*+?{", c) >= 0 && noRepeatRE.MatchString(arg[:i]) {
+			return ""
+		}
 		switch {
 		case c == '\\':
 			// Only escapes that mean the same in Go and PCRE and do not anchor (\A) or quote (\Q).
@@ -1077,8 +1081,8 @@ func olsSiteAccess(site olsSite) [3]string {
 	}
 	var names []phpNames
 	folders, _ := olsScan(root, home, func(dir, text string) {
-		if extensions := htaccessPHPExtensions(text); len(extensions) > 0 {
-			names = append(names, phpNames{strings.TrimPrefix(dir, root) + "/", extensions})
+		if n := htaccessPHPNames(strings.TrimPrefix(dir, root)+"/", text); len(n.extensions)+len(n.files) > 0 {
+			names = append(names, n)
 		}
 	})
 	contexts, rewrites := olsAccessBlocks(site, folders, currentStack() == "openlitespeed")

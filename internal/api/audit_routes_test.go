@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -30,8 +31,11 @@ func TestWritingRoutesAreAudited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := map[string][]string{} // function or method -> what it calls
-	handlers := map[string]string{}
+	calls := map[string][]string{}  // function or method -> what it calls
+	handlers := map[string]string{} // route -> its handler, or the route itself for a function written in place
+	for route, handler := range registeredRoutes(t) {
+		handlers[route] = cmp.Or(handler.name, route)
+	}
 	for name, file := range pkgs["api"].Files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -53,14 +57,10 @@ func TestWritingRoutesAreAudited(t *testing.T) {
 					calls[fn.Name.Name] = append(calls[fn.Name.Name], f.Sel.Name)
 					if f.Sel.Name == "HandleFunc" && len(call.Args) == 2 {
 						pattern, isText := call.Args[0].(*ast.BasicLit)
-						if !isText {
+						if _, inPlace := call.Args[1].(*ast.FuncLit); !isText || !inPlace {
 							return true
 						}
-						route := strings.Trim(pattern.Value, `"`)
-						handlers[route] = route // a function literal: what it calls itself
-						if handler, ok := call.Args[1].(*ast.SelectorExpr); ok {
-							handlers[route] = handler.Sel.Name
-						}
+						route := strings.Trim(pattern.Value, `"`) // a function literal: what it calls itself
 						ast.Inspect(call.Args[1], func(n ast.Node) bool {
 							if inner, ok := n.(*ast.CallExpr); ok {
 								if f, ok := inner.Fun.(*ast.SelectorExpr); ok {

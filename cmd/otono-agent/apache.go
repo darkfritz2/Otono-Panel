@@ -118,6 +118,9 @@ func hardenWebHandlers() {
 	hardenMu.Lock()
 	defer hardenMu.Unlock()
 	ensureRemoteIP()
+	if err := ensureOwnerModule(); err != nil {
+		log.Printf("web hardening: %v", err)
+	}
 	// A web server installed after the homes were closed needs its ACL entry in each.
 	refreshClosedHomes()
 	restore := map[string][]byte{}

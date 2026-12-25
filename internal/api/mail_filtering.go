@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -169,7 +170,7 @@ func (s *Server) mailFilterDomainSet(w http.ResponseWriter, r *http.Request) {
 	var exists int
 	_ = s.Store.DB.QueryRow(`SELECT COUNT(*) FROM mail_domains m JOIN accounts a ON a.id=m.account_id JOIN nodes n ON n.id=a.node_id
 		WHERE m.domain=? AND n.endpoint=?`, domain, endpoint).Scan(&exists)
-	if exists == 0 {
+	if exists == 0 || domains != nil && !slices.Contains(domains, domain) { // the agent checks it as well
 		writeError(w, 404, "not_found", "Mail domain not found")
 		return
 	}

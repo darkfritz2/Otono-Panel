@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -392,5 +393,33 @@ func TestOLSVhostFPM(t *testing.T) {
 	}
 	if strings.Contains(conf, "lsphp") || strings.Contains(conf, "phpIniOverride") {
 		t.Errorf("lsphp settings:\n%s", conf)
+	}
+}
+
+// What Go reads and filesRegexp lets through must be a regexp for PCRE too: a pattern of a customer that NGINX
+// refuses keeps the site from being written again.
+func TestFilesRegexpAlwaysPCRE(t *testing.T) {
+	pieces := []string{"a", ".", "*", "+", "?", "^", "$", "(", ")", "(?:", "(?i)", "(?=", "[", "]", "[^", "-", "|", `\\.`, `\\`, `\b`, `\w`, `\d`, `\s`, `\$`, ",", ":", "!", "php"}
+	random := rand.New(rand.NewPCG(1, 2))
+	tried := 0
+	for range 60000 {
+		arg := ""
+		for range 1 + random.IntN(7) {
+			arg += pieces[random.IntN(len(pieces))]
+		}
+		re := filesRegexp("filesmatch", arg)
+		if re == "" || tried >= 1500 {
+			continue
+		}
+		tried++
+		names := phpNames{uri: "/", files: []string{re}}
+		pcre(t, names.regexps()[0], "/a.php") // stops the test on a regexp PCRE does not read
+	}
+	if tried < 1000 {
+		t.Errorf("only %d patterns", tried)
+	}
+	rules := nginxPHPNameRules("/r/.htaccess\x00<FilesMatch \"\\.x\\\\$\">\n/r/.htaccess\x00SetHandler application/x-httpd-php\n", "/r")
+	if !strings.Contains(rules, `\.x\\\\(?=/|$)`) {
+		t.Errorf("NGINX reads two backslashes as one: %s", rules)
 	}
 }

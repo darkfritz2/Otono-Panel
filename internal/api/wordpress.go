@@ -117,6 +117,7 @@ func (s *Server) scanWordPress(w http.ResponseWriter, r *http.Request) {
 	}
 	payload["roots"] = roots
 	result, err := s.Agent.Call(endpoint, "wordpress.scan", payload)
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "wordpress.scan", "account", security.Itoa(accountID), map[string]any{"ok": err == nil})
 	if err != nil {
 		writeError(w, 400, "agent_error", err.Error())
 		return
@@ -246,6 +247,12 @@ func (s *Server) forgetWordPress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		var mine int
+		_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM app_services WHERE id=? AND account_id=? AND runtime='wordpress'", id, accountID).Scan(&mine)
+		if mine == 0 {
+			writeError(w, 404, "not_found", "WordPress site not found")
+			return
+		}
 		writeError(w, 409, "not_available", "The panel installed this site with its own database: delete it on the Applications page")
 		return
 	}

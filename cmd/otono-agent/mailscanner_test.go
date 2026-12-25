@@ -364,5 +364,11 @@ func TestMailFilterOneSwitch(t *testing.T) {
 		if (err == nil) != c.on {
 			t.Errorf("%s %s: account call: %v", c.state, c.conf, err)
 		}
+		// An account without that domain, or without any, changes nothing for it.
+		for _, own := range [][]any{{}, {"other.test"}} {
+			if _, err := mailScan(map[string]any{"action": "domain.set", "domains": own, "domain": "example.com", "policy": map[string]any{}}); err == nil {
+				t.Errorf("an account with %v changed example.com", own)
+			}
+		}
 	}
 }

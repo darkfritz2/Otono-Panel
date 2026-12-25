@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -302,15 +301,52 @@ func TestPHPNamesRefused(t *testing.T) {
 		t.Fatalf("%+v", names)
 	}
 	for path, refused := range map[string]bool{"/a.html": true, "/b/A.HTML": true, "/a.inc": false, "/old/a.inc": true, "/old/b/a.inc": true, "/html": false} {
-		if got := slices.ContainsFunc(names, func(n phpNames) bool { return regexp.MustCompile(n.regexp() + "$").MatchString(path) }); got != refused {
+		if got := refusedPHPName(t, names, path); got != refused {
 			t.Errorf("%s refused = %v", path, got)
 		}
 	}
-	if got := mergePHPNames([]phpNames{{"/" + strings.Repeat("a b", 20) + "/", []string{"x"}}, {"/" + strings.Repeat("d/", 600), []string{"y"}}, {"/ok/", []string{"z"}}}, false); got[0].uri != "/" || got[1].uri != "/" || got[2].uri != "/ok/" {
+	if got := mergePHPNames([]phpNames{{"/" + strings.Repeat("a b", 20) + "/", []string{"x"}, nil}, {"/" + strings.Repeat("d/", 600), []string{"y"}, nil}, {"/ok/", []string{"z"}, nil}}, false); got[0].uri != "/" || got[1].uri != "/" || got[2].uri != "/ok/" {
 		t.Errorf("merged: %+v", got)
 	}
 	handler, rules := olsPHPNames(names)
 	if !strings.Contains(handler, "fcgi:otono-refused html\n") || strings.Count(rules, "RewriteRule") != 2 {
 		t.Errorf("OpenLiteSpeed:\n%s%s", handler, rules)
+	}
+}
+
+func refusedPHPName(t *testing.T, names []phpNames, path string) bool {
+	return slices.ContainsFunc(names, func(n phpNames) bool {
+		return slices.ContainsFunc(n.regexps(), func(re string) bool { return pcre(t, re, path) })
+	})
+}
+
+// A SetHandler in a <Files> or <FilesMatch> block gives names to PHP as well. Its .php files go on running,
+// and so do addresses without an extension, which a rewrite leads to index.php.
+func TestPHPFilesMatchRefused(t *testing.T) {
+	const handler = "\nSetHandler application/x-httpd-ea-php81\n"
+	text := "<IfModule mime_module>\n<FilesMatch \"\\.(php4|php|html|inc)$\">" + handler + "</FilesMatch>\n</IfModule>\n" +
+		"<Files \"*.tpl\">\n<IfModule x>" + handler + "</IfModule>\n</Files>\n" +
+		"<FilesMatch \"\\.css$\">\nHeader set X y\n</FilesMatch>\n<FilesMatch \"^[^.]+$\">" + handler + "</FilesMatch>\n<Files *>" + handler + "</Files>\n" + handler
+	names := []phpNames{htaccessPHPNames("/old/", text)}
+	if len(names[0].files) != 2 {
+		t.Fatalf("%q", names[0].files)
+	}
+	var lines strings.Builder // what grep finds for NGINX says the same
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.Contains(line, "IfModule") && !strings.HasPrefix(line, "Header") {
+			lines.WriteString("/h/w/old/.htaccess\x00" + line + "\n")
+		}
+	}
+	if got := grepPHPNames(lines.String(), "/h/w"); !slices.EqualFunc(got, names, func(a, b phpNames) bool { return a.uri == b.uri && slices.Equal(a.files, b.files) }) {
+		t.Errorf("NGINX: %q, want %q", got, names)
+	}
+	for path, refused := range map[string]bool{"/old/a.html": true, "/old/b/c.inc": true, "/old/a.inc/x": true, "/old/a.tpl": true, "/a.html": false, "/old/a.php": false,
+		"/old/index.php/page.html": false, "/old/a.css": false, "/old/about": false, "/old/": false, "/old/a.html.txt": false} {
+		if got := refusedPHPName(t, names, path); got != refused {
+			t.Errorf("%s refused = %v", path, got)
+		}
+	}
+	if _, rules := olsPHPNames(names); strings.Count(rules, "RewriteCond") != 2 {
+		t.Errorf("OpenLiteSpeed:\n%s", rules)
 	}
 }

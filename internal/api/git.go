@@ -116,10 +116,14 @@ func (s *Server) deleteGit(w http.ResponseWriter, r *http.Request, accountID int
 		writeError(w, 400, "invalid_id", "Invalid deployment")
 		return
 	}
-	if accountID > 0 {
-		_, _ = s.Store.DB.Exec("DELETE FROM git_deployments WHERE id=? AND account_id=?", id, accountID)
-	} else {
-		_, _ = s.Store.DB.Exec("DELETE FROM git_deployments WHERE id=?", id)
+	res, err := s.Store.DB.Exec("DELETE FROM git_deployments WHERE id=? AND (?=0 OR account_id=?)", id, accountID, accountID)
+	if err != nil {
+		writeError(w, 500, "internal_error", "The deployment could not be deleted")
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeError(w, 404, "not_found", "Deployment not found")
+		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

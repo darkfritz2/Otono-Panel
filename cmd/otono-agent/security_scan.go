@@ -5,7 +5,8 @@ package main
 //
 //   - clamd running (the mail antivirus): its loaded signatures are used. The agent opens the
 //     files itself and sends their content, so clamd needs no right to read the homes;
-//   - no clamd, but clamscan installed: only when enough memory is free, as the account user;
+//   - no clamd, but clamscan installed: only when enough memory is free, as the account user, and
+//     with half of the signatures at a time when it is little (clam_split.go);
 //     and never for the short checks of new files;
 //   - otherwise it is left out, and the scan says so.
 
@@ -151,8 +152,9 @@ func clamScan(username, home string, spec malwareSpec) (r clamResult) {
 		r.note = "ClamAV is not installed"
 		return r
 	}
-	if mb := memAvailableMB(); mb < clamScanMinMB {
-		r.note = fmt.Sprintf("ClamAV was left out: %d MB of memory are free, it needs about %d MB", mb, clamScanMinMB)
+	mb := memAvailableMB()
+	if mb < clamSplitMinMB {
+		r.note = fmt.Sprintf("ClamAV was left out: %d MB of memory are free, it needs about %d MB", mb, clamSplitMinMB)
 		return r
 	}
 	// No image hashes: for them ClamAV unpacks every picture, and one of 100 megapixels breaks the memory limit below.
@@ -184,28 +186,51 @@ func clamScan(username, home string, spec malwareSpec) (r clamResult) {
 	} else {
 		args = append(args, "--recursive", "--exclude-dir=^"+regexp.QuoteMeta(home)+"/(mail|Maildir|\\.otono-quarantine)$", home)
 	}
+	limitMB, runs := clamScanMaxMB, [][]string{args}
+	if mb < clamScanMinMB { // too little for all signatures at once: one half after the other
+		dir, parts, err := clamParts(clamDatabases)
+		if err != nil {
+			return end(err)
+		}
+		defer os.RemoveAll(dir)
+		limitMB, runs = clamSplitMaxMB, nil
+		for _, part := range parts {
+			runs = append(runs, append([]string{"--database=" + part}, args...))
+		}
+	}
 	// As the account user, never root: clamscan parses files the account made. Not in the
 	// account's slice: most packages allow less memory than the signatures need.
 	r.engine = "clamscan"
-	out := &cappedBuffer{limit: 4 << 20}
-	full := append([]string{"nice", "-n", "19", "ionice", "-c", "3", "/usr/sbin/runuser", "-u", username, "--", "clamscan"}, args...)
-	runErr := scanScope([]string{fmt.Sprintf("--property=MemoryMax=%dM", clamScanMaxMB), "--property=MemorySwapMax=0", "--property=TasksMax=64", "--property=CPUQuota=50%", "--property=CPUWeight=10", "--property=IOWeight=10"},
-		time.Until(deadline)+30*time.Second, []string{"HOME=" + home, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}, nil, out, out, full...)
-	found, limited := parseClamscan(out.String(), home)
 	hit := map[string]bool{}
-	for _, f := range found {
-		hit[f[0]] = true
-		keep(f[0], f[1])
+	code, limited := 0, 0
+	var runErr error
+	for _, run := range runs {
+		out := &cappedBuffer{limit: 4 << 20}
+		full := append([]string{"nice", "-n", "19", "ionice", "-c", "3", "/usr/sbin/runuser", "-u", username, "--", "clamscan"}, run...)
+		runErr = scanScope([]string{fmt.Sprintf("--property=MemoryMax=%dM", limitMB), "--property=MemorySwapMax=0", "--property=TasksMax=64", "--property=CPUQuota=50%", "--property=CPUWeight=10", "--property=IOWeight=10"},
+			time.Until(deadline)+30*time.Second, []string{"HOME=" + home, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}, nil, out, out, full...)
+		found, beyond := parseClamscan(out.String(), home)
+		for _, f := range found {
+			if !hit[f[0]] {
+				hit[f[0]] = true
+				keep(f[0], f[1])
+			}
+		}
+		limited = max(limited, beyond) // the same files in both runs
+		var exit *exec.ExitError
+		ended := 0
+		if errors.As(runErr, &exit) {
+			ended, runErr = exit.ExitCode(), nil
+		}
+		if runErr == nil && (ended < 0 || ended > 2 || !clamLoadedRE.MatchString(out.String())) {
+			runErr = fmt.Errorf("it ended early (code %d)", ended)
+		}
+		code = max(code, ended)
+		if runErr != nil {
+			break
+		}
 	}
 	passed += limited
-	var exit *exec.ExitError
-	code := 0
-	if errors.As(runErr, &exit) {
-		code, runErr = exit.ExitCode(), nil
-	}
-	if runErr == nil && (code < 0 || code > 2 || !clamLoadedRE.MatchString(out.String())) {
-		runErr = fmt.Errorf("it ended early (code %d)", code)
-	}
 	// It exits 1 for infected files and 2 for errors, and does not say about every file which:
 	// an earlier finding stays open unless all of its work was clean.
 	if runErr != nil || code == 2 || limited > 0 {
@@ -216,7 +241,7 @@ func clamScan(username, home string, spec malwareSpec) (r clamResult) {
 			}
 		}
 	}
-	if runErr == nil && len(found) >= clamMaxFindings {
+	if runErr == nil && len(hit) >= clamMaxFindings {
 		runErr = fmt.Errorf("more than %d findings", clamMaxFindings)
 	}
 	r = end(runErr)

@@ -536,10 +536,9 @@ func setAntivirus(on bool) error {
 	// AlertExceedsMax stays off: with it clamd calls every mail with a large or deeply packed
 	// attachment infected, and the milter below would refuse it. So clamd answers OK for a file
 	// it did not unpack to the end, to the malware scan too (docs/MALWARE.md).
-	if err := configLines("/etc/clamd.d/scan.conf", [][2]string{{"LocalSocket", clamdSock}, {"LocalSocketGroup", "virusgroup"}, {"LocalSocketMode", "660"}, {"ConcurrentDatabaseReload", "no"}}); err != nil {
-		return err
-	}
-	if err := configLines("/etc/freshclam.conf", nil); err != nil {
+	// ScanImageFuzzyHash no: for that comparison clamd unpacks every picture whole, and one mail with a picture of
+	// 100 megapixels takes hundreds of MB. Lost are only the signatures that know a picture by its looks.
+	if err := configLines("/etc/clamd.d/scan.conf", [][2]string{{"LocalSocket", clamdSock}, {"LocalSocketGroup", "virusgroup"}, {"LocalSocketMode", "660"}, {"ConcurrentDatabaseReload", "no"}, {"ScanImageFuzzyHash", "no"}}); err != nil {
 		return err
 	}
 	// OnFail Accept: like an unreachable milter (milter_default_action=accept), a clamd
@@ -560,18 +559,9 @@ func setAntivirus(on bool) error {
 		return fmt.Errorf("usermod postfix: %s", strings.TrimSpace(string(out)))
 	}
 	// clamd refuses to start without signatures: the first download takes a while.
-	haveSigs := false
-	for _, name := range []string{"main.cvd", "main.cld"} {
-		if fileExists("/var/lib/clamav/" + name) {
-			haveSigs = true
-		}
+	if err := clamSignatures(); err != nil {
+		return err
 	}
-	if !haveSigs {
-		if out, err := runFor(4*time.Minute, "freshclam", "--quiet"); err != nil {
-			return fmt.Errorf("freshclam: %s", lastLines(out, 3))
-		}
-	}
-	_ = exec.Command("systemctl", "enable", "--now", "clamav-freshclam").Run()
 	if err := startUnits(clamUnits, 5*time.Minute); err != nil {
 		stopUnits(clamUnits)
 		return err
