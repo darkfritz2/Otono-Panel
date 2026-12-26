@@ -10,7 +10,8 @@ import (
 
 // limitFields are the per-account limit columns (accounts.lim_*, NULL = the
 // default of account_limit_defaults, else the package's value) with their package column, JSON name and allowed range. 0 is "no limit" for every
-// one but entry processes, as on the package.
+// one but entry processes, as on the package. The mail limit may be NULL on the package too: the
+// server-wide number of the SMTP checks then holds.
 var limitFields = []struct {
 	column, pkg, json string
 	min, max          int
@@ -21,7 +22,11 @@ var limitFields = []struct {
 	{"lim_max_processes", "max_processes", "maxProcesses", 0, 100000},
 	{"lim_io_mbps", "lve_io_mbps", "ioMbps", 0, 100000},
 	{"lim_iops", "lve_iops", "iops", 0, 1000000},
+	{"lim_mail_per_hour", "mail_per_hour", "mailPerHour", 0, mailPerHourMax},
 }
+
+// mailPerHourMax is the agent's bound too (accountResources).
+const mailPerHourMax = 1000000
 
 // isolationAccounts lists every account that is not terminated with its package's limits,
 // its own (null = not set), and the defaults of accounts without their own (admin).
@@ -43,7 +48,7 @@ func (s *Server) isolationAccounts(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var id int64
 		var username, domain, status, pkg string
-		pkgValues := make([]int, len(limitFields))
+		pkgValues := make([]*int, len(limitFields))
 		own := make([]sql.NullInt64, len(limitFields))
 		dest := []any{&id, &username, &domain, &status, &pkg}
 		for i := range limitFields {
@@ -92,7 +97,7 @@ func (s *Server) limitDefaults() (map[string]any, error) {
 	return defaults, nil
 }
 
-// readLimits reads the six limits from the body (null or missing = not set) and returns them
+// readLimits reads the limits from the body (null or missing = not set) and returns them
 // as "column=?" assignments with their values. It answers a wrong request itself.
 func readLimits(w http.ResponseWriter, r *http.Request) (limits map[string]*int, set string, args []any, ok bool) {
 	var body struct {
@@ -117,7 +122,7 @@ func readLimits(w http.ResponseWriter, r *http.Request) (limits map[string]*int,
 	return body.Limits, set[1:], args, true
 }
 
-// auditLimits is the audit entry of saved limits: the six fields only, whatever else was sent.
+// auditLimits is the audit entry of saved limits: the known fields only, whatever else was sent.
 func auditLimits(limits map[string]*int) map[string]any {
 	audit := map[string]any{}
 	for _, f := range limitFields {

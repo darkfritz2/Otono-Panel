@@ -128,6 +128,19 @@ func TestNodeRoutingLive(t *testing.T) {
 	run("mail.forwarder", `{"source":"info@zzroute.test","destination":"a@outside.example"}`)
 	there("forwarder removed", "mail.forwarder", "info@zzroute.test")
 
+	// The mail limit goes to the account's server: none set, the package's, the default's, the account's own.
+	for _, step := range []struct{ query, want string }{
+		{"UPDATE packages SET mail_per_hour=NULL", "null"}, // the server's own number
+		{"UPDATE packages SET mail_per_hour=500", "500"},
+		{"UPDATE account_limit_defaults SET lim_mail_per_hour=300", "300"},
+		{"UPDATE accounts SET lim_mail_per_hour=0", "0"},
+		{"UPDATE accounts SET lim_mail_per_hour=NULL", "300"},
+	} {
+		exec(step.query)
+		run("account.resources", `{"accountId":`+security.Itoa(accountID)+`}`)
+		there(step.query, "account.resources", `"mailPerHour":`+step.want+`,`)
+	}
+
 	// A PHP setting reaches both servers; a server without that version is left out.
 	exec("UPDATE nodes SET php_runtimes='8.3/fpm' WHERE id=?", second)
 	run("php.configure", `{"version":"8.3","handler":"fpm","ini":{"memory_limit":"200M"}}`)

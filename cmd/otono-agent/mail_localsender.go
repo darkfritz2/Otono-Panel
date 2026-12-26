@@ -2,8 +2,10 @@ package main
 
 // Which program on this server sent a mail over SMTP without signing in (127.0.0.1:25). Such a mail can
 // name any sender, so its address proves nothing. Postfix asks this policy service at DATA, while the
-// program's connection is still open: the kernel knows whose socket that is. The answer only writes a
-// line into the mail log, which delivery tracking reads (mail_tracking.go); it never refuses mail.
+// program's connection is still open: the kernel knows whose socket that is. The answer writes a
+// line into the mail log, which delivery tracking reads (mail_tracking.go). Mail of a panel account also
+// counts against its hourly limit, and over it is refused (mail_sendlimit.go); a sender that cannot be
+// told is let through.
 
 import (
 	"encoding/hex"
@@ -15,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const localSenderPolicy = "check_policy_service { inet:" + sendLimitAddr + ", policy_context=local, timeout=5s, default_action=DUNNO }"
@@ -31,6 +34,11 @@ func localSenderAction(f map[string]string) string {
 	for _, table := range []string{"/proc/net/tcp", "/proc/net/tcp6"} { // tcp6 also holds IPv4 of a dual-stack program
 		raw, _ := os.ReadFile(table)
 		if uid, ok := socketUser(string(raw), client, atoiOr(f["client_port"]), net.ParseIP(f["server_address"]), atoiOr(f["server_port"])); ok {
+			if account := panelAccountOf(uid); account != "" {
+				if refusal := localSMTPLimit(account, f, sendLimitConfig(), time.Now()); refusal != "" {
+					return refusal
+				}
+			}
 			return fmt.Sprintf("WARN otono-uid=%d", uid)
 		}
 	}
@@ -55,7 +63,12 @@ func ownAddress(ip net.IP) bool {
 func socketUser(table string, ip net.IP, port int, server net.IP, to int) (uid int, ok bool) {
 	for _, line := range strings.Split(table, "\n") {
 		f := strings.Fields(line)
-		if len(f) < 8 || f[3] != "01" { // ESTABLISHED
+		if len(f) < 8 {
+			continue
+		}
+		// ESTABLISHED, or FIN_WAIT1/2 of a program that sent everything and shut only its sending side.
+		// Once it closed the socket the kernel shows user 0, which must not pass for root.
+		if half := f[3] == "04" || f[3] == "05"; f[3] != "01" && (!half || f[7] == "0") {
 			continue
 		}
 		local, localPort := procAddress(f[1])
@@ -85,15 +98,37 @@ func procAddress(s string) (net.IP, int) {
 // ensureLocalSenderPolicy adds the question to Postfix, before the administrator's own checks.
 // shortcut: no smtpChecksMu here, as in smtpRestrictionsEnsured; no save writes this parameter.
 func ensureLocalSenderPolicy() (changed bool, err error) {
+	// A program that sends its whole session at once and closes would be gone before the question.
+	const pipelining = "smtpd_forbid_unauth_pipelining"
+	value, err := postconfValue(pipelining)
+	if err != nil {
+		return false, err
+	}
+	set, err := exec.Command("postconf", "-n", pipelining).Output()
+	if err != nil {
+		return false, fmt.Errorf("postconf -n %s: %w", pipelining, err)
+	}
+	if forbidPipelining(value, string(set)) {
+		if out, err := exec.Command("postconf", "-e", pipelining+"=yes").CombinedOutput(); err != nil {
+			return false, fmt.Errorf("%s: %s", pipelining, lastLines(string(out), 2))
+		}
+		changed = true
+	}
 	cur, err := postconfValue("smtpd_data_restrictions")
 	if err != nil || strings.Contains(cur, "policy_context=local") {
-		return false, err
+		return changed, err
 	}
 	next := strings.TrimRight(localSenderPolicy+", "+cur, ", ")
 	if out, err := exec.Command("postconf", "-e", "smtpd_data_restrictions="+next).CombinedOutput(); err != nil {
-		return false, fmt.Errorf("smtpd_data_restrictions: %s", lastLines(string(out), 2))
+		return changed, fmt.Errorf("smtpd_data_restrictions: %s", lastLines(string(out), 2))
 	}
 	return true, nil
+}
+
+// forbidPipelining: value is what holds, "" on a Postfix without the option; set is its line in main.cf.
+// An administrator's own choice there stays.
+func forbidPipelining(value, set string) bool {
+	return value == "no" && strings.TrimSpace(set) == ""
 }
 
 // upgradeLocalSenderPolicy (agent start) adds it on servers set up before it existed.
@@ -102,8 +137,10 @@ func upgradeLocalSenderPolicy() {
 		return // no mail server of the panel
 	}
 	changed, err := ensureLocalSenderPolicy()
-	if err == nil && changed {
-		err = reloadPostfix()
+	if changed { // also when only the first of the two was set
+		if rerr := reloadPostfix(); err == nil {
+			err = rerr
+		}
 	}
 	if err != nil {
 		log.Printf("mail: sender of local mail: %v", err)

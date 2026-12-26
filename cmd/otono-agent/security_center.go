@@ -352,6 +352,10 @@ func accountResources(payload map[string]any) (map[string]any, error) {
 	if cpu < 0 || cpu > 6400 || memory < 0 || memory > 1048576 || tasks < 0 || tasks > 100000 || ioMB < 0 || ioMB > 100000 || iops < 0 || iops > 1000000 {
 		return nil, errors.New("limit out of range")
 	}
+	// First: systemd refusing a limit must not cost the mail limit.
+	if err := saveSendLimit(account.Username, payload); err != nil {
+		return nil, err
+	}
 	value := func(n int, unit string) string {
 		if n == 0 {
 			return "infinity"

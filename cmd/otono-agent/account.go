@@ -622,6 +622,7 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 	dropped := mailSuspendForget(username) // its domains may be reused; mail kept while suspended goes
 	forgetSuspendAliases()
 	heldOut := outholdForget(username)
+	forgetSendLimit(username)
 	// The account's folder is what tells a panel account from a person's login (panelAccount),
 	// and a new account of this name must not find the old site records: it goes with the user.
 	// Only on "no such user": a lookup that failed for another reason says nothing.

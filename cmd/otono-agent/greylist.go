@@ -220,7 +220,7 @@ func greylistDecide(store *greylistStore, fields map[string]string, now time.Tim
 // ---- hourly send limit per domain and spammer detection (SMTP checks) ----
 // Postfix asks at RCPT, first in smtpd_relay_restrictions (submission and smtps override only the
 // recipient restrictions), only while one of the two limits is on. Mail sent with a login counts; each recipient is one message, per hour of the clock.
-// Mail handed to sendmail by local programs (PHP mail()) never passes smtpd and is not counted.
+// Mail of an account's own programs counts elsewhere, by account (mail_sendlimit.go).
 
 // sendStats counts the current clock hour. Everything resets when the hour changes.
 type sendStats struct {
@@ -228,7 +228,8 @@ type sendStats struct {
 	hour    int64
 	domains map[string]int             // recipients this hour per sender domain
 	rcpts   map[string]map[string]bool // different recipients this hour per login
-	limited map[string]bool            // domains that hit the limit this hour
+	limited map[string]int             // domains that hit the limit this hour, and the limit
+	dirty   bool                       // not saved yet (mail_sendlimit.go)
 }
 
 var sendCounts = &sendStats{}
@@ -282,21 +283,30 @@ func sendLimitConfig() smtpChecks {
 	return sendChecks.c
 }
 
-// count records one recipient and says whether to defer it.
-func (s *sendStats) count(now time.Time, domain, login, rcpt string, limit, spam int) bool {
+// roll starts the counts again when the clock hour changed (mu held).
+func (s *sendStats) roll(now time.Time) {
+	if h := now.Unix() / 3600; h != s.hour || s.domains == nil {
+		s.hour, s.domains, s.rcpts, s.limited = h, map[string]int{}, map[string]map[string]bool{}, map[string]int{}
+	}
+}
+
+// count records a mail to n recipients and says whether to refuse it, which counts nothing. rcpt is
+// "" when only their number is known.
+func (s *sendStats) count(now time.Time, domain, login, rcpt string, n, limit, spam int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if h := now.Unix() / 3600; h != s.hour || s.domains == nil {
-		s.hour, s.domains, s.rcpts, s.limited = h, map[string]int{}, map[string]map[string]bool{}, map[string]bool{}
-	}
-	if limit > 0 && s.domains[domain] >= limit {
-		s.limited[domain] = true
+	s.roll(now)
+	s.dirty = true
+	if limit > 0 && s.domains[domain]+n > limit {
+		if n <= limit { // one mail too big for a whole hour is refused, but says nothing about the hour
+			s.limited[domain] = limit
+		}
 		return true
 	}
 	if _, seen := s.domains[domain]; seen || len(s.domains) < sendKeysMax {
-		s.domains[domain]++
+		s.domains[domain] += n
 	}
-	if _, seen := s.rcpts[login]; spam > 0 && (seen || len(s.rcpts) < sendKeysMax) && len(s.rcpts[login]) <= spam { // stops growing once over: the alert already fires
+	if _, seen := s.rcpts[login]; rcpt != "" && spam > 0 && (seen || len(s.rcpts) < sendKeysMax) && len(s.rcpts[login]) <= spam { // stops growing once over: the alert already fires
 		if s.rcpts[login] == nil {
 			s.rcpts[login] = map[string]bool{}
 		}
@@ -385,7 +395,7 @@ func sendLimitAction(f map[string]string, c smtpChecks, now time.Time) string {
 	if at := strings.LastIndex(login, "@"); at >= 0 {
 		domain = login[at+1:]
 	}
-	if sendCounts.count(now, domain, login, strings.ToLower(f["recipient"]), c.SendLimitPerHour, c.SpamRcptPerHour) {
+	if sendCounts.count(now, domain, login, strings.ToLower(f["recipient"]), 1, c.SendLimitPerHour, c.SpamRcptPerHour) {
 		return fmt.Sprintf("DEFER 4.7.1 %s has reached its limit of %d messages per hour, try again later", domain, c.SendLimitPerHour)
 	}
 	// A login over the spammer threshold: only its mailbox is held (its password is likely
@@ -425,12 +435,12 @@ func sendAlerts() []map[string]any {
 	}
 	alerts := []map[string]any{}
 	limited := []string{}
-	for d := range s.limited {
-		limited = append(limited, d)
+	for d, limit := range s.limited {
+		limited = append(limited, fmt.Sprintf("%s (%d)", strings.TrimPrefix(d, "local:"), limit))
 	}
 	sort.Strings(limited)
 	if len(limited) > 0 {
-		alerts = append(alerts, map[string]any{"kind": "mail_sendlimit", "message": truncate(fmt.Sprintf("Hourly send limit (%d) reached, further mail deferred: %s", c.SendLimitPerHour, strings.Join(limited, ", ")), 480)})
+		alerts = append(alerts, map[string]any{"kind": "mail_sendlimit", "message": truncate("Hourly send limit reached, further mail deferred or kept: "+strings.Join(limited, ", "), 480)})
 	}
 	if c.SpamRcptPerHour > 0 {
 		over := []string{}
