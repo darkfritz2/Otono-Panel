@@ -58,6 +58,8 @@ type Package struct {
 	MaxProcesses   int    `json:"maxProcesses"`
 	EntryProcesses int    `json:"entryProcesses"`
 	ResellerID     int64  `json:"resellerId"`
+	// Mail an hour from the account's own programs: nil is the server-wide number, 0 no limit.
+	MailPerHour *int `json:"mailPerHour"`
 }
 
 // NodeKeyName selects the name a server's keys are filed under: its first one (migration 126).

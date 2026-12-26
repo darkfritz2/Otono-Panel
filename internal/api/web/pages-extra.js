@@ -586,7 +586,7 @@ async function serverConfigPage(content, ui, section) {
       <div class="field" style="margin-top:8px"><label>Other blocklists, one per line: zone, or zone=127.0.0.N to match one answer</label><textarea id="smtp-custom" rows="3">${esc(custom.join('\n'))}</textarea></div>
       ${ui.field('smtp-archive', 'Copy every message to (empty = off)', smtp.archive || '')}
       <div class="grid cols-2">${ui.field('smtp-sendlimit', 'Messages per hour per domain, signed-in senders (0 = no limit)', String(smtp.sendLimitPerHour || 0), 'number')}${ui.field('smtp-spamrcpt', 'Spammer alert: different recipients per hour per login (0 = off)', String(smtp.spamRcptPerHour || 0), 'number')}</div>
-      <p class="small muted">Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour.</p>
+      <p class="small muted">Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).</p>
       <label class="small" style="display:block"><input type="checkbox" id="smtp-autohold" ${smtp.autoHold ? 'checked' : ''}> Hold automatically: a mailbox over the spammer threshold, an account whose scripts reach the hourly limit or the spammer threshold, or an account with 5 outgoing spam messages caught in an hour is held, its mail already in the queue is moved to its Outgoing mail list, and the admin is notified.</label>
       <p class="small" style="margin:10px 0 4px"><strong>Hardening</strong></p>
       <label class="small" style="display:block"><input type="checkbox" id="smtp-tlsauth" ${smtp.tlsAuthOnly ? 'checked' : ''}> Require TLS before passwords on port 25. Ports 587 and 465 always do; webmail is switched to STARTTLS. Devices and scripts that sign in on port 25 without TLS (printers, old SMTP plugins) must then use STARTTLS or port 587.</label>
@@ -3425,8 +3425,8 @@ async function mailFilter(content, ui) {
 // ---- Admin: isolation (live usage per account, limits and server-wide isolation) ----------
 let isolationTimer = 0;
 
-// lim: a limit for display; 0 means none.
-const lim = (n) => (Number(n) ? String(n) : '∞');
+// lim: a limit for display; 0 means none, null (mail only) the server-wide number of the SMTP checks.
+const lim = (n) => (n === null ? 'Server' : Number(n) ? String(n) : '∞');
 // inherited: the limit of an account without its own: the Default row's, else its package's.
 const inherited = (a, k) => a.defaults[k] ?? a.packageLimits[k];
 const effective = (a, k) => a.limits[k] ?? inherited(a, k);
@@ -3519,6 +3519,7 @@ async function isolationSettings(body, ui, accounts, defaults) {
     ['maxProcesses', 'NPROC', 'processes and threads'],
     ['ioMbps', 'I/O MB/s', 'read and write each'],
     ['iops', 'IOPS', 'read and write each'],
+    ['mailPerHour', 'Mail/h', 'messages an hour from its own programs'],
   ];
   const inputs = (name, values, empty) =>
     fields
@@ -3536,7 +3537,7 @@ async function isolationSettings(body, ui, accounts, defaults) {
             `<tr data-iso-row="${a.id}" data-search="${esc(`${a.username} ${a.domain} ${a.package}`.toLowerCase())}"><td>${esc(a.username)}<div class="small muted">${esc(a.domain)}</div></td><td class="small">${esc(a.package)}</td>${inputs(a.username, a.limits, (k) => lim(inherited(a, k)))}<td><button class="btn sm primary" data-iso-save="${a.id}" disabled>Save</button></td></tr>`,
         )
         .join('')}</tbody></table></div>
-      <p class="small muted">The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Save applies the row at once. The SSH jail is on the Shell access page.</p>`,
+      <p class="small muted">The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.</p>`,
   );
   const q = document.getElementById('iso-q');
   if (q) {

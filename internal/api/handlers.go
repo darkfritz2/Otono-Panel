@@ -536,7 +536,7 @@ func (s *Server) listPackages(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query(`SELECT p.id,p.name,p.description,p.disk_mb,p.bandwidth_mb,p.max_domains,p.max_email,p.max_databases,p.max_ftp,p.max_cron,p.php_memory_mb,p.lve_cpu_pct,p.lve_memory_mb,p.lve_iops,p.is_default,COALESCE(p.feature_list_id,0),COALESCE(f.name,''),p.max_inodes,COALESCE(p.reseller_id,0),p.max_processes,p.entry_processes,p.lve_io_mbps FROM packages p LEFT JOIN feature_lists f ON f.id=p.feature_list_id ORDER BY p.name`)
+	rows, err := s.Store.DB.Query(`SELECT p.id,p.name,p.description,p.disk_mb,p.bandwidth_mb,p.max_domains,p.max_email,p.max_databases,p.max_ftp,p.max_cron,p.php_memory_mb,p.lve_cpu_pct,p.lve_memory_mb,p.lve_iops,p.is_default,COALESCE(p.feature_list_id,0),COALESCE(f.name,''),p.max_inodes,COALESCE(p.reseller_id,0),p.max_processes,p.entry_processes,p.lve_io_mbps,p.mail_per_hour FROM packages p LEFT JOIN feature_lists f ON f.id=p.feature_list_id ORDER BY p.name`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -546,7 +546,7 @@ func (s *Server) listPackages(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var p store.Package
 		var isDefault int
-		if rows.Scan(&p.ID, &p.Name, &p.Description, &p.DiskMB, &p.BandwidthMB, &p.MaxDomains, &p.MaxEmail, &p.MaxDatabases, &p.MaxFTP, &p.MaxCron, &p.PHPMemoryMB, &p.LVECPUPct, &p.LVEMemoryMB, &p.LVEIOPS, &isDefault, &p.FeatureListID, &p.FeatureList, &p.MaxInodes, &p.ResellerID, &p.MaxProcesses, &p.EntryProcesses, &p.LVEIOMbps) == nil {
+		if rows.Scan(&p.ID, &p.Name, &p.Description, &p.DiskMB, &p.BandwidthMB, &p.MaxDomains, &p.MaxEmail, &p.MaxDatabases, &p.MaxFTP, &p.MaxCron, &p.PHPMemoryMB, &p.LVECPUPct, &p.LVEMemoryMB, &p.LVEIOPS, &isDefault, &p.FeatureListID, &p.FeatureList, &p.MaxInodes, &p.ResellerID, &p.MaxProcesses, &p.EntryProcesses, &p.LVEIOMbps, &p.MailPerHour) == nil {
 			p.IsDefault = isDefault != 0
 			items = append(items, p)
 		}
@@ -599,6 +599,21 @@ func packageLimits(p *store.Package) {
 	}
 }
 
+// packageMailLimit checks mailPerHour of a package request and answers a wrong one itself. A field left out
+// (or null, as the list shows an unset one) keeps old; -1 takes the server-wide number, stored as NULL.
+func packageMailLimit(w http.ResponseWriter, p *store.Package, old *int) bool {
+	switch n := p.MailPerHour; {
+	case n == nil:
+		p.MailPerHour = old
+	case *n == -1:
+		p.MailPerHour = nil
+	case *n < 0 || *n > mailPerHourMax:
+		writeError(w, 400, "validation_failed", fmt.Sprintf("mailPerHour must be 0 to %d, or -1 for the server-wide limit", mailPerHourMax))
+		return false
+	}
+	return true
+}
+
 // createPackage: POST /api/packages.
 func (s *Server) createPackage(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
@@ -608,9 +623,12 @@ func (s *Server) createPackage(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &p) {
 		return
 	}
+	if !packageMailLimit(w, &p, nil) {
+		return
+	}
 	packageLimits(&p)
-	res, err := s.Store.DB.Exec(`INSERT INTO packages(name,description,disk_mb,bandwidth_mb,max_domains,max_email,max_databases,max_ftp,max_cron,php_memory_mb,lve_cpu_pct,lve_memory_mb,lve_iops,is_default,feature_list_id,max_inodes,max_processes,entry_processes,lve_io_mbps)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.Name, p.Description, p.DiskMB, p.BandwidthMB, p.MaxDomains, p.MaxEmail, p.MaxDatabases, p.MaxFTP, p.MaxCron, p.PHPMemoryMB, p.LVECPUPct, p.LVEMemoryMB, p.LVEIOPS, p.IsDefault, nullID(p.FeatureListID), p.MaxInodes, p.MaxProcesses, p.EntryProcesses, p.LVEIOMbps)
+	res, err := s.Store.DB.Exec(`INSERT INTO packages(name,description,disk_mb,bandwidth_mb,max_domains,max_email,max_databases,max_ftp,max_cron,php_memory_mb,lve_cpu_pct,lve_memory_mb,lve_iops,is_default,feature_list_id,max_inodes,max_processes,entry_processes,lve_io_mbps,mail_per_hour)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.Name, p.Description, p.DiskMB, p.BandwidthMB, p.MaxDomains, p.MaxEmail, p.MaxDatabases, p.MaxFTP, p.MaxCron, p.PHPMemoryMB, p.LVECPUPct, p.LVEMemoryMB, p.LVEIOPS, p.IsDefault, nullID(p.FeatureListID), p.MaxInodes, p.MaxProcesses, p.EntryProcesses, p.LVEIOMbps, p.MailPerHour)
 	if err != nil {
 		if isUnique(err) {
 			writeError(w, 409, "conflict", "Package exists")
@@ -620,7 +638,7 @@ func (s *Server) createPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := res.LastInsertId()
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "package.create", "package", security.Itoa(id), map[string]any{"name": p.Name})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "package.create", "package", security.Itoa(id), map[string]any{"name": p.Name, "mailPerHour": p.MailPerHour})
 	writeJSON(w, 201, map[string]any{"id": id})
 }
 
@@ -640,7 +658,8 @@ func (s *Server) updatePackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var oldCPU, oldMemory, oldTasks, oldEntry, oldIOPS, oldIO int
-	if err := s.Store.DB.QueryRow("SELECT lve_cpu_pct,lve_memory_mb,max_processes,entry_processes,lve_iops,lve_io_mbps FROM packages WHERE id=?", id).Scan(&oldCPU, &oldMemory, &oldTasks, &oldEntry, &oldIOPS, &oldIO); err != nil {
+	var oldMail *int
+	if err := s.Store.DB.QueryRow("SELECT lve_cpu_pct,lve_memory_mb,max_processes,entry_processes,lve_iops,lve_io_mbps,mail_per_hour FROM packages WHERE id=?", id).Scan(&oldCPU, &oldMemory, &oldTasks, &oldEntry, &oldIOPS, &oldIO, &oldMail); err != nil {
 		writeError(w, 404, "not_found", "Package not found")
 		return
 	}
@@ -651,17 +670,21 @@ func (s *Server) updatePackage(w http.ResponseWriter, r *http.Request) {
 	if p.EntryProcesses == 0 {
 		p.EntryProcesses = oldEntry
 	}
+	if !packageMailLimit(w, &p, oldMail) {
+		return
+	}
 	packageLimits(&p)
-	_, err := s.Store.DB.Exec(`UPDATE packages SET name=?,description=?,disk_mb=?,bandwidth_mb=?,max_domains=?,max_email=?,max_databases=?,max_ftp=?,max_cron=?,php_memory_mb=?,lve_cpu_pct=?,lve_memory_mb=?,lve_iops=?,feature_list_id=?,max_inodes=?,max_processes=?,entry_processes=?,lve_io_mbps=? WHERE id=?`,
-		p.Name, p.Description, p.DiskMB, p.BandwidthMB, p.MaxDomains, p.MaxEmail, p.MaxDatabases, p.MaxFTP, p.MaxCron, p.PHPMemoryMB, p.LVECPUPct, p.LVEMemoryMB, p.LVEIOPS, nullID(p.FeatureListID), p.MaxInodes, p.MaxProcesses, p.EntryProcesses, p.LVEIOMbps, id)
+	_, err := s.Store.DB.Exec(`UPDATE packages SET name=?,description=?,disk_mb=?,bandwidth_mb=?,max_domains=?,max_email=?,max_databases=?,max_ftp=?,max_cron=?,php_memory_mb=?,lve_cpu_pct=?,lve_memory_mb=?,lve_iops=?,feature_list_id=?,max_inodes=?,max_processes=?,entry_processes=?,lve_io_mbps=?,mail_per_hour=? WHERE id=?`,
+		p.Name, p.Description, p.DiskMB, p.BandwidthMB, p.MaxDomains, p.MaxEmail, p.MaxDatabases, p.MaxFTP, p.MaxCron, p.PHPMemoryMB, p.LVECPUPct, p.LVEMemoryMB, p.LVEIOPS, nullID(p.FeatureListID), p.MaxInodes, p.MaxProcesses, p.EntryProcesses, p.LVEIOMbps, p.MailPerHour, id)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
+	mailChanged := (oldMail == nil) != (p.MailPerHour == nil) || oldMail != nil && *oldMail != *p.MailPerHour
 	// Only a change of a limit reaches the accounts: CPU, memory and processes on the user
 	// slice, and sites are re-applied only when the PHP worker count changed.
 	queued := int64(0)
-	if oldCPU != p.LVECPUPct || oldMemory != p.LVEMemoryMB || oldTasks != p.MaxProcesses || oldEntry != p.EntryProcesses || oldIOPS != p.LVEIOPS || oldIO != p.LVEIOMbps {
+	if oldCPU != p.LVECPUPct || oldMemory != p.LVEMemoryMB || oldTasks != p.MaxProcesses || oldEntry != p.EntryProcesses || oldIOPS != p.LVEIOPS || oldIO != p.LVEIOMbps || mailChanged {
 		res, err := s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'account.resources','queued',CONCAT('{"accountId":',id,',"sites":',IF(?,'true','false'),'}') FROM accounts WHERE package_id=? AND status<>'terminated'`, oldEntry != p.EntryProcesses, id)
 		if err != nil {
 			writeError(w, 500, "internal_error", err.Error())
@@ -669,7 +692,7 @@ func (s *Server) updatePackage(w http.ResponseWriter, r *http.Request) {
 		}
 		queued, _ = res.RowsAffected()
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "package.update", "package", security.Itoa(id), map[string]any{"name": p.Name, "resourceJobs": queued})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "package.update", "package", security.Itoa(id), map[string]any{"name": p.Name, "mailPerHour": p.MailPerHour, "resourceJobs": queued})
 	writeJSON(w, 200, map[string]any{"ok": true, "resourceJobs": queued})
 }
 

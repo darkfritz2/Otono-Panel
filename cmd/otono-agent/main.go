@@ -188,6 +188,7 @@ func main() {
 		}
 	}()
 	greylists = newGreylistStore() // before both ports listen
+	keepSendCounts()
 	go greylistListen(greylists)
 	go func() {
 		upgradeGreylistEntry()

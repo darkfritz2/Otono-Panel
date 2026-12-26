@@ -721,12 +721,13 @@ func (w *Worker) deleteAccountRecords(accountID int64) error {
 }
 
 // applyResources sets the account's CPU, memory and process limits (its own or the default,
-// set on the Isolation page, else its package's) on the user slice. With sites it also re-applies every site, which picks up the package's
+// set on the Isolation page, else its package's) on the user slice, and its hourly mail limit. With sites it also re-applies every site, which picks up the package's
 // PHP worker count (entry processes).
 func (w *Worker) applyResources(accountID int64, sites bool) error {
 	var endpoint, username, status string
 	var cpu, memory, tasks, iops, ioMB int
-	if err := w.Store.DB.QueryRow(`SELECT n.endpoint,a.username,a.status,COALESCE(a.lim_cpu_pct,d.lim_cpu_pct,p.lve_cpu_pct),COALESCE(a.lim_memory_mb,d.lim_memory_mb,p.lve_memory_mb),COALESCE(a.lim_max_processes,d.lim_max_processes,p.max_processes),COALESCE(a.lim_iops,d.lim_iops,p.lve_iops),COALESCE(a.lim_io_mbps,d.lim_io_mbps,p.lve_io_mbps) FROM accounts a JOIN nodes n ON n.id=a.node_id JOIN packages p ON p.id=a.package_id LEFT JOIN account_limit_defaults d ON d.id=1 WHERE a.id=?`, accountID).Scan(&endpoint, &username, &status, &cpu, &memory, &tasks, &iops, &ioMB); err != nil {
+	var mail *int // nil: the server-wide number of the account's server
+	if err := w.Store.DB.QueryRow(`SELECT n.endpoint,a.username,a.status,COALESCE(a.lim_cpu_pct,d.lim_cpu_pct,p.lve_cpu_pct),COALESCE(a.lim_memory_mb,d.lim_memory_mb,p.lve_memory_mb),COALESCE(a.lim_max_processes,d.lim_max_processes,p.max_processes),COALESCE(a.lim_iops,d.lim_iops,p.lve_iops),COALESCE(a.lim_io_mbps,d.lim_io_mbps,p.lve_io_mbps),COALESCE(a.lim_mail_per_hour,d.lim_mail_per_hour,p.mail_per_hour) FROM accounts a JOIN nodes n ON n.id=a.node_id JOIN packages p ON p.id=a.package_id LEFT JOIN account_limit_defaults d ON d.id=1 WHERE a.id=?`, accountID).Scan(&endpoint, &username, &status, &cpu, &memory, &tasks, &iops, &ioMB, &mail); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		} // account deleted
@@ -735,7 +736,7 @@ func (w *Worker) applyResources(accountID int64, sites bool) error {
 	if status == "terminated" {
 		return nil
 	}
-	result, err := w.Agent.Call(endpoint, "account.resources", map[string]any{"username": username, "cpuPct": cpu, "memoryMb": memory, "maxProcesses": tasks, "iops": iops, "ioMbps": ioMB})
+	result, err := w.Agent.Call(endpoint, "account.resources", map[string]any{"username": username, "cpuPct": cpu, "memoryMb": memory, "maxProcesses": tasks, "iops": iops, "ioMbps": ioMB, "mailPerHour": mail})
 	if err != nil {
 		return err
 	}
