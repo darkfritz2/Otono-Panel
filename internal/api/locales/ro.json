@@ -3377,7 +3377,7 @@
     "Close this connection? A query that runs on it stops, and changes it has not finished are taken back.": "Închideți această conexiune? O interogare care rulează pe ea se oprește, iar modificările pe care nu le-a terminat sunt anulate.",
     "Connection closed": "Conexiunea a fost închisă",
     "A fast store in memory for the object cache and sessions of an app.": "Un depozit rapid în memorie pentru cache-ul de obiecte și sesiunile unei aplicații.",
-    "Redis is off for every package until you turn on “Redis (own object cache)” in a feature list. On AlmaLinux 10 the program is Valkey, the open continuation of Redis; apps use it the same way.": "Redis este oprit pentru toate pachetele până când activați „Redis (own object cache)” într-o listă de funcții. Pe AlmaLinux 10 programul este Valkey, continuarea deschisă a Redis; aplicațiile îl folosesc la fel.",
+    "Redis is off for every package until you turn on “Redis (own object cache)” in a feature list. On AlmaLinux 10 the program is Valkey, the open continuation of Redis; apps use it the same way.": "Redis este oprit pentru toate pachetele până când activați „Redis (cache de obiecte propriu)” într-o listă de funcții. Pe AlmaLinux 10 programul este Valkey, continuarea deschisă a Redis; aplicațiile îl folosesc la fel.",
     "Memory limit (Tweak settings, System)": "Limita de memorie (Setări avansate, System)",
     "account uses": "cont folosește",
     "accounts use": "conturi folosesc",

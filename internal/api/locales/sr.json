@@ -3249,7 +3249,7 @@
     "high score": "visoka ocena",
     "failed SPF, DMARC or reverse DNS": "SPF, DMARC ili reverzni DNS nije prošao",
     "match rule": "pravilo poklapanja",
-    "junk folder": "junk folder",
+    "junk folder": "folder Junk",
     "relayed (not for this server)": "relejirano (nije za ovaj server)",
     "No messages in this period.": "Nema poruka u ovom periodu.",
     "Score": "Ocena",
