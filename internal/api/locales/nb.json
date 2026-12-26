@@ -1772,7 +1772,7 @@
     "Create and start": "Opprett og start",
     "Saved. The container is being started": "Lagret. Containeren startes",
     "Off. Turning it on installs Podman and its SELinux rules (container-selinux, passt-selinux) from the AlmaLinux repositories.": "Av. Når det slås på, installeres Podman og SELinux-reglene for det (container-selinux, passt-selinux) fra AlmaLinux-pakkebrønnene.",
-    "The limits count for all containers of one account together; 0 allows none. An account also needs \"Containers and AI apps\" in its": "Grensene gjelder alle containere i én konto samlet; 0 tillater ingen. En konto trenger også «Containere og AI-apper» i sin",
+    "The limits count for all containers of one account together; 0 allows none. An account also needs \"Containers and AI apps\" in its": "Grensene gjelder alle containere i én konto samlet; 0 tillater ingen. En konto trenger også «Containere og KI-apper» i sin",
     "feature list": "funksjonsliste",
     ", where it starts off.": ", der den i utgangspunktet er av.",
     "Installation failed": "Installasjonen mislyktes",
@@ -4034,6 +4034,15 @@
     "Site Quality Monitoring": "Overvåking av nettstedets kvalitet",
     "Simple page: name, tagline, a paragraph and contact details": "Enkel side: navn, slagord, et avsnitt og kontaktopplysninger",
     "Business card: banner header, description and a contact footer": "Visittkort: banner i toppen, beskrivelse og en bunntekst med kontaktopplysninger",
-    "Coming soon: a full-screen holding page": "Kommer snart: en midlertidig side i fullskjerm"
+    "Coming soon: a full-screen holding page": "Kommer snart: en midlertidig side i fullskjerm",
+    "Everything on this server is offline until it is back, usually some minutes. You can cancel within one minute.": "Alt på denne serveren er frakoblet til den er tilbake, vanligvis noen minutter. Du kan avbryte innen ett minutt.",
+    "Every site and mailbox on this server and the panel are offline until it is back, usually some minutes. You can cancel within one minute.": "Alle nettsteder og postbokser på denne serveren og panelet er frakoblet til den er tilbake, vanligvis noen minutter. Du kan avbryte innen ett minutt.",
+    "· synchronised": "· synkronisert",
+    "· not synchronised": "· ikke synkronisert",
+    "· installed": "· installert",
+    "· CSF installed": "· CSF installert",
+    "· CSF installed · lfd running": "· CSF installert · lfd kjører",
+    "DDNS on": "DDNS på",
+    "DDNS off": "DDNS av"
   }
 }

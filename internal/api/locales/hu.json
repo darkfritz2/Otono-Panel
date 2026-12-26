@@ -4034,6 +4034,15 @@
     "Site Quality Monitoring": "Webhelyminőség figyelése",
     "Simple page: name, tagline, a paragraph and contact details": "Egyszerű oldal: név, szlogen, egy bekezdés és elérhetőségek",
     "Business card: banner header, description and a contact footer": "Névjegykártya: fejlécbanner, leírás és lábléc az elérhetőségekkel",
-    "Coming soon: a full-screen holding page": "Hamarosan: teljes képernyős ideiglenes oldal"
+    "Coming soon: a full-screen holding page": "Hamarosan: teljes képernyős ideiglenes oldal",
+    "Everything on this server is offline until it is back, usually some minutes. You can cancel within one minute.": "Ezen a szerveren minden elérhetetlen, amíg vissza nem tér, általában néhány percig. Egy percen belül megszakíthatja.",
+    "Every site and mailbox on this server and the panel are offline until it is back, usually some minutes. You can cancel within one minute.": "A szerver összes webhelye és postafiókja, valamint a panel is elérhetetlen, amíg a szerver vissza nem tér, általában néhány percig. Egy percen belül megszakíthatja.",
+    "· synchronised": "· szinkronizálva",
+    "· not synchronised": "· nincs szinkronizálva",
+    "· installed": "· telepítve",
+    "· CSF installed": "· CSF telepítve",
+    "· CSF installed · lfd running": "· CSF telepítve · az lfd fut",
+    "DDNS on": "DDNS be",
+    "DDNS off": "DDNS ki"
   }
 }

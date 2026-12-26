@@ -4034,6 +4034,15 @@
     "Site Quality Monitoring": "Наблюдение на качеството на сайта",
     "Simple page: name, tagline, a paragraph and contact details": "Проста страница: име, слоган, един абзац и данни за контакт",
     "Business card: banner header, description and a contact footer": "Визитка: банер в заглавната част, описание и долен колонтитул с контакти",
-    "Coming soon: a full-screen holding page": "Очаквайте скоро: временна страница на цял екран"
+    "Coming soon: a full-screen holding page": "Очаквайте скоро: временна страница на цял екран",
+    "Everything on this server is offline until it is back, usually some minutes. You can cancel within one minute.": "Всичко на този сървър е офлайн, докато той се върне, обикновено няколко минути. Можете да отмените в рамките на една минута.",
+    "Every site and mailbox on this server and the panel are offline until it is back, usually some minutes. You can cancel within one minute.": "Всички сайтове и пощенски кутии на този сървър и панелът са офлайн, докато той се върне, обикновено няколко минути. Можете да отмените в рамките на една минута.",
+    "· synchronised": "· синхронизирано",
+    "· not synchronised": "· не е синхронизирано",
+    "· installed": "· инсталирано",
+    "· CSF installed": "· CSF е инсталиран",
+    "· CSF installed · lfd running": "· CSF е инсталиран · lfd работи",
+    "DDNS on": "DDNS включен",
+    "DDNS off": "DDNS изключен"
   }
 }

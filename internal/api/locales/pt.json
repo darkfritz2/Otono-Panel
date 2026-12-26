@@ -4034,6 +4034,15 @@
     "Site Quality Monitoring": "Monitorização da qualidade do site",
     "Simple page: name, tagline, a paragraph and contact details": "Página simples: nome, slogan, um parágrafo e contactos",
     "Business card: banner header, description and a contact footer": "Cartão de visita: faixa no cabeçalho, descrição e rodapé com contactos",
-    "Coming soon: a full-screen holding page": "Brevemente: uma página provisória em ecrã inteiro"
+    "Coming soon: a full-screen holding page": "Brevemente: uma página provisória em ecrã inteiro",
+    "Everything on this server is offline until it is back, usually some minutes. You can cancel within one minute.": "Tudo neste servidor fica offline até ele voltar, normalmente alguns minutos. Pode cancelar no prazo de um minuto.",
+    "Every site and mailbox on this server and the panel are offline until it is back, usually some minutes. You can cancel within one minute.": "Todos os sites e caixas de correio deste servidor e o painel ficam offline até ele voltar, normalmente alguns minutos. Pode cancelar no prazo de um minuto.",
+    "· synchronised": "· sincronizado",
+    "· not synchronised": "· não sincronizado",
+    "· installed": "· instalado",
+    "· CSF installed": "· CSF instalado",
+    "· CSF installed · lfd running": "· CSF instalado · lfd em execução",
+    "DDNS on": "DDNS ligado",
+    "DDNS off": "DDNS desligado"
   }
 }

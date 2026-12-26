@@ -4034,6 +4034,15 @@
     "Site Quality Monitoring": "Sledování kvality webu",
     "Simple page: name, tagline, a paragraph and contact details": "Jednoduchá stránka: název, slogan, odstavec textu a kontaktní údaje",
     "Business card: banner header, description and a contact footer": "Vizitka: banner v záhlaví, popis a zápatí s kontaktem",
-    "Coming soon: a full-screen holding page": "Již brzy: dočasná stránka přes celou obrazovku"
+    "Coming soon: a full-screen holding page": "Již brzy: dočasná stránka přes celou obrazovku",
+    "Everything on this server is offline until it is back, usually some minutes. You can cancel within one minute.": "Vše na tomto serveru je offline, dokud znovu nenaběhne, obvykle několik minut. Zrušit to můžete do jedné minuty.",
+    "Every site and mailbox on this server and the panel are offline until it is back, usually some minutes. You can cancel within one minute.": "Všechny weby a schránky na tomto serveru i panel jsou offline, dokud znovu nenaběhne, obvykle několik minut. Zrušit to můžete do jedné minuty.",
+    "· synchronised": "· synchronizováno",
+    "· not synchronised": "· nesynchronizováno",
+    "· installed": "· nainstalováno",
+    "· CSF installed": "· CSF nainstalováno",
+    "· CSF installed · lfd running": "· CSF nainstalováno · lfd běží",
+    "DDNS on": "DDNS zapnuto",
+    "DDNS off": "DDNS vypnuto"
   }
 }

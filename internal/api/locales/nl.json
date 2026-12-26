@@ -4034,6 +4034,15 @@
     "Site Quality Monitoring": "Kwaliteitsbewaking van de site",
     "Simple page: name, tagline, a paragraph and contact details": "Eenvoudige pagina: naam, slogan, een alinea en contactgegevens",
     "Business card: banner header, description and a contact footer": "Visitekaartje: banner in de kop, beschrijving en een voettekst met contactgegevens",
-    "Coming soon: a full-screen holding page": "Binnenkort beschikbaar: een schermvullende tijdelijke pagina"
+    "Coming soon: a full-screen holding page": "Binnenkort beschikbaar: een schermvullende tijdelijke pagina",
+    "Everything on this server is offline until it is back, usually some minutes. You can cancel within one minute.": "Alles op deze server is offline tot hij terug is, meestal enkele minuten. U kunt binnen één minuut annuleren.",
+    "Every site and mailbox on this server and the panel are offline until it is back, usually some minutes. You can cancel within one minute.": "Elke site en mailbox op deze server en het paneel zijn offline tot hij terug is, meestal enkele minuten. U kunt binnen één minuut annuleren.",
+    "· synchronised": "· gesynchroniseerd",
+    "· not synchronised": "· niet gesynchroniseerd",
+    "· installed": "· geïnstalleerd",
+    "· CSF installed": "· CSF geïnstalleerd",
+    "· CSF installed · lfd running": "· CSF geïnstalleerd · lfd draait",
+    "DDNS on": "DDNS aan",
+    "DDNS off": "DDNS uit"
   }
 }
