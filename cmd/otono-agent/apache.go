@@ -26,7 +26,10 @@ func ensureApache() error {
 		}
 	}
 	_ = exec.Command("usermod", "-aG", "nginx", "apache").Run()
-	_ = exec.Command("setsebool", "-P", "httpd_can_network_connect", "1").Run()
+	// The local backends, and PHP's mail(): sendmail starts from PHP-FPM, which may not read Postfix's settings otherwise.
+	if out, err := exec.Command("setsebool", "-P", "httpd_can_network_connect=1", "httpd_can_sendmail=1").CombinedOutput(); err != nil {
+		log.Printf("apache: SELinux settings: %v: %s", err, strings.TrimSpace(string(out)))
+	}
 	hardenWebHandlers()
 	if out, err := exec.Command("httpd", "-t").CombinedOutput(); err != nil {
 		return fmt.Errorf("httpd test: %s", strings.TrimSpace(string(out)))
