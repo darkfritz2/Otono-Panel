@@ -4079,6 +4079,11 @@
     "Copy on": "Còpia a",
     "What to change": "Què cal canviar",
     "The old copy is being deleted": "S'està suprimint la còpia antiga",
-    "Delete the copy": "Suprimeix la còpia"
+    "Delete the copy": "Suprimeix la còpia",
+    "Internal address only:": "Només adreça interna:",
+    "Public address": "Adreça pública",
+    "Public IP address": "Adreça IP pública",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "L'adreça que fan servir els visitants. És diferent de la que utilitza el tauler per connectar-se quan el servidor és darrere d'un encaminador (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "L'adreça IP amb què els visitants arriben a aquest servidor. Els comptes nous i les zones DNS noves la reben. El tauler continua connectant-se al servidor com abans."
   }
 }

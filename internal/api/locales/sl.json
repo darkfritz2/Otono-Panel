@@ -4079,6 +4079,11 @@
     "Copy on": "Kopija na",
     "What to change": "Kaj spremeniti",
     "The old copy is being deleted": "Stara kopija se briše",
-    "Delete the copy": "Izbriši kopijo"
+    "Delete the copy": "Izbriši kopijo",
+    "Internal address only:": "Samo notranji naslov:",
+    "Public address": "Javni naslov",
+    "Public IP address": "Javni naslov IP",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Naslov, ki ga uporabljajo obiskovalci. Razlikuje se od tistega, s katerim se povezuje nadzorna plošča, kadar je strežnik za usmerjevalnikom (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Naslov IP, na katerem obiskovalci dosežejo ta strežnik. Dobijo ga novi računi in območja DNS. Nadzorna plošča se s strežnikom še naprej povezuje kot doslej."
   }
 }

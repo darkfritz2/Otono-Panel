@@ -4079,6 +4079,11 @@
     "Copy on": "Kopie op",
     "What to change": "Wat z'änneren ass",
     "The old copy is being deleted": "Déi al Kopie gëtt geläscht",
-    "Delete the copy": "D'Kopie läschen"
+    "Delete the copy": "D'Kopie läschen",
+    "Internal address only:": "Nëmmen intern Adress:",
+    "Public address": "Ëffentlech Adress",
+    "Public IP address": "Ëffentlech IP-Adress",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "D'Adress, déi d'Visiteure benotzen. Si ass eng aner wéi déi, mat där de Panel sech verbënnt, wann de Server hannert engem Router (NAT) steet.",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "D'IP-Adress, ënner där d'Visiteuren dëse Server erreechen. Nei Konten an DNS-Zone kréien se. De Panel verbënnt sech weider wéi bis elo mam Server."
   }
 }

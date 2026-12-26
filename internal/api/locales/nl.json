@@ -4079,6 +4079,11 @@
     "Copy on": "Kopie op",
     "What to change": "Wat u moet wijzigen",
     "The old copy is being deleted": "De oude kopie wordt verwijderd",
-    "Delete the copy": "De kopie verwijderen"
+    "Delete the copy": "De kopie verwijderen",
+    "Internal address only:": "Alleen intern adres:",
+    "Public address": "Openbaar adres",
+    "Public IP address": "Openbaar IP-adres",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Het adres dat bezoekers gebruiken. Het is een ander adres dan dat waarmee het paneel verbindt als de server achter een router (NAT) staat.",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Het IP-adres waarop bezoekers deze server bereiken. Nieuwe accounts en DNS-zones krijgen het. Het paneel blijft net als voorheen met de server verbinden."
   }
 }

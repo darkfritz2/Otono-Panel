@@ -4079,6 +4079,11 @@
     "Copy on": "Kopja fuq",
     "What to change": "X'għandu jinbidel",
     "The old copy is being deleted": "Il-kopja l-qadima qed titħassar",
-    "Delete the copy": "Ħassar il-kopja"
+    "Delete the copy": "Ħassar il-kopja",
+    "Internal address only:": "Indirizz intern biss:",
+    "Public address": "Indirizz pubbliku",
+    "Public IP address": "Indirizz IP pubbliku",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "L-indirizz li jużaw il-viżitaturi. Ikun differenti minn dak li jitqabbad miegħu l-panel meta s-server ikun wara router (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "L-indirizz IP li bih il-viżitaturi jaslu għal dan is-server. Jeħduh il-kontijiet u ż-żoni DNS il-ġodda. Il-panel ikompli jitqabbad mas-server bħal qabel."
   }
 }

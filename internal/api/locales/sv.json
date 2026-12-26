@@ -4079,6 +4079,11 @@
     "Copy on": "Kopia på",
     "What to change": "Vad som ska ändras",
     "The old copy is being deleted": "Den gamla kopian tas bort",
-    "Delete the copy": "Ta bort kopian"
+    "Delete the copy": "Ta bort kopian",
+    "Internal address only:": "Endast intern adress:",
+    "Public address": "Publik adress",
+    "Public IP address": "Publik IP-adress",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Adressen som besökare använder. Den är en annan än den som panelen ansluter till när servern står bakom en router (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP-adressen där besökare når den här servern. Nya konton och DNS-zoner får den. Panelen fortsätter att ansluta till servern som tidigare."
   }
 }

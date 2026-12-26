@@ -4079,6 +4079,11 @@
     "Copy on": "Kopio palvelimella",
     "What to change": "Mitä pitää muuttaa",
     "The old copy is being deleted": "Vanhaa kopiota poistetaan",
-    "Delete the copy": "Poista kopio"
+    "Delete the copy": "Poista kopio",
+    "Internal address only:": "Vain sisäinen osoite:",
+    "Public address": "Julkinen osoite",
+    "Public IP address": "Julkinen IP-osoite",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Osoite, jota kävijät käyttävät. Se on eri kuin osoite, johon paneeli yhdistää, kun palvelin on reitittimen (NAT) takana.",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP-osoite, josta kävijät tavoittavat tämän palvelimen. Uudet tilit ja DNS-vyöhykkeet saavat sen. Paneeli yhdistää palvelimeen edelleen kuten ennenkin."
   }
 }

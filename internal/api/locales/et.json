@@ -4079,6 +4079,11 @@
     "Copy on": "Koopia asukoht",
     "What to change": "Mida muuta",
     "The old copy is being deleted": "Vana koopiat kustutatakse",
-    "Delete the copy": "Kustuta koopia"
+    "Delete the copy": "Kustuta koopia",
+    "Internal address only:": "Ainult sisemine aadress:",
+    "Public address": "Avalik aadress",
+    "Public IP address": "Avalik IP-aadress",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Aadress, mida külastajad kasutavad. See erineb aadressist, millega paneel ühendub, kui server on ruuteri (NAT) taga.",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP-aadress, millel külastajad jõuavad sellesse serverisse. Uued kontod ja DNS-tsoonid saavad selle. Paneel ühendub serveriga edasi nagu seni."
   }
 }

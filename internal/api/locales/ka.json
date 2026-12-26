@@ -4079,6 +4079,11 @@
     "Copy on": "ასლის სერვერი",
     "What to change": "რა უნდა შეიცვალოს",
     "The old copy is being deleted": "ძველი ასლი იშლება",
-    "Delete the copy": "ასლის წაშლა"
+    "Delete the copy": "ასლის წაშლა",
+    "Internal address only:": "მხოლოდ შიდა მისამართი:",
+    "Public address": "საჯარო მისამართი",
+    "Public IP address": "საჯარო IP მისამართი",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "მისამართი, რომელსაც ვიზიტორები იყენებენ. ის განსხვავდება იმისგან, რომელსაც პანელი უკავშირდება, როცა სერვერი როუტერის (NAT) უკანაა.",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP მისამართი, რომლითაც ვიზიტორები ამ სერვერს აღწევენ. მას ახალი ანგარიშები და DNS ზონები იღებენ. პანელი სერვერს კვლავ ისე უკავშირდება, როგორც აქამდე."
   }
 }

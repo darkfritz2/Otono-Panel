@@ -4079,6 +4079,11 @@
     "Copy on": "A másolat helye",
     "What to change": "Mit kell módosítani",
     "The old copy is being deleted": "A régi másolat törlése folyamatban",
-    "Delete the copy": "Másolat törlése"
+    "Delete the copy": "Másolat törlése",
+    "Internal address only:": "Csak belső cím:",
+    "Public address": "Nyilvános cím",
+    "Public IP address": "Nyilvános IP-cím",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "A látogatók által használt cím. Eltér attól, amelyhez a panel csatlakozik, ha a szerver útválasztó (NAT) mögött van.",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Az IP-cím, amelyen a látogatók elérik ezt a szervert. Az új fiókok és DNS-zónák ezt kapják. A panel továbbra is a korábbi módon csatlakozik a szerverhez."
   }
 }

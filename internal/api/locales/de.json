@@ -4079,6 +4079,11 @@
     "Copy on": "Kopie auf",
     "What to change": "Was zu ändern ist",
     "The old copy is being deleted": "Die alte Kopie wird gelöscht",
-    "Delete the copy": "Kopie löschen"
+    "Delete the copy": "Kopie löschen",
+    "Internal address only:": "Nur interne Adresse:",
+    "Public address": "Öffentliche Adresse",
+    "Public IP address": "Öffentliche IP-Adresse",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Die Adresse, die Besucher verwenden. Sie ist eine andere als die, mit der sich das Panel verbindet, wenn der Server hinter einem Router (NAT) steht.",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Die IP-Adresse, unter der Besucher diesen Server erreichen. Neue Konten und DNS-Zonen erhalten sie. Das Panel verbindet sich weiterhin wie bisher mit dem Server."
   }
 }

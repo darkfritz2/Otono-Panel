@@ -4079,6 +4079,11 @@
     "Copy on": "Дзе копія",
     "What to change": "Што змяніць",
     "The old copy is being deleted": "Старая копія выдаляецца",
-    "Delete the copy": "Выдаліць копію"
+    "Delete the copy": "Выдаліць копію",
+    "Internal address only:": "Толькі ўнутраны адрас:",
+    "Public address": "Публічны адрас",
+    "Public IP address": "Публічны IP-адрас",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Адрас, якім карыстаюцца наведвальнікі. Ён адрозніваецца ад таго, да якога падключаецца панэль, калі сервер знаходзіцца за маршрутызатарам (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP-адрас, па якім наведвальнікі трапляюць на гэты сервер. Яго атрымліваюць новыя ўліковыя запісы і DNS-зоны. Панэль і далей падключаецца да сервера, як раней."
   }
 }

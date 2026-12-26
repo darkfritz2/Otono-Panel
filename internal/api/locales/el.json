@@ -4079,6 +4079,11 @@
     "Copy on": "Αντίγραφο σε",
     "What to change": "Τι να αλλάξετε",
     "The old copy is being deleted": "Το παλιό αντίγραφο διαγράφεται",
-    "Delete the copy": "Διαγραφή του αντιγράφου"
+    "Delete the copy": "Διαγραφή του αντιγράφου",
+    "Internal address only:": "Μόνο εσωτερική διεύθυνση:",
+    "Public address": "Δημόσια διεύθυνση",
+    "Public IP address": "Δημόσια διεύθυνση IP",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Η διεύθυνση που χρησιμοποιούν οι επισκέπτες. Διαφέρει από αυτήν στην οποία συνδέεται ο πίνακας όταν ο διακομιστής βρίσκεται πίσω από δρομολογητή (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Η διεύθυνση IP με την οποία οι επισκέπτες φτάνουν σε αυτόν τον διακομιστή. Την παίρνουν οι νέοι λογαριασμοί και οι νέες ζώνες DNS. Ο πίνακας συνεχίζει να συνδέεται στον διακομιστή όπως πριν."
   }
 }

@@ -4079,6 +4079,11 @@
     "Copy on": "Պատճենի սերվերը",
     "What to change": "Ինչ փոխել",
     "The old copy is being deleted": "Հին պատճենը ջնջվում է",
-    "Delete the copy": "Ջնջել պատճենը"
+    "Delete the copy": "Ջնջել պատճենը",
+    "Internal address only:": "Միայն ներքին հասցե:",
+    "Public address": "Հանրային հասցե",
+    "Public IP address": "Հանրային IP հասցե",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Հասցեն, որն օգտագործում են այցելուները։ Այն տարբերվում է այն հասցեից, որին միանում է վահանակը, երբ սերվերը երթուղիչի (NAT) հետևում է։",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP հասցեն, որով այցելուները հասնում են այս սերվերին։ Այն ստանում են նոր հաշիվներն ու DNS գոտիները։ Վահանակը շարունակում է միանալ սերվերին, ինչպես նախկինում։"
   }
 }

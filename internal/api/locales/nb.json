@@ -4079,6 +4079,11 @@
     "Copy on": "Kopi på",
     "What to change": "Hva som må endres",
     "The old copy is being deleted": "Den gamle kopien slettes",
-    "Delete the copy": "Slett kopien"
+    "Delete the copy": "Slett kopien",
+    "Internal address only:": "Bare intern adresse:",
+    "Public address": "Offentlig adresse",
+    "Public IP address": "Offentlig IP-adresse",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Adressen besøkende bruker. Den er en annen enn den panelet kobler til når serveren står bak en ruter (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP-adressen der besøkende når denne serveren. Nye kontoer og DNS-soner får den. Panelet fortsetter å koble til serveren som før."
   }
 }

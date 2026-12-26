@@ -4079,6 +4079,11 @@
     "Copy on": "Cóip ar",
     "What to change": "Cad atá le hathrú",
     "The old copy is being deleted": "Tá an tseanchóip á scriosadh",
-    "Delete the copy": "Scrios an chóip"
+    "Delete the copy": "Scrios an chóip",
+    "Internal address only:": "Seoladh inmheánach amháin:",
+    "Public address": "Seoladh poiblí",
+    "Public IP address": "Seoladh IP poiblí",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "An seoladh a úsáideann cuairteoirí. Tá sé difriúil ón gceann a gceanglaíonn an painéal leis nuair atá an freastalaí taobh thiar de ródaire (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "An seoladh IP trína sroicheann cuairteoirí an freastalaí seo. Faigheann cuntais nua agus criosanna DNS nua é. Leanann an painéal air ag ceangal leis an bhfreastalaí mar a rinne sé roimhe seo."
   }
 }

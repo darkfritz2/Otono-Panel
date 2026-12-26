@@ -4079,6 +4079,11 @@
     "Copy on": "Kopyanın bulunduğu sunucu",
     "What to change": "Değiştirilecekler",
     "The old copy is being deleted": "Eski kopya siliniyor",
-    "Delete the copy": "Kopyayı sil"
+    "Delete the copy": "Kopyayı sil",
+    "Internal address only:": "Yalnızca iç adres:",
+    "Public address": "Genel adres",
+    "Public IP address": "Genel IP adresi",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Ziyaretçilerin kullandığı adres. Sunucu bir yönlendiricinin (NAT) arkasındaysa panelin bağlandığı adresten farklıdır.",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Ziyaretçilerin bu sunucuya ulaştığı IP adresi. Yeni hesaplar ve DNS bölgeleri bunu alır. Panel sunucuya eskisi gibi bağlanmaya devam eder."
   }
 }

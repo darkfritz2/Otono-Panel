@@ -4079,6 +4079,11 @@
     "Copy on": "Kopja në",
     "What to change": "Çfarë të ndryshohet",
     "The old copy is being deleted": "Kopja e vjetër po fshihet",
-    "Delete the copy": "Fshi kopjen"
+    "Delete the copy": "Fshi kopjen",
+    "Internal address only:": "Vetëm adresë e brendshme:",
+    "Public address": "Adresa publike",
+    "Public IP address": "Adresa IP publike",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Adresa që përdorin vizitorët. Është e ndryshme nga ajo me të cilën lidhet paneli kur serveri është pas një routeri (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Adresa IP me të cilën vizitorët arrijnë te ky server. Atë e marrin llogaritë dhe zonat DNS të reja. Paneli vazhdon të lidhet me serverin si më parë."
   }
 }

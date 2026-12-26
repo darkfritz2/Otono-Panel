@@ -4079,6 +4079,11 @@
     "Copy on": "Kopija na",
     "What to change": "Šta promijeniti",
     "The old copy is being deleted": "Stara kopija se briše",
-    "Delete the copy": "Obriši kopiju"
+    "Delete the copy": "Obriši kopiju",
+    "Internal address only:": "Samo interna adresa:",
+    "Public address": "Javna adresa",
+    "Public IP address": "Javna IP adresa",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Adresa koju koriste posjetioci. Razlikuje se od one na koju se panel povezuje kada je server iza rutera (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP adresa na kojoj posjetioci dolaze do ovog servera. Dobijaju je novi računi i DNS zone. Panel se i dalje povezuje na server kao i do sada."
   }
 }

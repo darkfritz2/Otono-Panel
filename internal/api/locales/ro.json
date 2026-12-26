@@ -4079,6 +4079,11 @@
     "Copy on": "Copia pe",
     "What to change": "Ce trebuie schimbat",
     "The old copy is being deleted": "Copia veche se șterge",
-    "Delete the copy": "Șterge copia"
+    "Delete the copy": "Șterge copia",
+    "Internal address only:": "Doar adresă internă:",
+    "Public address": "Adresă publică",
+    "Public IP address": "Adresă IP publică",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Adresa pe care o folosesc vizitatorii. Este alta decât cea la care se conectează panoul când serverul este în spatele unui router (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Adresa IP la care vizitatorii ajung la acest server. O primesc conturile și zonele DNS noi. Panoul se conectează în continuare la server ca înainte."
   }
 }

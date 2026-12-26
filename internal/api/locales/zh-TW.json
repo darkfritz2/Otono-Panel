@@ -4079,6 +4079,11 @@
     "Copy on": "副本所在伺服器",
     "What to change": "需要變更的項目",
     "The old copy is being deleted": "正在刪除舊副本",
-    "Delete the copy": "刪除副本"
+    "Delete the copy": "刪除副本",
+    "Internal address only:": "僅有內部位址：",
+    "Public address": "公開位址",
+    "Public IP address": "公開 IP 位址",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "訪客使用的位址。當伺服器位於路由器（NAT）之後時，它與控制台所連線的位址不同。",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "訪客連到此伺服器所用的 IP 位址。新帳戶和新 DNS 區域會使用它。控制台仍以原本的方式連到伺服器。"
   }
 }

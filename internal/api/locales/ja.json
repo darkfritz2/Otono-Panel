@@ -4079,6 +4079,11 @@
     "Copy on": "コピーのあるサーバー",
     "What to change": "変更が必要な内容",
     "The old copy is being deleted": "古いコピーを削除しています",
-    "Delete the copy": "コピーを削除"
+    "Delete the copy": "コピーを削除",
+    "Internal address only:": "内部アドレスのみ:",
+    "Public address": "パブリックアドレス",
+    "Public IP address": "パブリックIPアドレス",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "訪問者が使うアドレスです。サーバーがルーター（NAT）の背後にある場合は、パネルの接続先とは別のアドレスになります。",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "訪問者がこのサーバーに到達するための IPアドレスです。新しいアカウントと DNSゾーンに使われます。パネルからサーバーへの接続はこれまでどおりです。"
   }
 }
