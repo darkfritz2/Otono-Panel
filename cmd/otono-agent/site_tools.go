@@ -549,9 +549,108 @@ func mailPanelURL() string {
 	return ""
 }
 
-// apacheMailPanel sends mail programs that ask autoconfig.<domain> or autodiscover.<domain>
-// (names no site has) on to the panel, which knows every server's mailboxes. The query is kept.
+// mailSetupScript answers mail programs on a server without the panel, also while the panel is
+// down. It lies in a folder the open_basedir of the tools' PHP allows (hardenWWWDirs).
+var mailSetupScript = "/usr/share/php/otono-mail/setup.php"
+
+// mailSetupPHP gives the same answers as mailAutoconfig and mailAutodiscover (internal/api). It
+// does not check that the domain has mail here: only names of this server's zones lead to it, and
+// so it tells nobody which domains and mailboxes exist.
+const mailSetupPHP = `<?php
+// Otono Panel: settings for mail programs (generated; edits are overwritten).
+$host = '{HOST}';
+$outlook = stripos($_SERVER['REQUEST_URI'] ?? '', '/autodiscover/') !== false;
+if ($outlook) {
+    $body = (string) file_get_contents('php://input', false, null, 0, 16384);
+    $user = preg_match('~<(?:\w+:)?EMailAddress>\s*([^<>\s]+)\s*</~i', $body, $m) ? $m[1] : '';
+} else {
+    $user = $_GET['emailaddress'] ?? '%EMAILADDRESS%'; // the mail program fills this in itself
+}
+$user = is_string($user) ? strtolower(trim($user)) : '';
+if ($user === '%emailaddress%') {
+    [$user, $domain] = ['%EMAILADDRESS%', $host];
+} elseif (preg_match('/^[^@\s<>&"\']{1,64}@((?:[a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63})$/D', $user, $m)) {
+    $domain = $m[1];
+} else {
+    http_response_code(404);
+    exit;
+}
+header('Content-Type: application/xml; charset=utf-8');
+echo '<?xml version="1.0" encoding="UTF-8"?>', "\n";
+if ($outlook) {
+    $part = fn($type, $port) => "<Protocol><Type>$type</Type><Server>$host</Server><Port>$port</Port><LoginName>$user</LoginName><SPA>off</SPA><SSL>on</SSL><AuthRequired>on</AuthRequired></Protocol>";
+    echo '<Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/responseschema/2006"><Response xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a"><Account><AccountType>email</AccountType><Action>settings</Action>', $part('IMAP', 993), $part('SMTP', 465), "</Account></Response></Autodiscover>\n";
+    exit;
+}
+$part = fn($tag, $type, $port, $socket) => "<$tag type=\"$type\"><hostname>$host</hostname><port>$port</port><socketType>$socket</socketType><authentication>password-cleartext</authentication><username>$user</username></$tag>";
+echo "<clientConfig version=\"1.1\"><emailProvider id=\"$domain\"><domain>$domain</domain><displayName>$domain</displayName>", $part('incomingServer', 'imap', 993, 'SSL'), $part('outgoingServer', 'smtp', 465, 'SSL'), $part('outgoingServer', 'smtp', 587, 'STARTTLS'), "</emailProvider></clientConfig>\n";
+`
+
+// mailSetupHost is the name mail programs of this server's domains connect to: one its mail
+// certificate has, "" without a certificate (only the ports with TLS are given out).
+func mailSetupHost() string {
+	status, _ := mailTLSStatus()
+	primary, _ := status["main"].(map[string]any)
+	host, _ := status["hostname"].(string)
+	if covers, _ := primary["coversHostname"].(bool); !covers {
+		host = ""
+		if names, _ := primary["names"].([]string); len(names) > 0 {
+			host = names[0]
+		}
+	}
+	if host = strings.ToLower(host); !publicHostname(host) {
+		return ""
+	}
+	return host
+}
+
+// ensureMailSetup keeps mailSetupScript and the web server's hosts that name it in step with the
+// mail certificate, on servers without the panel. The caller holds webStackMu for reading.
+func ensureMailSetup() error {
+	if !isNode() {
+		return nil
+	}
+	want := ""
+	if host := mailSetupHost(); host != "" {
+		want = strings.Replace(mailSetupPHP, "{HOST}", host, 1)
+	}
+	old, err := os.ReadFile(mailSetupScript)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	err = nil
+	dir := filepath.Dir(mailSetupScript)
+	if want == "" {
+		err = os.RemoveAll(dir)
+	} else if string(old) != want {
+		if err = os.MkdirAll(dir, 0755); err == nil {
+			_ = os.Chmod(filepath.Dir(dir), 0755) // whatever the umask is: apache reads it
+			_ = os.Chmod(dir, 0755)
+			err = writeFileAtomic(mailSetupScript, []byte(want), 0644)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	// Also with the script unchanged: a config test or reload that failed is tried again. Nothing
+	// is written or reloaded when the hosts are right.
+	if currentStack() == "nginx_apache" { // Apache's catch-all, before NGINX sends requests to it
+		if err := ensureApacheACME(); err != nil {
+			return err
+		}
+	}
+	return ensureHostnameCheck()
+}
+
+// apacheMailPanel answers mail programs that ask autoconfig.<domain> or autodiscover.<domain>
+// (names no site has) with mailSetupScript, or without it sends them on to the panel, which
+// knows every server's mailboxes. The query is kept.
 func apacheMailPanel() string {
+	if fileExists(mailSetupScript) {
+		return "    AliasMatch ^/mail/config-v1\\.1\\.xml$ " + mailSetupScript + "\n" +
+			"    AliasMatch (?i)^/autodiscover/autodiscover\\.xml$ " + mailSetupScript + "\n" +
+			"    <Directory " + filepath.Dir(mailSetupScript) + "/>\n        Require all granted\n    </Directory>\n"
+	}
 	panel := mailPanelURL()
 	if panel == "" {
 		return ""
@@ -571,6 +670,9 @@ func mailAutoconfig(payload map[string]any) (map[string]any, error) {
 		if err := writeFileAtomic(mailPanelFile, []byte(panel+"\n"), 0644); err != nil {
 			return nil, err
 		}
+	}
+	if err := ensureMailSetup(); err != nil {
+		log.Printf("mail program setup: %v", err)
 	}
 	return map[string]any{"url": panel}, ensureHostnameCheck()
 }
@@ -619,6 +721,10 @@ func ensureAutoconfig(panelPort int) error {
 		config, discover = "return 404;", "return 404;"
 		if panel := mailPanelURL(); panel != "" {
 			config, discover = "return 302 "+panel+"/mail/config-v1.1.xml$is_args$args;", "return 302 "+panel+"/autodiscover/autodiscover.xml;"
+		}
+		if fileExists(mailSetupScript) && fileExists(nginxStackConf) { // Apache's catch-all answers (apacheMailPanel)
+			config = "proxy_pass http://127.0.0.1:8008; proxy_set_header Host " + nginxCatchAllName + "; proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-For $remote_addr;"
+			discover = config
 		}
 	}
 	addrs := make([]string, 0, len(listens))

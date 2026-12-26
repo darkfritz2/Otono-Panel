@@ -597,7 +597,7 @@ const apacheACMEBlock = "    Alias /.well-known/acme-challenge/ " + acmeRoot + "
 // folder) and reloads Apache when it changed; the old file is put back if the new one fails.
 func ensureApacheACME() error {
 	stack := "apache"
-	if s := currentStack(); s == "lsws" || s == "openlitespeed" { // lsws: LiteSpeed's PHP lines for the tools; openlitespeed: the 127.0.0.1:8008 backend
+	if s := currentStack(); s == "lsws" || s == "openlitespeed" || s == "nginx_apache" { // lsws: LiteSpeed's PHP lines for the tools; the others: the 127.0.0.1:8008 backend
 		stack = s
 	}
 	stackConfMu.Lock() // dispatch runs web operations side by side

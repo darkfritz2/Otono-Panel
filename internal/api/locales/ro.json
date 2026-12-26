@@ -3652,6 +3652,12 @@
     "Files: plugins and themes that the copy does not have are deleted from the live site. Its uploads stay. Folders that are not part of WordPress are left alone.": "Fișiere: pluginurile și temele pe care copia nu le are sunt șterse din site-ul live. Încărcările lui rămân. Folderele care nu fac parte din WordPress nu sunt atinse.",
     "Orders, comments and posts added there since the copy was made will be overwritten.": "Comenzile, comentariile și articolele adăugate acolo de când a fost făcută copia vor fi suprascrise.",
     "Nothing was pushed": "Nu s-a publicat nimic",
-    "The push has started. The result is on the page of the live site.": "Publicarea a început. Rezultatul este pe pagina site-ului live."
+    "The push has started. The result is on the page of the live site.": "Publicarea a început. Rezultatul este pe pagina site-ului live.",
+    "Fingerprint of the panel backup": "Amprenta copiei de siguranță a panoului",
+    "Write it down and keep it away from this server and the destinations. When you rebuild the panel from a backup, it proves that nobody changed the copy. Without it the restore still works, but unchecked.": "Noteaz-o și păstreaz-o departe de acest server și de destinații. Când refaci panoul dintr-o copie de siguranță, dovedește că nimeni nu a modificat copia. Fără ea restaurarea funcționează, dar fără verificare.",
+    "I have stored the fingerprint": "Am salvat amprenta",
+    "Its WordPress, plugins and themes become those of the copy, also when they are older.": "WordPress, pluginurile și temele lui devin cele din copie, chiar dacă sunt mai vechi.",
+    "An earlier push to it can no longer be undone.": "O publicare anterioară în el nu mai poate fi anulată.",
+    "Undo the last push? Orders, comments and other changes made to this site since then can be lost. A plugin, theme or WordPress updated since then may need the update again.": "Anulezi ultima publicare? Comenzile, comentariile și alte modificări făcute în acest site de atunci se pot pierde. Un plugin, o temă sau un WordPress actualizat de atunci poate avea nevoie din nou de actualizare."
   }
 }

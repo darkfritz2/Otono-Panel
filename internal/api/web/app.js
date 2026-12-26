@@ -5615,6 +5615,17 @@ async function renderBackups(content, view = 'config') {
         }),
       });
       toast('Backup schedule saved');
+      // Asked for when a lost server is rebuilt: too late to look it up then.
+      if (on('bk-system') && !settings.systemFiles && sealing.fingerprint && !sealing.encrypted) {
+        openModal(
+          'Fingerprint of the panel backup',
+          'Write it down and keep it away from this server and the destinations. When you rebuild the panel from a backup, it proves that nobody changed the copy. Without it the restore still works, but unchecked.',
+          `<p class="mono" style="font-size:1.15em;user-select:all;word-break:break-all">${esc(sealing.fingerprint)}</p><label class="small"><input type="checkbox" required> I have stored the fingerprint</label>`,
+          async () => {},
+          'Done',
+        );
+        document.getElementById('cancel').remove();
+      }
       renderPage();
     };
     const sealButton = (id, action, title, text) => {

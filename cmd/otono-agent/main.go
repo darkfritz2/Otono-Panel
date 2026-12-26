@@ -272,6 +272,11 @@ func main() {
 			if err := mailTLSSync(); err != nil {
 				log.Printf("mail tls: %v", err)
 			}
+			webStackMu.RLock()                        // it may reload Apache: not during a stack switch
+			if err := ensureMailSetup(); err != nil { // names the certificate's host
+				log.Printf("mail program setup: %v", err)
+			}
+			webStackMu.RUnlock()
 			if err := ftpTLSSync(); err != nil {
 				log.Printf("ftp tls: %v", err)
 			}

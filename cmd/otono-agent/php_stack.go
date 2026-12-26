@@ -137,6 +137,15 @@ func dnfStream(timeout time.Duration, sink stepFunc, args ...string) (string, er
 	return unitRun(timeout, sink, []string{"--property=TimeoutStopSec=120"}, append([]string{"dnf"}, args...)...)
 }
 
+// refusedSection says why a dnf transaction is not run. Packages that need newer ones than the
+// system has are the usual case on a fresh install from an older image.
+func refusedSection(section string) error {
+	if section == "Upgrading" {
+		return errors.New("refused: this would also update packages that are installed already. Install the system updates first (dnf upgrade, then a restart of the server), then try again")
+	}
+	return fmt.Errorf("refused: this change would also do %q; run it from the shell if that is intended", section)
+}
+
 // dnfGuarded dry-runs a dnf transaction, refuses any section outside allowed, then runs it.
 func dnfGuarded(timeout time.Duration, allowed map[string]bool, args ...string) ([]string, error) {
 	sink := func(string, ...any) {}
@@ -158,7 +167,7 @@ func dnfGuarded(timeout time.Duration, allowed map[string]bool, args ...string) 
 	}
 	for _, section := range sections {
 		if !allowed[section] {
-			return nil, fmt.Errorf("refused: this change would also do %q; run it from the shell if that is intended", section)
+			return nil, refusedSection(section)
 		}
 	}
 	sink("dnf: %s", strings.Join(sections, ", "))
@@ -1538,11 +1547,11 @@ func olsTLSBlock(domain string, front bool) string {
 	return "\nvhssl  {\n  keyFile                 " + key + "\n  certFile                " + cert + "\n  certChain               1\n}\n"
 }
 
-// olsMailPanel hands the two addresses mail programs ask for to Apache's catch-all, which sends
-// them on to the panel (apacheMailPanel). The names are case-sensitive here: Outlook writes the
+// olsMailPanel hands the two addresses mail programs ask for to Apache's catch-all, which answers
+// them or sends them on to the panel (apacheMailPanel). The names are case-sensitive here: Outlook writes the
 // second one either way.
 func olsMailPanel() string {
-	if mailPanelURL() == "" {
+	if apacheMailPanel() == "" {
 		return ""
 	}
 	conf := ""

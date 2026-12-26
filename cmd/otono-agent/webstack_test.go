@@ -3,7 +3,12 @@ package main
 import (
 	"bytes"
 	"crypto/tls"
+	"encoding/xml"
+	"io"
+	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -281,6 +286,96 @@ func TestMailPanelRedirect(t *testing.T) {
 	}
 	if !strings.Contains(olsMailPanel(), "context /mail/config-v1.1.xml {") {
 		t.Error("OpenLiteSpeed does not hand the address on")
+	}
+	// With the script of a server without the panel, that server answers itself.
+	defer func(f string) { mailSetupScript = f }(mailSetupScript)
+	mailSetupScript = filepath.Join(t.TempDir(), "setup.php")
+	if err := os.WriteFile(mailSetupScript, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, stack := range stacks {
+		if got := apacheStackConfig(stack); strings.Contains(got, "panel.example.com") || !strings.Contains(got, "AliasMatch (?i)^/autodiscover/autodiscover\\.xml$ "+mailSetupScript+"\n") {
+			t.Errorf("%s:\n%s", stack, got)
+		}
+	}
+}
+
+// The answers of the script, from PHP's own test server.
+func TestMailSetupScript(t *testing.T) {
+	if _, err := exec.LookPath("php"); err != nil {
+		t.Skip("no php here")
+	}
+	script := filepath.Join(t.TempDir(), "setup.php")
+	if err := os.WriteFile(script, []byte(strings.Replace(mailSetupPHP, "{HOST}", "mx.example.com", 1)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	_ = l.Close()
+	srv := exec.Command("php", "-n", "-S", addr, script)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Process.Kill(); _ = srv.Wait() }()
+	for i := 0; i < 50; i++ {
+		if c, err := net.Dial("tcp", addr); err == nil {
+			_ = c.Close()
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	ask := func(path, body string) (int, string) {
+		t.Helper()
+		var res *http.Response
+		var err error
+		if body == "" {
+			res, err = http.Get("http://" + addr + path)
+		} else {
+			res, err = http.Post("http://"+addr+path, "text/xml", strings.NewReader(body))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, _ := io.ReadAll(res.Body)
+		if res.StatusCode == 200 {
+			if err := xml.Unmarshal(raw, new(struct{})); err != nil {
+				t.Errorf("%s: %v\n%s", path, err, raw)
+			}
+		}
+		return res.StatusCode, string(raw)
+	}
+	mail := func(a string) string {
+		return "<Autodiscover><Request><EMailAddress>" + a + "</EMailAddress></Request></Autodiscover>"
+	}
+	for _, c := range []struct {
+		path, body string
+		code       int
+		want       string
+	}{
+		{"/mail/config-v1.1.xml?emailaddress=Ana@example.com", "", 200, "<username>ana@example.com</username>"},
+		{"/mail/config-v1.1.xml", "", 200, "<hostname>mx.example.com</hostname><port>993</port><socketType>SSL</socketType><authentication>password-cleartext</authentication><username>%EMAILADDRESS%</username>"},
+		{"/mail/config-v1.1.xml?emailaddress=%3Cb%3E@example.com", "", 404, ""},
+		{"/mail/config-v1.1.xml?emailaddress[]=a@example.com", "", 404, ""},
+		{"/Autodiscover/Autodiscover.xml", mail("ana@example.com"), 200, "<Server>mx.example.com</Server><Port>465</Port><LoginName>ana@example.com</LoginName>"},
+		{"/autodiscover/autodiscover.xml", mail("a&lt;b@example.com"), 404, ""},
+		{"/autodiscover/autodiscover.xml", "", 404, ""},
+	} {
+		if code, got := ask(c.path, c.body); code != c.code || !strings.Contains(got, c.want) {
+			t.Errorf("%s %s: %d\n%s", c.path, c.body, code, got)
+		}
+	}
+}
+
+func TestRefusedSection(t *testing.T) {
+	if got := refusedSection("Upgrading").Error(); !strings.Contains(got, "system updates first") {
+		t.Error(got)
+	}
+	if got := refusedSection("Removing").Error(); !strings.Contains(got, `"Removing"`) {
+		t.Error(got)
 	}
 }
 

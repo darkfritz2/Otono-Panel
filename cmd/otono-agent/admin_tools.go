@@ -625,7 +625,7 @@ func softwarePackages(payload map[string]any) (map[string]any, error) {
 	}
 	for _, section := range sections {
 		if !allowed[section] {
-			return nil, fmt.Errorf("refused: this change would also do %q; run it from the shell if that is intended", section)
+			return nil, refusedSection(section)
 		}
 	}
 	// Keep the metadata the plan was made with (no refresh), but allow package downloads.

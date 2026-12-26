@@ -620,6 +620,19 @@ echo "Otono Panel v3: $(env_value OTONO_PUBLIC_URL)"
 echo "Administrator:  admin"
 echo "Password:       ${ADMIN_PASS}   (shown once; not stored on the server)"
 echo "Certificate:    self-signed; set OTONO_TLS_CERT/OTONO_TLS_KEY in /etc/otono/v3.env for your own"
+if [[ "$HEALTH_URL" == https:* ]]; then
+  PRINT=$(openssl s_client -connect "$(sed 's#https://##; s#/.*##' <<<"$HEALTH_URL")" </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2) || PRINT=""
+  if [[ -n "$PRINT" ]]; then
+    echo "Fingerprint:    $PRINT"
+    echo "                The browser warns once: compare this SHA-256 fingerprint before you go on."
+    echo "                On a server installed again the browser may refuse its old name: open the panel by IP address."
+  fi
+fi
+if [[ "${OTONO_INSTALL_PACKAGES:-1}" != 0 ]]; then
+  # check-update ends with 100 when there are updates: not a failure (pipefail).
+  UPDATES=$({ dnf -q check-update 2>/dev/null || true; } | awk 'NF==3 && $1 ~ /\.(x86_64|noarch)$/' | wc -l) || UPDATES=0
+  [[ "$UPDATES" -eq 0 ]] || echo "Updates:        $UPDATES system updates are waiting. Install them (dnf upgrade) and restart before you add a web server or PHP versions."
+fi
 echo
 if [[ $WIZARD -eq 1 && $INSTALLED -eq 0 ]]; then
   echo "Sign in there: the setup wizard asks what this server is for and installs the rest."
