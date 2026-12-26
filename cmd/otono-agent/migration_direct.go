@@ -325,7 +325,7 @@ func (s *directSource) importDatabase(payload map[string]any, db string) error {
 	clock := clockOf(payload)
 	counter := newStepWriter(payload, clock, "copying the database "+db, 0, 0, 0)
 	return s.watched(clock, workQuiet, counter, directDump(db),
-		func(r io.Reader) error { return importSQL(clock, db, db, newSQLLineCheck(r)) }, "-C")
+		func(r io.Reader) error { return importSQL(clock, db, db, r) }, "-C")
 }
 
 // stepWriter counts a stream into the job's log: a line now and then, and the percentage between

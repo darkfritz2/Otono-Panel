@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -53,6 +54,22 @@ func TestSQLLineCheckStream(t *testing.T) {
 	}
 }
 
+func TestSQLLineCheckDefiner(t *testing.T) {
+	for in, want := range map[string]string{
+		"/*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */\n":                                                      "/*!50013  SQL SECURITY DEFINER */\n",
+		"/*!50003 CREATE*/ /*!50017 DEFINER=`a_u`@`10.0.0.%`*/ /*!50003 TRIGGER t BEFORE INSERT ON x FOR EACH ROW SET @a=1 */;;": "/*!50003 CREATE*/ /*!50017 */ /*!50003 TRIGGER t BEFORE INSERT ON x FOR EACH ROW SET @a=1 */;;",
+		"/*!50106 CREATE*/ /*!50117 DEFINER=`u`@`h`*/ /*!50106 EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1 */ ;;\n":          "/*!50106 CREATE*/ /*!50117 */ /*!50106 EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1 */ ;;\n",
+		"CREATE DEFINER=`u`@`h` PROCEDURE `p`()\nBEGIN\n":                                                                    "CREATE  PROCEDURE `p`()\nBEGIN\n",
+		"CREATE DEFINER=\"u\"@\"h\" PACKAGE \"p\" AS\n":                                                                       "CREATE  PACKAGE \"p\" AS\n",
+		"CREATE ALGORITHM=UNDEFINED DEFINER='u'@'%' SQL SECURITY DEFINER VIEW `v` AS SELECT 1;\n":                            "CREATE ALGORITHM=UNDEFINED  SQL SECURITY DEFINER VIEW `v` AS SELECT 1;\n",
+		"INSERT INTO a VALUES ('CREATE DEFINER=`u`@`h` PROCEDURE');\n":                                                       "INSERT INTO a VALUES ('CREATE DEFINER=`u`@`h` PROCEDURE');\n",
+	} {
+		if out, err := io.ReadAll(newSQLLineCheck(strings.NewReader(in))); err != nil || string(out) != want {
+			t.Errorf("%q became %q, %v", in, out, err)
+		}
+	}
+}
+
 func TestDirectPipe(t *testing.T) {
 	// A stand-in for ssh: it runs the script here.
 	dir := t.TempDir()
@@ -92,7 +109,7 @@ func TestDirectDumpLive(t *testing.T) {
 		}
 	}
 	defer func() {
-		if _, err := localDB.script("", "DROP DATABASE IF EXISTS zzdd_from; DROP DATABASE IF EXISTS zzdd_new; DROP DATABASE IF EXISTS zzdd_old;"); err != nil {
+		if _, err := localDB.script("", "DROP DATABASE IF EXISTS zzdd_from; DROP DATABASE IF EXISTS zzdd_new; DROP DATABASE IF EXISTS zzdd_old; DROP USER IF EXISTS zzdd_u@localhost; DROP USER IF EXISTS zzdd_less@localhost;"); err != nil {
 			t.Errorf("cleaning up: %v", err)
 		}
 	}()
@@ -100,6 +117,21 @@ func TestDirectDumpLive(t *testing.T) {
 CREATE TABLE raw (id INT PRIMARY KEY, b VARBINARY(300), fixed BINARY(6), bits BIT(64), shape GEOMETRY, l1 TEXT CHARACTER SET latin1, u8 TEXT CHARACTER SET utf8mb4, big LONGBLOB) ENGINE=InnoDB;
 INSERT INTO raw SELECT 0,UNHEX(GROUP_CONCAT(LPAD(HEX(seq),2,'0') ORDER BY seq SEPARATOR '')),UNHEX('00FF27220A5C'),x'80FF00275C0A0D1A',ST_GeomFromText('POINT(39 92.1)'),'ÿ''\\é','ș 😀',REPEAT(UNHEX(SHA2('x',512)),187500) FROM seq_0_to_255;
 INSERT INTO raw(id,b,big) VALUES (1,UNHEX('0A736F7572636520780A5C2E2078'),CONCAT(X'0A','source /etc/passwd',X'0A5C','. x',X'0A5C','! id',X'0A','_binary ',X'C327F09F27E05C27'));`); err != nil {
+		t.Fatal(err)
+	}
+	// Programs of an administrator, as a site's dump from elsewhere has them.
+	if err := createPrograms(localDB, "zzdd_from", []dbProgram{
+		{kind: "TABLE", create: "CREATE TABLE t (n INT)"},
+		{kind: "VIEW", create: "CREATE DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW v AS SELECT CURRENT_USER() AS who, COUNT(*) AS n FROM t"},
+		{kind: "VIEW", create: "CREATE VIEW a_first AS SELECT n FROM v"},
+		{kind: "TRIGGER", create: "CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.n=NEW.n+f()"},
+		{kind: "FUNCTION", create: "CREATE FUNCTION f() RETURNS INT DETERMINISTIC RETURN 100"},
+		{kind: "PROCEDURE", create: "CREATE PROCEDURE p()\nBEGIN\n  INSERT INTO t VALUES (1);\n  SELECT CURRENT_USER(), 'ț 😀';\nEND"},
+		{kind: "EVENT", create: "CREATE EVENT ev ON SCHEDULE EVERY 1 DAY DISABLE DO DELETE FROM t"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := localDB.script("", "CREATE USER zzdd_u@localhost IDENTIFIED BY 'scratch-Pass-1'; CREATE USER zzdd_less@localhost IDENTIFIED BY 'scratch-Pass-2'; GRANT ALL ON `zzdd\\_new`.* TO zzdd_u@localhost; GRANT SELECT ON `zzdd\\_new`.* TO zzdd_less@localhost;"); err != nil {
 		t.Fatal(err)
 	}
 	sum := func(db string) string {
@@ -124,12 +156,32 @@ INSERT INTO raw(id,b,big) VALUES (1,UNHEX('0A736F7572636520780A5C2E2078'),CONCAT
 		if err := dump.Start(); err != nil {
 			t.Fatal(err)
 		}
-		failed := importSQL(newCopyClock(), db, db, newSQLLineCheck(out))
+		failed := importSQL(newCopyClock(), db, db, out)
 		if err := dump.Wait(); err != nil || failed != nil {
 			t.Fatalf("%s: %v %v %s", db, err, failed, problems.String())
 		}
 		if got, want := sum(db), sum("zzdd_from"); got != want {
 			t.Errorf("%s: %s, the original %s", db, got, want)
+		}
+		if db == "zzdd_old" { // nobody had rights during the import, as in a cPanel one: the call after the users
+			if _, err := localDB.script("", "GRANT ALL ON `zzdd\\_old`.* TO zzdd_u@localhost;"); err != nil {
+				t.Fatal(err)
+			}
+			if err := adoptPrograms(localDB, db, "zzdd_u"); err != nil {
+				t.Fatalf("%s: %v", db, err)
+			}
+		}
+		programs, err := dbPrograms(localDB, db)
+		if err != nil || len(programs) != 6 {
+			t.Fatalf("%s: %d programs, %v", db, len(programs), err)
+		}
+		for _, p := range programs {
+			if _, user, host, _, _ := p.definer(); user != "zzdd_u" || host != "localhost" {
+				t.Errorf("%s: %s %s belongs to %s@%s", db, p.kind, p.name, user, host)
+			}
+		}
+		if rows, err := localDB.query(db, "SET NAMES utf8mb4; CALL p(); SELECT n,who FROM v; SELECT n FROM t;"); err != nil || fmt.Sprint(rows) != "[[zzdd_u@localhost ț 😀] [1 zzdd_u@localhost] [101]]" {
+			t.Errorf("%s: the programs work: %v %v", db, rows, err)
 		}
 	}
 }

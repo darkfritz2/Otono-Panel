@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -25,7 +26,14 @@ func validateSQLFile(path string) error {
 	return err
 }
 
-// sqlLineCheck passes a dump through and fails at a line that starts with a client command.
+// dumpDefinerRE is the head of a line that makes a view, trigger, routine or event, as mysqldump and
+// phpMyAdmin write it, up to its DEFINER. Rows stay out: a dump escapes the line breaks in them.
+var dumpDefinerRE = regexp.MustCompile("^(\\s*(?:/\\*!\\d+\\s*)?(?:CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:ALGORITHM\\s*=\\s*\\w+\\s+)?|CREATE\\s*\\*/\\s*/\\*!\\d+\\s*)?)" +
+	"DEFINER\\s*=\\s*(?:`[^`]*`|'[^']*'|\"[^\"]*\"|\\w+)(?:\\s*@\\s*(?:`[^`]*`|'[^']*'|\"[^\"]*\"|[\\w.%]+))?")
+
+// sqlLineCheck passes a dump through and fails at a line that starts with a client command. It leaves
+// out the DEFINER of views, triggers, routines and events: the import's user may not name another one,
+// and the whole import would fail (adoptPrograms gives them to the database's user).
 type sqlLineCheck struct {
 	r       *bufio.Reader
 	rest    []byte
@@ -43,8 +51,10 @@ func (c *sqlLineCheck) Read(p []byte) (int, error) {
 		if len(chunk) == 0 {
 			return 0, err
 		}
+		var definer []int
 		if !c.midLine {
 			c.line++
+			definer = dumpDefinerRE.FindSubmatchIndex(chunk[:min(len(chunk), 4096)])
 			start := strings.ToLower(strings.TrimSpace(string(chunk[:min(len(chunk), 4096)])))
 			if strings.HasPrefix(start, "\\!") || strings.HasPrefix(start, "\\.") {
 				return 0, fmt.Errorf("SQL shell escape rejected at line %d", c.line)
@@ -55,6 +65,9 @@ func (c *sqlLineCheck) Read(p []byte) (int, error) {
 		}
 		c.midLine = chunk[len(chunk)-1] != '\n'
 		c.rest = chunk
+		if m := definer; m != nil {
+			c.rest = append(append([]byte{}, chunk[m[2]:m[3]]...), chunk[m[1]:]...)
+		}
 	}
 	n := copy(p, c.rest)
 	c.rest = c.rest[n:]
@@ -76,13 +89,66 @@ func importSQLFile(clock *copyClock, database, path string) error {
 	return importSQL(clock, database, filepath.Base(path), file)
 }
 
-// importSQL is importSQLFile for a dump that is being read; name is for messages.
+// importSQL is importSQLFile for a dump that is being read (its lines are checked here); name is for messages.
 func importSQL(clock *copyClock, database, name string, dump io.Reader) error {
 	s, err := serverOf(database)
 	if err != nil {
 		return err
 	}
-	return s.importSQL(clock, database, name, dump)
+	if err := s.importSQL(clock, database, name, newSQLLineCheck(dump)); err != nil {
+		return err
+	}
+	return adoptPrograms(s, database, "")
+}
+
+// adoptPrograms gives the views, triggers, routines and events that an import made to a user of the
+// database: they belong to the import's own user, which is gone. user "" is the one with the most
+// rights. While nobody has rights yet, as in a cPanel import, they wait for the call after that.
+func adoptPrograms(s *dbServer, database, user string) error {
+	all, err := dbPrograms(s, database)
+	if err != nil {
+		return err
+	}
+	programs, drop := []dbProgram{}, "SET NAMES utf8mb4;\n"
+	for _, p := range all {
+		if _, definer, _, _, ok := p.definer(); ok && strings.HasPrefix(definer, "otono_imp_") {
+			programs = append(programs, p)
+			drop += "DROP " + p.kind + " IF EXISTS " + sqlIdent(p.name) + ";\n"
+		}
+	}
+	if len(programs) == 0 {
+		return nil
+	}
+	grants, err := s.grants([]string{database})
+	if err != nil {
+		return err
+	}
+	if err := grantsSafe(grants); err != nil {
+		return err
+	}
+	var owner *dbGrant
+	for i, g := range grants {
+		if dbUserPassing(g.user) || user != "" && g.user != user {
+			continue
+		}
+		if owner == nil || len(g.privileges) > len(owner.privileges) || len(g.privileges) == len(owner.privileges) && g.host == s.userHost() && owner.host != g.host {
+			owner = &grants[i]
+		}
+	}
+	if owner == nil {
+		return nil
+	}
+	for i, p := range programs {
+		head, _, _, rest, _ := p.definer()
+		programs[i].create = head + sqlIdent(owner.user) + "@" + sqlIdent(owner.host) + rest
+	}
+	if _, err := s.script(database, drop); err != nil {
+		return err
+	}
+	if err := createPrograms(s, database, programs); err != nil {
+		return fmt.Errorf("the tables of %s are imported, but not all of its views, triggers, routines and events: %w", database, err)
+	}
+	return nil
 }
 
 // importSQL reads the dump into a database of this server, wherever the registry says it is.
