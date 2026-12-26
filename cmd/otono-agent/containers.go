@@ -82,12 +82,11 @@ type containerOrder struct {
 // containerUnit renders the unit. Every value was checked (containers.Validate); the last check here
 // refuses an argument systemd would read as more than plain text.
 func containerUnit(o containerOrder, username, home string, uid int) (string, error) {
-	pidFile := filepath.Join(containerRunDir, strconv.Itoa(uid), o.Name+".pid")
 	args := append([]string{podmanBinary}, podmanGlobals...)
 	args = append(args, "run", "--name="+o.Name, "--replace", "--rm", "--detach",
 		// journald and not passthrough: there the output is the journal's socket, and an image that opens
 		// /dev/stderr by name (nginx) stops with "No such device or address".
-		"--cgroups=split", "--sdnotify=ignore", "--conmon-pidfile="+pidFile, "--log-driver=journald", "--pull=missing",
+		"--cgroups=split", "--sdnotify=conmon", "--log-driver=journald", "--pull=missing",
 		// Its timers need the user's own systemd, and nothing here reads the result.
 		"--no-healthcheck",
 		// No CHOWN, SETUID or SETGID: everything the container writes belongs to the account, so the
@@ -131,10 +130,10 @@ func containerUnit(o containerOrder, username, home string, uid int) (string, er
 	line("After=network-online.target")
 	line("StartLimitIntervalSec=0") // a locked home (a move) or a registry that is down passes
 	line("[Service]")
-	// Not Type=notify: podman may be gone before systemd reads its "ready", which systemd then ignores, and
-	// the start fails with "protocol" although the container runs.
-	line("Type=forking")
-	line("PIDFile=%s", pidFile)
+	// Not Type=forking with conmon's PID file: the account can write that file, and PID 1 opens it as it is,
+	// a FIFO too, and waits. What is lost with notify is in restartContainer.
+	line("Type=notify")
+	line("NotifyAccess=all")
 	for _, p := range containerProperties(username, uid) {
 		line("%s", p)
 	}
@@ -324,6 +323,20 @@ func renameSubIDs(oldName, newName string) error {
 		}
 	}
 	return nil
+}
+
+// restartContainer starts a container's unit again. podman may have ended before systemd reads its "ready", which
+// systemd then ignores: the start fails with "protocol" although nothing is wrong, so it is tried again.
+func restartContainer(unit string) (string, error) {
+	for try := 1; ; try++ {
+		out, err := runFor(5*time.Minute, "systemctl", "restart", unit)
+		if err == nil || try == 3 {
+			return out, err
+		}
+		if result, showErr := outFor(10*time.Second, "systemctl", "show", "--property=Result", "--value", unit); showErr != nil || strings.TrimSpace(string(result)) != "protocol" {
+			return out, err
+		}
+	}
 }
 
 // startAppUnit starts an app unit after a suspend, a move or a rename. A container is not waited
@@ -532,7 +545,7 @@ func containerDeploy(payload map[string]any) (map[string]any, error) {
 		return nil, fmt.Errorf("enable: %s", lastLines(out, 2))
 	}
 	jobStep(payload, "starting the container")
-	_, err = runFor(5*time.Minute, "systemctl", "restart", unit)
+	_, err = restartContainer(unit)
 	if err == nil {
 		time.Sleep(5 * time.Second) // many images stop at once when a setting is missing
 		_, err = runFor(10*time.Second, "systemctl", "is-active", "--quiet", unit)
@@ -579,7 +592,7 @@ func containerControl(payload map[string]any) (map[string]any, error) {
 		if !accountActive(username) {
 			return nil, errors.New("the account is suspended")
 		}
-		if out, err := runFor(5*time.Minute, "systemctl", "restart", unit); err != nil {
+		if out, err := restartContainer(unit); err != nil {
 			return nil, errors.New("the container did not start, see its log: " + lastLines(out, 1))
 		}
 		return map[string]any{"active": true}, nil
