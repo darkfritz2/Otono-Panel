@@ -73,3 +73,32 @@ func (w *Worker) jobWordPressExtension(j *job) {
 		j.done()
 	})
 }
+
+// jobWordPressPush copies a WordPress copy (sourceAppId) over the live site (appId), or takes the
+// last push over that site back (mode "undo").
+func (w *Worker) jobWordPressPush(j *job) {
+	sourceID := j.payload.SourceAppID
+	if j.payload.Mode == "undo" {
+		sourceID = j.payload.AppID
+	}
+	payload, endpoint, folders, err := w.wordpressSource(sourceID)
+	if err != nil {
+		j.fail("WordPress site not found")
+		return
+	}
+	if j.payload.Mode != "undo" && !w.wordpressCopyTarget(payload, folders, j.payload.AppID, false) {
+		w.noteWordPress(j.payload.AppID, "push: the domain of the live site is gone")
+		j.fail("the domain of the live site is gone")
+		return
+	}
+	payload["what"] = j.payload.Mode
+	w.background(j.finish, func() {
+		if _, err := w.Agent.Call(endpoint, "wordpress.push", payload); err != nil {
+			w.noteWordPress(j.payload.AppID, "push: "+err.Error())
+			j.fail(err.Error())
+			return
+		}
+		w.noteWordPress(j.payload.AppID, "")
+		j.done()
+	})
+}

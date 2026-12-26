@@ -515,8 +515,8 @@ func prepareSiteFolders(username, root string) (home, tmpDir string, err error) 
 		return "", "", fmt.Errorf("document root: %w", err)
 	}
 	defer rootDir.Close()
-	// -P: never follow symlinks inside the tree. Owner only: the group stays, so app
-	// folders keep the web server group (webGroupTree). The rw label lets PHP write
+	// -P: never follow symlinks inside the tree. Owner only: the group stays, as app
+	// folders of older versions are readable through the web server's group. The rw label lets PHP write
 	// (uploads, plugin updates, app installers), like a usual shared host.
 	for _, args := range [][]string{{"chown", "-R", "-P", username, "/dev/fd/3/."}, {"chmod", "0755", "/dev/fd/3/."}, {"chcon", "-R", "-t", "httpd_sys_rw_content_t", "/dev/fd/3/."}} {
 		cmd := exec.Command(args[0], args[1:]...)

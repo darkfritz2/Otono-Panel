@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -52,6 +53,48 @@ func TestContainerUnit(t *testing.T) {
 		if _, err := containerUnit(o, "alice", home, 1005); err == nil {
 			t.Errorf("home %q accepted", home)
 		}
+	}
+}
+
+// A private registry's login goes only to its own registry, never to an address, and only the
+// account can read it.
+func TestRegistryLogin(t *testing.T) {
+	var o containerOrder
+	if err := json.Unmarshal([]byte(`{"name":"web","image":"registry.example.com/a:1","registryLogin":{"registry":"registry.example.com","username":"u","password":"p"},"panelAddresses":["192.0.2.1"]}`), &o); err != nil || o.Login == nil || o.Login.Password != "p" || len(o.PanelAddresses) != 1 {
+		t.Fatal(err, o)
+	}
+	for name, change := range map[string]func(*containerOrder){
+		"an image of another registry": func(o *containerOrder) { o.Image = "docker.io/library/nginx:1" },
+		"an address":                   func(o *containerOrder) { o.Image, o.Login.Registry = "127.0.0.1/a:1", "127.0.0.1" },
+		"another port":                 func(o *containerOrder) { o.Image = "registry.example.com:2087/a:1" },
+		"a line break in the user":     func(o *containerOrder) { o.Login.Username = "u\nx" },
+	} {
+		login := *o.Login
+		bad := o
+		bad.Login = &login
+		change(&bad)
+		if pullImage(bad, "zznobody", 65533) == nil {
+			t.Errorf("accepted: %s", name)
+		}
+	}
+	if fileExists(filepath.Join(containerAuthDir, "65533")) {
+		t.Error("a refused pull left a login")
+	}
+	dir := filepath.Join(t.TempDir(), "auth")
+	for range 2 { // the second time over a file that was left
+		path, err := writeRegistryAuth(dir, os.Getuid(), []byte("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err1 := os.Stat(path)
+		folder, err2 := os.Stat(dir)
+		if err1 != nil || err2 != nil || file.Mode().Perm() != 0400 || folder.Mode().Perm() != 0711 {
+			t.Error(err1, err2, file.Mode(), folder.Mode())
+		}
+	}
+	text, err := containerUnit(o, "alice", "/home/alice", 1005)
+	if err != nil || strings.Contains(text, "authfile") {
+		t.Error("the unit must not know the login", err)
 	}
 }
 

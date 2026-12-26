@@ -489,7 +489,7 @@ func (w *Worker) jobBackupRestore(j *job) {
 
 // previousSnapshotSQL is an account's newest snapshot on the server it is on: the next one links the
 // files that did not change.
-const previousSnapshotSQL = `SELECT b.path FROM backups b JOIN accounts a ON a.id=b.account_id WHERE b.account_id=? AND b.status='completed' AND b.path LIKE '/var/backups/otono/snapshots/%'
+const previousSnapshotSQL = `SELECT b.path FROM backups b JOIN accounts a ON a.id=b.account_id WHERE b.account_id=? AND b.status='completed' AND b.path LIKE '/var/backups/otono/snapshots/%' AND b.archive_format<>'offsite'
 	AND (b.node_id IS NULL OR b.node_id=a.node_id) ORDER BY b.id DESC LIMIT 1`
 
 // backupRequest is what the agent needs for a backup of everything an account has (backup.create);
@@ -608,7 +608,7 @@ func (w *Worker) jobBackupCreate(j *job) {
 	// restic makes the portable archive only when it will be uploaded (agent backup_restic.go).
 	_ = w.Store.DB.QueryRow("SELECT COUNT(*) FROM backup_destinations WHERE enabled=1").Scan(&destinations)
 	j.log.step("backing up %s (%d databases)", username, len(anyList(request["databases"])))
-	maps.Copy(request, map[string]any{"compressed": compressed != 0, "incremental": incremental, "previousPath": previous, "logDomains": logDomains, "encrypt": encrypt != 0, "databaseMode": databaseMode, "engine": engine, "portable": destinations > 0, "ioPriority": w.Store.TweakString("system.background_io")})
+	maps.Copy(request, map[string]any{"compressed": compressed != 0, "incremental": incremental, "previousPath": previous, "logDomains": logDomains, "encrypt": encrypt != 0, "databaseMode": databaseMode, "engine": engine, "portable": destinations > 0, "offsite": w.offsiteTargets(), "ioPriority": w.Store.TweakString("system.background_io")})
 	result, err := w.Agent.Call(endpoint, "backup.create", request)
 	if err != nil {
 		_, _ = w.Store.DB.Exec("UPDATE backups SET status='failed', error=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?", err.Error(), j.payload.BackupID)
@@ -624,7 +624,14 @@ func (w *Worker) jobBackupCreate(j *job) {
 	archiveFormat, _ := result["archiveFormat"].(string)
 	_, saveErr := w.Store.DB.Exec("UPDATE backups SET status='completed', path=?, encrypted_path=?, archive_path=?, archive_format=?, size_mb=?, checksum=?, kind=?, finished_at=UTC_TIMESTAMP(3) WHERE id=?",
 		result["path"], encryptedPath, archivePath, archiveFormat, result["sizeMb"], result["checksum"], kind, j.payload.BackupID)
-	if path, ok := result["path"].(string); ok && path != "" {
+	note := ""
+	if stored, ok := result["offsite"].(map[string]any); ok {
+		// Recorded or not, the job must say so: retention deletes the copy by this row.
+		if note, err = w.recordOffsite(j, endpoint, stored); err != nil {
+			saveErr = fmt.Errorf("%w; its file is %v", err, stored["remotePath"])
+			_, _ = w.Store.DB.Exec("UPDATE backups SET status='failed', error=? WHERE id=?", saveErr.Error(), j.payload.BackupID)
+		}
+	} else if path, ok := result["path"].(string); ok && path != "" {
 		// rsync snapshots keep their archive: there it is a setting of its own, not made for the upload.
 		w.queueBackupUploads(j.payload.BackupID, engine == "restic")
 	}
@@ -646,7 +653,56 @@ func (w *Worker) jobBackupCreate(j *job) {
 			return
 		}
 	}
-	j.done()
+	if saveErr != nil {
+		j.fail("the backup was made but could not be recorded: " + saveErr.Error())
+		return
+	}
+	j.finish("completed", note)
+}
+
+// offsiteTargets are the enabled destinations that a backup can be written to straight away, when it
+// does not fit on the account's server (agent backup_direct.go).
+func (w *Worker) offsiteTargets() []any {
+	targets := []any{}
+	rows, err := w.Store.DB.Query("SELECT id,type,name,config FROM backup_destinations WHERE enabled=1 AND type IN ('nfs','local') ORDER BY id")
+	if err != nil {
+		return targets
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var typ, name string
+		var raw []byte
+		var config map[string]any
+		if rows.Scan(&id, &typ, &name, &raw) == nil && json.Unmarshal(raw, &config) == nil {
+			targets = append(targets, map[string]any{"id": id, "type": typ, "name": name, "config": config})
+		}
+	}
+	return targets
+}
+
+// recordOffsite lists the copy that the agent wrote straight to a destination as an upload, and says
+// which destinations got none.
+func (w *Worker) recordOffsite(j *job, endpoint string, stored map[string]any) (note string, err error) {
+	id, _ := stored["id"].(float64)
+	remote, _ := stored["remotePath"].(string)
+	res, err := w.Store.DB.Exec("INSERT INTO backup_uploads(backup_id,destination_id,status,remote_path,finished_at) VALUES (?,?,'completed',?,UTC_TIMESTAMP(3))", j.payload.BackupID, int64(id), remote)
+	if err != nil {
+		return "", err
+	}
+	if uploadID, _ := res.LastInsertId(); strings.HasSuffix(remote, ".enc") {
+		if err := w.keepBackupKey(endpoint, uploadID); err != nil {
+			j.log.step("the panel has no copy of this server's backup key: this archive opens only on this server (%v)", err)
+		}
+	}
+	var name, others string
+	_ = w.Store.DB.QueryRow("SELECT name FROM backup_destinations WHERE id=?", int64(id)).Scan(&name)
+	_ = w.Store.DB.QueryRow("SELECT COALESCE(GROUP_CONCAT(name SEPARATOR ', '),'') FROM backup_destinations WHERE enabled=1 AND id<>?", int64(id)).Scan(&others)
+	note = "stored only at the destination " + name + ": it did not fit on the server"
+	if others != "" {
+		note += "; no copy at " + others
+	}
+	return note, nil
 }
 
 // jobBackupUpload copies a finished backup to one destination.

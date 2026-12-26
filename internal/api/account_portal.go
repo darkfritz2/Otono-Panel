@@ -201,7 +201,7 @@ func (s *Server) accountBackups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.syncHomeBackups(accountID)
-	rows, err := s.Store.DB.Query("SELECT id,type,status,size_mb,path,error,checksum,created_at FROM backups WHERE account_id=? ORDER BY created_at DESC, id DESC LIMIT 50", accountID)
+	rows, err := s.Store.DB.Query("SELECT id,type,status,size_mb,path,error,checksum,created_at,archive_format='offsite' FROM backups WHERE account_id=? ORDER BY created_at DESC, id DESC LIMIT 50", accountID)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -213,14 +213,15 @@ func (s *Server) accountBackups(w http.ResponseWriter, r *http.Request) {
 		var typ, status, path, message, checksum string
 		var size float64
 		var created time.Time
-		if rows.Scan(&id, &typ, &status, &size, &path, &message, &checksum, &created) == nil {
+		var offsite bool
+		if rows.Scan(&id, &typ, &status, &size, &path, &message, &checksum, &created, &offsite) == nil {
 			item := map[string]any{"id": id, "type": typ, "status": status, "sizeMb": size, "createdAt": created, "error": message}
 			if typ == "home" && path != "" {
 				item["file"] = "backups/" + filepath.Base(path) // as the File Manager shows it
 				item["uploaded"] = status == "completed" && checksum == ""
 			}
 			// A provider's snapshot can be browsed and restored in part (restore by date).
-			item["browsable"] = typ == "account" && status == "completed" && strings.HasPrefix(path, "/var/backups/otono/snapshots/")
+			item["browsable"] = !offsite && typ == "account" && status == "completed" && strings.HasPrefix(path, "/var/backups/otono/snapshots/")
 			items = append(items, item)
 		}
 	}

@@ -283,6 +283,23 @@ if ( 'login' === $in['action'] ) {
 	update_option( 'siteurl', $in['url'] );
 	update_option( 'home', $in['url'] );
 	$say( array( 'ok' => true ) );
+} elseif ( 'push' === $in['action'] ) { // what wordpress_push.go must know of a site
+	global $wpdb;
+	$keep = array();
+	foreach ( array( 'siteurl', 'home', 'blog_public', 'upload_path', 'upload_url_path' ) as $name ) {
+		$keep[ $name ] = (string) get_option( $name, '' );
+	}
+	$tables = array();
+	foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT table_name AS name, data_length + index_length AS bytes FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND table_name LIKE %s", $wpdb->esc_like( $wpdb->prefix ) . '%' ) ) as $table ) {
+		$tables[] = array( 'name' => (string) $table->name, 'bytes' => (int) $table->bytes );
+	}
+	$uploads = wp_upload_dir( null, false );
+	$say( array( 'db' => (string) DB_NAME, 'prefix' => (string) $wpdb->prefix, 'uploads' => (string) $uploads['basedir'], 'keep' => $keep, 'tables' => $tables ) );
+} elseif ( 'pushed' === $in['action'] ) { // the live site's own settings, over those of the copy
+	foreach ( $in['keep'] as $name => $value ) {
+		update_option( $name, $value );
+	}
+	$say( array( 'ok' => true ) );
 } else { // "check": a site the panel may change
 	$say( array( 'ok' => true ) );
 }
@@ -546,7 +563,7 @@ func wordpressSite(payload map[string]any) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"info": info, "maintenance": s.maintenance() != "", "configWritable": s.configWritable()}, nil
+		return map[string]any{"info": info, "maintenance": s.maintenance() != "", "configWritable": s.configWritable(), "pushedAt": s.pushedAt()}, nil
 	}
 	if (strings.HasPrefix(action, "plugin-") || strings.HasPrefix(action, "theme-")) && !wpSlugRE.MatchString(name) {
 		return nil, errors.New("invalid plugin or theme name")

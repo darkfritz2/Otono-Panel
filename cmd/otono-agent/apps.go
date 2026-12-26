@@ -342,7 +342,7 @@ func wordpressInstall(payload map[string]any) (map[string]any, error) {
 	if err := wp(adminPass+"\n", "core", "install", "--path="+abs, "--url="+url, "--title="+title, "--admin_user="+adminUser, "--admin_email="+adminEmail, "--skip-email", "--prompt=admin_password"); err != nil {
 		return nil, err
 	}
-	if err := webGroupTree(home, abs); err != nil {
+	if err := webReadable(username, home, abs); err != nil {
 		return nil, fmt.Errorf("wordpress permissions: %w", err)
 	}
 	installed = true

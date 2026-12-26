@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -412,6 +413,62 @@ func lswsLimitHit(since int64) string {
 	return ""
 }
 
+// lswsOpenRuleRE finds the rules that let in only some visitors and that LiteSpeed Enterprise skips
+// (6.3.8, tested): it then lets in everyone. It obeys "Require not ip", "Require local", "Require all",
+// passwords and Order/Allow/Deny.
+var lswsOpenRuleRE = regexp.MustCompile(`(?im)^[ \t]*Require[ \t]+["']?(ip|host|forward-dns|expr|env|method)\b[^\r\n]{0,80}`)
+
+// lswsOpenRule is the first such line of an .htaccess, or "".
+func lswsOpenRule(text string) string {
+	joined := strings.NewReplacer("\\\r\n", " ", "\\\n", " ").Replace(text) // Apache's line continuation
+	return strings.TrimSpace(lswsOpenRuleRE.FindString(joined))
+}
+
+// lswsOpenRules refuses a switch that would open such a folder to everyone.
+func lswsOpenRules(sites []map[string]any) error {
+	stackStep("checking .htaccess access rules of every site")
+	first, more := "", 0
+	for _, site := range sites {
+		if str(site, "redirectTo") != "" || str(site, "documentRoot") == "" {
+			continue
+		}
+		root, err := siteDocRoot(str(site, "account"), str(site, "documentRoot"))
+		if err != nil {
+			continue // siteApply reports it
+		}
+		found := func(path, what string) {
+			stackStep("%s: %s: %s", str(site, "domain"), path, what)
+			if more++; first == "" {
+				first = fmt.Sprintf("%s: %s: %s", str(site, "domain"), path, what)
+			}
+		}
+		seen := 0
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if seen++; seen > olsAccessMaxWalk {
+				found(root, "too many files to check")
+				return fs.SkipAll
+			}
+			if err != nil || d.Name() != ".htaccess" || d.IsDir() {
+				return nil // WalkDir goes on after a folder it cannot read
+			}
+			raw, err := readNoFollow(path)
+			if err != nil { // a link too: what it leads to may change after this check
+				found(path, "unreadable ("+err.Error()+")")
+			} else if rule := lswsOpenRule(string(raw)); rule != "" {
+				found(path, rule)
+			}
+			return nil
+		})
+	}
+	if first == "" {
+		return nil
+	}
+	if more > 1 {
+		first += fmt.Sprintf(" (and %d more, see the progress log)", more-1)
+	}
+	return fmt.Errorf("LiteSpeed Enterprise skips this .htaccess access rule and would let everyone in: %s; write it as \"Order deny,allow\", \"Deny from all\" and \"Allow from <address>\"", first)
+}
+
 // lswsStackReady checks LiteSpeed for a switch to the lsws stack: installed and licensed,
 // every site's PHP version runnable (installed if missing) and the handlers written.
 func lswsStackReady(sites []map[string]any) ([]string, error) {
@@ -421,6 +478,9 @@ func lswsStackReady(sites []map[string]any) ([]string, error) {
 	}
 	if !lswsLicensed() {
 		return notes, errors.New("LiteSpeed Enterprise has no licence key")
+	}
+	if err := lswsOpenRules(sites); err != nil {
+		return notes, err
 	}
 	if err := lswsLockConsole(); err != nil {
 		return notes, err

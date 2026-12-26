@@ -38,6 +38,9 @@ func dispatch(req request) (map[string]any, error) {
 		webStackMu.RLock()
 		defer webStackMu.RUnlock()
 	}
+	if err := offsiteOnly(req.Op, req.Payload); err != nil {
+		return nil, err
+	}
 	switch req.Op {
 	case "node.enroll":
 		return nodeEnroll(req.Payload)
@@ -131,6 +134,8 @@ func dispatch(req request) (map[string]any, error) {
 		return containerControl(req.Payload)
 	case "wordpress.manage":
 		return wordpressManage(req.Payload)
+	case "wordpress.push": // wordpress_push.go
+		return wordpressPush(req.Payload)
 	case "wordpress.site":
 		return wordpressSite(req.Payload)
 	case "wordpress.scan":

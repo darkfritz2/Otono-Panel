@@ -67,6 +67,19 @@ func shortNotes(notes []string) []string {
 	return out
 }
 
+var appDatabaseRE = regexp.MustCompile(`^(?:wp|wpstg|app)_([a-z][a-z0-9_]{0,31})_[0-9a-f]{6}$`)
+
+// appDatabase reports whether db is a name the agent gives the database of an app of this account
+// (createAppDatabase), and no account is called so that the name could be one of its own.
+func (w *Worker) appDatabase(accountID int64, username, db string) (bool, error) {
+	if m := appDatabaseRE.FindStringSubmatch(db); m == nil || m[1] != username {
+		return false, nil
+	}
+	var others int
+	err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM accounts WHERE id<>? AND LEFT(?,CHAR_LENGTH(username)+1)=CONCAT(username,'_')", accountID, db).Scan(&others)
+	return others == 0, err
+}
+
 // restoreSnapshot does the work of restoreTerminatedAccount and of a restore from an
 // uploaded archive (restoreArchive). existing: the account had its panel records before
 // (a restore over it, or a rebuilt server): they win, and what this server lacks of them
@@ -112,7 +125,7 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 			}
 		}
 	}
-	dbs := []any{}
+	dbs, apps := []any{}, 0
 	for _, raw := range anyList(info["databases"]) {
 		db := fmt.Sprint(raw)
 		var used int
@@ -121,6 +134,15 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 		}
 		if used > 0 {
 			notes = append(notes, "database "+db+" (another account has it)")
+			continue
+		}
+		if app, err := w.appDatabase(accountID, username, db); err != nil {
+			return nil, err
+		} else if app {
+			dbs = append(dbs, db)
+			if !existing {
+				apps++
+			}
 			continue
 		}
 		named := db == username || strings.HasPrefix(db, username+"_")
@@ -137,6 +159,9 @@ func (w *Worker) restoreSnapshot(accountID int64, username, home, folder, endpoi
 			continue
 		}
 		dbs = append(dbs, db)
+	}
+	if apps > 0 {
+		notes = append(notes, "the entries on the WordPress page (the sites themselves are back: press Find sites there)")
 	}
 	// A domain another account has now (as a site, mail domain or zone) is left out: the
 	// agent restores mail, zones and certificates of every domain this account owns.

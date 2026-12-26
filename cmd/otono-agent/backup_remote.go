@@ -186,6 +186,11 @@ func remoteBackups(files []remoteFile) map[string]any {
 // dropCutFetches removes what a fetch left when the agent was stopped during it: decrypted files and a
 // typed recovery key. Only at the agent's start, when no fetch runs.
 func dropCutFetches() {
+	// The links of an archive that was being packed.
+	stagings, _ := filepath.Glob("/var/backups/otono/" + archiveStaging + "*")
+	for _, dir := range stagings {
+		_ = os.RemoveAll(dir)
+	}
 	for _, pattern := range []string{migrationDirs[1] + "/." + remoteFetchedPrefix + "*.part*", panelRestoreDir + "/.otono-panel-*.part*", panelRestoreDir + "/.recovery-key"} {
 		left, _ := filepath.Glob(pattern)
 		for _, path := range left {

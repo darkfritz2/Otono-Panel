@@ -303,8 +303,17 @@ func newAccountsLive(t *testing.T, l *liveTest, admin *person, second int64) {
 		}
 	}
 
+	// Without a server in the request: the one with the most room by the last hour's figures.
+	sample := "INSERT INTO metric_samples(node_id,cpu_pct,memory_used_mb,memory_total_mb,disk_free_mb,created_at) VALUES (?,20,100,1000,?,DATE_SUB(UTC_TIMESTAMP(3),INTERVAL ? MINUTE))"
+	l.exec(sample, second, 900000, 90) // too old to count
+	l.exec(sample, second, 6000, 5)
+	l.exec(sample, local, 900000, 5)
 	whmcs("zzwhmone")
 	placed("zzwhmone", local, l.s.serverIP())
+	l.exec(sample, local, 1000, 1)
+	admin.want(201, "POST", "/api/accounts", form("zzroomy", 0))
+	placed("zzroomy", second, "198.51.100.7")
+	l.exec("DELETE FROM metric_samples")
 	set(local, false)
 	if code, out := admin.call("POST", "/api/accounts", form("zzclosed", local)); code != 409 || errorCode(out) != "node_closed" {
 		t.Errorf("an account on a server that takes none: %d %v", code, out)

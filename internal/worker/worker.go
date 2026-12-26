@@ -129,6 +129,8 @@ func (w *Worker) Start(ctx context.Context) {
 	// Rows from older builds still hold passwords and keys (finish removes them now).
 	_, _ = w.Store.DB.Exec(`UPDATE jobs SET payload=JSON_REMOVE(payload,'$.password','$.passwordHash','$.privateKey','$.key','$.token','$.adminPassword') WHERE status IN ('completed','failed') AND JSON_VALID(payload) AND (JSON_EXISTS(payload,'$.password') OR JSON_EXISTS(payload,'$.passwordHash') OR JSON_EXISTS(payload,'$.privateKey') OR JSON_EXISTS(payload,'$.key') OR JSON_EXISTS(payload,'$.token') OR JSON_EXISTS(payload,'$.adminPassword'))`)
 	_, _ = w.Store.DB.Exec(`UPDATE app_services SET status='failed', last_error='interrupted by a panel restart' WHERE status='queued' AND id IN (SELECT CAST(JSON_VALUE(payload,'$.appId') AS UNSIGNED) FROM jobs WHERE status='failed' AND type IN ('wordpress.install','wordpress.staging','catalog.install','container.deploy') AND error LIKE 'interrupted by a panel restart%')`)
+	// Containers of a compose file whose jobs a restart kept from being queued.
+	_, _ = w.Store.DB.Exec(`UPDATE app_services SET status='failed', last_error='interrupted by a panel restart' WHERE status='queued' AND runtime='container' AND id NOT IN (SELECT CAST(JSON_VALUE(payload,'$.appId') AS UNSIGNED) FROM jobs WHERE status IN ('queued','running') AND type='container.deploy' AND JSON_VALUE(payload,'$.appId') IS NOT NULL)`)
 	// Archives made from now on never hold mysql-data; backup_download.go probes only older
 	// ones. shortcut: a remote node still on an older agent would make archives with it
 	// after this stamp; upgrade nodes together with the panel.

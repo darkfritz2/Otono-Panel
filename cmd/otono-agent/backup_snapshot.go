@@ -73,6 +73,36 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 	// folder, or for restic the account's stage folder, which goes into the same restic
 	// snapshot as the home and /var/vmail mail and is emptied afterwards.
 	parts := snapshot
+	// A suspended home is mode 0: not even its owner can read it. It is opened for the
+	// owner only (no web server ACL: the site stays down) and closed again on every return.
+	openHome := func() error {
+		if !accountSuspended(username) {
+			return nil
+		}
+		return os.Chmod(home, 0700)
+	}
+	defer closeSuspendedHome(username, home)
+	if !restic {
+		if err := openHome(); err != nil {
+			return nil, err
+		}
+	}
+	jobStep(payload, "measuring the account")
+	size, err := measureBackup(payload, username, home, snapshot, previous, restic)
+	if err != nil {
+		return nil, err
+	}
+	target, releaseRoom, err := placeBackup(payload, size, username, snapshot, restic)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseRoom()
+	if target != nil {
+		restic, previous = false, ""
+		if err := openHome(); err != nil {
+			return nil, err
+		}
+	}
 	releaseRestic := func() {}
 	if restic {
 		if err := resticReady(); err != nil {
@@ -97,17 +127,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 		if err := os.Mkdir(parts, 0700); err != nil {
 			return nil, err
 		}
-	} else {
-		// A suspended home is mode 0: not even its owner can read it. It is opened for the
-		// owner only (no web server ACL: the site stays down) and closed again on every return.
-		if accountSuspended(username) {
-			if err := os.Chmod(home, 0700); err != nil {
-				_ = os.RemoveAll(snapshot)
-				return nil, err
-			}
-			defer closeSuspendedHome(username, home)
-		}
-		var err error
+	} else if target == nil {
 		if unreadable, err = copyHomeAsUser(payload, username, home, snapshot, previous); err != nil {
 			return nil, err
 		}
@@ -126,7 +146,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 				resticMail = append(resticMail, domain)
 			}
 		}
-	} else if len(mailDomains) > 0 {
+	} else if len(mailDomains) > 0 && target == nil {
 		if err := copyVmail(clockOf(payload), mailDomains, snapshot, previous); err != nil {
 			return nil, err
 		}
@@ -230,7 +250,7 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 	sum := sha256.Sum256(list)
 	_ = os.Chmod(snapshot, 0700)
 	databaseMode := str(payload, "databaseMode")
-	if databaseMode == "" {
+	if databaseMode == "" || target != nil {
 		databaseMode = "account"
 	}
 	// all and both copy the raw MariaDB data directory of the whole server, not only this account's databases.
@@ -247,13 +267,26 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 	notes := map[string]any{"databaseMode": databaseMode, "warning": "mysql-data is a raw database directory copy; restore manually only", "host": "localhost"}
 	notesRaw, _ := json.MarshalIndent(notes, "", "  ")
 	_ = os.WriteFile(filepath.Join(snapshot, "mysql_host_notes.json"), notesRaw, 0644)
+	if target != nil {
+		if err := os.WriteFile(filepath.Join(snapshot, offsiteMarker), []byte(target.Name+"\n"), 0644); err != nil {
+			return nil, err
+		}
+		result, err := target.write(payload, snapshot, username, home, size.whole)
+		if err != nil {
+			return nil, fmt.Errorf("destination %s: %w", target.Name, err)
+		}
+		for _, name := range offsiteParts {
+			_ = os.RemoveAll(filepath.Join(snapshot, name))
+		}
+		finished = true
+		return result, nil
+	}
 	compressedArchive := true
 	if value, ok := payload["compressed"].(bool); ok {
 		compressedArchive = value
 	}
 	var archivePath, archiveFormat string
 	var archiveSize float64
-	var err error
 	if ref == nil {
 		archivePath, archiveFormat, archiveSize, err = createPortableArchive(clockOf(payload), snapshot, username, home, databaseMode, compressedArchive)
 	} else if portable, _ := payload["portable"].(bool); portable {
@@ -265,9 +298,11 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	size := folderSize(snapshot)
-	size += resticBytes // the home's size as restic read it
-	result := map[string]any{"path": snapshot, "archivePath": archivePath, "archiveFormat": archiveFormat, "archiveSizeMb": archiveSize, "sizeMb": float64(size) / 1024 / 1024, "checksum": "sha256:" + hex.EncodeToString(sum[:]), "kind": kind, "incremental": previous != "", "databaseMode": databaseMode}
+	stored := folderSize(snapshot) + resticBytes // the home's size as restic read it
+	if info, err := os.Stat(archivePath); err == nil && compressedArchive {
+		rememberArchiveSize(username, size.whole, info.Size())
+	}
+	result := map[string]any{"path": snapshot, "archivePath": archivePath, "archiveFormat": archiveFormat, "archiveSizeMb": archiveSize, "sizeMb": float64(stored) / 1024 / 1024, "checksum": "sha256:" + hex.EncodeToString(sum[:]), "kind": kind, "incremental": previous != "", "databaseMode": databaseMode}
 	if ref != nil {
 		result["engine"], result["resticSnapshot"] = "restic", ref.Snapshot
 	}
@@ -318,9 +353,8 @@ func usablePrevious(previous, username string, restic bool) string {
 	return previous
 }
 
-// copyHomeAsUser copies the home into the snapshot; rsync reads it as the account (see
-// backupSnapshot). unreadable names files the account itself cannot read.
-func copyHomeAsUser(payload map[string]any, username, home, snapshot, previous string) (unreadable string, err error) {
+// homeCopyArgs are rsync's arguments for the copy of the home.
+func homeCopyArgs(payload map[string]any, username, home, snapshot, previous string) []string {
 	args := []string{"-a", "--delete"}
 	if payload["ownBackups"] != true {
 		args = append(args, "--exclude=/"+homeBackupArchives)
@@ -332,13 +366,23 @@ func copyHomeAsUser(payload map[string]any, username, home, snapshot, previous s
 	if previous != "" {
 		args = append(args, "--link-dest="+filepath.Join(previous, "homedir"))
 	}
-	args = append(args, "localhost:"+home+"/", filepath.Join(snapshot, "homedir")+"/")
+	return append(args, "localhost:"+home+"/", filepath.Join(snapshot, "homedir")+"/")
+}
+
+// rsyncPartial: some files could not be read as the user (mode 000) or vanished meanwhile.
+func rsyncPartial(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && (exit.ExitCode() == 23 || exit.ExitCode() == 24)
+}
+
+// copyHomeAsUser copies the home into the snapshot; rsync reads it as the account (see
+// backupSnapshot). unreadable names files the account itself cannot read.
+func copyHomeAsUser(payload map[string]any, username, home, snapshot, previous string) (unreadable string, err error) {
 	jobStep(payload, "copying the home folder")
-	out, err := copyOutput(clockOf(payload), copyQuiet, "rsync", args...)
+	out, err := copyOutput(clockOf(payload), copyQuiet, "rsync", homeCopyArgs(payload, username, home, snapshot, previous)...)
 	if err != nil {
-		// 23/24: some files could not be read as the user (mode 000) or vanished meanwhile.
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 23 && exit.ExitCode() != 24 {
+		// A full disk ends in 23 as well: that copy misses files.
+		if !rsyncPartial(err) || strings.Contains(string(out), "No space left on device") {
 			_ = os.RemoveAll(snapshot)
 			return "", fmt.Errorf("rsync home: %s", lastLines(strings.TrimSpace(string(out)), 3))
 		}
@@ -349,7 +393,9 @@ func copyHomeAsUser(payload map[string]any, username, home, snapshot, previous s
 
 // dumpDatabases writes one SQL file per database of the account into parts/mysql.
 func dumpDatabases(payload map[string]any, parts string) error {
-	_ = os.MkdirAll(filepath.Join(parts, "mysql"), 0750)
+	if err := os.MkdirAll(filepath.Join(parts, "mysql"), 0750); err != nil {
+		return err
+	}
 	databases, _ := payload["databases"].([]any)
 	for _, raw := range databases {
 		name, _ := raw.(string)
@@ -488,10 +534,13 @@ func folderSize(root string) int64 {
 	return size
 }
 
+const archiveStaging = ".archive-"
+
 // createPortableArchive packs the snapshot as cpmove-<user>.tar(.gz) under
 // /var/backups/otono/archives. The staging tree is hard links, so nothing is copied twice.
 func createPortableArchive(clock *copyClock, snapshot, username, home, databaseMode string, compressed bool) (string, string, float64, error) {
-	staging, err := os.MkdirTemp("/var/lib/otono-agent", "archive-")
+	// Beside the snapshots: hard links do not reach another file system.
+	staging, err := os.MkdirTemp("/var/backups/otono", archiveStaging)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -544,6 +593,7 @@ func createPortableArchive(clock *copyClock, snapshot, username, home, databaseM
 		format = "tar.gz"
 	}
 	if out, err := copyOutput(clock, copyQuiet, "tar", args...); err != nil {
+		_ = os.Remove(archivePath)
 		return "", "", 0, fmt.Errorf("archive: %s", strings.TrimSpace(string(out)))
 	}
 	if err := os.Chmod(archivePath, 0640); err != nil {

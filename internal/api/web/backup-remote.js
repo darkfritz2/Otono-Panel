@@ -161,7 +161,7 @@ function drawBackups(box, ui, id, data, run, nodes) {
       rows.length
         ? `${!panelFirst && data.accounts.some((a) => a.encrypted) ? '<p class="small muted">Encrypted backups open with the backup key of the server that made them. On a new server the panel restore brings it back.</p>' : ''}${panelFirst ? '<p role="note"><strong>Restore the panel first.</strong> Accounts restored before it are made new, with the default package.</p>' : ''}<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><input id="br-q" type="search" placeholder="Search accounts" aria-label="Search accounts" style="max-width:220px"><button class="btn sm" id="br-all">Select all shown</button><button class="btn sm" id="br-none">Select none</button>${
             nodes.length > 1
-              ? `<select id="br-node" aria-label="Server for new accounts"><option value="">New accounts: the server with the fewest</option>${nodes
+              ? `<select id="br-node" aria-label="Server for new accounts"><option value="">New accounts: the server with the most room</option>${nodes
                   .filter((n) => n.newAccounts)
                   .map((n) => `<option value="${esc(String(n.id))}">New accounts on ${esc(n.name)}</option>`)
                   .join('')}</select>`

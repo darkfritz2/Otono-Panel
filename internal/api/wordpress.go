@@ -76,7 +76,7 @@ func (s *Server) wordpressSites(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", "The domains could not be read")
 		return
 	}
-	rows, err := s.Store.DB.Query(`SELECT id,app_root,domain,url,db_name,status,last_error FROM app_services WHERE account_id=? AND runtime='wordpress' ORDER BY app_root`, accountID)
+	rows, err := s.Store.DB.Query(`SELECT id,app_root,domain,url,db_name,status,last_error,COALESCE(staging_of,0) FROM app_services WHERE account_id=? AND runtime='wordpress' ORDER BY app_root`, accountID)
 	if err != nil {
 		writeError(w, 500, "internal_error", "The WordPress sites could not be read")
 		return
@@ -84,10 +84,10 @@ func (s *Server) wordpressSites(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	items := []map[string]any{}
 	for rows.Next() {
-		var id int64
+		var id, stagingOf int64
 		var root, domain, address, dbName, status, lastError string
-		if rows.Scan(&id, &root, &domain, &address, &dbName, &status, &lastError) == nil {
-			items = append(items, map[string]any{"id": id, "path": root, "domain": domain, "url": address, "installed": dbName != "", "status": status, "lastError": lastError})
+		if rows.Scan(&id, &root, &domain, &address, &dbName, &status, &lastError, &stagingOf) == nil {
+			items = append(items, map[string]any{"id": id, "path": root, "domain": domain, "url": address, "installed": dbName != "", "status": status, "lastError": lastError, "copy": wordpressIsCopy(stagingOf, dbName), "stagingOf": stagingOf})
 		}
 	}
 	domains := []map[string]string{}
@@ -443,7 +443,7 @@ func (s *Server) copyWordPress(w http.ResponseWriter, r *http.Request, accountID
 		return
 	}
 	address := "http://" + folder.Domain + strings.TrimPrefix(path, folder.Root)
-	res, err := s.Store.DB.Exec(`INSERT INTO app_services(account_id,name,runtime,app_root,domain,url,status) VALUES (?,?,'wordpress',?,?,?,'queued')`, accountID, appSlugName("wordpress", path), path, folder.Domain, address)
+	res, err := s.Store.DB.Exec(`INSERT INTO app_services(account_id,name,runtime,app_root,domain,url,status,staging_of) VALUES (?,?,'wordpress',?,?,?,'queued',?)`, accountID, appSlugName("wordpress", path), path, folder.Domain, address, sourceID)
 	if err != nil {
 		writeError(w, 409, "conflict", "An app with this name exists")
 		return
@@ -459,6 +459,70 @@ func (s *Server) copyWordPress(w http.ResponseWriter, r *http.Request, accountID
 		return
 	}
 	writeJSON(w, 202, map[string]any{"id": id, "jobId": jobID, "url": address})
+}
+
+// wordpressIsCopy: a row from before staging_of (migration 128) is known by the name of the database
+// the agent made for it.
+func wordpressIsCopy(stagingOf int64, dbName string) bool {
+	return stagingOf > 0 || strings.HasPrefix(dbName, "wpstg_")
+}
+
+// wordpressPush queues the push of the copy {id} over a live site of the same account:
+// {"liveId", "what": files, database or both}. {"what": "undo"} takes the last push over the site
+// {id} back.
+func (s *Server) wordpressPush(w http.ResponseWriter, r *http.Request) {
+	accountID, appID, _, _, _, ok := s.wordpressTarget(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		What   string
+		LiveID int64
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	payload := map[string]any{"appId": appID, "accountId": accountID, "mode": body.What}
+	switch body.What {
+	case "undo":
+	case "files", "database", "both":
+		var stagingOf int64
+		var dbName string
+		if err := s.Store.DB.QueryRow("SELECT COALESCE(staging_of,0),db_name FROM app_services WHERE id=?", appID).Scan(&stagingOf, &dbName); err != nil {
+			writeError(w, 500, "internal_error", "The site could not be read")
+			return
+		}
+		if !wordpressIsCopy(stagingOf, dbName) {
+			writeError(w, 409, "not_available", "This site is not a copy made by the panel")
+			return
+		}
+		var live, original int
+		if err := s.Store.DB.QueryRow(`SELECT COALESCE(SUM(id=? AND status='active'),0),COALESCE(SUM(id=?),0) FROM app_services WHERE account_id=? AND runtime='wordpress'`, body.LiveID, stagingOf, accountID).Scan(&live, &original); err != nil {
+			writeError(w, 500, "internal_error", "The sites could not be read")
+			return
+		}
+		if live == 0 || body.LiveID == appID {
+			writeError(w, 400, "validation_failed", "Choose another active WordPress site of this account")
+			return
+		}
+		if original > 0 && body.LiveID != stagingOf {
+			writeError(w, 400, "validation_failed", "This copy was made from another site")
+			return
+		}
+		payload["appId"], payload["sourceAppId"] = body.LiveID, appID
+	default:
+		writeError(w, 400, "validation_failed", "Choose files, database or both")
+		return
+	}
+	if s.softwareJobBusy(w, accountID) {
+		return
+	}
+	jobID, ok := s.queueSoftwareJob(w, "wordpress.push", payload)
+	if !ok {
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "wordpress.push", "app", security.Itoa(appID), map[string]any{"accountId": accountID, "what": body.What, "liveId": payload["appId"]})
+	writeJSON(w, 202, map[string]any{"jobId": jobID})
 }
 
 // wordpressTools shows whether WP-CLI is on the servers (GET) or installs the pinned release

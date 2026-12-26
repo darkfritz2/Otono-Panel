@@ -3,6 +3,8 @@
 # NOT RUN YET: it needs Podman on the server, which is the owner's decision. It downloads two small
 # images, changes no site and no database, and removes the account at the end. Run as root:
 #   bash deploy/containers_test.sh [/home|/home2]
+# A real pull from a private registry is tested too when these are exported (not on the command line):
+#   ZZ_PRIVATE_IMAGE=registry.example.com/name:tag (any image that answers on port 80) ZZ_PRIVATE_USER= ZZ_PRIVATE_PASSWORD=
 set -uo pipefail
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
 BASE=${1:-/home}
@@ -10,7 +12,7 @@ U=zzctest; N=zzctest2; OTHER=zzcother
 P1=31991; P2=31992
 command -v podman >/dev/null || { echo "Podman is not installed: an administrator turns containers on first"; exit 1; }
 for u in $U $N $OTHER; do id "$u" >/dev/null 2>&1 && { echo "the user $u exists: stop"; exit 1; }; done
-for p in $P1 $P2; do ss -Hltn "sport = :$p" | grep -q . && { echo "port $p is in use: stop"; exit 1; }; done
+for p in $P1 $P2 31994; do ss -Hltn "sport = :$p" | grep -q . && { echo "port $p is in use: stop"; exit 1; }; done
 
 failed=0
 ok() { echo "ok    $1"; }
@@ -43,7 +45,7 @@ cleanup() {
     id "$u" >/dev/null 2>&1 && agent account.terminate "{$(who "$u"),\"domain\":\"$u.test\"}" >/dev/null
   done
   for u in $U $N $OTHER; do id "$u" >/dev/null 2>&1 && echo "LEFT BEHIND: user $u"; done
-  ls /etc/systemd/system/otono-app-zzc* /etc/otono/containers/99000[12].env 2>/dev/null && echo "LEFT BEHIND: the files above"
+  ls /etc/systemd/system/otono-app-zzc* /etc/otono/containers/99000[124].env 2>/dev/null && echo "LEFT BEHIND: the files above"
   true
 }
 trap cleanup EXIT
@@ -86,6 +88,30 @@ find "$BASE/$U/containers" ! -uid "$uid" | grep -q . && bad "every data file bel
 refuse "a path outside the app's folder" deploy $U 990001 web docker.io/nginxinc/nginx-unprivileged:alpine $P1 8080 101 '[{"folder":"../..","path":"/x"}]' 0
 refuse "another account's name" agent container.control "{\"username\":\"$OTHER\",\"homeDir\":\"$BASE/$U\",\"name\":\"web\",\"action\":\"stop\"}"
 refuse "a connection to a port of nobody" deploy $OTHER 990003 x docker.io/traefik/whoami:latest 31993 80 0 '[]' $P1
+
+echo "== private registries"
+private() { # <image> <registry>: a deploy with a login; user and password come from the environment
+  agent container.deploy "$(IMAGE=$1 REGISTRY=$2 NAME=$U HOME_DIR=$BASE/$U python3 -c '
+import json, os
+e = os.environ
+print(json.dumps({"username": e["NAME"], "homeDir": e["HOME_DIR"], "id": 990004, "name": "private", "image": e["IMAGE"], "port": 31994, "containerPort": 80, "runAs": 0,
+  "memoryMb": 128, "cpuPct": 50, "volumes": [], "env": [], "panelAddresses": [],
+  "registryLogin": {"registry": e["REGISTRY"], "username": e.get("ZZ_PRIVATE_USER") or "zz", "password": e.get("ZZ_PRIVATE_PASSWORD") or "zz-value-2"}}))')"
+}
+refuse "a registry on this server's 127.0.0.1" private 127.0.0.1/a:1 127.0.0.1
+refuse "a registry with a port of this server" private localhost:2087/a:1 localhost
+refuse "a registry name that leads to this server" private "$(hostname -f)/a:1" "$(hostname -f)"
+refuse "a login for another registry than the image's" private docker.io/traefik/whoami:latest ghcr.io
+refuse "a wrong login" env ZZ_PRIVATE_PASSWORD=zz-value-2 bash -c "$(declare -f agent private); BASE=$BASE U=$U; private ghcr.io/zz-not-there/zz:1 ghcr.io"
+if [ -n "${ZZ_PRIVATE_IMAGE:-}" ]; then
+  check "a private image" private "$ZZ_PRIVATE_IMAGE" "${ZZ_PRIVATE_IMAGE%%/*}"
+  check "the private image answers" answers 31994
+  if grep -rqF -- "$ZZ_PRIVATE_PASSWORD" /etc/systemd/system /etc/otono/containers "$BASE/$U/.config" "/run/otono-containers/$uid" 2>/dev/null; then bad "the login stays nowhere"; else ok "the login stays nowhere"; fi
+  check "delete the private one" control $U private delete ",\"image\":\"$ZZ_PRIVATE_IMAGE\",\"deleteData\":true"
+else
+  echo "skip  a pull with a real login: export ZZ_PRIVATE_IMAGE, ZZ_PRIVATE_USER and ZZ_PRIVATE_PASSWORD"
+fi
+[ -z "$(ls -A /run/otono-registry 2>/dev/null)" ] && ok "no login file is left" || bad "no login file is left"
 
 echo "== log, usage, stop, restart"
 control $U web logs ',"since":0' | grep -q . && ok "log" || bad "log"

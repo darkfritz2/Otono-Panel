@@ -64,6 +64,25 @@ func TestRestoreSiteStateLive(t *testing.T) {
 	exec("UPDATE packages SET max_domains=0")
 	exec("INSERT INTO mail_domains(account_id,domain,status) VALUES (?,'zztaken.test','active')", theirs)
 	w := &Worker{Store: st}
+	account("wp_zzshared")
+	for _, c := range []struct {
+		id        int64
+		user, db  string
+		want      bool
+		situation string
+	}{
+		{mine, "zzmine", "wp_zzmine_c05d1a", true, "WordPress"},
+		{mine, "zzmine", "wpstg_zzmine_582ea7", true, "a test copy"},
+		{mine, "zzmine", "app_zzmine_00ff00", true, "the app catalog"},
+		{mine, "zzmine", "wp_zztheirs_c05d1a", false, "another account's app"},
+		{mine, "zzmine", "wp_zzmine_shop", false, "a name nobody gives"},
+		{mine, "zzmine", "mysql", false, "a system database"},
+		{theirs, "zzshared", "wp_zzshared_c05d1a", false, "the account wp_zzshared could own it"},
+	} {
+		if got, err := w.appDatabase(c.id, c.user, c.db); err != nil || got != c.want {
+			t.Errorf("%s (%s): %v, %v", c.db, c.situation, got, err)
+		}
+	}
 	// Only a site suspended by itself is saved as such, not one that was with its account.
 	exec("INSERT INTO sites(account_id,node_id,domain,type,site_type,document_root,engine,status) VALUES (?,?,'zzold.test','addon','addon','/home/zztheirs/old','nginx','suspended')", theirs, node)
 	saves := func() any {

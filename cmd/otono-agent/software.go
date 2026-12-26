@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -111,6 +110,12 @@ func scopeRun(options []string, dir string, timeout time.Duration, env []string,
 		return fmt.Errorf("%w after %s", errRunTimeout, timeout)
 	}
 	return err
+}
+
+// stopCutCommands ends what an earlier agent left running: its job already failed, and the next one of
+// the same account must not work on the same files or database at the same time.
+func stopCutCommands() {
+	_, _ = runFor(20*time.Second, "systemctl", "kill", "--signal=SIGKILL", "otono-sw-*.scope")
 }
 
 // scopeRunCtx is scopeRun that ends, with everything in the scope, when ctx ends. started gets
@@ -276,29 +281,13 @@ func siteURL(scheme, domain, home, dir string) string {
 	return scheme + "://" + domain + strings.TrimSuffix("/"+strings.TrimPrefix(rel, "/"), "/") + "/"
 }
 
-// webGroupTree gives the web server read access to an app folder (group nginx or
-// apache, no access for others). The folder is opened one component
-// at a time without following links, and chgrp/chmod work on that open folder, so a
-// symlink swapped in by the user cannot point them elsewhere; inside, -R does not follow
-// links either.
-func webGroupTree(home, dir string) error {
-	file, err := openDirNoFollow(home, dir)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	// nginx serves static files itself, and apache is a member of the nginx group, so the
-	// nginx group lets both in; a host without nginx uses the apache group.
-	group := "nginx"
-	if _, err := user.LookupGroup(group); err != nil {
-		group = "apache"
-	}
-	for _, args := range [][]string{{"chgrp", "-R", "-P", group, "/dev/fd/3/."}, {"chmod", "-R", "u+rwX,g+rX,o-rwx", "/dev/fd/3/."}} {
-		cmd := exec.Command(args[0], args[1:]...)
-		cmd.ExtraFiles = []*os.File{file}
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("%s: %s", args[0], lastLines(string(out), 2))
-		}
+// webReadable lets the web server read an app folder, as it reads any uploaded site; the home (0710
+// and an ACL, host_isolation.go) keeps other accounts out. Not through the web server's group: a
+// restore writes as the user, who cannot give a file to that group, and pictures then answer 403.
+func webReadable(username, home, dir string) error {
+	const script = `cd -- "$1" && chmod -R u+rwX,go+rX . && { [ ! -f wp-config.php ] || chmod 600 wp-config.php; }`
+	if out, err := userRun(username, home, 2*time.Minute, "", nil, "/bin/bash", "-c", script, "bash", dir); err != nil {
+		return errors.New(lastLines(out, 2))
 	}
 	return nil
 }
@@ -613,7 +602,7 @@ func wordpressStaging(payload map[string]any, live wpSite) (map[string]any, erro
 	if !boolValue(payload, "clone") {
 		_, _ = clone.wp(false, 30*time.Second, "option", "update", "blog_public", "0")
 	}
-	if err := webGroupTree(home, target); err != nil {
+	if err := webReadable(username, home, target); err != nil {
 		return fail(fmt.Errorf("staging permissions: %w", err))
 	}
 	return map[string]any{"url": stagingURL + "/", "dbName": dbName, "dbUser": dbUser, "path": strings.TrimPrefix(target, home+"/")}, nil
@@ -720,8 +709,7 @@ func catalogInstall(payload map[string]any) (map[string]any, error) {
 	if _, err := os.Lstat(filepath.Join(target, ".htaccess")); err == nil {
 		_, _ = userRun(username, home, 20*time.Second, "", nil, "/usr/bin/sed", "-i", "-E", `s/([-+ ])FollowSymLinks\b/\1SymLinksIfOwnerMatch/I`, filepath.Join(target, ".htaccess"))
 	}
-	// Like WordPress: readable by the web server, not by other accounts.
-	if err := webGroupTree(home, target); err != nil {
+	if err := webReadable(username, home, target); err != nil {
 		return nil, fmt.Errorf("permissions: %w", err)
 	}
 	result := map[string]any{"path": strings.TrimPrefix(target, home+"/"), "url": siteURL("http", str(payload, "domain"), home, target)}

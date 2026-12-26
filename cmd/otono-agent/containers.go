@@ -35,8 +35,11 @@ const (
 	// containerStore holds the images and layers, below the home. It is left out of backups and
 	// scans: the files belong to the container's user numbers, and images are pulled again.
 	containerStore = ".local/share/containers"
-	subIDCount     = 65536
-	containerTasks = 512
+	// containerAuthDir holds a private registry's login while its image is pulled: <uid>, readable by
+	// that account only. Root owns the folder, so nobody can plant a link there.
+	containerAuthDir = "/run/otono-registry"
+	subIDCount       = 65536
+	containerTasks   = 512
 )
 
 // containerEnvRE and containerUIDRE find the variables file and the runtime folder in a unit's text.
@@ -72,6 +75,9 @@ type containerOrder struct {
 	HostPort int   `json:"port"`
 	LinkPort int   `json:"linkPort"` // another app of the account this container may call
 	Pull     bool  `json:"pull"`     // fetch the newest image of the tag
+	// Login is for a private registry; PanelAddresses are the servers that must not be one.
+	Login          *containers.Login `json:"registryLogin"`
+	PanelAddresses []string          `json:"panelAddresses"`
 }
 
 // containerUnit renders the unit. Every value was checked (containers.Validate); the last check here
@@ -164,6 +170,60 @@ func podmanRun(username string, uid int, timeout time.Duration, args ...string) 
 	}
 	return unitRun(timeout, nil, full, append(append([]string{podmanBinary}, podmanGlobals...), args...)...)
 }
+
+// pullImage downloads an image as the account, with its login when the registry is private.
+func pullImage(o containerOrder, username string, uid int) error {
+	policy := "missing"
+	if o.Pull {
+		policy = "always"
+	}
+	args := []string{"pull", "--quiet", "--policy=" + policy}
+	if o.Login != nil {
+		// Again, right before the pull: the name may lead somewhere else than when the login was stored.
+		if err := o.Login.Validate(); err != nil {
+			return err
+		}
+		text, err := o.Login.AuthFile(o.Image)
+		if err != nil {
+			return err
+		}
+		if err := containers.CheckRegistryAddresses(o.Login.Registry, o.PanelAddresses, localAddress); err != nil {
+			return err
+		}
+		path, err := writeRegistryAuth(containerAuthDir, uid, text)
+		defer os.Remove(filepath.Join(containerAuthDir, strconv.Itoa(uid)))
+		if err != nil {
+			return err
+		}
+		args = append(args, "--authfile="+path)
+	}
+	if out, err := podmanRun(username, uid, 30*time.Minute, append(args, o.Image)...); err != nil {
+		return errors.New(lastLines(out, 3))
+	}
+	return nil
+}
+
+// writeRegistryAuth writes the login for one pull. The caller removes it; removeRegistryAuths takes
+// what a stopped agent left.
+func writeRegistryAuth(dir string, uid int, text []byte) (string, error) {
+	// The agent's umask takes the bit the account needs to reach its file.
+	if err := errors.Join(os.MkdirAll(dir, 0711), os.Chmod(dir, 0711)); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, strconv.Itoa(uid))
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0400)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(text)
+	return path, errors.Join(err, f.Chown(uid, -1), f.Close())
+}
+
+// removeRegistryAuths runs when the agent starts: a pull it did not see the end of left its login.
+func removeRegistryAuths() { _ = os.RemoveAll(containerAuthDir) }
 
 // subIDs reads /etc/subuid or /etc/subgid: whether name has a full range, and the first number
 // after every range.
@@ -429,13 +489,9 @@ func containerDeploy(payload map[string]any) (map[string]any, error) {
 	if out, err := userRun(username, home, 30*time.Second, "", nil, append([]string{"/bin/sh", "-c", `umask 077 && mkdir -p -- "$@"`, "sh"}, folders...)...); err != nil {
 		return nil, fmt.Errorf("data folder: %s", lastLines(out, 2))
 	}
-	policy := "missing"
-	if o.Pull {
-		policy = "always"
-	}
 	jobStep(payload, "pulling %s", o.Image)
-	if out, err := podmanRun(username, uid, 30*time.Minute, "pull", "--quiet", "--policy="+policy, o.Image); err != nil {
-		return nil, fmt.Errorf("the image %s could not be pulled: %s", o.Image, lastLines(out, 3))
+	if err := pullImage(o, username, uid); err != nil {
+		return nil, fmt.Errorf("the image %s could not be pulled: %w", o.Image, err)
 	}
 	if err := os.MkdirAll(containerEnvDir, 0700); err != nil {
 		return nil, err

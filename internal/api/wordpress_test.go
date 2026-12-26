@@ -35,6 +35,12 @@ func TestWordPressFolder(t *testing.T) {
 	}
 }
 
+func TestWordPressIsCopy(t *testing.T) {
+	if !wordpressIsCopy(5, "") || !wordpressIsCopy(0, "wpstg_zz_1") || wordpressIsCopy(0, "wp_zz_1") || wordpressIsCopy(0, "") {
+		t.Error("a site is a copy when it names its original or has a copy's database")
+	}
+}
+
 // The password of a site's user must never reach the audit log, whose fields come from this table.
 func TestWordPressActionsNotePasswords(t *testing.T) {
 	for action, fields := range wpActions {

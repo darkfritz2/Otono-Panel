@@ -143,6 +143,17 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 	}
 	var pkg store.Package
 	var node store.Node
+	if body.NodeID == 0 && restoreBackupID == 0 {
+		if body.IPAddress != "" {
+			writeError(w, 400, "validation_failed", "Choose the server that has this IP address")
+			return 0, false
+		}
+		var err error
+		if body.NodeID, _, err = s.defaultAccountNode(); err != nil {
+			writeError(w, 409, "node_closed", err.Error())
+			return 0, false
+		}
+	}
 	// Before the address: an account on another server gets that server's address, not the
 	// panel's, or its DNS records would point at the wrong machine.
 	if err := s.Store.DB.QueryRow("SELECT id,name,status,address,is_local,new_accounts FROM nodes WHERE id=?", body.NodeID).Scan(&node.ID, &node.Name, &node.Status, &node.Address, &node.IsLocal, &node.NewAccounts); err != nil {
@@ -1758,11 +1769,11 @@ func (s *Server) restoreAccount(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &input) {
 		return
 	}
-	var username, domain, status, path string
+	var username, domain, status, path, format string
 	var account, backupNode int64
 	var former sql.NullInt64
-	if err := s.Store.DB.QueryRow(`SELECT b.username,b.domain,b.status,b.path,COALESCE(b.account_id,0),b.former_account_id,`+store.BackupNode+`
-		FROM backups b LEFT JOIN accounts a ON a.id=b.account_id WHERE b.id=?`, id).Scan(&username, &domain, &status, &path, &account, &former, &backupNode); err != nil {
+	if err := s.Store.DB.QueryRow(`SELECT b.username,b.domain,b.status,b.path,b.archive_format,COALESCE(b.account_id,0),b.former_account_id,`+store.BackupNode+`
+		FROM backups b LEFT JOIN accounts a ON a.id=b.account_id WHERE b.id=?`, id).Scan(&username, &domain, &status, &path, &format, &account, &former, &backupNode); err != nil {
 		writeError(w, 404, "not_found", "Backup not found")
 		return
 	}
@@ -1772,6 +1783,9 @@ func (s *Server) restoreAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	case status != "completed":
 		writeError(w, 409, "conflict", "Backup is not complete")
+		return
+	case format == "offsite":
+		writeError(w, 409, "conflict", "This backup is only at its destination: use Restore from destination")
 		return
 	case username == "" || domain == "" || !strings.HasPrefix(path, "/var/backups/otono/snapshots/"+username+"/"):
 		writeError(w, 409, "conflict", "This backup cannot build an account again (no snapshot of a known account)")

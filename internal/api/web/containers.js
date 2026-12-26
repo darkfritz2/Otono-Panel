@@ -45,6 +45,7 @@ export async function containers(content, ui) {
     ctx.data = await ctx.call('');
     const edited = ctx.data.items.find((c) => String(c.id) === params.get('edit'));
     const ready = ctx.data.templates.find((t) => t.key === params.get('new'));
+    if (ctx.data.enabled && params.get('new') === 'compose') return composePage(body, ctx);
     if (ctx.data.enabled && (edited || params.get('new'))) return formPage(body, ctx, edited, ready);
     listPage(body, ctx, accounts);
   }
@@ -77,7 +78,7 @@ function listPage(body, ctx, accounts) {
     const idle = c.status !== 'queued';
     return `<tr><td><strong>${esc(c.name)}</strong><div class="mono small muted">${esc(c.image)}</div>${c.lastError ? `<div class="small"><span class="badge danger">Problem</span> ${esc(c.lastError)}</div>` : ''}</td>
       <td>${ui.badge(c.status)}</td>
-      <td class="small">${c.domain ? `<a href="http://${esc(c.domain)}/" target="_blank" rel="noopener noreferrer">${esc(c.domain)}</a>` : '<span class="muted">No domain</span>'}${c.linkAppId ? `<div class="muted">connected to ${esc(appName(c.linkAppId))}</div>` : ''}</td>
+      <td class="small">${c.domain ? `<a href="http://${esc(c.domain)}/" target="_blank" rel="noopener noreferrer">${esc(c.domain)}</a>` : '<span class="muted">No domain</span>'}${c.linkAppId ? `<div class="muted">connected to ${esc(appName(c.linkAppId))}</div>` : ''}<div class="muted">connected apps reach it on <span class="mono">127.0.0.1:${esc(c.port)}</span></div></td>
       <td class="small">${esc(c.memoryMb)} MB, ${esc(c.cpuPct)}% CPU</td>
       <td><div ${wrap}>${[
         idle && c.status !== 'active' && button(c, 'start', 'Start', 'primary'),
@@ -106,10 +107,11 @@ function listPage(body, ctx, accounts) {
     (data.enabled
       ? card(
           'Ready apps',
-          `<div class="grid cols-2">${data.templates.map(ready).join('')}</div><p style="margin-top:12px"><button type="button" class="btn" data-ct-new="own">Use another image</button></p>`,
+          `<div class="grid cols-2">${data.templates.map(ready).join('')}</div><p style="margin-top:12px"><button type="button" class="btn" data-ct-new="own">Use another image</button> <button type="button" class="btn" data-ct-new="compose">Import a compose file</button></p>`,
           'Each app comes from its own project. The first start downloads it, which can take some minutes.',
         )
-      : '');
+      : '') +
+    registriesCard(ctx);
   if (accounts.length) {
     const pick = (v) => {
       ctx.accountId = Number(v);
@@ -119,6 +121,13 @@ function listPage(body, ctx, accounts) {
     ui.selectSearch('ct-account-q', 'ct-account', pick);
   }
   body.querySelectorAll('[data-ct-new]').forEach((b) => (b.onclick = () => ctx.go({ new: b.dataset.ctNew })));
+  body.querySelectorAll('[data-ct-login]').forEach((b) => (b.onclick = () => loginDialog(ctx, b.dataset.ctLogin)));
+  body.querySelectorAll('[data-ct-logout]').forEach((b) => {
+    b.onclick = () => {
+      if (confirm(`Delete the login for ${b.dataset.name}?`))
+        act(ctx, b, () => ctx.call(`/registries/${Number(b.dataset.ctLogout)}`, { method: 'DELETE' }), 'Deleted');
+    };
+  });
   body.querySelectorAll('[data-ct]').forEach((b) => {
     const c = data.items.find((x) => String(x.id) === b.dataset.id);
     b.onclick = () => click(body, ctx, b, c, b.dataset.ct);
@@ -195,6 +204,115 @@ async function detail(box, ctx, button, c, action, esc) {
   button.disabled = false;
 }
 
+// ---- Private registries ----------------------------------------------------------------------
+function registriesCard(ctx) {
+  const { esc, data } = ctx;
+  if (!data.enabled || (!data.privateRegistries && !data.logins.length)) return '';
+  const row = (l) =>
+    `<tr><td class="mono">${esc(l.registry)}</td><td>${esc(l.username)}${l.ready ? '' : '<div class="small"><span class="badge warn">Enter it again</span> A restore does not bring the password back.</div>'}</td>
+      <td><div ${wrap}>${data.privateRegistries ? `<button type="button" class="btn sm" data-ct-login="${esc(l.registry)}">Change login</button>` : ''}<button type="button" class="btn sm danger" data-ct-logout="${esc(l.id)}" data-name="${esc(l.registry)}">Delete</button></div></td></tr>`;
+  return card(
+    'Private registries',
+    table(['Registry', 'User', ''], data.logins.map(row), 'No logins yet.') +
+      (data.privateRegistries
+        ? '<p style="margin-top:12px"><button type="button" class="btn" data-ct-login="">Add a login</button></p>'
+        : ''),
+    data.privateRegistries
+      ? 'With a login, this account may also use images from that registry. The password is stored encrypted and is never shown again.'
+      : 'Private registries are turned off on this server: these logins are not used.',
+  );
+}
+
+function loginDialog(ctx, registry) {
+  const { ui, data } = ctx;
+  const old = data.logins.find((l) => l.registry === registry);
+  ui.openModal(
+    old ? `Login for ${old.registry}` : 'Add a login',
+    'Use an access token that can only read images, when the registry has them.',
+    (old ? '' : ui.field('registry', 'Registry, for example registry.example.com')) +
+      ui.field('username', 'User name', old?.username || '') +
+      ui.field('password', 'Password or token', '', 'password'),
+    async (v) => {
+      await ctx.call(
+        '/registries',
+        post({ registry: old?.registry || v.registry, username: v.username, password: v.password }),
+      );
+      ui.toast('Saved');
+      ui.renderSoon(0);
+    },
+  );
+}
+
+// ---- Compose files ---------------------------------------------------------------------------
+function composePage(body, ctx) {
+  const { ui, esc } = ctx;
+  body.innerHTML = `<form id="ct-compose" class="card" style="margin-top:14px"><h2>Import a compose file</h2>
+    <p class="small muted">The panel makes one container of its own for each service. It does not run compose: a setting it cannot follow is refused by name. Nothing is made before you have seen the result.</p>
+    ${ui.field('compose', 'Compose file (at most 64 KB)', '', 'textarea')}
+    <div class="actions"><button type="button" class="btn" id="ct-cancel">Cancel</button> <button class="btn primary">Show the result</button></div></form>
+    <div id="ct-plan" aria-live="polite"></div>`;
+  const form = body.querySelector('#ct-compose');
+  const box = body.querySelector('#ct-plan');
+  const text = form.elements.compose;
+  text.rows = 18;
+  text.classList.add('mono');
+  text.spellcheck = false;
+  text.oninput = () => (box.innerHTML = ''); // the result below is of the text as it was
+  form.querySelector('#ct-cancel').onclick = () => ctx.go();
+  const send = async (button, create) => {
+    button.disabled = true;
+    try {
+      return await ctx.call('/compose', post({ compose: text.value, create }));
+    } catch (error) {
+      if (!create)
+        box.innerHTML = `<div class="card" role="alert" style="margin-top:14px"><span class="badge danger">Not possible</span> ${esc(error.message)}</div>`;
+      else if (!error.shown) ui.toast(error.message);
+      return null;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const sent = text.value;
+    const plan = await send(form.querySelector('button.primary'), false);
+    if (!plan || text.value !== sent) return;
+    box.innerHTML = planCard(ctx, plan);
+    const make = box.querySelector('#ct-make');
+    make.onclick = async () => {
+      const made = await send(make, true);
+      if (!made) return;
+      ui.toast('Saved. The containers are being started');
+      ctx.go();
+    };
+    box.scrollIntoView({ block: 'nearest' });
+  };
+}
+
+function planCard(ctx, plan) {
+  const { esc } = ctx;
+  const list = (items) =>
+    items.length ? `<ul class="small">${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  const row = (a, i) =>
+    `<tr><td>${i + 1}. <strong>${esc(a.name)}</strong><div class="mono small muted">${esc(a.image)}</div>${list(a.notes)}</td>
+      <td class="small">${esc(a.containerPort)}</td><td class="small">${esc(a.memoryMb)} MB, ${esc(a.cpuPct)}% CPU</td>
+      <td class="small">${a.env.map((v) => `<div class="mono">${esc(v.name)}${v.secret ? ' <span class="badge">secret</span>' : ` = ${esc(v.value)}`}</div>`).join('') || '<span class="muted">None</span>'}</td>
+      <td class="small">${a.volumes.map((v) => `<div class="mono">containers/${esc(a.name)}/${esc(v.folder)} → ${esc(v.path)}</div>`).join('') || '<span class="muted">None</span>'}</td></tr>`;
+  return card(
+    'What the file becomes',
+    list(plan.notes) +
+      table(
+        ['Container, in start order', 'Port inside', 'Limits', 'Variables', 'Folders to keep'],
+        plan.apps.map(row),
+        '',
+      ) +
+      (plan.problem
+        ? `<p role="alert" style="margin-top:12px"><span class="badge danger">Not possible</span> ${esc(plan.problem)}</p>`
+        : '') +
+      `<p style="margin-top:12px"><button type="button" class="btn primary" id="ct-make" ${plan.problem ? 'disabled' : ''}>Create and start</button></p>`,
+  );
+}
+
 // ---- The form --------------------------------------------------------------------------------
 function formPage(body, ctx, edited, ready) {
   const { ui, esc, data } = ctx;
@@ -219,7 +337,7 @@ function formPage(body, ctx, edited, ready) {
     ${template ? `<p class="small muted">${esc(template.note)}</p>` : ''}
     <div class="grid cols-2">
     ${edited ? '' : ui.field('name', 'Name (small letters, digits and -)', start.name)}
-    ${ui.field('image', `Image (from ${data.registries.join(', ')})`, start.image)}
+    ${ui.field('image', `Image (from ${[...data.registries, ...(data.privateRegistries ? data.logins.map((l) => l.registry).filter((x) => !data.registries.includes(x)) : [])].join(', ')})`, start.image)}
     ${ui.field('containerPort', 'Port the program listens on', start.containerPort, 'number')}
     ${
       template?.noLogin
@@ -310,6 +428,7 @@ async function serverCard(box, ctx) {
     ${s.install?.status === 'failed' && !s.enabled ? `<p class="small" role="alert"><span class="badge danger">Installation failed</span> ${esc(s.install.error)}</p>` : ''}
     <button type="button" class="btn ${s.enabled ? '' : 'primary'}" id="ct-switch" ${busy ? 'disabled' : ''}>${busy ? 'Installing…' : s.enabled ? 'Turn off' : 'Turn on'}</button>
     <form id="ct-limits" style="margin-top:14px">${ui.field('registries', 'Registries images may come from', s.registries)}
+    <label class="small" style="display:block"><input type="checkbox" name="privateRegistries" ${s.privateRegistries ? 'checked' : ''}> Private registries: an account may store a login for another registry and use its images. You no longer decide where all images come from</label>
     <p class="small muted">The limits count for all containers of one account together; 0 allows none. An account also needs "Containers and AI apps" in its <a href="/features">feature list</a>, where it starts off.</p>
     ${table(
       ['Package', 'Feature list', 'Containers', 'Memory in MB', 'CPU in %'],
@@ -339,7 +458,11 @@ async function serverCard(box, ctx) {
       const value = (key) => Number(form.querySelector(`[data-package="${Number(p.id)}"][data-key="${key}"]`).value);
       return { id: p.id, maxApps: value('maxApps'), memoryMb: value('memoryMb'), cpuPct: value('cpuPct') };
     });
-    const body = { registries: form.elements.registries.value, packages };
+    const body = {
+      registries: form.elements.registries.value,
+      privateRegistries: form.elements.privateRegistries.checked,
+      packages,
+    };
     act(ctx, form.querySelector('button.primary'), () => ui.api('/api/server/containers', post(body, 'PUT')), 'Saved');
   };
   if (busy) ui.renderSoon(5000);

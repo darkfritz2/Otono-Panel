@@ -201,6 +201,8 @@ func main() {
 	go sendLimitListen()
 	go ensurePolicySocket()
 	recoverMoves()
+	removeRegistryAuths()
+	stopCutCommands()
 	go startAgentTLS()
 	go securePanelFolder()
 	if fileExists("/usr/sbin/httpd") {

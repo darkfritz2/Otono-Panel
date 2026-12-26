@@ -230,6 +230,41 @@ func TestNodeRoutingLive(t *testing.T) {
 	if own, other := took("lscache", `"all":true`); own != 1 || other != 1 {
 		t.Errorf("emptying every cache: %d calls on the panel's server, %d on the other, want 1 and 1", own, other)
 	}
+	// A backup that did not fit on its server: the agent wrote it straight to the share. It counts as
+	// uploaded there, is not sent again, and the next backup does not build on its empty folder.
+	share := exec("INSERT INTO backup_destinations(name,type,config,secret,enabled) VALUES ('zz-share','nfs','{\"host\":\"zz.example\"}','{}',1)")
+	exec("INSERT INTO backup_destinations(name,type,config,secret,enabled) VALUES ('zz-far','sftp','{}','{}',1)")
+	backup := exec("INSERT INTO backups(account_id,type,kind,status) VALUES (?,'account','full','queued')", accountID)
+	mu.Lock()
+	results["other backup.create"] = map[string]any{"path": "/var/backups/otono/snapshots/zzroute/20261225T020000Z", "archiveFormat": "offsite", "sizeMb": 5, "checksum": "sha256:x", "kind": "full",
+		"offsite": map[string]any{"id": share, "remotePath": "dest:/mnt/zz/cpmove-zzroute-20261225T020000Z.tar.gz"}}
+	mu.Unlock()
+	status, note := inBackground("backup.create", `{"backupId":`+security.Itoa(backup)+`,"snapshot":true}`)
+	if status != "completed" || !strings.Contains(note, "only at the destination zz-share") || !strings.Contains(note, "no copy at zz-far") {
+		t.Errorf("a backup straight to the share: %s %q", status, note)
+	}
+	mu.Lock()
+	offered := strings.Join(calls["other"], "\n")
+	delete(results, "other backup.create")
+	calls = map[string][]string{}
+	mu.Unlock()
+	if !strings.Contains(offered, `"offsite":[{"config":{"host":"zz.example"},"id":`+security.Itoa(share)) || strings.Contains(offered, "zz-far") {
+		t.Errorf("the destinations offered to the agent: %s", offered)
+	}
+	var format, remote string
+	var uploads, queued int
+	previous := ""
+	_ = st.DB.QueryRow("SELECT archive_format FROM backups WHERE id=? AND status='completed'", backup).Scan(&format)
+	_ = st.DB.QueryRow("SELECT COUNT(*),COALESCE(MAX(remote_path),'') FROM backup_uploads WHERE backup_id=? AND destination_id=? AND status='completed'", backup, share).Scan(&uploads, &remote)
+	_ = st.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='backup.upload'").Scan(&queued)
+	_ = st.DB.QueryRow(previousSnapshotSQL, accountID).Scan(&previous)
+	if format != "offsite" || uploads != 1 || !strings.HasPrefix(remote, "dest:/mnt/zz/") || queued != 0 || previous != "" {
+		t.Errorf("records: format %q, %d uploads (%s), %d upload jobs, previous %q", format, uploads, remote, queued, previous)
+	}
+	exec("DELETE FROM backup_uploads")
+	exec("DELETE FROM backups WHERE id=?", backup)
+	exec("DELETE FROM backup_destinations")
+
 	// The panel's own server, as a job without a server (also those queued by hand).
 	if status, note := inBackground("web.stack", `{"stack":"nginx_apache"}`); status != "completed" {
 		t.Errorf("a switch of the panel's server: %s %s", status, note)

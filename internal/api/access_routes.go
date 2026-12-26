@@ -115,6 +115,9 @@ var routeTable = map[string]string{
 		POST /api/account/containers/{id}/action
 		GET /api/account/containers/{id}/logs
 		GET /api/account/containers/{id}/usage
+		POST /api/account/containers/compose
+		POST /api/account/containers/registries
+		DELETE /api/account/containers/registries/{id}
 		GET /api/account/catalog
 		POST /api/account/catalog/{key}
 		GET /api/account/apps/{id}/wordpress
@@ -130,6 +133,7 @@ var routeTable = map[string]string{
 		POST /api/account/wordpress/sites/{id}/login session
 		POST /api/account/wordpress/sites/{id}/extensions
 		POST /api/account/wordpress/sites/{id}/clone
+		POST /api/account/wordpress/sites/{id}/push
 		POST /api/account/lscache/plugin
 		GET /api/account/redis
 		POST /api/account/redis

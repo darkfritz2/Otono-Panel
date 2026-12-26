@@ -5,7 +5,9 @@ package api
 // (container.deploy) and the agent do the rest.
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -100,7 +102,13 @@ func (s *Server) listContainers(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 	}
-	writeJSON(w, 200, map[string]any{"enabled": worker.ContainersOn(s.Store), "items": items, "limits": limit, "used": used, "templates": containers.Templates,
+	logins, err := worker.RegistryLogins(s.Store, accountID)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"privateRegistries": worker.PrivateRegistriesOn(s.Store), "logins": logins,
+		"enabled": worker.ContainersOn(s.Store), "items": items, "limits": limit, "used": used, "templates": containers.Templates,
 		"registries": worker.ContainerRegistries(s.Store), "domains": domains, "apps": apps})
 }
 
@@ -191,6 +199,116 @@ func (s *Server) saveContainer(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	_ = s.Store.Audit(u.ID, u.Username, map[bool]string{true: "container.create", false: "container.change"}[created], "app", security.Itoa(id), map[string]any{"name": f.Name, "image": f.Image, "domain": f.Domain})
 	writeJSON(w, 202, map[string]any{"id": id, "status": "queued"})
+}
+
+// importCompose: POST .../containers/compose {compose, create}. Without create it only answers what
+// the file becomes; with it the file is read again, and its containers are made and started.
+func (s *Server) importCompose(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := s.scopedAccount(w, r, "containers")
+	if !ok || !s.containersOn(w) {
+		return
+	}
+	var body struct {
+		Compose string `json:"compose"`
+		Create  bool   `json:"create"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	plan, err := containers.ParseCompose(body.Compose)
+	if err != nil {
+		writeError(w, 400, "validation_failed", err.Error())
+		return
+	}
+	if !body.Create {
+		problem := ""
+		if err := worker.CheckCompose(s.Store, accountID, plan.Apps); err != nil {
+			problem = err.Error()
+		}
+		for i := range plan.Apps {
+			plan.Apps[i].Env = shownEnv(plan.Apps[i].Env)
+		}
+		writeJSON(w, 200, map[string]any{"apps": plan.Apps, "notes": plan.Notes, "problem": problem})
+		return
+	}
+	var status string
+	if err := s.Store.DB.QueryRow("SELECT status FROM accounts WHERE id=?", accountID).Scan(&status); err != nil || status != "active" {
+		writeError(w, 409, "conflict", "The account is not active")
+		return
+	}
+	ids, err := worker.SaveCompose(s.Store, accountID, plan.Apps)
+	if err != nil {
+		writeError(w, 400, "validation_failed", err.Error())
+		return
+	}
+	u, names := currentUser(r), []string{}
+	for i, app := range plan.Apps {
+		names = append(names, app.Name)
+		_ = s.Store.Audit(u.ID, u.Username, "container.create", "app", security.Itoa(ids[i]), map[string]any{"name": app.Name, "image": app.Image, "compose": true})
+	}
+	for i, id := range ids {
+		if !s.queueContainer(w, id, "") {
+			for _, rest := range ids[i+1:] { // or they wait for ever
+				_, _ = s.Store.DB.Exec("UPDATE app_services SET status='failed',last_error='the start could not be queued: start it again' WHERE id=?", rest)
+			}
+			return
+		}
+	}
+	writeJSON(w, 202, map[string]any{"names": names, "status": "queued"})
+}
+
+// saveRegistryLogin: POST .../containers/registries {registry, username, password} stores a login or
+// replaces the one for that registry. No answer and no log has the password.
+func (s *Server) saveRegistryLogin(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := s.scopedAccount(w, r, "containers")
+	if !ok || !s.containersOn(w) {
+		return
+	}
+	if !worker.PrivateRegistriesOn(s.Store) {
+		writeError(w, 409, "not_available", "Private registries are not turned on for this server.")
+		return
+	}
+	var login containers.Login
+	if !decode(w, r, &login) {
+		return
+	}
+	login.Username = strings.TrimSpace(login.Username)
+	id, err := worker.SaveRegistryLogin(s.Store, accountID, login)
+	if err != nil {
+		writeError(w, 400, "validation_failed", err.Error())
+		return
+	}
+	u := currentUser(r)
+	_ = s.Store.Audit(u.ID, u.Username, "container.registry.save", "container_registry", security.Itoa(id), map[string]any{"accountId": accountID, "registry": login.Registry, "username": login.Username})
+	writeJSON(w, 200, map[string]any{"id": id})
+}
+
+// deleteRegistryLogin: DELETE .../containers/registries/{id}, also while private registries are off.
+func (s *Server) deleteRegistryLogin(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := s.scopedAccount(w, r, "containers")
+	if !ok {
+		return
+	}
+	id, ok := parseID(r)
+	if !ok {
+		writeError(w, 400, "invalid_id", "Invalid login")
+		return
+	}
+	registry, usedBy, err := worker.DeleteRegistryLogin(s.Store, accountID, id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		writeError(w, 404, "not_found", "Login not found")
+		return
+	case err != nil:
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	case len(usedBy) > 0:
+		writeError(w, 409, "in_use", "These containers need it to download their image: "+strings.Join(usedBy, ", ")+". Change or delete them first")
+		return
+	}
+	u := currentUser(r)
+	_ = s.Store.Audit(u.ID, u.Username, "container.registry.delete", "container_registry", security.Itoa(id), map[string]any{"accountId": accountID, "registry": registry})
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 // queueContainer queues the deploy of a container whose row says "queued". Without a job the row
@@ -384,8 +502,9 @@ func (s *Server) adminContainers(w http.ResponseWriter, r *http.Request) {
 		return
 	case http.MethodPut:
 		var body struct {
-			Registries *string `json:"registries"`
-			Packages   []struct {
+			Registries        *string `json:"registries"`
+			PrivateRegistries *bool   `json:"privateRegistries"`
+			Packages          []struct {
 				ID int64 `json:"id"`
 				worker.ContainerLimits
 			} `json:"packages"`
@@ -410,6 +529,12 @@ func (s *Server) adminContainers(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if body.PrivateRegistries != nil {
+			if err := s.Store.SetSetting("containers.private_registries", *body.PrivateRegistries); err != nil {
+				writeError(w, 500, "internal_error", err.Error())
+				return
+			}
+		}
 		for _, p := range body.Packages {
 			if _, err := s.Store.DB.Exec(`INSERT INTO container_limits(package_id,max_apps,memory_mb,cpu_pct) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE max_apps=VALUES(max_apps),memory_mb=VALUES(memory_mb),cpu_pct=VALUES(cpu_pct)`,
 				p.ID, p.Apps, p.MemoryMB, p.CPUPct); err != nil {
@@ -417,7 +542,7 @@ func (s *Server) adminContainers(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		_ = s.Store.Audit(u.ID, u.Username, "containers.settings", "settings", "containers", map[string]any{"registries": body.Registries, "packages": body.Packages})
+		_ = s.Store.Audit(u.ID, u.Username, "containers.settings", "settings", "containers", map[string]any{"registries": body.Registries, "privateRegistries": body.PrivateRegistries, "packages": body.Packages})
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
@@ -441,7 +566,8 @@ func (s *Server) adminContainers(w http.ResponseWriter, r *http.Request) {
 		}
 		packages = append(packages, map[string]any{"id": id, "name": name, "maxApps": l.Apps, "memoryMb": l.MemoryMB, "cpuPct": l.CPUPct, "feature": feature})
 	}
-	result := map[string]any{"enabled": worker.ContainersOn(s.Store), "registries": strings.Join(worker.ContainerRegistries(s.Store), " "), "packages": packages}
+	result := map[string]any{"enabled": worker.ContainersOn(s.Store), "registries": strings.Join(worker.ContainerRegistries(s.Store), " "),
+		"privateRegistries": worker.PrivateRegistriesOn(s.Store), "packages": packages}
 	var status, jobError string
 	if s.Store.DB.QueryRow("SELECT status,COALESCE(error,'') FROM jobs WHERE type='container.install' ORDER BY id DESC LIMIT 1").Scan(&status, &jobError) == nil {
 		result["install"] = map[string]any{"status": status, "error": jobError}

@@ -129,3 +129,21 @@ func TestLSWSUseVersion(t *testing.T) {
 		t.Error("a new version of the site is not taken over")
 	}
 }
+
+// Rules that LiteSpeed Enterprise skips stop a switch; the ones it obeys do not.
+func TestLSWSOpenRules(t *testing.T) {
+	for text, want := range map[string]string{
+		"Require ip 192.0.2.1\n":                               "Require ip 192.0.2.1",
+		"<RequireAny>\r\n  require host example.com\r\n":       "require host example.com",
+		"Require expr %{REMOTE_ADDR} == '192.0.2.1'\n":         "Require expr %{REMOTE_ADDR} == '192.0.2.1'",
+		"Require \\\nip 192.0.2.1\n":                           "Require  ip 192.0.2.1",
+		"Require 'ip' 192.0.2.1\n":                             "Require 'ip' 192.0.2.1",
+		"Require all granted\nRequire not ip 192.0.2.1\n":      "",
+		"Require local\nRequire valid-user\nRequire user ip\n": "",
+		"# Require ip 192.0.2.1\nAllow from 192.0.2.1\n":       "",
+	} {
+		if got := lswsOpenRule(text); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}

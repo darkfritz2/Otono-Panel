@@ -520,6 +520,9 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST "+prefix+"/containers/{id}/action", s.containerAction)
 		mux.HandleFunc("GET "+prefix+"/containers/{id}/logs", s.containerLogs)
 		mux.HandleFunc("GET "+prefix+"/containers/{id}/usage", s.containerUsage)
+		mux.HandleFunc("POST "+prefix+"/containers/compose", s.importCompose)
+		mux.HandleFunc("POST "+prefix+"/containers/registries", s.saveRegistryLogin)
+		mux.HandleFunc("DELETE "+prefix+"/containers/registries/{id}", s.deleteRegistryLogin)
 		mux.HandleFunc("GET "+prefix+"/catalog", s.appCatalog)
 		mux.HandleFunc("POST "+prefix+"/catalog/{key}", s.installCatalogApp)
 		mux.HandleFunc("GET "+prefix+"/apps/{id}/wordpress", s.wordpressStatus)
@@ -535,6 +538,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST "+prefix+"/wordpress/sites/{id}/login", s.wordpressLogin)
 		mux.HandleFunc("POST "+prefix+"/wordpress/sites/{id}/extensions", s.wordpressExtension)
 		mux.HandleFunc("POST "+prefix+"/wordpress/sites/{id}/clone", s.wordpressClone)
+		mux.HandleFunc("POST "+prefix+"/wordpress/sites/{id}/push", s.wordpressPush)
 		mux.HandleFunc("GET "+prefix+"/software/{kind}", s.softwareModules)
 		mux.HandleFunc("POST "+prefix+"/software/{kind}", s.softwareModules)
 	}

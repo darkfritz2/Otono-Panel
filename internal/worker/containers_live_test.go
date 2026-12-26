@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,6 +98,50 @@ func TestContainerRestoreLive(t *testing.T) {
 	if count("SELECT COUNT(*) FROM app_containers c JOIN app_services s ON s.id=c.link_app_id WHERE s.name='back'") != 1 {
 		t.Error("the connection is gone")
 	}
+	// The login of a private registry: opened for the order only, and restored without its password.
+	exec("DELETE FROM app_services WHERE account_id=?", account)
+	exec("DELETE FROM jobs")
+	_ = st.SetSetting("containers.registries", "docker.io")
+	private := map[string]any{"name": "priv", "image": "ghcr.io/acme/shop:1", "containerPort": 80, "memoryMb": 64, "cpuPct": 5, "registryUser": "robot"}
+	if notes := w.restoreContainers(account, []any{private}); len(notes) != 1 || count("SELECT COUNT(*) FROM container_registries") != 0 {
+		t.Error("a private registry came back while they are off", notes)
+	}
+	_ = st.SetSetting("containers.private_registries", true)
+	if notes := w.restoreContainers(account, []any{private}); len(notes) != 1 || !strings.Contains(notes[0], "login for the registry ghcr.io") {
+		t.Error(notes)
+	}
+	if count("SELECT COUNT(*) FROM app_services WHERE name='priv' AND status='stopped'") != 1 || count("SELECT COUNT(*) FROM container_registries WHERE username='robot' AND secret=''") != 1 || count("SELECT COUNT(*) FROM jobs") != 0 {
+		t.Error("the container must wait for its login")
+	}
+	order := func() (map[string]any, error) {
+		o := map[string]any{"image": "ghcr.io/acme/shop:1"}
+		return o, addLogin(st, account, o)
+	}
+	if _, err := order(); err == nil {
+		t.Error("starts without the password")
+	}
+	if _, err := SaveRegistryLogin(st, account, containers.Login{Registry: "ghcr.io", Username: "robot2", Password: "hidden-value"}); err != nil { // looks the name up
+		t.Fatal(err)
+	}
+	if o, err := order(); err != nil || o["registryLogin"].(*containers.Login).Password != "hidden-value" || o["panelAddresses"] == nil {
+		t.Error(o, err)
+	}
+	if record := fmt.Sprint(w.backupContainers(account)); strings.Contains(record, "hidden-value") || !strings.Contains(record, "robot2") {
+		t.Error(record)
+	}
+	if o := (map[string]any{"image": "docker.io/library/nginx:1"}); addLogin(st, account, o) != nil || len(o) != 1 {
+		t.Error("the login goes with another registry's image", o)
+	}
+	exec("UPDATE nodes SET address='192.0.2.7'")
+	if list, err := panelAddresses(st); err != nil || !strings.Contains(strings.Join(list, " "), "192.0.2.7") {
+		t.Error(list, err)
+	}
+	_ = st.SetSetting("containers.private_registries", false)
+	if _, err := order(); err == nil {
+		t.Error("the login is used while private registries are off")
+	}
+	exec("DELETE FROM app_services WHERE account_id=?", account)
+	_ = w.restoreContainers(account, saved)
 	// A second restore changes no settings; a hostile record brings nothing.
 	if notes := w.restoreContainers(account, []any{saved[0], map[string]any{"name": "x", "image": "evil.example/a/b", "containerPort": 80, "memoryMb": 64, "cpuPct": 1}}); len(notes) != 1 || count("SELECT COUNT(*) FROM app_containers") != 2 {
 		t.Error(notes)

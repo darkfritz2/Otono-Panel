@@ -17,7 +17,14 @@ func TestCheckContainerForm(t *testing.T) {
 	if err := checkContainerForm(testForm(), registries); err != nil {
 		t.Fatal(err)
 	}
+	f := testForm()
+	f.Image = "docker.io:443/library/nginx:1" // the port a name without one has
+	if err := checkContainerForm(f, registries); err != nil {
+		t.Error(err)
+	}
 	for name, change := range map[string]func(*ContainerForm){
+		"registry not allowed, :443":   func(f *ContainerForm) { f.Image = "evil.example:443/a:1" },
+		"another port":                 func(f *ContainerForm) { f.Image = "docker.io:5000/a:1" },
 		"registry not allowed":         func(f *ContainerForm) { f.Image = "evil.example/a/b:1" },
 		"registry that only starts so": func(f *ContainerForm) { f.Image = "docker.io.evil.example/a:1" },
 		"unknown template":             func(f *ContainerForm) { f.Template = "x" },

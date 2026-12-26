@@ -10,7 +10,7 @@ import (
 )
 
 // The ids that bind a sealed value to its use: no user (positive), database server (small
-// negative) or container app (-(1<<40+id)) has them. Destinations share one instead of using their
+// negative), container app (-(1<<40+id)) or registry login (-(1<<42+id)) has them. Destinations share one instead of using their
 // row's: a panel restore gives a row another id.
 const (
 	jobSecretID         = -(1 << 60)

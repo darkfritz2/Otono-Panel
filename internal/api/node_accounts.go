@@ -19,49 +19,74 @@ func nodeClosed(name string) string {
 	return "The server " + name + " takes no new accounts (Servers page): choose another one"
 }
 
-// defaultAccountNode is the server and address of a new account when the request names none:
-// the panel's own server, or, when that takes none, the one online with the fewest accounts.
+// defaultAccountNode is the server and address of a new account when the request names none.
 func (s *Server) defaultAccountNode() (id int64, address string, err error) {
-	rows, err := s.Store.DB.Query(`SELECT n.id,n.address,n.is_local FROM nodes n
-		WHERE n.new_accounts=1 AND (n.is_local=1 OR n.status='online')
-		ORDER BY n.is_local DESC,(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id),n.id`)
+	targets, err := s.importTargets()
 	if err != nil {
 		return 0, "", err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var local bool
-		if err := rows.Scan(&id, &address, &local); err != nil {
-			return 0, "", err
-		}
-		if local {
-			return id, s.serverIP(), nil
-		}
-		if address = worker.PublicAddress(address); address != "" {
-			return id, address, nil
-		}
+	if len(targets) == 0 {
+		return 0, "", errors.New(noServerOpen)
 	}
-	if err := rows.Err(); err != nil {
-		return 0, "", err
-	}
-	return 0, "", errors.New(noServerOpen)
+	best := targets[bestTarget(targets)]
+	return best.id, best.address, nil
 }
 
-// importTarget is a server an imported account can go to. used: its accounts, with the
-// transfers on their way to it.
+// importTarget is a server a new or imported account can go to. used: its accounts, with the
+// transfers on their way to it. freeMB and busy (the higher of CPU and memory use in percent, over
+// the last hour) are -1 when the server sent no figures in that hour.
 type importTarget struct {
 	id      int64
 	address string // for the account's DNS records
 	used    int
+	freeMB  float64
+	busy    float64
 }
 
-// importTargets are the servers that take imported accounts, the least used first.
+// full: the server gets a new account only when every other one is full too.
+func (t importTarget) full() bool { return t.freeMB >= 0 && (t.freeMB < 5120 || t.busy >= 90) }
+
+// bestTarget is the server with the fewest accounts for the room it has: free disk space, less the
+// part that its CPU or memory is busy. Twice the free space takes twice the accounts. A server without
+// figures counts as average; the panel's own server, first in the list, wins a tie.
+func bestTarget(targets []importTarget) int {
+	room := func(t importTarget) float64 { return max(t.freeMB, 1) * max(1-t.busy/100, 0.05) }
+	average, known := 1.0, 0.0
+	for _, t := range targets {
+		if t.freeMB >= 0 && !t.full() {
+			average, known = (average*known+room(t))/(known+1), known+1
+		}
+	}
+	crowd := func(t importTarget) float64 {
+		if t.freeMB < 0 {
+			return float64(t.used+1) / average
+		}
+		return float64(t.used+1) / room(t)
+	}
+	best := 0
+	for i, t := range targets {
+		b := targets[best]
+		if t.full() != b.full() {
+			if b.full() {
+				best = i
+			}
+		} else if crowd(t) < crowd(b) {
+			best = i
+		}
+	}
+	return best
+}
+
+// importTargets are the servers that take new and imported accounts, the panel's own first.
 func (s *Server) importTargets() ([]importTarget, error) {
 	rows, err := s.Store.DB.Query(`SELECT n.id,n.address,n.is_local,
 			(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id AND a.status<>'terminated')
-			+(SELECT COUNT(*) FROM migrations m WHERE m.node_id=n.id AND m.kind='transfer' AND m.status IN ('queued','running')) AS used
-		FROM nodes n WHERE n.new_accounts=1 AND (n.is_local=1 OR n.status='online')
-		ORDER BY used,n.is_local DESC,n.id`)
+			+(SELECT COUNT(*) FROM migrations m WHERE m.node_id=n.id AND m.kind='transfer' AND m.status IN ('queued','running')),
+			COALESCE((SELECT l.disk_free_mb FROM metric_samples l WHERE l.id=u.last),-1),COALESCE(u.busy,-1)
+		FROM nodes n LEFT JOIN (SELECT node_id,MAX(id) AS last,GREATEST(AVG(cpu_pct),AVG(100*memory_used_mb/GREATEST(memory_total_mb,1))) AS busy
+			FROM metric_samples WHERE created_at>DATE_SUB(UTC_TIMESTAMP(3),INTERVAL 1 HOUR) GROUP BY node_id) u ON u.node_id=n.id
+		WHERE n.new_accounts=1 AND (n.is_local=1 OR n.status='online')
+		ORDER BY n.is_local DESC,n.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +95,7 @@ func (s *Server) importTargets() ([]importTarget, error) {
 	for rows.Next() {
 		var t importTarget
 		var local bool
-		if err := rows.Scan(&t.id, &t.address, &local, &t.used); err != nil {
+		if err := rows.Scan(&t.id, &t.address, &local, &t.used, &t.freeMB, &t.busy); err != nil {
 			return nil, err
 		}
 		if t.address = worker.PublicAddress(t.address); local {
@@ -84,7 +109,7 @@ func (s *Server) importTargets() ([]importTarget, error) {
 }
 
 // spreadImports gives count imported accounts a server each: the chosen one, or, without a
-// choice, the least used, counting the ones it has just given away. It writes the refusal.
+// choice, the best one, counting the ones it has just given away. It writes the refusal.
 func (s *Server) spreadImports(w http.ResponseWriter, chosen int64, count int) ([]importTarget, bool) {
 	targets, err := s.importTargets()
 	if err != nil {
@@ -100,14 +125,9 @@ func (s *Server) spreadImports(w http.ResponseWriter, chosen int64, count int) (
 	}
 	out := make([]importTarget, count)
 	for i := range out {
-		least := 0
-		for k := range targets {
-			if targets[k].used < targets[least].used {
-				least = k
-			}
-		}
-		targets[least].used++
-		out[i] = targets[least]
+		best := bestTarget(targets)
+		targets[best].used++
+		out[i] = targets[best]
 	}
 	return out, true
 }

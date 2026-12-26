@@ -5,7 +5,8 @@ import (
 	"testing"
 )
 
-// Every built-in language has the same texts, so a new text is added to all of them.
+// Every built-in language has the common texts (German's list), so a new one is added to all of them.
+// Romanian has nearly every text of the interface on top of these.
 func TestBuiltinLocales(t *testing.T) {
 	entries, err := builtinLocales.ReadDir("locales")
 	if err != nil || len(entries) < 40 {
@@ -22,7 +23,7 @@ func TestBuiltinLocales(t *testing.T) {
 		}
 		return l
 	}
-	want, names := read("ro").Messages, map[string]string{}
+	want, all, names := read("de").Messages, read("ro").Messages, map[string]string{}
 	for _, entry := range entries {
 		code := strings.TrimSuffix(entry.Name(), ".json")
 		l := read(code)
@@ -39,7 +40,7 @@ func TestBuiltinLocales(t *testing.T) {
 			}
 		}
 		for key, text := range l.Messages {
-			if want[key] == "" || strings.ContainsAny(text, "<>") {
+			if all[key] == "" || strings.ContainsAny(text, "<>") {
 				t.Errorf("%s: %q = %q is not in ro.json, or holds markup", code, key, text)
 			}
 		}

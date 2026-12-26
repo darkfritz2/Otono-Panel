@@ -253,6 +253,7 @@ const activityLabels = {
   'wordpress.install': 'Install WordPress',
   'wordpress.update': 'Update WordPress',
   'wordpress.staging': 'Copy WordPress site',
+  'wordpress.push': 'Push WordPress copy to live',
   'wordpress.extension': 'WordPress plugin or theme',
   'wordpress.lscache': 'LiteSpeed Cache plugin',
   'lscache.purge': 'Empty LiteSpeed cache',
@@ -488,13 +489,17 @@ async function uploadBackupFile(file) {
   await xhrUpload('/api/account/files/upload?path=backups', file);
 }
 
+// automaticServer is the first choice of a server list: the panel picks one (node_accounts.go).
+const automaticServer = (items) =>
+  items.length > 1 ? [{ value: '', label: 'Automatic: the server with the most room' }] : [];
+
 // importServer is the choice of a server for imported accounts; nothing to choose with the panel's own only.
 const importServer = (nodes, label = 'Server for new accounts') => {
   const open = nodes.items.filter((n) => n.newAccounts);
   return nodes.items.length < 2
     ? ''
     : field('nodeId', label, '', 'text', false, [
-        { value: '', label: 'Automatic: the server with the fewest accounts' },
+        ...automaticServer(nodes.items),
         ...open.map((n) => ({ value: n.id, label: n.name })),
       ]);
 };
@@ -1898,14 +1903,10 @@ async function renderAccounts(content) {
           true,
           packages.items.map((p) => ({ value: p.id, label: p.name })),
         ) +
-        field(
-          'nodeId',
-          'Server',
-          nodes.items[0]?.id,
-          'text',
-          true,
-          nodes.items.map((n) => ({ value: n.id, label: n.isLocal ? n.name : `${n.name} (${n.hostname})` })),
-        ) +
+        field('nodeId', 'Server', '', 'text', false, [
+          ...automaticServer(nodes.items),
+          ...nodes.items.map((n) => ({ value: n.id, label: n.isLocal ? n.name : `${n.name} (${n.hostname})` })),
+        ]) +
         (nodes.items.length > 1 || !nodes.items[0].isLocal
           ? field('ipAddress', "Public IP address (blank = the server's own)", '', 'text', false)
           : '') +
@@ -5569,7 +5570,7 @@ async function renderBackups(content, view = 'config') {
     content.innerHTML += `<p class="small muted">${data.items.length} stored backup(s). <a href="/restore">Restore or download them</a>.</p>`;
   }
   if (view === 'restore')
-    content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Account</th><th>Kind</th><th>Status</th><th>Size</th><th>Offsite</th><th>Storage</th><th>Path</th><th>Checksum</th><th>Created</th><th></th></tr></thead><tbody>${data.items.map((b) => `<tr><td>${esc(b.account)}${b.accountId ? '' : `<div class="small muted">${esc(b.username)} · terminated</div>`}</td><td>${esc(b.kind || 'full')}</td><td>${badge(b.status)}${b.pinned ? ' <span class="badge">pinned</span>' : ''}</td><td>${b.sizeMb} MB</td><td>${b.uploads || 0}</td><td class="mono small">${b.encryptedPath ? '🔒 encrypted' : b.archiveFormat || 'plaintext'}</td><td class="mono small">${esc(b.archivePath || b.path)}</td><td class="mono small">${esc(b.checksum)}</td><td class="small">${new Date(b.createdAt).toLocaleString()}</td><td>${b.status === 'completed' ? `<a class="btn sm" href="/api/backups/${b.id}/download">Download</a> <button class="btn sm" data-backup-wizard="${b.id}">Wizard</button> ${b.accountId ? `<button class="btn sm" data-restore="${b.id}">Restore</button> ` : `<button class="btn sm" data-restore-account="${b.id}">Restore account</button> `}<button class="btn sm" data-archive="${b.id}">Archive</button> <button class="btn sm" data-pin="${b.id}" data-on="${b.pinned ? 1 : 0}" title="A pinned backup is never removed by retention">${b.pinned ? 'Unpin' : 'Pin'}</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No backups.</td></tr>'}</tbody></table></div>`;
+    content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Account</th><th>Kind</th><th>Status</th><th>Size</th><th>Offsite</th><th>Storage</th><th>Path</th><th>Checksum</th><th>Created</th><th></th></tr></thead><tbody>${data.items.map((b) => `<tr><td>${esc(b.account)}${b.accountId ? '' : `<div class="small muted">${esc(b.username)} · terminated</div>`}</td><td>${esc(b.kind || 'full')}</td><td>${badge(b.status)}${b.pinned ? ' <span class="badge">pinned</span>' : ''}</td><td>${b.sizeMb} MB</td><td>${b.uploads || 0}</td><td class="mono small">${b.encryptedPath ? '🔒 encrypted' : b.archiveFormat || 'plaintext'}</td><td class="mono small">${b.archiveFormat === 'offsite' ? 'at the destination only' : esc(b.archivePath || b.path)}</td><td class="mono small">${esc(b.checksum)}</td><td class="small">${new Date(b.createdAt).toLocaleString()}</td><td>${b.status === 'completed' ? `${b.archiveFormat === 'offsite' ? '<span class="small muted">Did not fit on the server: use Restore from destination.</span> ' : `<a class="btn sm" href="/api/backups/${b.id}/download">Download</a> <button class="btn sm" data-backup-wizard="${b.id}">Wizard</button> ${b.accountId ? `<button class="btn sm" data-restore="${b.id}">Restore</button> ` : `<button class="btn sm" data-restore-account="${b.id}">Restore account</button> `}<button class="btn sm" data-archive="${b.id}">Archive</button> `}<button class="btn sm" data-pin="${b.id}" data-on="${b.pinned ? 1 : 0}" title="A pinned backup is never removed by retention">${b.pinned ? 'Unpin' : 'Pin'}</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No backups.</td></tr>'}</tbody></table></div>`;
   if (view === 'restore')
     document.getElementById('upload-backup').onclick = () =>
       openModal(

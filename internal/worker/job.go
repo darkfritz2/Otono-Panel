@@ -175,6 +175,7 @@ var jobHandlers = map[string]func(*Worker, *job){
 	"wordpress.extension": (*Worker).jobWordPressExtension,
 	"wordpress.install":   (*Worker).jobWordPressInstall,
 	"wordpress.lscache":   (*Worker).jobLSCachePlugin,
+	"wordpress.push":      (*Worker).jobWordPressPush,
 	"wordpress.staging":   (*Worker).jobWordPressManage,
 	"wordpress.update":    (*Worker).jobWordPressManage,
 }

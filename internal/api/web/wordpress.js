@@ -295,11 +295,13 @@ async function sitePage(content, ctx, site, refresh = false) {
   } catch (error) {
     if (error.shown || !back.isConnected) return;
     content.querySelector('.card').innerHTML =
-      `<p>${pill('danger', 'no answer')} ${esc(error.message)}</p>${site.lastError ? `<p class="small">Last task: ${esc(site.lastError)}</p>` : ''}`;
+      `<p>${pill('danger', 'no answer')} ${esc(error.message)}</p>${site.lastError ? `<p class="small">Last task: ${esc(site.lastError)}</p>` : ''}
+      <p class="small muted">Did this start with a push to this site?</p><button class="btn" id="wp-push-undo">Undo last push</button>`;
+    document.getElementById('wp-push-undo').onclick = (e) => undoPush(ctx, e.target, path);
     return;
   }
   if (!back.isConnected) return; // the user went to another page meanwhile
-  const { info, maintenance, configWritable } = data;
+  const { info, maintenance, configWritable, pushedAt } = data;
   const single = !info.multisite;
   const n = updatesOf(info);
 
@@ -335,6 +337,7 @@ async function sitePage(content, ctx, site, refresh = false) {
           '<button class="btn" id="wp-staging">Make a test copy</button> <button class="btn" id="wp-clone">Clone</button>',
         )
       : '',
+    single ? pushCard(ctx, site, pushedAt) : '',
   ].join('');
 
   const on = (id, fn) => {
@@ -410,6 +413,8 @@ async function sitePage(content, ctx, site, refresh = false) {
     ui.toast('The copy has started; it appears on the list');
     ctx.go();
   };
+  on('wp-push', () => pushModal(ctx, site, path));
+  on('wp-push-undo', (el) => undoPush(ctx, el, path));
   const ownsDomain = ctx.list.domains.some((d) => d.folder === site.path);
   on('wp-staging', () =>
     ui.openModal(
@@ -439,6 +444,83 @@ async function sitePage(content, ctx, site, refresh = false) {
       (v) => copied(ctx.call(`${path}/clone`, post(v))),
       'Clone',
     ),
+  );
+}
+
+// liveSites: the sites a copy can be pushed to: the one it was made from, or for a copy from before
+// the panel kept that, the others of the account.
+function liveSites(ctx, site) {
+  const others = ctx.list.items.filter((s) => s.id !== site.id && s.status === 'active');
+  const original = ctx.list.items.find((s) => s.id === site.stagingOf);
+  return original ? others.filter((s) => s === original) : others;
+}
+
+function pushCard(ctx, site, pushedAt) {
+  const { esc } = ctx;
+  return [
+    site.copy && liveSites(ctx, site).length
+      ? card(
+          'Push to live',
+          '<p class="small muted">Puts this copy over the live site. The live site keeps its address, its own wp-config.php and its search engine setting. What is replaced is saved first.</p>',
+          '<button class="btn" id="wp-push">Push to live</button>',
+        )
+      : '',
+    pushedAt
+      ? card(
+          'Undo last push',
+          `<p class="small muted">A copy was pushed over this site on ${esc(new Date(pushedAt).toLocaleString())}. Undo puts back what it replaced. Changes made to that since then are lost.</p>`,
+          '<button class="btn" id="wp-push-undo">Undo last push</button>',
+        )
+      : '',
+  ].join('');
+}
+
+function undoPush(ctx, el, path) {
+  if (
+    !confirm(
+      'Undo the last push? Orders, comments and other changes made to this site since then can be lost. A plugin, theme or WordPress updated since then may need the update again.',
+    )
+  )
+    return;
+  run(ctx, el, () => ctx.call(`${path}/push`, post({ what: 'undo' })), 'The undo has started');
+}
+
+function pushModal(ctx, site, path) {
+  const { ui, esc } = ctx;
+  const name = (s) => `${s.url} (${s.path})`;
+  const sites = liveSites(ctx, site);
+  ui.openModal(
+    'Push to live',
+    `The copy in ${site.path} goes over the live site. Visitors see a "back soon" page meanwhile.`,
+    ui.field(
+      'liveId',
+      'Live site',
+      sites[0].id,
+      'text',
+      true,
+      sites.map((s) => ({ value: s.id, label: name(s) })),
+    ) +
+      ui.field('what', 'What to push', 'files', 'text', true, [
+        { value: 'files', label: 'Files: WordPress, plugins, themes and uploads' },
+        { value: 'database', label: 'Database: posts, pages, settings and users' },
+        { value: 'both', label: 'Files and database' },
+      ]) +
+      `<p class="small"><strong>${esc('Database: everything added to the live site since the copy was made is overwritten: orders, comments, posts, users.')}</strong></p>
+      <p class="small">${esc('Files: plugins and themes that the copy does not have are deleted from the live site. Its uploads stay. Folders that are not part of WordPress are left alone.')}</p>`,
+    async (v) => {
+      const live = sites.find((s) => String(s.id) === v.liveId);
+      const lost = [
+        v.what !== 'database' &&
+          'Its WordPress, plugins and themes become those of the copy, also when they are older.',
+        v.what !== 'files' && 'Orders, comments and posts added there since the copy was made will be overwritten.',
+        'An earlier push to it can no longer be undone.',
+      ];
+      if (!confirm([`Push to ${name(live)}?`, ...lost.filter(Boolean)].join('\n\n')))
+        throw new Error('Nothing was pushed');
+      await ctx.call(`${path}/push`, post({ liveId: live.id, what: v.what }));
+      ui.toast('The push has started. The result is on the page of the live site.');
+    },
+    'Push to live',
   );
 }
 

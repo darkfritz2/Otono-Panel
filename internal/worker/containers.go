@@ -91,7 +91,8 @@ func checkContainerForm(f ContainerForm, registries []string) error {
 	if err := f.Validate(); err != nil {
 		return err
 	}
-	if r := containers.Registry(f.Image); !slices.Contains(registries, r) {
+	// The port 443 is the one a name without a port has.
+	if r := containers.Registry(f.Image); !slices.Contains(registries, r) && !slices.Contains(registries, strings.TrimSuffix(r, ":443")) {
 		return fmt.Errorf("images from %s are not allowed here; allowed: %s", r, strings.Join(registries, ", "))
 	}
 	if f.Template != "" {
@@ -113,11 +114,15 @@ func checkContainerForm(f ContainerForm, registries []string) error {
 // empty keeps the value it has; restored lets a new one be empty, to be entered before the start.
 func SaveContainer(st *store.Store, accountID, appID int64, f ContainerForm, restored bool) (int64, error) {
 	f.Image = containers.FullImage(f.Image)
-	if err := checkContainerForm(f, ContainerRegistries(st)); err != nil {
-		return 0, err
-	}
 	containerMu.Lock()
 	defer containerMu.Unlock()
+	registries, err := allowedRegistries(st, accountID)
+	if err != nil {
+		return 0, err
+	}
+	if err := checkContainerForm(f, registries); err != nil {
+		return 0, err
+	}
 	limit, used, err := ContainerLimitsOf(st, accountID, appID)
 	if err != nil {
 		return 0, err
@@ -247,6 +252,7 @@ type storedContainer struct {
 	HostPort         int
 	LinkPort         int
 	LinkName, Status string
+	RegistryUser     string // only for a backup
 }
 
 func loadContainer(st *store.Store, appID int64) (storedContainer, error) {
@@ -299,6 +305,9 @@ func (w *Worker) jobContainerDeploy(j *job) {
 	if err == nil {
 		order, err = containerOrder(c, username, home, j.payload.Action == "update")
 	}
+	if err == nil {
+		err = addLogin(w.Store, c.AccountID, order)
+	}
 	if err != nil {
 		failed(err)
 		return
@@ -337,18 +346,27 @@ func (w *Worker) jobContainerInstall(j *job) {
 }
 
 // backupContainers is the list a backup keeps. An archive can be downloaded, so the values of
-// secret variables stay out of it.
+// secret variables and the passwords of registries stay out of it.
 func (w *Worker) backupContainers(accountID int64) []any {
 	out := []any{}
 	ids, err := w.containerIDs(accountID)
 	if err != nil {
 		log.Printf("backup of account %d: containers: %v", accountID, err)
 	}
+	logins, err := RegistryLogins(w.Store, accountID)
+	if err != nil {
+		log.Printf("backup of account %d: registry logins: %v", accountID, err)
+	}
 	for _, id := range ids {
 		c, err := loadContainer(w.Store, id)
 		if err != nil {
 			log.Printf("backup of account %d: container %d: %v", accountID, id, err)
 			continue
+		}
+		for _, l := range logins {
+			if l.Registry == containers.LoginHost(c.Image) {
+				c.RegistryUser = l.Username
+			}
 		}
 		out = append(out, containerRecord(c))
 	}
@@ -363,7 +381,7 @@ func containerRecord(c storedContainer) map[string]any {
 		}
 	}
 	return map[string]any{"name": c.Name, "image": c.Image, "containerPort": c.Port, "runAs": c.RunAs, "memoryMb": c.MemoryMB, "cpuPct": c.CPUPct, "env": env,
-		"volumes": c.Volumes, "domain": c.Domain, "template": c.Template, "link": c.LinkName, "stopped": c.Status == "stopped"}
+		"volumes": c.Volumes, "domain": c.Domain, "template": c.Template, "link": c.LinkName, "stopped": c.Status == "stopped", "registryUser": c.RegistryUser}
 }
 
 // containerIDs lists an account's containers, the ones others connect to first.
@@ -421,8 +439,9 @@ func (w *Worker) restoreContainers(accountID int64, saved any) []string {
 func (w *Worker) restoreContainer(accountID int64, raw any) string {
 	var f struct {
 		ContainerForm
-		Link    string `json:"link"`
-		Stopped bool   `json:"stopped"`
+		Link         string `json:"link"`
+		Stopped      bool   `json:"stopped"`
+		RegistryUser string `json:"registryUser"`
 	}
 	text, _ := json.Marshal(raw)
 	if err := json.Unmarshal(text, &f); err != nil {
@@ -451,15 +470,21 @@ func (w *Worker) restoreContainer(accountID int64, raw any) string {
 			f.Domain, note = "", label+" (its domain cannot serve it here: choose one)"
 		}
 	}
+	registry := restoreLogin(w.Store, accountID, containers.FullImage(f.Image), f.RegistryUser)
 	id, err := SaveContainer(w.Store, accountID, 0, f.ContainerForm, true)
 	if err != nil {
 		return label + " (" + err.Error() + ")"
 	}
-	for _, e := range f.Env {
-		if e.Secret {
-			note = label + " (enter its secret values again, then start it)"
-			f.Stopped = true
-		}
+	again := []string{}
+	if slices.ContainsFunc(f.Env, func(e containers.Env) bool { return e.Secret }) {
+		again = append(again, "its secret values")
+	}
+	if registry != "" {
+		again = append(again, "the login for the registry "+registry)
+	}
+	if len(again) > 0 {
+		note = label + " (enter " + strings.Join(again, " and ") + " again, then start it)"
+		f.Stopped = true
 	}
 	if f.Stopped {
 		_, _ = w.Store.DB.Exec("UPDATE app_services SET status='stopped' WHERE id=?", id)

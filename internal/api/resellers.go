@@ -203,6 +203,10 @@ func (s *Server) createResellerAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	var nodeID int64
 	var node store.Node
+	if body.NodeID == 0 && len(reseller.IPs) > 0 {
+		// The delegated addresses are the panel server's: another one would replace the chosen address.
+		_ = s.Store.DB.QueryRow("SELECT id FROM nodes WHERE is_local=1 AND new_accounts=1").Scan(&body.NodeID)
+	}
 	if body.NodeID == 0 {
 		if body.NodeID, _, err = s.defaultAccountNode(); err != nil {
 			writeError(w, 409, "node_closed", err.Error())

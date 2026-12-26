@@ -40,7 +40,7 @@ func (s *Server) softwareJobBusy(w http.ResponseWriter, accountID int64) bool {
 	return n > 0
 }
 
-const softwareJobTypes = `'wordpress.install','wordpress.update','wordpress.extension','wordpress.staging','wordpress.lscache','catalog.install','software.module'`
+const softwareJobTypes = `'wordpress.install','wordpress.update','wordpress.extension','wordpress.staging','wordpress.push','wordpress.lscache','catalog.install','software.module'`
 
 // queueSoftwareJob queues a software job of payload["accountId"]. softwareJobBusy is
 // checked first, but parallel requests can pass it together: after the insert, only the

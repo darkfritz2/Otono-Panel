@@ -295,7 +295,7 @@ if ( 'config' === $args[0] ) {
 	file_put_contents( $config, empty( $state['broken'] ) ? $text : '<?php syntax error (' );
 	exit( 0 );
 }
-if ( 'db' === $args[0] ) { exit( 0 ); } // an empty dump
+if ( 'db' === $args[0] ) { if ( 'import' === $args[1] ) { stream_get_contents( STDIN ); } exit( 0 ); } // an empty dump
 echo "Notice: noise of the site\n";
 require $config;
 defined( 'WP_CONTENT_DIR' ) || define( 'WP_CONTENT_DIR', ABSPATH . 'wp-content' );
@@ -306,6 +306,14 @@ function get_option( $k, $d = false ) { global $state; return $state['options'][
 function get_site_option( $k, $d = false ) { return get_option( $k, $d ); }
 function update_option( $k, $v ) { global $state; $state['options'][ $k ] = $v; save(); }
 function update_site_option( $k, $v ) { update_option( $k, $v ); }
+class ZZ_DB {
+	public $prefix = 'wp_';
+	function esc_like( $t ) { return addcslashes( $t, '_%' ); }
+	function prepare( $q, ...$a ) { return $q; }
+	function get_results( $q ) { return array( (object) array( 'name' => 'wp_options', 'bytes' => '10' ) ); }
+}
+$wpdb = new ZZ_DB();
+function wp_upload_dir( $t, $create ) { return array( 'basedir' => WP_CONTENT_DIR . '/uploads' ); }
 function get_plugins() { global $state; return $state['plugins']; }
 function is_plugin_active( $f ) { global $state; return in_array( $f, $state['active'], true ); }
 class ZZ_Theme { public $d; function __construct( $d ) { $this->d = $d; } function get( $k ) { return $this->d[ $k ] ?? ''; } }
@@ -348,6 +356,8 @@ switch ( 'eval' === $args[0] || 'search-replace' === $args[0] ? $args[0] : $args
 		update_option( $args[2], $args[3] );
 		break;
 	case 'search-replace':
+	case 'cache flush':
+	case 'core update-db':
 		break;
 	default:
 		stop( 'the stub does not know ' . implode( ' ', $args ) );
@@ -608,6 +618,39 @@ func TestWordPressSite(t *testing.T) {
 		}
 		if read("wp-config.php") != before {
 			t.Error("the original's wp-config.php changed")
+		}
+
+		// The copy goes back over the original, and the undo takes that back.
+		push := map[string]any{"username": username, "homeDir": home, "path": "public_html/zz-copy", "target": "public_html/zz-site", "what": "files"}
+		as := func(file, text string) {
+			t.Helper()
+			if _, err := userRun(username, home, time.Minute, text, nil, "/bin/bash", "-c", `mkdir -p "${1%/*}" && cat > "$1"`, "bash", file); err != nil {
+				t.Fatal(err)
+			}
+		}
+		as(site+"/content/plugins/gone/a.php", "live")
+		as(site+"/content/uploads/own.jpg", "live")
+		as(copyDir+"/content/plugins/fresh/a.php", "copy")
+		as(copyDir+"/zz.php", "copy")
+		rulesBefore := read(".htaccess")
+		if _, err := wordpressPush(push); err != nil {
+			t.Fatal(err)
+		}
+		if read("wp-config.php") != before || read("zz.php") != "copy" || read("content/plugins/fresh/a.php") != "copy" || fileExists(site+"/content/plugins/gone/a.php") || read("content/uploads/own.jpg") != "live" || fileExists(site+"/.maintenance") {
+			t.Error("the live site after the push is not as it should be")
+		}
+		if read(".htaccess") != rulesBefore {
+			t.Errorf(".htaccess after the push: %s", read(".htaccess"))
+		}
+		push["path"], push["what"] = "public_html/zz-site", "undo"
+		if _, err := wordpressPush(push); err != nil {
+			t.Fatal(err)
+		}
+		if fileExists(site+"/zz.php") || fileExists(site+"/content/plugins/fresh") || read("content/plugins/gone/a.php") != "live" || read("wp-config.php") != before || fileExists(site+"/.maintenance") {
+			t.Error("the live site after the undo is not as it was")
+		}
+		if _, err := wordpressPush(push); err == nil || !strings.Contains(err.Error(), "no push to undo") {
+			t.Errorf("a second undo: %v", err)
 		}
 	})
 

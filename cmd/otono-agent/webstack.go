@@ -949,7 +949,7 @@ func olsStackReady(sites []map[string]any) ([]string, error) {
 			_ = os.RemoveAll(dir)
 		}
 	}
-	// App trees are group nginx/apache 0750 (webGroupTree); OpenLiteSpeed serves static
+	// App trees of older versions are group nginx/apache 0750; OpenLiteSpeed serves static
 	// files as nobody, or since 1.9.6 as lswrkr with nobody's groups.
 	for _, group := range []string{"nginx", "apache"} {
 		if _, err := user.LookupGroup(group); err == nil {
