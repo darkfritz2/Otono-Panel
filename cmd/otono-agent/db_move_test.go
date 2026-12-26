@@ -413,9 +413,25 @@ DELIMITER ;
 	before := contents(localDB)
 	stop := writer(localDB)
 	time.Sleep(300 * time.Millisecond)
+	// The panel restarts and sends the job again while the move runs: that call waits for the answer.
+	type answer struct {
+		res map[string]any
+		err error
+	}
+	repeated := make(chan answer, 1)
+	go func() {
+		for softwareRunning := false; !softwareRunning; time.Sleep(5 * time.Millisecond) {
+			_, softwareRunning = softwareBusy.Load(account)
+		}
+		res, err := databaseMove(payload(5))
+		repeated <- answer{res, err}
+	}()
 	res, err = databaseMove(payload(5))
 	saved := stop()
 	must("move", err)
+	if again := <-repeated; again.err != nil || again.res["note"] != res["note"] {
+		t.Errorf("the job sent again during the move: %v %v", again.res, again.err)
+	}
 	t.Logf("note: %s", res["note"])
 	noJournal()
 	written := func(s *dbServer) int64 {

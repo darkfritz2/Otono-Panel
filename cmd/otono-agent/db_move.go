@@ -29,6 +29,8 @@ import (
 var (
 	dbMoveDir = "/var/lib/otono-agent" // a test changes it
 	dbMoveMu  sync.Mutex               // one move at a time
+	// dbMoveNames holds a lock per database for a whole call, the search before dbMoveMu included.
+	dbMoveNames sync.Map
 )
 
 // dbOldCopy is what a move left on the server the database was on before.
@@ -123,21 +125,30 @@ var (
 	dbOpNo  int
 )
 
+// dbOp is what an operation works on, copied: the operation may write to its payload.
 type dbOp struct {
-	op      string
-	payload map[string]any
+	restore  bool
+	username string
+	names    []string
+}
+
+func newDBOp(op string, payload map[string]any) dbOp {
+	o := dbOp{strings.HasSuffix(op, ".restore"), str(payload, "username"), slices.Clone(stringList(payload["databases"]))}
+	for _, key := range []string{"name", "newName", "database", "db"} {
+		o.names = append(o.names, str(payload, key))
+	}
+	return o
 }
 
 // touches: the operation changes the database of the move or one of its users.
 func (o dbOp) touches(st *dbMoveState) bool {
-	if strings.HasSuffix(o.op, ".restore") { // it writes to whatever its backup holds
-		return str(o.payload, "username") == st.Username || slices.Contains(stringList(o.payload["databases"]), st.Name)
+	if slices.Contains(o.names, st.Name) {
+		return true
 	}
-	names := stringList(o.payload["databases"])
-	for _, key := range []string{"name", "newName", "database", "db"} {
-		names = append(names, str(o.payload, key))
+	if o.restore { // it writes to whatever its backup holds
+		return o.username == st.Username
 	}
-	return slices.Contains(names, st.Name) || slices.ContainsFunc(st.Grants, func(g dbMoveGrant) bool { return g.User == str(o.payload, "username") })
+	return slices.ContainsFunc(st.Grants, func(g dbMoveGrant) bool { return g.User == o.username })
 }
 
 // dbMoveGuard refuses them while the copy runs.
@@ -149,7 +160,7 @@ func dbMoveGuard(op string, payload map[string]any) error {
 		if st.Back || st.Done { // what is left does not touch the live database and its users
 			continue
 		}
-		if (dbOp{op, payload}).touches(&st) {
+		if newDBOp(op, payload).touches(&st) {
 			return fmt.Errorf("the database %s is being moved to another server: try again when that is over", st.Name)
 		}
 	}
@@ -169,7 +180,7 @@ func beginDBOp(op string, payload map[string]any) (func(), error) {
 	}
 	dbOpNo++
 	no := dbOpNo
-	dbOps[no] = dbOp{op, payload}
+	dbOps[no] = newDBOp(op, payload)
 	return func() {
 		dbOpsMu.Lock()
 		delete(dbOps, no)
@@ -1026,6 +1037,11 @@ func databaseMove(payload map[string]any) (map[string]any, error) {
 	if !databaseIdent(name) {
 		return nil, errors.New("invalid database name")
 	}
+	// A job repeated after a restart of the panel waits here for the move that still runs, and then gets
+	// its answer (endedMove). Before lockAccount, which does not wait.
+	running, _ := dbMoveNames.LoadOrStore(name, &sync.Mutex{})
+	running.(*sync.Mutex).Lock()
+	defer running.(*sync.Mutex).Unlock()
 	unlock, err := lockAccount(str(payload, "username")) // no WordPress update or push meanwhile
 	if err != nil {
 		return nil, err
@@ -1096,7 +1112,7 @@ func databaseMove(payload map[string]any) (map[string]any, error) {
 }
 
 // endedMove finishes what earlier moves left, and answers for one that had ended: the job was repeated
-// after a restart of the panel. It waits for a move that still runs here.
+// after a restart of the panel.
 func endedMove(name string, to int) (map[string]any, error) {
 	dbMoveMu.Lock()
 	defer dbMoveMu.Unlock()
