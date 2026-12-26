@@ -82,11 +82,12 @@ type containerOrder struct {
 // containerUnit renders the unit. Every value was checked (containers.Validate); the last check here
 // refuses an argument systemd would read as more than plain text.
 func containerUnit(o containerOrder, username, home string, uid int) (string, error) {
+	pidFile := filepath.Join(containerRunDir, strconv.Itoa(uid), o.Name+".pid")
 	args := append([]string{podmanBinary}, podmanGlobals...)
 	args = append(args, "run", "--name="+o.Name, "--replace", "--rm", "--detach",
 		// journald and not passthrough: there the output is the journal's socket, and an image that opens
 		// /dev/stderr by name (nginx) stops with "No such device or address".
-		"--cgroups=split", "--sdnotify=conmon", "--log-driver=journald", "--pull=missing",
+		"--cgroups=split", "--sdnotify=ignore", "--conmon-pidfile="+pidFile, "--log-driver=journald", "--pull=missing",
 		// Its timers need the user's own systemd, and nothing here reads the result.
 		"--no-healthcheck",
 		// No CHOWN, SETUID or SETGID: everything the container writes belongs to the account, so the
@@ -130,8 +131,10 @@ func containerUnit(o containerOrder, username, home string, uid int) (string, er
 	line("After=network-online.target")
 	line("StartLimitIntervalSec=0") // a locked home (a move) or a registry that is down passes
 	line("[Service]")
-	line("Type=notify")
-	line("NotifyAccess=all")
+	// Not Type=notify: podman may be gone before systemd reads its "ready", which systemd then ignores, and
+	// the start fails with "protocol" although the container runs.
+	line("Type=forking")
+	line("PIDFile=%s", pidFile)
 	for _, p := range containerProperties(username, uid) {
 		line("%s", p)
 	}

@@ -24,7 +24,7 @@ func TestContainerUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"\nUser=alice\n", "\nGroup=alice\n", "\nSlice=user-1005.slice\n", "\nDelegate=yes\n", "\nMemoryMax=256M\n", "\nCPUQuota=50%\n", "\nEnvironment=PORT=32767\n",
-		"\nLoadCredential=env:/etc/otono/containers/7.env\n", " --cap-drop=all ", " --security-opt=no-new-privileges ", " --pids-limit=512 ", " --cgroups=split ", " --log-driver=journald ", "\nRestart=always\n", "\nRuntimeDirectory=otono-containers/1005\n",
+		"\nLoadCredential=env:/etc/otono/containers/7.env\n", " --cap-drop=all ", " --security-opt=no-new-privileges ", " --pids-limit=512 ", " --cgroups=split ", "\nType=forking\nPIDFile=/run/otono-containers/1005/web.pid\n", " --conmon-pidfile=/run/otono-containers/1005/web.pid ", " --log-driver=journald ", "\nRestart=always\n", "\nRuntimeDirectory=otono-containers/1005\n",
 		" --publish=127.0.0.1:32767:80/tcp ", " --volume=/home2/alice/containers/web/data:/var/lib/data:Z ", " --user=0:0 ", " --network=pasta:-4,-a,10.0.2.100,-n,24,-g,10.0.2.2 ", " --oom-score-adj=500 ", " --env-file=%d/env docker.io/library/nginx:1.27\n"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in\n%s", want, text)
