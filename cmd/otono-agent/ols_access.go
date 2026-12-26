@@ -35,6 +35,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -88,7 +89,13 @@ var (
 	// Modules that this Apache has: only inside these does an <IfModule> block let anyone in.
 	htModuleRE    = regexp.MustCompile(`^(mod_(authz_core|authz_host|access_compat|rewrite|headers|setenvif|mime|dir)\.c|(authz_core|authz_host|access_compat|rewrite|headers|setenvif|mime|dir)_module)$`)
 	noRepeatRE    = regexp.MustCompile(`(\\b|\(\?[a-zA-Z-]*\))$`) // Go lets these be repeated, PCRE does not
-	htRegexSafeRE = regexp.MustCompile(`^[^\s"'{}<>]{1,200}$`)
+	htRegexSafeRE = regexp.MustCompile(`^[^\s"'>]{1,500}$`)
+	htRepeatRE    = regexp.MustCompile(`^\{([0-9]{1,2})(,([0-9]{0,2}))?\}`)
+	htVersionRE   = regexp.MustCompile(`^(>=|>|<=|<|==?)?\s*([0-9]{1,2})\.([0-9]{1,2})$`)
+	// A look back is only taken for plain text: PCRE wants a fixed length there.
+	htLookBackRE = regexp.MustCompile(`\(\?<[!=]([A-Za-z0-9_-]|\\[.-])+\)`)
+	// Go has no lookarounds: read as plain groups they still show whether the rest of a pattern is sound.
+	htLookAround = strings.NewReplacer("(?<!", "(?:", "(?<=", "(?:", "(?!", "(?:", "(?=", "(?:")
 	// Any line that may be about access (wider than htaccessAccessRE): a "Require local"
 	// left out here would leave its folder open on OLS.
 	htAccessAnyRE = regexp.MustCompile(`(?im)^\s*(<\s*files|<\s*limit|<\s*if\b|<\s*require|auth[a-z]*\s|require\s|satisfy\s|allow\s|deny\s|order\s)`)
@@ -126,7 +133,7 @@ func parseHtaccessAccess(text string) htaccessRules {
 		}
 		return false
 	}
-	// sure: Apache does read this line. An <IfVersion>, or an <IfModule> of another module, may be skipped.
+	// sure: Apache does read this line. An <IfModule> of another module may be skipped.
 	sure := func() bool {
 		for _, sec := range stack {
 			if sec.name != "files" && sec.name != "filesmatch" && sec.name != "requireall" && sec.name != "requireany" && (sec.name != "ifmodule" || !htModuleRE.MatchString(sec.arg)) {
@@ -155,12 +162,26 @@ func parseHtaccessAccess(text string) htaccessRules {
 		}
 		return nil
 	}
+	var unread []string // open sections of an <IfVersion> that does not hold, itself included: Apache reads none of it
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if m := htSectionRE.FindStringSubmatch(line); m != nil {
+		m := htSectionRE.FindStringSubmatch(line)
+		if len(unread) > 0 {
+			switch last := len(unread) - 1; {
+			case m == nil:
+			case m[1] == "":
+				unread = append(unread, strings.ToLower(m[2]))
+			case strings.ToLower(m[2]) == unread[last]:
+				unread = unread[:last]
+			default:
+				problem("</" + m[2] + "> closes nothing") // Apache answers 500
+			}
+			continue
+		}
+		if m != nil {
 			name := strings.ToLower(m[2])
 			if m[1] == "/" {
 				if len(stack) > 0 {
@@ -208,6 +229,11 @@ func parseHtaccessAccess(text string) htaccessRules {
 			}
 			switch {
 			case name == "ifmodule":
+			case name == "ifversion":
+				if read, known := apacheVersion(m[3]); known && !read {
+					unread = []string{name}
+					continue
+				}
 			case name == "files" || name == "filesmatch":
 				if inFiles() != nil {
 					problem("nested <" + m[2] + ">")
@@ -223,10 +249,15 @@ func parseHtaccessAccess(text string) htaccessRules {
 			case isAccessSection(name):
 				problem("<" + m[2] + " " + m[3] + ">")
 			}
-			stack = append(stack, section{name, strings.Trim(m[3], `"'`), requires})
+			arg := strings.Trim(m[3], `"'`)
+			if _, known := apacheVersion(m[3]); name == "ifversion" && known {
+				// Decided by the server alone, like an <IfModule> of a module it has.
+				name, arg = "ifmodule", "mod_authz_core.c"
+			}
+			stack = append(stack, section{name, arg, requires})
 			continue
 		}
-		m := htLineRE.FindStringSubmatch(line)
+		m = htLineRE.FindStringSubmatch(line)
 		if m == nil {
 			continue
 		}
@@ -376,6 +407,9 @@ func parseHtaccessAccess(text string) htaccessRules {
 		if sec.name == "requireall" || sec.name == "requireany" || sec.name == "files" || sec.name == "filesmatch" {
 			problem("<" + sec.name + "> is not closed")
 		}
+	}
+	if len(unread) > 0 {
+		problem("<IfVersion> is not closed")
 	}
 	if maybe.order && !maybe.allowAll && len(denyFrom) == 0 {
 		problem("Order allow,deny in a section that Apache may skip")
@@ -558,6 +592,87 @@ func apacheAddress(a string) string {
 	return strings.Join(octets, ".") + fmt.Sprintf("/%d", 8*len(parts))
 }
 
+// apacheVersion tells whether Apache reads an <IfVersion> section. Every supported server has Apache 2.4 with
+// a patch level above 0, and a version without one counts as patch level 0: "= 2.4" and "<= 2.4" do not hold.
+// known is false for a patch level, a regexp and a negation.
+func apacheVersion(condition string) (read, known bool) {
+	m := htVersionRE.FindStringSubmatch(condition)
+	if m == nil {
+		return false, false
+	}
+	major, _ := strconv.Atoi(m[2])
+	minor, _ := strconv.Atoi(m[3])
+	newer := major < 2 || major == 2 && minor <= 4 // this Apache is newer than that version
+	switch m[1] {
+	case ">", ">=":
+		return newer, true
+	case "<", "<=":
+		return !newer, true
+	}
+	return false, true
+}
+
+// expandRepeats writes [0-9a-f]{3} as [0-9a-f][0-9a-f][0-9a-f], as the web servers' configs give braces a
+// meaning of their own. "" when it cannot: a repeated group, a brace in a name, over 99 times, a very long result.
+func expandRepeats(re string) string {
+	if !strings.ContainsAny(re, "{}") {
+		return re
+	}
+	out, atom := "", -1 // atom: where the last thing that can be repeated starts
+	for i := 0; i < len(re); i++ {
+		if len(out) > 2000 {
+			return ""
+		}
+		switch re[i] {
+		case '{':
+			m := htRepeatRE.FindStringSubmatch(re[i:])
+			if m == nil || atom < 0 {
+				return ""
+			}
+			i += len(m[0]) - 1
+			if i+1 < len(re) && strings.IndexByte("?*+{", re[i+1]) >= 0 {
+				return "" // a{3}? is not a repeat of the expanded text
+			}
+			unit := out[atom:]
+			from, _ := strconv.Atoi(m[1])
+			to, _ := strconv.Atoi(m[3])
+			out = out[:atom] + strings.Repeat(unit, from)
+			switch {
+			case m[2] == ",":
+				out += unit + "*"
+			case m[2] != "" && to < from:
+				return ""
+			case m[2] != "":
+				// Nested, so that a name that does not match is not tried in 2^n ways.
+				out += strings.Repeat("(?:"+unit, to-from) + strings.Repeat(")?", to-from)
+			}
+			atom = -1
+		case '}':
+			return ""
+		case '\\':
+			if i++; i == len(re) || re[i] == '{' || re[i] == '}' {
+				return ""
+			}
+			atom, out = len(out), out+re[i-1:i+1]
+		case '[':
+			end := strings.IndexByte(re[i:], ']')
+			if end < 0 || strings.ContainsAny(re[i:i+end], `{}\`) {
+				return ""
+			}
+			atom, out = len(out), out+re[i:i+end+1]
+			i += end
+		case '(', ')', '|', '*', '+', '?', '^', '$':
+			atom, out = -1, out+re[i:i+1]
+		default:
+			atom, out = len(out), out+re[i:i+1]
+		}
+	}
+	if len(out) > 2000 {
+		return ""
+	}
+	return out
+}
+
 // filesRegexp turns a <Files name> or <FilesMatch regexp> into a regexp (PCRE) that finds the name in
 // a request path, or "" when it cannot. Any part of the path may be the file: what follows is its
 // PATH_INFO (/wp-config.php/x), as for Apache.
@@ -574,7 +689,10 @@ func filesRegexp(kind, arg string) string {
 		}
 		arg = "^" + strings.NewReplacer(`\*`, `[^/]*`, `\?`, `.`).Replace(regexp.QuoteMeta(arg)) + "$"
 	}
-	if _, err := regexp.Compile(arg); err != nil {
+	if arg = expandRepeats(arg); arg == "" || strings.Count(arg, "<") != len(htLookBackRE.FindAllString(arg, -1)) {
+		return ""
+	}
+	if _, err := regexp.Compile(htLookAround.Replace(arg)); err != nil {
 		return ""
 	}
 	// The name starts and ends at a "/" of the path, and "." must not cross one.
@@ -582,7 +700,7 @@ func filesRegexp(kind, arg string) string {
 	class := false
 	for i := 0; i < len(arg); i++ {
 		c := arg[i]
-		if !class && strings.IndexByte("*+?{", c) >= 0 && noRepeatRE.MatchString(arg[:i]) {
+		if !class && strings.IndexByte("*+?", c) >= 0 && noRepeatRE.MatchString(arg[:i]) {
 			return ""
 		}
 		switch {
@@ -614,6 +732,11 @@ func filesRegexp(kind, arg string) string {
 			}
 		case c == '^':
 			b.WriteString("(?<=/)")
+			if strings.HasPrefix(arg[i+1:], "(?!") {
+				// "All but" matches the name of a folder on the way too. The file is the last name, or one
+				// with a dot (only a script takes a PATH_INFO).
+				b.WriteString(`(?=[^/]*(?:$|\.[^/]*(?:$|/)))`)
+			}
 		case c == '$':
 			b.WriteString("(?=/|$)")
 		case c == '.':
@@ -910,7 +1033,7 @@ func olsAccessBlocks(site olsSite, folders []olsFolderAccess, front bool) (conte
 				open = append(olsOpenAbove(f, folders, r.kind), olsOpenBelow(f, folders, r.kind)...)
 				open = append(open, olsOpenFiles(f, r.files, r.kind)...)
 			}
-			if len(open) > 0 || f.unsafeName() {
+			if len(open) > 0 || f.unsafeName() || f.closedWhy == "" && olsOpenedBelow(f, folders) {
 				if f.closedWhy != "" {
 					log.Printf("ols access %s%q: denied to everyone (%s)", site.Domain, f.uri, f.closedWhy)
 				}
@@ -959,9 +1082,60 @@ func olsAccessBlocks(site olsSite, folders []olsFolderAccess, front bool) (conte
 	if c.Len()+w.Len() > olsAccessMaxSize {
 		return olsAccessBlocks(site, []olsFolderAccess{{uri: "/", dir: site.Root, closedWhy: "too many .htaccess rules"}}, front)
 	}
+	if front && site.PageCache {
+		olsCachedPages(&c, &w, written)
+	}
 	c.WriteString(olsAccessEnd + "\n")
 	w.WriteString(olsFilesEnd + "\n")
 	return c.String(), w.String()
+}
+
+// olsCachePath is wp-content/cache of a WordPress in the root or in a folder.
+const olsCachePath = "^/(?:(?!wp-content/)[^/]+/)*wp-content/cache/"
+
+// olsCachedPages serves the compressed files that WordPress cache plugins write (W3 Total Cache, WP Rocket,
+// WP Super Cache: index.html_gzip, index.html.gz). Their .htaccess leads a visitor to such a file and names its
+// type and encoding with AddType and AddEncoding, which OpenLiteSpeed ignores: the browser downloaded the page.
+//
+// A context replaces the rules of the site's .htaccess for its files. So nobody may ask for such a file by its
+// own name, and a folder with an access rule (own: the contexts written so far) keeps its context instead.
+// shortcut: gzip only; add _br and .br when a customer's cache plugin writes Brotli.
+func olsCachedPages(c, w *strings.Builder, own map[string]bool) {
+	except := ""
+	uris := []string{}
+	for uri := range own {
+		uris = append(uris, uri)
+	}
+	sort.Strings(uris) // the same config for the same rules
+	for _, uri := range uris {
+		if uri == "/" {
+			return
+		}
+		if strings.Contains(uri, "/wp-content/") && !strings.HasSuffix(uri, "/wp-content/") && !strings.Contains(uri, "/wp-content/cache/") {
+			continue // cannot hold a cache folder that olsCachePath matches
+		}
+		except += lookahead("!", olsURIRegexp(uri))
+	}
+	if len(except) > 4000 {
+		return // no room in one expression: the files stay as they are
+	}
+	w.WriteString("RewriteCond %{REQUEST_URI} " + olsCachePath + ".*\\.(?:html|xml|css|js)(?:_gzip|\\.gz)$\nRewriteRule .* - [F,L]\n")
+	for _, t := range [][2]string{{"html", "text/html"}, {"xml", "text/xml"}, {"css", "text/css"}, {"js", "application/javascript"}} {
+		// no-gzip: OpenLiteSpeed would compress the file a second time.
+		fmt.Fprintf(c, "context exp:%s%s.*\\.%s(?:_gzip|\\.gz)$ {\n  allowBrowse             1\n  addMIMEType             %s %s_gzip, %s gz\n  addDefaultCharset       off\n"+
+			"  rewrite  {\n    enable                1\n    rules                 <<<END_encoded\nRewriteRule .* - [E=no-gzip:1]\nEND_encoded\n  }\n"+
+			"  extraHeaders            <<<END_encoded\nContent-Encoding: gzip\nVary: Accept-Encoding\nEND_encoded\n}\n\n", except, olsCachePath, t[0], t[1], t[0], t[1])
+	}
+}
+
+// olsOpenedBelow tells whether a sub-folder of f is open to everyone by its own .htaccess (Require all granted).
+// It has no context of its own, so one that closes f would close it too.
+func olsOpenedBelow(f olsFolderAccess, folders []olsFolderAccess) bool {
+	return slices.ContainsFunc(folders, func(g olsFolderAccess) bool {
+		r := g.rules
+		return g.own && g.uri != f.uri && strings.HasPrefix(g.uri, f.uri) && g.closedWhy == "" &&
+			!r.denyAll && !r.validUser && len(r.users)+len(r.allow)+len(r.deny) == 0
+	})
 }
 
 // olsOpenFiles returns the files that rules of f open, as regexps on the whole request path. A folder
@@ -1081,6 +1255,7 @@ func olsSiteAccess(site olsSite) [3]string {
 	}
 	var names []phpNames
 	folders, _ := olsScan(root, home, func(dir, text string) {
+		site.PageCache = site.PageCache || strings.Contains(text, "wp-content/cache/")
 		if n := htaccessPHPNames(strings.TrimPrefix(dir, root)+"/", text); len(n.extensions)+len(n.files) > 0 {
 			names = append(names, n)
 		}

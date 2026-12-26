@@ -264,8 +264,12 @@ func wpDatabaseTLS(s *dbServer, wp func(args ...string) error) error {
 	return nil
 }
 
-// emptyTarget creates dir as the user, and refuses one that already has files.
+// emptyTarget creates dir as the user, and refuses one that already has files. The page that a new
+// account starts with does not count.
 func emptyTarget(username, home, dir string) error {
+	if entries, err := os.ReadDir(dir); err == nil && len(entries) == 1 && dir == filepath.Join(home, "public_html") {
+		removePlaceholder(username, home)
+	}
 	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
 		return errors.New("the target folder is not empty")
 	}

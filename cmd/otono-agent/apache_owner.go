@@ -20,9 +20,11 @@ const (
 	ownerModuleConf = "/etc/httpd/conf.modules.d/90-otono-owner.conf"
 	// IfFile: a config restored to a server without the module must not keep Apache from starting.
 	// LiteSpeed Enterprise reads this file as well and has no such module.
+	// The vhosts allow FollowSymLinks inside <IfModule otono_links_module>: a build that checks less than this
+	// one must not have that name (the first, otono_owner_module, did not check where links lead).
 	ownerModuleText = "# Otono Panel: a site sends files of its own account only (generated)\n" +
-		"<IfFile \"" + ownerModulePath + "\">\n    LoadModule otono_owner_module " + ownerModulePath + "\n</IfFile>\n" +
-		"<IfModule otono_owner_module>\n    OtonoOwnerCheck /home /home2 /srv/home\n</IfModule>\n"
+		"<IfFile \"" + ownerModulePath + "\">\n    LoadModule otono_links_module " + ownerModulePath + "\n</IfFile>\n" +
+		"<IfModule otono_links_module>\n    OtonoOwnerCheck /home /home2 /srv/home\n</IfModule>\n"
 )
 
 // ensureOwnerModule installs the module and takes it out again when Apache refuses it.

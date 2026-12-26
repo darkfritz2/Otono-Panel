@@ -281,13 +281,36 @@ func crsCustom(live, custom string) error {
 // request in which some rule gave up on a long text. Rule 941170 takes 10 seconds of CPU for
 // 128 KB (four times as long for twice the text), so it is left out for bodies over 16 KB; the
 // other script rules still read them.
+//
+// Rule 90017 lets through what the set refuses at every site and web apps need: PUT, PATCH and DELETE (REST
+// interfaces), and the header X-HTTP-Method-Override (the WordPress editor saves every existing post with
+// it). It comes before setup.conf, where the administrator's own values win.
 // shortcut: the same for every site; make it a setting when a site needs uploads over 128 MB.
+//
+// Rule 90019 lets what is sent contain HTML: those three rules refuse every page or product with a picture, a
+// styled tag or a comment of the WordPress editor. Scripts, event handlers and javascript: links have rules
+// of their own, which stay, and a GET is still checked by all of them.
+// The fourth, 932370, looks for commands of Windows.
 const crsLimits = `SecRequestBodyLimit 134217728
 SecRequestBodyNoFilesLimit 1048576
 SecPcreMatchLimit 100000
 SecPcreMatchLimitRecursion 100000
 SecRuleRemoveById 200004
 SecRule REQUEST_BODY_LENGTH "@gt 16384" "id:90010,phase:2,pass,nolog,t:none,ctl:ruleRemoveById=941170"
+SecAction "id:90017,phase:1,pass,nolog,t:none,setvar:'tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE',setvar:'tx.restricted_headers_basic=/content-encoding/ /proxy/ /lock-token/ /content-range/ /if/ /x-http-method/ /x-method-override/ /x-middleware-subrequest/ /expect/'"
+SecRule REQUEST_METHOD "@rx ^(?:POST|PUT|PATCH)$" "id:90019,phase:1,pass,nolog,t:none,ctl:ruleRemoveById=941100,ctl:ruleRemoveById=941160,ctl:ruleRemoveById=941180,ctl:ruleRemoveById=932370"
+`
+
+// crsApacheJSON has the rules read JSON as plain text. The ModSecurity of AlmaLinux is built without a JSON
+// reader: an attack in JSON would pass, and a type like application/vnd.api+json, for which the set asks
+// for that reader, would be refused with 400. After the rules, whose choice it replaces.
+// Read this way, the quotation marks, brackets and \u escapes of JSON, and the text behind an &, look like an
+// attack to four rules, which are left out (not for a GET, whose address is all there is); 90020 finds the UNION SELECT that one of them would have found.
+// shortcut: text escaped as \u0027 is not decoded; OpenLiteSpeed's ModSecurity has a real JSON reader.
+const crsApacheJSON = `SecRule REQUEST_HEADERS:Content-Type "@rx ^application/([a-z0-9._+-]+[+])?json" "id:90018,phase:1,pass,nolog,t:none,t:lowercase,ctl:requestBodyProcessor=URLENCODED,chain"
+    SecRule REQUEST_METHOD "!@rx ^(?:GET|HEAD|OPTIONS)$" "t:none,ctl:ruleRemoveById=920540,ctl:ruleRemoveById=942190,ctl:ruleRemoveById=942360,ctl:ruleRemoveById=942550"
+SecRule REQUEST_HEADERS:Content-Type "@rx ^application/([a-z0-9._+-]+[+])?json" "id:90020,phase:2,deny,status:403,log,msg:'SQL injection in JSON',tag:'attack-sqli',severity:'CRITICAL',t:none,t:lowercase,chain"
+    SecRule ARGS|ARGS_NAMES "@rx \bunion\b[\s(]+(?:(?:all|distinct)\b[\s(]+)?select\b" "t:none,t:replaceComments,t:lowercase"
 `
 
 func crsIncludeText(version string) string {
@@ -304,7 +327,7 @@ SecRuleEngine Off
 Include ` + custom + `/setup.conf
 Include ` + custom + `/before.conf
 Include ` + dir + `/rules/*.conf
-Include ` + custom + `/after.conf
+` + crsApacheJSON + `Include ` + custom + `/after.conf
 </IfFile>
 `
 }
@@ -324,6 +347,13 @@ var crsProbes = []crsProbe{
 	{"comment", "POST", "/wp-comments-post.php", crsForm, "author=Ana&email=ana%40example.com&comment=Thank+you+for+this+article%2C+it+helped+me+a+lot%21&comment_post_ID=12", false},
 	{"sign-in", "POST", "/wp-login.php", crsForm, "log=editor&pwd=Correct-Horse-42&wp-submit=Log+In", false},
 	{"JSON", "POST", "/wp-json/wp/v2/posts", "application/json", `{"title":"Summer sale","status":"draft","categories":[3,7]}`, false},
+	{"saving a post", "PUT", "/wp-json/wp/v2/posts/8", "application/json", `{"title":"Select a colour","content":"<!-- wp:image {\"id\":5} --><figure class=\"wp-block-image\"><img src=\"https://www.example.com/a.png\" alt=\"\"/></figure><!-- /wp:image --><p>It's yours: 50% off \u0219i more & drop us a line</p>"}`, false},
+	{"saving a product", "POST", "/wp-admin/post.php", crsForm, "post_title=Lamp&content=%3C%21--+more+--%3E%3Cp+class%3D%22a%22%3E%3Cimg+src%3D%22https%3A%2F%2Fwww.example.com%2Fa.png%22+alt%3D%22%22+%2F%3E%3C%2Fp%3E", false},
+	{"GraphQL", "POST", "/graphql", "application/json", `{"query":"{ products(search: \"bag\", pageSize: 3) { items { name sku } } }"}`, false},
+	{"JSON of another type", "PATCH", "/jsonapi/node/article/1", "application/vnd.api+json", `{"data":{"type":"node--article","attributes":{"title":"Summer sale"}}}`, false},
+	{"SQL injection in JSON", "POST", "/wp-json/wp/v2/posts", "application/json", `{"id":"1' UNION SELECT user_login,user_pass FROM wp_users-- -"}`, true},
+	{"SQL injection without quotes in JSON", "POST", "/graphql", "application/json", `{"id":"1 UNION ALL SELECT NULL,NULL,version()"}`, true},
+	{"script in JSON", "POST", "/wp-json/wp/v2/comments", "application/json", `{"content":"<img src=x onerror=alert(1)>"}`, true},
 	{"upload", "POST", "/wp-admin/async-upload.php", "multipart/form-data; boundary=otonoprobe", "--otonoprobe\r\nContent-Disposition: form-data; name=\"async-upload\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nJPEG\r\n--otonoprobe--\r\n", false},
 	{"long post", "POST", "/wp-admin/post.php", crsForm, "content=" + strings.Repeat("A+long+article+about+gardens.+", 10000), false},
 	{"attack in a long post", "POST", "/wp-admin/post.php", crsForm, "content=" + strings.Repeat("A+long+article+about+gardens.+", 1000) + "%3Cscript%3Ealert(1)%3C/script%3E", true},
@@ -375,7 +405,7 @@ func crsTry(dir string) error {
 		"StartServers 1\n<IfModule !mpm_prefork_module>\nServerLimit 1\nThreadsPerChild 8\nMinSpareThreads 8\nMaxSpareThreads 8\nMaxRequestWorkers 8\n</IfModule>\n" +
 		"<Directory />\nRequire all granted\nFallbackResource /index.html\n</Directory>\n" +
 		"SecRuleEngine On\nSecRequestBodyAccess On\nSecAuditEngine Off\nSecTmpDir " + work + "/data\nSecDataDir " + work + "/data\n" + crsLimits +
-		"Include " + dir + "/crs-setup.conf.example\nInclude " + dir + "/rules/*.conf\n"
+		"Include " + dir + "/crs-setup.conf.example\nInclude " + dir + "/rules/*.conf\n" + crsApacheJSON
 	if err := os.WriteFile(work+"/httpd.conf", []byte(conf), 0600); err != nil {
 		return err
 	}
@@ -446,7 +476,7 @@ func crsProbeAll(base string) error {
 		switch {
 		case p.blocked && res.StatusCode != 403:
 			return fmt.Errorf("the new rules let an attack through (%s, answer %d)", p.name, res.StatusCode)
-		case !p.blocked && res.StatusCode != 200:
+		case !p.blocked && res.StatusCode != 200 && res.StatusCode != 405: // 405: the test page takes no PUT, the rules answer 403
 			return fmt.Errorf("the new rules refuse a normal request (%s, answer %d)", p.name, res.StatusCode)
 		}
 	}
@@ -532,6 +562,20 @@ func crsActivate(version string) (err error) {
 		return fmt.Errorf("Apache stopped after the reload (%s)", out)
 	}
 	return olsWAFSync() // which leaves nothing changed when it fails
+}
+
+// crsRefresh writes the include file again after an update of the panel that changed it.
+func crsRefresh() {
+	serverToolMu.Lock()
+	defer serverToolMu.Unlock()
+	raw, err := os.ReadFile(crsInclude)
+	version := crsReadState().Version
+	if err != nil || version == "" || string(raw) == crsIncludeText(version) || crsApacheReady() != nil {
+		return
+	}
+	if err := crsActivate(version); err != nil {
+		log.Printf("OWASP rules: %v", err)
+	}
 }
 
 // crsUpdate installs the newest version of a channel; newLine moves to a newer LTS line. The

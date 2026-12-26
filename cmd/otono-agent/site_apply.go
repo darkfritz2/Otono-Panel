@@ -820,6 +820,10 @@ func apacheSiteVhost(names, root, safe, poolSocket, phpHandler, wafDirective, ex
 	if poolSocket != "" {
 		ownHandler = "proxy:unix:" + poolSocket + "|fcgi://localhost"
 	}
+	options, follow := htaccessOptions(), ""
+	if !lsws { // LiteSpeed has no such module
+		follow = followSymLinks(options)
+	}
 	vhost := fmt.Sprintf(`<VirtualHost 127.0.0.1:8008>
     ServerName %s
     DocumentRoot %s
@@ -828,7 +832,7 @@ func apacheSiteVhost(names, root, safe, poolSocket, phpHandler, wafDirective, ex
         Options -Indexes +SymLinksIfOwnerMatch
         AllowOverride AuthConfig Indexes Limit Options=%s
         AllowOverrideList %s
-        RewriteEngine On
+%s        RewriteEngine On
         Require all granted
     </Directory>
     ProxyFCGISetEnvIf "true" !PHP_ADMIN_VALUE
@@ -848,7 +852,7 @@ func apacheSiteVhost(names, root, safe, poolSocket, phpHandler, wafDirective, ex
 %s    ErrorLog /var/log/httpd/otono-%s-error.log
     CustomLog /var/log/httpd/otono-%s-access.log combined
 </VirtualHost>
-`, names, root, root, htaccessOptions(), htaccessDirectives, ownHandler, phpHandler, wafDirective, extra, safe, safe)
+`, names, root, root, options, htaccessDirectives, follow, ownHandler, phpHandler, wafDirective, extra, safe, safe)
 	if lsws {
 		// LiteSpeed ignores AllowOverrideList and the Options= list of AllowOverride (an
 		// .htaccess could turn on CGI and SSI exec), and FastCGI params do not apply to

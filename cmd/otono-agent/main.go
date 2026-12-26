@@ -230,6 +230,9 @@ func main() {
 					log.Printf("web stack: %v", err)
 				}
 			}
+			if olsInUse() || currentStack() == "lsws" {
+				litespeedLimits()
+			}
 			if currentStack() == "openlitespeed" {
 				if err := refreshOLSTools(); err != nil {
 					log.Printf("web stack: %v", err)
@@ -293,6 +296,13 @@ func main() {
 			time.Sleep(time.Hour)
 		}
 	}()
+	go func() { // waf_crs_update.go; again later: Apache may not run yet, or not serve the sites
+		for {
+			crsRefresh()
+			time.Sleep(time.Hour)
+		}
+	}()
+	go webLabelLoop()
 	go func() { // Junk-folder training (mail_learn.go)
 		for range time.Tick(30 * time.Second) {
 			learnSpoolRun()

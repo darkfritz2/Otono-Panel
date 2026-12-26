@@ -115,13 +115,15 @@ func appNginxApache(config string, port int) string {
 const appGateCheck = "X-Otono-Check"
 
 // appApache are the lines of an Apache site that sends everything to the gateway. ProxyPass at
-// this level answers before any folder or .htaccess is looked at.
+// this level answers before any folder or .htaccess is looked at. The distribution's welcome.conf sends a 403
+// on "/" to /.noindex.html, which would reach the app with the address ModSecurity has just refused.
 func appApache(port int) string {
 	return fmt.Sprintf(`    AllowEncodedSlashes NoDecode
     ProxyPass "%s" "!"
     ProxyPass "/" "fcgi://%s/" timeout=300 flushpackets=on
     <Location "/">
         CGIPassAuth On
+        ErrorDocument 403 default
     </Location>
     ProxyFCGISetEnvIf "true" OTONO_APP_PORT %d
 %s`, acmePrefix, appGateAddr, port, phpSourceApache("    ", false)) // for the folder that is not sent on

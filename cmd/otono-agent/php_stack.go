@@ -101,7 +101,79 @@ func olsProxySecret(domain string) (string, error) {
 // olsReload gracefully restarts OpenLiteSpeed through systemd. lswsctrl must not be run
 // from the agent directly: the agent has a private /tmp, cannot see /tmp/lshttpd/lshttpd.pid
 // and would start a second server that shares 127.0.0.1:8088 with stale configuration.
-func olsReload() (string, error) { return runFor(60*time.Second, "systemctl", "reload", olsUnit) }
+//
+// Detached lsphp processes outlive the reload with the settings they started with, so a site whose
+// process settings changed also needs lsphpRestart, after the reload.
+func olsReload() (string, error) {
+	out, err := runFor(60*time.Second, "systemctl", "reload", olsUnit)
+	if err != nil {
+		return out, err
+	}
+	lsphpSeen.Lock()
+	defer lsphpSeen.Unlock()
+	now := lsphpSettings(filepath.Join(phprt.LSWSRoot, "conf/vhosts"), olsScanBase)
+	if lsphpChanged(lsphpSeen.sites, now) {
+		if err := lsphpRestart(); err != nil {
+			// The new config is live: an error here would make the caller take it back.
+			log.Printf("ols: PHP keeps its old settings until the next reload: %v", err)
+			return out, nil
+		}
+	}
+	lsphpSeen.sites = now
+	return out, nil
+}
+
+// lsphpSeen holds what the running lsphp processes were started with; nil after a start of the agent.
+var lsphpSeen struct {
+	sync.Mutex
+	sites map[string]string
+}
+
+// lsphpRestart is LiteSpeed's trigger for detached lsphp processes: it looks at the file's time every few seconds
+// and replaces the older processes, within about 20 seconds; a running request ends first. The file stays.
+func lsphpRestart() error {
+	// A new file each time: its time is now, and a link in its place is not followed.
+	return writeFileAtomic(filepath.Join(phprt.LSWSRoot, "admin/tmp/.lsphp_restart.txt"), nil, 0644)
+}
+
+// lsphpSettings returns, per site's vhost folder, what its lsphp processes read only at their start.
+func lsphpSettings(vhosts, scanBase string) map[string]string {
+	sites := map[string]string{}
+	files, _ := filepath.Glob(filepath.Join(vhosts, "otono-*", "vhconf.conf"))
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		name := filepath.Base(filepath.Dir(file))
+		_, rest, ok := strings.Cut(string(data), "\nextprocessor otono-php-")
+		if !ok {
+			continue
+		}
+		settings, _, _ := strings.Cut(rest, "\n}")
+		// The site's choice of extensions: one link per ini file.
+		links, _ := os.ReadDir(filepath.Join(scanBase, strings.TrimPrefix(name, "otono-"), "php.d"))
+		for _, link := range links {
+			settings += "\n" + link.Name()
+		}
+		sites[name] = settings
+	}
+	return sites
+}
+
+// lsphpChanged says whether a site that was there before has other settings now. A new or removed site does
+// not restart the PHP of all the others. Unknown (nil) counts as changed.
+func lsphpChanged(before, now map[string]string) bool {
+	if before == nil {
+		return true
+	}
+	for name, settings := range now {
+		if old, known := before[name]; known && old != settings {
+			return true
+		}
+	}
+	return false
+}
 
 func olsRunning() bool {
 	_, err := runFor(15*time.Second, "systemctl", "is-active", "--quiet", olsUnit)
@@ -386,6 +458,38 @@ func installExtraExtensions(rt phprt.Runtime) string {
 	return installExtensions(rt, func(string) bool { return true })
 }
 
+// installSameExtensions gives LiteSpeed's PHP the extensions that PHP-FPM of the same version has: a shop
+// that needs intl, soap or zip stops working after a switch without them.
+func installSameExtensions(rt phprt.Runtime) string {
+	fpm, err := phprt.Get(rt.Version, phprt.FPM)
+	if err != nil || !fileExists(fpm.CLI) {
+		return ""
+	}
+	have, now := phpModuleNames(fpm.CLI), phpModuleNames(rt.CLI)
+	return installExtensions(rt, func(pkg string) bool {
+		name := phpPackageModule(strings.TrimPrefix(pkg, rt.PkgPrefix))
+		return have[name] && !now[name]
+	})
+}
+
+// phpPackageModule is the name php -m prints for the extension of a package.
+func phpPackageModule(name string) string {
+	name = strings.TrimPrefix(name, "pecl-")
+	if name == "ioncube" {
+		return "ioncube loader"
+	}
+	return name
+}
+
+func phpModuleNames(cli string) map[string]bool {
+	out, _ := runFor(time.Minute, cli, "-m")
+	names := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		names[strings.ToLower(strings.TrimSpace(line))] = true
+	}
+	return names
+}
+
 // installExtensions is installExtraExtensions for the packages wanted accepts.
 func installExtensions(rt phprt.Runtime, wanted func(pkg string) bool) string {
 	// Only the runtime's own repository: a same-named package elsewhere is not taken.
@@ -516,8 +620,8 @@ func availableRuntimes() map[string][]string {
 }
 
 // installRuntime installs one PHP runtime through dnfGuarded and checks that it starts.
-// withExtras adds phpExtraCandidates; a web stack switch passes false, since the extensions'
-// downloads would hold the switch's downtime open (they can be added on the Software page).
+// withExtras adds phpExtraCandidates; a web stack switch passes false and adds only the extensions the
+// sites have now (installSameExtensions): the downloads of all would make it take much longer.
 func installRuntime(rt phprt.Runtime, withExtras bool) ([]string, error) {
 	if rt.System {
 		return nil, errors.New("PHP 8.3 (PHP-FPM) is the system PHP and is always installed")
@@ -701,6 +805,8 @@ type olsSite struct {
 	WAF string
 	// PHP is the site's own PHP options (php_site.go), for lsphp; empty for the defaults.
 	PHP phpSiteOpts
+	// PageCache: an .htaccess leads visitors to the files of a WordPress cache plugin (olsCachedPages).
+	PageCache bool
 	// batch is set when several sites are applied with one reload (ols_batch.go).
 	batch *olsBatch
 }
@@ -1295,7 +1401,10 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	}
 	// /tmp/lshttpd is OpenLiteSpeed's own socket directory, created at start (PrivateTmp=false).
 	fmt.Fprintf(&b, "extprocessor %s {\n  type                    lsapi\n  address                 uds://tmp/lshttpd/otono-%s.sock\n", backend, site.Safe)
-	fmt.Fprintf(&b, "  maxConns                %d\n  env                     PHP_LSAPI_CHILDREN=%d\n  env                     LSAPI_AVOID_FORK=200M\n", children, children)
+	// Idle workers end after 10 seconds, as in the PHP-FPM pools. LSAPI_AVOID_FORK, the vendor's example, keeps
+	// each worker a site ever needed for 5 minutes: seven shops filled a server of 4 GB until it stood still.
+	// The parent, which holds the opcode cache, ends after an hour without a request: also that of a removed site.
+	fmt.Fprintf(&b, "  maxConns                %d\n  env                     PHP_LSAPI_CHILDREN=%d\n  env                     LSAPI_MAX_IDLE=10\n  env                     LSAPI_PGRP_MAX_IDLE=3600\n", children, children)
 	if scan := olsScanDir(site.Safe); fileExists(scan) {
 		fmt.Fprintf(&b, "  env                     PHP_INI_SCAN_DIR=%s\n", scan)
 	}
@@ -1303,7 +1412,9 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	fmt.Fprintf(&b, "  path                    %s\n", rt.Binary)
 	b.WriteString("  backlog                 100\n  instances               1\n")
 	fmt.Fprintf(&b, "  extUser                 %s\n  extGroup                %s\n", site.User, site.User)
-	b.WriteString("  runOnStartUp            0\n  memSoftLimit            2047M\n  memHardLimit            2047M\n  procSoftLimit           400\n  procHardLimit           500\n}\n\n")
+	// 3, "detached": otherwise each of OpenLiteSpeed's workers (one per CPU) starts PHP of its own for the site,
+	// so that a server with 4 of them had 4 times the processes asked for, and 4 opcode caches per site.
+	b.WriteString("  runOnStartUp            3\n  memSoftLimit            2047M\n  memHardLimit            2047M\n  procSoftLimit           400\n  procHardLimit           500\n}\n\n")
 	b.WriteString("scripthandler  {\n" + refused + "\n  add                     lsapi:" + backend + " php\n" + phpHandler + "}\n\n")
 	b.WriteString("phpIniOverride  {\n")
 	// The account's ~/tmp, not the shared /tmp (see siteApply).

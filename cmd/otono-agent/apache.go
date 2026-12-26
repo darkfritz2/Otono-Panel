@@ -68,6 +68,13 @@ func htaccessOptions() string {
 	return "Indexes,SymLinksIfOwnerMatch,MultiViews,IncludesNOEXEC,Includes,ExecCGI"
 }
 
+// followSymLinks lets .htaccess say FollowSymLinks, as the files of Joomla, Drupal, Magento and OpenCart do. It
+// turns Apache's owner check of links off, so it counts only while our module, which checks the owner
+// itself, is loaded (apache_owner.go): Apache decides that at each start.
+func followSymLinks(options string) string {
+	return "        <IfModule otono_links_module>\n            AllowOverride AuthConfig Indexes Limit Options=" + options + ",FollowSymLinks\n        </IfModule>\n"
+}
+
 // htaccessDirectives are the FileInfo directives an account's .htaccess may use.
 const htaccessDirectives = "RewriteEngine RewriteBase RewriteCond RewriteRule RewriteOptions Redirect RedirectMatch RedirectPermanent RedirectTemp ErrorDocument Header RequestHeader SetEnv UnsetEnv SetEnvIf SetEnvIfNoCase SetEnvIfExpr BrowserMatch BrowserMatchNoCase AddType RemoveType ForceType AddCharset AddDefaultCharset AddEncoding AddLanguage DefaultLanguage LanguagePriority ForceLanguagePriority AddOutputFilterByType AcceptPathInfo FileETag Substitute SetOutputFilter AddOutputFilter RemoveOutputFilter SetHandler AddHandler RemoveHandler"
 

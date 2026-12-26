@@ -71,7 +71,7 @@ package_list() {
   PACKAGES=(
     curl jq tar rsync openssl ca-certificates policycoreutils policycoreutils-python-utils
     mariadb-server
-    httpd mod_ssl nginx-filesystem php php-fpm php-cli php-mysqlnd php-mbstring php-gd php-xml php-zip php-json php-opcache php-intl php-bcmath
+    httpd mod_ssl nginx-filesystem php php-fpm php-cli php-mysqlnd php-mbstring php-gd php-xml php-zip php-json php-opcache php-intl php-bcmath php-soap php-sodium
     postfix
     bind-utils rclone certbot nfs-utils
     firewalld

@@ -609,11 +609,12 @@ func phptraceInstall(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	if handler == phprt.LSPHP {
-		// shortcut: lsphp processes started before the restart keep running without Excimer
-		// until LiteSpeed recycles them (idle timeout); a deep trace says so if it finds none.
 		if s := currentStack(); s == "lsws" || s == "openlitespeed" {
 			if out, err := olsReload(); err != nil {
 				return nil, fmt.Errorf("restart LiteSpeed: %s", lastLines(out, 2))
+			}
+			if err := lsphpRestart(); err != nil {
+				return nil, err
 			}
 		}
 	} else if err := restartAccountFPMs(rt); err != nil {

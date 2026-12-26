@@ -345,6 +345,7 @@ func fileRename(payload map[string]any) (map[string]any, error) {
 	if err := fileUserCmd(payload, home, 5*time.Minute, "rename", "/usr/bin/mv", "-T", "--", abs, target); err != nil {
 		return nil, err
 	}
+	webLabelMoved(str(payload, "username"), home, target)
 	return map[string]any{"renamed": true, "path": strings.TrimPrefix(target, home+"/")}, nil
 }
 
@@ -375,6 +376,7 @@ func fileCopy(payload map[string]any) (map[string]any, error) {
 	if err := fileUserCmd(payload, home, 10*time.Minute, "copy", "/usr/bin/cp", "-a", "-T", "--", abs, target); err != nil {
 		return nil, err
 	}
+	webLabelMoved(str(payload, "username"), home, target)
 	return map[string]any{"copied": true}, nil
 }
 

@@ -114,6 +114,14 @@ func TestOLSAccessLikeApache(t *testing.T) {
 		{"anyof-empty", "", "<RequireAny>\n</RequireAny>\n", true},
 		{"all-unclosed", "", "<RequireAll>\nRequire all denied\n", true},
 		{"all-unclosed-pw", "", login + "<RequireAll>\nRequire valid-user\n</RequireAll\n", true},
+		{"version-denied", "", "<IfVersion < 2.4>\norder allow,deny\ndeny from all\n</IfVersion>\n<IfVersion >= 2.4>\nRequire all denied\n</IfVersion>\n", false},
+		{"version-open", "Require all denied\n", "<IfVersion < 2.4>\nDeny from all\n</IfVersion>\n<IfVersion >= 2.4>\nRequire all granted\n</IfVersion>\n", false},
+		{"version-equal", "", "<IfVersion = 2.4>\nRequire all denied\n</IfVersion>\n", false},
+		{"version-less-equal", "", "<IfVersion <= 2.4>\nRequire all denied\n</IfVersion>\n", false},
+		{"files-lookahead", "", "<FilesMatch \"^(?!x).*$|^y{2}$\">\nRequire all denied\n</FilesMatch>\n", false},
+		{"files-repeat", "", "<FilesMatch \"^[a-z]{1}\\.html$\">\nRequire all denied\n</FilesMatch>\n", false},
+		{"files-range", "", "<FilesMatch \"^[a-z]{1,30}\\.html$\">\nRequire all denied\n</FilesMatch>\n", false},
+		{"files-lookback", "", "<FilesMatch \"(?<!y)\\.html$\">\nRequire all denied\n</FilesMatch>\n", false},
 		{"files-unclosed", "", "<Files x.html>\nRequire all denied\n", true},
 	}
 	base := filepath.Join(site.Root, "zz-access")
@@ -165,10 +173,10 @@ func TestOLSAccessLikeApache(t *testing.T) {
 
 	const port = "18099"
 	conf := "ServerRoot /etc/httpd\nListen 127.0.0.1:" + port + "\nServerName zz\nPidFile " + apacheRoot + "/pid\nErrorLog " + apacheRoot + "/log\nUser nobody\nGroup nobody\n"
-	for _, m := range []string{"mpm_event", "unixd", "authn_core", "authn_file", "authz_core", "authz_host", "authz_user", "auth_basic", "access_compat", "mime"} {
+	for _, m := range []string{"mpm_event", "unixd", "authn_core", "authn_file", "authz_core", "authz_host", "authz_user", "auth_basic", "access_compat", "version", "mime"} {
 		conf += "LoadModule " + m + "_module modules/mod_" + m + ".so\n"
 	}
-	conf += "TypesConfig /etc/mime.types\nDocumentRoot " + apacheRoot + "\n<Directory " + apacheRoot + ">\nAllowOverride All\nRequire all granted\n</Directory>\n"
+	conf += "TypesConfig /etc/mime.types\nDocumentRoot " + apacheRoot + "\n<Directory />\nAllowOverride None\n</Directory>\n<Directory " + apacheRoot + ">\nAllowOverride All\nRequire all granted\n</Directory>\n"
 	if err := os.WriteFile(filepath.Join(apacheRoot, "conf"), []byte(conf), 0600); err != nil {
 		t.Fatal(err)
 	}

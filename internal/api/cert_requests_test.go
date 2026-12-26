@@ -134,3 +134,23 @@ func TestACMEAuthorityInput(t *testing.T) {
 		}
 	}
 }
+
+// An imported certificate goes to the sites it covers, not only to the account's main domain.
+func TestCertificateSites(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	leaf := (*testCA)(nil).sign(t, key, "shop.test", []string{"shop.test", "*.main.test"}, now, now.Add(time.Hour))
+	text := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))
+	served := []string{"main.test", "shop.test", "app.main.test"}
+	if got, err := certificateSites(text, served); err != nil || !slices.Equal(got, served[1:]) {
+		t.Errorf("%q, %v", got, err)
+	}
+	for _, c := range []struct{ text, site string }{{text, "main.test"}, {"", "shop.test"}, {"-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n", "shop.test"}} {
+		if got, err := certificateSites(c.text, []string{c.site}); err == nil {
+			t.Errorf("%s: %q accepted for %q", c.site, c.text, got)
+		}
+	}
+}

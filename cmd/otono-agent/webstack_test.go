@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -216,6 +217,58 @@ func TestProbeBroken(t *testing.T) {
 		if got := probeBroken(c.before, c.after); got != c.want {
 			t.Errorf("%d to %d: broken %v, want %v", c.before, c.after, got, c.want)
 		}
+	}
+}
+
+func TestNginxHTTP2(t *testing.T) {
+	conf := nginxStackConfig("/c.crt", "/c.key", true, "")
+	for version, want := range map[string]string{"nginx version: nginx/1.26.3\n": "\nhttp2 on;\nserver {\n", "nginx version: nginx/1.25.1\n": "\nhttp2 on;\n",
+		"nginx version: nginx/1.20.1\n": "listen 443 ssl http2 default_server;"} {
+		if got := nginxHTTP2(conf, version); strings.Count(got, want) != 1 || strings.Count(got, "http2") != 1 {
+			t.Errorf("%s:\n%s", version, got)
+		}
+	}
+	if nginxHTTP2(conf, "") != conf {
+		t.Error("no version: changed")
+	}
+}
+
+// An empty site that was refused before may answer an error after; one with a front page may not.
+func TestProbeEmptySite(t *testing.T) {
+	empty, full := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(full, "index.php"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		root          string
+		before, after int
+		want          bool
+	}{{empty, 403, 500, false}, {empty, 404, 500, false}, {empty, 200, 500, true}, {empty, 401, 500, true}, {empty, 403, -1, true}, {full, 403, 500, true}, {"", 403, 500, true}} {
+		if got := (stackProbe{root: c.root}).brokenBy(c.before, c.after); got != c.want {
+			t.Errorf("%d to %d: broken %v, want %v", c.before, c.after, got, c.want)
+		}
+	}
+}
+
+// A page that redirects to itself is no answer; one that sets a cookie first, or goes elsewhere, is.
+func TestProbeLoop(t *testing.T) {
+	for _, c := range []struct {
+		to, cookie string
+		want       int
+	}{{"https://a.test/", "", 508}, {"/", "", 508}, {"https://a.test/", "seen=1", 301}, {"https://www.a.test/", "", 301}, {"http://a.test/", "", 301}, {"/login", "", 301}, {"", "", 200}} {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if c.cookie != "" {
+				w.Header().Set("Set-Cookie", c.cookie)
+			}
+			if c.to != "" {
+				w.Header().Set("Location", c.to)
+				w.WriteHeader(301)
+			}
+		}))
+		if got := (stackProbe{addr: server.Listener.Addr().String(), host: "a.test", path: "/", tls: true}).status(); got != c.want {
+			t.Errorf("%q: %d, want %d", c.to, got, c.want)
+		}
+		server.Close()
 	}
 }
 

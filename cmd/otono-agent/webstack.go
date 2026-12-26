@@ -33,6 +33,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -238,7 +239,7 @@ func apacheStackConfig(stack string) string {
 			webmail = false
 		}
 	}
-	b += "Listen 80\n"
+	b += "Listen 80\n<IfModule http2_module>\n    Protocols h2 http/1.1\n</IfModule>\n"
 	if webmail && webmailCrt != "" {
 		b += "Listen " + webmailPort + " https\n"
 	} else if webmail {
@@ -470,8 +471,8 @@ const nginxCatchAllName = "otono-catchall.invalid"
 // client), and 8008 listens on 127.0.0.1 only. A client's own header never gets through:
 // every NGINX server that proxies there sets X-Forwarded-Proto $scheme, and OpenLiteSpeed
 // overwrites it with the real scheme, except for a request from the server's own address.
-// shortcut: a local account process can reach 8008 and claim https (same trust as remoteip);
-// RewriteCond %{HTTPS} still reads off (mod_ssl's variable, not the env), use %{ENV:HTTPS}.
+// shortcut: a local account process can reach 8008 and claim https (same trust as remoteip).
+// RewriteCond %{HTTPS} asks Apache itself, not the environment: our module answers it (apache_owner/).
 const proxyHTTPSEnv = "<IfModule setenvif_module>\n" +
 	"    SetEnvIfExpr \"(%{CONN_REMOTE_ADDR} -ipmatch '127.0.0.0/8' || %{CONN_REMOTE_ADDR} -ipmatch '::1/128') && req('X-Forwarded-Proto') == 'https'\" HTTPS=on\n" +
 	"</IfModule>\n"
@@ -479,6 +480,19 @@ const proxyHTTPSEnv = "<IfModule setenvif_module>\n" +
 // nginxNamesHash: with the default bucket nginx -t fails on a name of about 47 characters or more,
 // which "www." makes more likely.
 const nginxNamesHash = "server_names_hash_bucket_size 256;\n"
+
+// nginxHTTP2 turns HTTP/2 on for every TLS server: with "http2 on" since NGINX 1.25.1, before that on the
+// address, which the default server sets for all. version is what nginx -v prints.
+func nginxHTTP2(config, version string) string {
+	m := regexp.MustCompile(`nginx/(\d+)\.(\d+)\.(\d+)`).FindStringSubmatch(version)
+	if m == nil {
+		return config
+	}
+	if slices.Compare([]int{atoiOr(m[1]), atoiOr(m[2]), atoiOr(m[3])}, []int{1, 25, 1}) < 0 {
+		return strings.Replace(config, "listen 443 ssl default_server;", "listen 443 ssl http2 default_server;", 1)
+	}
+	return strings.Replace(config, "server {\n", "http2 on;\nserver {\n", 1)
+}
 
 var nginxNamesHashRE = regexp.MustCompile(`(?m)^\s*server_names_hash_bucket_size\s`)
 
@@ -541,6 +555,8 @@ func ensureNginxStack() (bool, error) {
 	if nginxNamesHashRE.Match(mustRead(nginxConf)) {
 		want = strings.Replace(want, nginxNamesHash, "", 1) // set twice, NGINX refuses its config
 	}
+	version, _ := exec.Command("nginx", "-v").CombinedOutput()
+	want = nginxHTTP2(want, string(version))
 	stackConfMu.Lock()
 	defer stackConfMu.Unlock()
 	old, oldErr := os.ReadFile(nginxStackConf)
@@ -550,10 +566,17 @@ func ensureNginxStack() (bool, error) {
 			legacy[path] = raw
 		}
 	}
-	if oldErr == nil && string(old) == want && len(legacy) == 0 {
+	tuned, err := nginxFirstTuning()
+	if err != nil {
+		return false, err
+	}
+	if oldErr == nil && string(old) == want && len(legacy) == 0 && !tuned {
 		return false, nil
 	}
 	restore := func() {
+		if tuned {
+			_ = os.Remove(nginxTuningConf)
+		}
 		if oldErr == nil {
 			_ = writeFileSynced(nginxStackConf, old, 0644)
 		} else {
@@ -825,9 +848,22 @@ func webStack(payload map[string]any) (map[string]any, error) {
 type stackProbe struct {
 	name, addr, host, path string
 	tls                    bool
+	root                   string // the site's folder
 }
 
-// status returns the HTTP status of the probe, or -1 when there is no answer.
+// brokenBy tells whether the switch broke this address. A site without a front page that was refused (403) or
+// missing (404) before had nothing to break: an empty subdomain folder inside a WordPress folder is a 403
+// on LiteSpeed and, by the rewrite rules of the folder above, a 500 on Apache.
+func (p stackProbe) brokenBy(before, after int) bool {
+	if after >= 500 && (before == 403 || before == 404) && p.root != "" &&
+		!fileExists(filepath.Join(p.root, "index.php")) && !fileExists(filepath.Join(p.root, "index.html")) && !fileExists(filepath.Join(p.root, "index.htm")) {
+		return false
+	}
+	return probeBroken(before, after)
+}
+
+// status returns the HTTP status of the probe, -1 when there is no answer, or 508 for a page that
+// redirects to itself: a site that takes every request for plain HTTP ("RewriteCond %{HTTPS} off").
 func (p stackProbe) status() int {
 	client := &http.Client{Timeout: 15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -846,6 +882,13 @@ func (p stackProbe) status() int {
 		return -1
 	}
 	resp.Body.Close()
+	if resp.StatusCode/100 == 3 && len(resp.Header["Set-Cookie"]) == 0 { // with a cookie the second answer may be another
+		if page, err := url.Parse(scheme + "://" + p.host + p.path); err == nil {
+			if to, err := page.Parse(resp.Header.Get("Location")); err == nil && to.String() == page.String() {
+				return http.StatusLoopDetected
+			}
+		}
+	}
 	return resp.StatusCode
 }
 
@@ -885,9 +928,13 @@ func stackProbes(sites []map[string]any) []stackProbe {
 		if addr == "" {
 			addr = "127.0.0.1"
 		}
-		probes = append(probes, stackProbe{name: domain, addr: net.JoinHostPort(addr, "80"), host: domain, path: "/"})
+		root := ""
+		if str(site, "redirectTo") == "" {
+			root = str(site, "documentRoot")
+		}
+		probes = append(probes, stackProbe{name: domain, addr: net.JoinHostPort(addr, "80"), host: domain, path: "/", root: root})
 		if fileExists(filepath.Join("/etc/otono/ssl", domain+".crt")) {
-			probes = append(probes, stackProbe{name: domain + " (TLS)", addr: net.JoinHostPort(addr, "443"), host: domain, path: "/", tls: true})
+			probes = append(probes, stackProbe{name: domain + " (TLS)", addr: net.JoinHostPort(addr, "443"), host: domain, path: "/", tls: true, root: root})
 		}
 	}
 	return probes
@@ -985,14 +1032,16 @@ func olsStackReady(sites []map[string]any) ([]string, error) {
 		if err != nil {
 			return notes, err
 		}
-		if fileExists(rt.Binary) {
-			continue
+		if !fileExists(rt.Binary) {
+			stackStep("installing lsphp %s", version)
+			if _, err := installRuntime(rt, false); err != nil {
+				return notes, fmt.Errorf("install lsphp %s for %s: %w", version, str(site, "domain"), err)
+			}
+			notes = append(notes, "installed lsphp "+version)
 		}
-		stackStep("installing lsphp %s", version)
-		if _, err := installRuntime(rt, false); err != nil {
-			return notes, fmt.Errorf("install lsphp %s for %s: %w", version, str(site, "domain"), err)
+		if note := installSameExtensions(rt); note != "" {
+			notes = append(notes, note)
 		}
-		notes = append(notes, "installed lsphp "+version)
 	}
 	_, _ = runFor(time.Minute, "systemctl", "unmask", olsUnit) // masked by an earlier switch
 	if lswsInstalled() {
@@ -1160,8 +1209,7 @@ func switchWebStack(target string, sites []map[string]any) (notes []string, err 
 	if err := startStack(target); err != nil {
 		return rollback(err)
 	}
-	// Differences that are not a failure (probeBroken) are reported: 403 instead of 404, a
-	// redirect that tests %{HTTPS}.
+	// Differences that are not a failure (probeBroken) are reported, such as 403 instead of 404.
 	stackStep("checking that every site answers as before")
 	var broken, differed []string
 	compared, sitesCompared := 0, 0
@@ -1173,7 +1221,7 @@ func switchWebStack(target string, sites []map[string]any) (notes []string, err 
 			continue
 		} // nothing working to compare with
 		after := p.status()
-		for probeBroken(before[i], after) && time.Now().Before(settled) {
+		for p.brokenBy(before[i], after) && time.Now().Before(settled) {
 			time.Sleep(time.Second)
 			after = p.status()
 		}
@@ -1182,10 +1230,12 @@ func switchWebStack(target string, sites []map[string]any) (notes []string, err 
 			sitesCompared++
 		}
 		switch {
-		case probeBroken(before[i], after):
+		case p.brokenBy(before[i], after):
 			hint := ""
 			if after == 403 {
 				hint = " (the new web server may not read its files, or refuses a folder listing)"
+			} else if after == http.StatusLoopDetected {
+				hint = " (it redirects to itself without end)"
 			}
 			broken = append(broken, fmt.Sprintf("%s answered %d, before %d%s", p.name, after, before[i], hint))
 		case after != before[i]:
@@ -1232,6 +1282,7 @@ func startStack(stack string) error {
 		}
 		return nil
 	}
+	litespeedLimits()
 	// Behind NGINX, sites still on the OpenLiteSpeed engine keep it (127.0.0.1:8088).
 	legacyOLS := stack == "nginx_apache" && olsInstalled() && len(olsSites()) > 0
 	if stack != "openlitespeed" && olsInstalled() && !legacyOLS {

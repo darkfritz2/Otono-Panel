@@ -499,18 +499,20 @@ func lswsStackReady(sites []map[string]any) ([]string, error) {
 		if err != nil {
 			return notes, err
 		}
-		if fileExists(rt.Binary) {
-			continue
-		}
 		if !litespeedEnabled() {
 			if err := enableLiteSpeed(); err != nil {
 				return notes, fmt.Errorf("LiteSpeed repository: %w", err)
 			}
 		}
-		if _, err := installRuntime(rt, false); err != nil {
-			return notes, fmt.Errorf("install lsphp %s for %s: %w", version, str(site, "domain"), err)
+		if !fileExists(rt.Binary) {
+			if _, err := installRuntime(rt, false); err != nil {
+				return notes, fmt.Errorf("install lsphp %s for %s: %w", version, str(site, "domain"), err)
+			}
+			notes = append(notes, "installed lsphp "+version)
 		}
-		notes = append(notes, "installed lsphp "+version)
+		if note := installSameExtensions(rt); note != "" {
+			notes = append(notes, note)
+		}
 	}
 	if err := lswsRefreshHandlers(); err != nil {
 		return notes, err
@@ -759,10 +761,29 @@ func litespeedGone(limit time.Duration) bool {
 	}
 }
 
+// litespeedLimits keeps LiteSpeed and its PHP processes to 80% of the memory. They are not in the accounts' own
+// slices, and a server without swap whose memory is full does not answer any more, not even over ssh. At the
+// limit the kernel ends one of these processes; OOMPolicy: systemd must not stop the web server for it.
+func litespeedLimits() {
+	const file, text = "/etc/systemd/system/" + olsUnit + ".service.d/otono.conf", "[Service]\nMemoryMax=80%\nOOMPolicy=continue\n"
+	err := os.MkdirAll(filepath.Dir(file), 0755)
+	changed := false
+	if err == nil {
+		changed, err = writeFileIfChanged(file, []byte(text), 0644)
+	}
+	if err != nil {
+		log.Printf("memory limit of LiteSpeed: %v", err)
+	} else if changed {
+		_, _ = runFor(time.Minute, "systemctl", "daemon-reload")
+	}
+}
+
 // lswsStop stops LiteSpeed and waits until it is gone. The unit's stop is "lswsctrl
 // delay-stop" with KillMode=none: systemd reports it stopped while the old processes still
 // hold 80/443 for minutes, and Apache then cannot start.
 func lswsStop() {
+	// Detached lsphp processes outlive the server, with their memory: nobody asks them any more.
+	defer func() { _ = exec.Command("pkill", "-x", "lsphp").Run() }()
 	_, _ = runFor(time.Minute, "systemctl", "disable", "--now", olsUnit)
 	// Not "lswsctrl stop" too: it waits up to 15 s for open requests before it kills.
 	_ = exec.Command("pkill", "-x", "wswatch.sh").Run() // would start a killed LiteSpeed again
@@ -939,15 +960,8 @@ func litespeedControl(action string) error {
 		}
 		return nil
 	case "php-restart":
-		// LiteSpeed's trigger for detached lsphp processes: each compares the file's time with
-		// its own start and restarts at its next request. The file stays. Processes that are
-		// not detached restart with LiteSpeed (graceful restart).
-		path := phprt.LSWSRoot + "/admin/tmp/.lsphp_restart.txt"
-		if err := os.WriteFile(path, nil, 0644); err != nil {
-			return err
-		}
-		now := time.Now()
-		return os.Chtimes(path, now, now)
+		// Processes that are not detached restart with LiteSpeed (graceful restart).
+		return lsphpRestart()
 	}
 	return errors.New("unknown action")
 }

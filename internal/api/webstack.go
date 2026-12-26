@@ -126,7 +126,7 @@ func (s *Server) stackPreflight(nodeID int64, target string) map[string]any {
 		result["webdiskAccounts"] = count("SELECT COUNT(DISTINCT w.account_id) FROM webdisk_accounts w JOIN accounts a ON a.id=w.account_id WHERE a.node_id=?", nodeID)
 		result["unavailable"] = []string{"NGINX page cache", "Web Disk",
 			".htaccess access rules it cannot express, such as Require host (a site with one blocks the switch)", "dedicated IP per site (every site answers on all addresses)",
-			"Apache handlers and custom MIME types", "ModSecurity (WAF)", "IP blocker", "custom error pages"}
+			"Apache handlers and custom MIME types", "IP blocker", "custom error pages"}
 	}
 	if target == "lsws" {
 		result["cacheAccounts"] = count("SELECT COUNT(*) FROM accounts WHERE nginx_cache=1 AND node_id=?", nodeID)

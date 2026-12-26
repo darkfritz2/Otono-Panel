@@ -11,6 +11,14 @@
  * /home/<user>/ sends files of the owner of /home/<user>, and files of root that everybody may read.
  * Every other host is left alone.
  *
+ * An address that a link leads out of the home answers only when what is there belongs to the account:
+ * the rule of SymLinksIfOwnerMatch, which an .htaccess with "Options +FollowSymLinks" (Joomla, Drupal,
+ * Magento) turns off.
+ *
+ * Behind NGINX it also tells Apache which requests came in over HTTPS (NGINX says so in X-Forwarded-Proto):
+ * %{HTTPS}, the server port and the redirects Apache writes itself are then those of the visitor's
+ * connection. Without it "RewriteCond %{HTTPS} off" in an .htaccess redirects for ever.
+ *
  * Build: docs/WEB_SERVER.md, "Files of other accounts".
  */
 #include "httpd.h"
@@ -19,10 +27,15 @@
 #include "http_log.h"
 #include "http_protocol.h"
 #include "http_request.h"
+#include "http_ssl.h"
 #include "util_filter.h"
 #include "apr_strings.h"
+#include <stdlib.h>
 
-AP_DECLARE_MODULE(otono_owner); /* filled at the end; also names the module in the log */
+/* Apache has this hook since 2.4.47; an older one still loads the module, without the part about HTTPS. */
+#pragma weak ap_hook_ssl_conn_is_ssl
+
+AP_DECLARE_MODULE(otono_links); /* filled at the end; also names the module in the log */
 
 static ap_filter_rec_t *owner_filter;
 
@@ -39,7 +52,7 @@ static void *merge_config(apr_pool_t *p, void *base, void *add)
 
 static const char *add_folder(cmd_parms *cmd, void *unused, const char *folder)
 {
-    apr_array_header_t *folders = ap_get_module_config(cmd->server->module_config, &otono_owner_module);
+    apr_array_header_t *folders = ap_get_module_config(cmd->server->module_config, &otono_links_module);
     apr_size_t len = strlen(folder);
 
     if (folder[0] != '/' || len < 2 || folder[len - 1] == '/') {
@@ -52,7 +65,7 @@ static const char *add_folder(cmd_parms *cmd, void *unused, const char *folder)
 /* site_home returns the home folder the site's DocumentRoot is in, or NULL. */
 static const char *site_home(request_rec *r)
 {
-    apr_array_header_t *folders = ap_get_module_config(r->server->module_config, &otono_owner_module);
+    apr_array_header_t *folders = ap_get_module_config(r->server->module_config, &otono_links_module);
     const char *root = ap_document_root(r);
     int i;
 
@@ -162,6 +175,71 @@ static int pin_listing_text(request_rec *r)
     return DECLINED;
 }
 
+/*
+ * check_links refuses a path in the home that ends outside of it at something of another user: files,
+ * folders (a listing opens no file) and scripts.
+ */
+static int check_links(request_rec *r)
+{
+    const char *home = site_home(r);
+    apr_size_t len = home ? strlen(home) : 0;
+    apr_finfo_t account, target;
+    char *real, *real_home;
+    int inside;
+
+    if (!home || !r->filename || strncmp(r->filename, home, len) || r->filename[len] != '/'
+        || apr_stat(&target, r->filename, APR_FINFO_USER, r->pool) != APR_SUCCESS) {
+        return DECLINED; /* nothing there: the handler says so */
+    }
+    if (apr_stat(&account, home, APR_FINFO_USER, r->pool) == APR_SUCCESS && target.user == account.user) {
+        return DECLINED;
+    }
+    real = realpath(r->filename, NULL);
+    real_home = realpath(home, NULL);
+    len = real_home ? strlen(real_home) : 0;
+    inside = real && real_home && !strncmp(real, real_home, len) && real[len] == '/';
+    free(real);
+    free(real_home);
+    if (inside) {
+        return DECLINED;
+    }
+    ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
+                  "otono_owner: %s leads to a file or folder of another user: refused", r->filename);
+    return HTTP_FORBIDDEN;
+}
+
+/* Only the server itself is believed: the check asks for the peer, which mod_remoteip leaves alone. */
+#define VISITOR_HTTPS "otono-visitor-https"
+
+static int note_https(request_rec *r)
+{
+    conn_rec *c = r->connection;
+    const char *proto = apr_table_get(r->headers_in, "X-Forwarded-Proto");
+
+    if (proto && !strcmp(proto, "https") && site_home(r)
+        && (!strcmp(c->client_ip, "127.0.0.1") || !strcmp(c->client_ip, "::1"))) {
+        apr_table_setn(c->notes, VISITOR_HTTPS, "1");
+    } else {
+        apr_table_unset(c->notes, VISITOR_HTTPS); /* the next request on a kept connection */
+    }
+    return DECLINED;
+}
+
+static int is_https(conn_rec *c)
+{
+    return apr_table_get(c->notes, VISITOR_HTTPS) ? OK : DECLINED;
+}
+
+static const char *https_scheme(const request_rec *r)
+{
+    return is_https(r->connection) == OK ? "https" : NULL;
+}
+
+static apr_port_t https_port(const request_rec *r)
+{
+    return is_https(r->connection) == OK ? DEFAULT_HTTPS_PORT : 0;
+}
+
 static void register_hooks(apr_pool_t *p)
 {
     /* Before every filter that reads or changes the content (SSI, compression). */
@@ -169,7 +247,15 @@ static void register_hooks(apr_pool_t *p)
     ap_hook_insert_filter(insert_filter, NULL, NULL, APR_HOOK_LAST);
     ap_hook_handler(mark_listing, NULL, NULL, APR_HOOK_REALLY_FIRST);
     ap_hook_translate_name(mark_listing_text, NULL, NULL, APR_HOOK_REALLY_FIRST);
+    ap_hook_fixups(check_links, NULL, NULL, APR_HOOK_REALLY_FIRST);
     ap_hook_fixups(pin_listing_text, NULL, NULL, APR_HOOK_REALLY_LAST);
+    if (ap_hook_ssl_conn_is_ssl) {
+        /* After "RequestHeader unset ... early" (first), with which a front Apache drops a visitor's header. */
+        ap_hook_post_read_request(note_https, NULL, NULL, APR_HOOK_MIDDLE);
+        ap_hook_ssl_conn_is_ssl(is_https, NULL, NULL, APR_HOOK_MIDDLE);
+        ap_hook_http_scheme(https_scheme, NULL, NULL, APR_HOOK_FIRST);
+        ap_hook_default_port(https_port, NULL, NULL, APR_HOOK_FIRST);
+    }
 }
 
 static const command_rec commands[] = {
@@ -177,6 +263,6 @@ static const command_rec commands[] = {
     {NULL}
 };
 
-module AP_MODULE_DECLARE_DATA otono_owner_module = {
+module AP_MODULE_DECLARE_DATA otono_links_module = {
     STANDARD20_MODULE_STUFF, NULL, NULL, create_config, merge_config, commands, register_hooks
 };

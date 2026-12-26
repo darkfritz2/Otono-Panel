@@ -4,7 +4,7 @@
     python3 test.py mod_otono_owner.so [seconds]      as root, on a server with httpd
 
 It uses its own folder and two user ids that no account has, and removes the folder at the end."""
-import http.client, os, shutil, socket, subprocess, sys, tempfile, threading, time
+import glob, http.client, os, shutil, socket, subprocess, sys, tempfile, threading, time
 
 ME, OTHER, SECRET, PORT = 61001, 61002, b"SECRET-OF-THE-OTHER-ACCOUNT", 18099
 module, seconds = os.path.abspath(sys.argv[1]), float(sys.argv[2]) if len(sys.argv) > 2 else 12
@@ -40,15 +40,33 @@ put(web + "/list3/.htaccess", b"Options +Indexes\nReadmeName README.html\n<Files
 put(web + "/list3/README.html", SECRET, OTHER)
 put(web + "/race/.htaccess", b"Options +Indexes\nHeaderName /a\n<Files a>\nForceType text/plain\n</Files>\n", ME)
 put(web + "/.htaccess", b"<Files a>\nForceType text/plain\n</Files>\n", ME)
+put(web + "/https/.htaccess", b"RewriteEngine On\nRewriteCond %{HTTPS} off\nRewriteRule ^a$ https://%{HTTP_HOST}/https/a [R=301,L]\nRewriteCond %{SERVER_PORT} !=443\nRewriteRule ^b$ - [G]\nRewriteRule ^(a|b)$ /own.txt [L]\n", ME)
+put(web + "/https/dir/x", b"x", ME)
+put(base + "/plain/https/.htaccess", b"RewriteEngine On\nRewriteCond %{HTTPS} on\nRewriteRule ^ - [G]\n", OTHER)
+put(base + "/plain/https/x", b"x", OTHER)
 put(base + "/plain/foreign.txt", b"plain host", OTHER)
 put(base + "/hidden.txt", SECRET, 0, 0o640)
 os.link(base + "/hidden.txt", web + "/hidden.txt")
 os.chown(base + "/hidden.txt", 0, int(subprocess.check_output(["id", "-g", "apache"])))
-for d, uid in ((base + "/home/me", ME), (web, ME), (web + "/err", ME), *((web + d, ME) for d in ("/list", "/list2", "/list3", "/race")), (base + "/home/other", OTHER), (other, OTHER)):
+# Links that FollowSymLinks follows whoever owns their target.
+put(web + "/links/.htaccess", b"Options FollowSymLinks Indexes\n", ME)
+put(other + "/own/.htaccess", b"Options -FollowSymLinks +SymLinksIfOwnerMatch\n", OTHER)
+put(other + "/own/listed.txt", b"x", OTHER)
+put(base + "/etc/listed.txt", b"root-text", 0)
+put(base + "/home/me/private/own.txt", b"own", ME)
+put(base + "/outside/own.txt", b"own", ME)
+for name, target in (("file.txt", other + "/secret.txt"), ("dir", other + "/own"), ("rootdir", base + "/etc"), ("rootfile.txt", base + "/etc/listed.txt"), ("mine.txt", "../own.txt"), ("private", base + "/home/me/private"), ("outside.txt", base + "/outside/own.txt"), ("script.php", other + "/secret.txt"), ("rooted.txt", "../root.txt")):
+    os.symlink(target, web + "/links/" + name)
+    os.lchown(web + "/links/" + name, ME, ME)
+os.chown(base + "/home/me/private", ME, ME)
+os.chown(other + "/own", OTHER, OTHER)
+for d, uid in ((base + "/home/me", ME), (web, ME), (web + "/err", ME), *((web + d, ME) for d in ("/list", "/list2", "/list3", "/race", "/links")), (base + "/home/other", OTHER), (other, OTHER)):
     os.chown(d, uid, uid)
 
+# Without the module the server has installed: it would be tested instead of the new one.
+stock = "\n".join("Include " + f for f in sorted(glob.glob("/etc/httpd/conf.modules.d/*.conf")) if "otono-owner" not in f)
 conf = f"""ServerRoot /etc/httpd
-Include conf.modules.d/*.conf
+{stock}
 Listen 127.0.0.1:{PORT}
 User apache
 Group apache
@@ -67,6 +85,7 @@ EnableSendfile on
     DocumentRoot {web}
     <Directory {web}>
         Options +SymLinksIfOwnerMatch +IncludesNOEXEC
+        DirectoryIndex disabled
         AllowOverride All
         Require all granted
     </Directory>
@@ -75,6 +94,7 @@ EnableSendfile on
     ServerName plain.test
     DocumentRoot {base}/plain
     <Directory {base}/plain>
+        AllowOverride All
         Require all granted
     </Directory>
 </VirtualHost>
@@ -91,7 +111,7 @@ def get(path, host="site.test", headers={}, method="GET"):
 
 
 def start(with_module):
-    text = conf + (f"LoadModule otono_owner_module {module}\nOtonoOwnerCheck {base}/home\n" if with_module else "")
+    text = conf + (f"LoadModule otono_links_module {module}\nOtonoOwnerCheck {base}/home\n" if with_module else "")
     with open(base + "/httpd.conf", "w") as f:
         f.write(text)
     p = subprocess.Popen(["httpd", "-f", base + "/httpd.conf", "-DFOREGROUND"])
@@ -162,6 +182,20 @@ try:
         p = start(with_module)
         try:
             check("own file", get("/own.txt"), (200, b"own"))
+            tls = {"X-Forwarded-Proto": "https"}
+            check("HTTPS of the visitor", (get("/https/a", headers=tls)[0], get("/https/b", headers=tls)[0]), (200, 200) if with_module else (301, 410))
+            check("no HTTPS", (get("/https/a")[0], get("/https/b")[0], get("/https/a", headers={"X-Forwarded-Proto": "http"})[0]), (301, 410, 301))
+            check("Apache's own redirect", b'"https://site.test/https/dir/"' in get("/https/dir", headers=tls)[1], with_module)
+            check("HTTPS on a host outside the homes", get("/https/x", "plain.test", tls), (200, b"x"))
+            c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=20)
+            kept = []
+            for headers in (tls, {}, tls):
+                c.request("GET", "/https/b", headers={"Host": "site.test", **headers})
+                r = c.getresponse()
+                r.read()
+                kept.append(r.status)
+            c.close()
+            check("each request of a kept connection", kept, [200, 410, 200] if with_module else [410, 410, 410])
             check("own file, compressed", get("/own.txt", headers={"Accept-Encoding": "gzip"})[0], 200)
             check("large file", get("/big.bin"), lambda r: r[0] == 200 and len(r[1]) == 40 << 20)
             check("part of a large file", get("/big.bin", headers={"Range": "bytes=5-9"}), (206, b"xxxxx"))
@@ -182,6 +216,12 @@ try:
                 check("listing shows a foreign readme", get("/list3/")[1], lambda b: SECRET in b)
                 check("the foreign file goes out", get("/foreign.txt")[1], SECRET)
                 check("the hidden file goes out", get("/hidden.txt")[1], SECRET)
+            for path in ("/links/mine.txt", "/links/private/own.txt", "/links/outside.txt"):
+                check("own link " + path, get(path), (200, b"own"))
+            check("own link to a file of root in the home", get("/links/rooted.txt"), (200, b"root"))
+            for path in ("/links/file.txt", "/links/dir/", "/links/dir/listed.txt", "/links/rootdir/", "/links/rootdir/listed.txt", "/links/rootfile.txt", "/links/script.php"):
+                check("foreign link " + path, get(path)[0], 403 if with_module else 200)
+            check("foreign links are not listed", get("/links/")[1], lambda b: b"mine.txt" in b and (b"rootdir" in b) != with_module)
             for path in ("/a", "/race/"):
                 got = race(path)
                 print("    race:", path, got)

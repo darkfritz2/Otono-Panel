@@ -73,7 +73,7 @@ func phpRestart(rt phprt.Runtime) error {
 		if out, err := olsReload(); err != nil {
 			return fmt.Errorf("openlitespeed restart: %s", lastLines(out, 3))
 		}
-		return nil
+		return lsphpRestart()
 	}
 	if out, err := runFor(60*time.Second, "systemctl", "restart", rt.Service); err != nil {
 		return fmt.Errorf("%s restart: %s", rt.Service, lastLines(out, 3))

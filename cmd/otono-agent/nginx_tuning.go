@@ -32,10 +32,22 @@ type nginxSetting struct {
 	unit       string // appended in the config ("m", "s" or "")
 }
 
+// nginxMaxBody: NGINX's own 1 MB would refuse a WordPress theme, a mail attachment or a database import with a
+// 413. Apache's limit is 1 GB, and PHP's own limits decide below that.
+const nginxMaxBody = 1024
+
+// nginxFirstTuning gives a server without saved NGINX settings that limit.
+func nginxFirstTuning() (created bool, err error) {
+	if fileExists(nginxTuningConf) || nginxValueRE("client_max_body_size").Match(mustRead(nginxConf)) {
+		return false, nil
+	}
+	return true, writeFileSynced(nginxTuningConf, fmt.Appendf(nil, "# Otono Panel NGINX settings (generated; edits are overwritten)\nclient_max_body_size %dm;\n", nginxMaxBody), 0644)
+}
+
 var nginxSettings = []nginxSetting{
 	{key: "worker_connections", min: 256, max: 65535, def: 1024, inNginxCfg: true},
 	{key: "keepalive_timeout", min: 0, max: 600, def: 65, inNginxCfg: true},
-	{key: "client_max_body_size", min: 1, max: 10240, def: 1, unit: "m"}, // nginx built-in default
+	{key: "client_max_body_size", min: 1, max: 10240, def: nginxMaxBody, unit: "m"},
 	{key: "proxy_read_timeout", min: 5, max: 3600, def: 60, unit: "s"},
 	{key: "proxy_send_timeout", min: 5, max: 3600, def: 60, unit: "s"},
 	{key: "client_body_timeout", min: 5, max: 3600, def: 60, unit: "s"},

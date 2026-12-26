@@ -1,13 +1,17 @@
 package api
 
 // TLS certificates: AutoSSL settings (admin), and issuing or importing a certificate for
-// an account's main domain.
+// the sites of an account.
 
 import (
+	"crypto/x509"
 	"database/sql"
+	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"otonopanel/v3/internal/autossl"
@@ -269,7 +273,7 @@ func (s *Server) issueCertificate(w http.ResponseWriter, r *http.Request) {
 }
 
 // importCertificate queues the install of a certificate and key the user supplies, for
-// the account's main domain.
+// every site of the account that it covers.
 func (s *Server) importCertificate(w http.ResponseWriter, r *http.Request) {
 	scope, ok := s.accountScope(w, r, "ssl_certificates")
 	if !ok {
@@ -285,25 +289,54 @@ func (s *Server) importCertificate(w http.ResponseWriter, r *http.Request) {
 	if scope != 0 {
 		body.AccountID = scope
 	}
-	var domain string
-	if err := s.Store.DB.QueryRow("SELECT domain FROM accounts WHERE id=?", body.AccountID).Scan(&domain); err != nil {
-		writeError(w, 400, "invalid_account", "Account not found")
-		return
-	}
 	if body.Certificate == "" || body.PrivateKey == "" {
 		writeError(w, 400, "validation_failed", "Certificate and private key are required")
 		return
 	}
-	res, err := s.Store.DB.Exec(`INSERT INTO certificates(account_id,domain,kind,status) VALUES (?,?,'imported','pending')`, body.AccountID, domain)
+	served, err := s.servedDomains(body.AccountID)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	id, _ := res.LastInsertId()
-	if s.queueJob("ssl.install", map[string]any{"certificateId": id, "certificate": body.Certificate, "privateKey": body.PrivateKey}) == 0 {
-		_, _ = s.Store.DB.Exec("DELETE FROM certificates WHERE id=?", id)
-		writeError(w, 500, "internal_error", "Could not queue the job")
+	covered, err := certificateSites(body.Certificate, served)
+	if err != nil {
+		writeError(w, 400, "certificate_refused", err.Error())
 		return
 	}
-	writeJSON(w, 202, map[string]any{"id": id, "domain": domain})
+	var first int64
+	for _, domain := range covered {
+		res, err := s.Store.DB.Exec(`INSERT INTO certificates(account_id,domain,kind,status) VALUES (?,?,'imported','pending')`, body.AccountID, domain)
+		if err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		id, _ := res.LastInsertId()
+		if s.queueJob("ssl.install", map[string]any{"certificateId": id, "certificate": body.Certificate, "privateKey": body.PrivateKey}) == 0 {
+			_, _ = s.Store.DB.Exec("DELETE FROM certificates WHERE id=?", id)
+			writeError(w, 500, "internal_error", "Could not queue the job")
+			return
+		}
+		if first == 0 {
+			first = id
+		}
+	}
+	writeJSON(w, 202, map[string]any{"id": first, "domain": covered[0], "domains": covered})
+}
+
+// certificateSites returns the sites a certificate is for. It comes first in its chain; the agent checks
+// the rest, and the key.
+func certificateSites(chain string, served []string) ([]string, error) {
+	block, _ := pem.Decode([]byte(chain))
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, errors.New("Paste the certificate in PEM form, starting with -----BEGIN CERTIFICATE-----")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, errors.New("The certificate is damaged. Copy it again, with its BEGIN and END lines.")
+	}
+	covered := slices.DeleteFunc(slices.Clone(served), func(d string) bool { return leaf.VerifyHostname(d) != nil })
+	if len(covered) == 0 {
+		return nil, errors.New("The certificate covers no site of this account")
+	}
+	return covered, nil
 }
