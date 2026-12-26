@@ -311,8 +311,11 @@ func filterMessage(payload map[string]any) (map[string]any, error) {
 	rcptDomain := recipient[strings.LastIndex(recipient, "@")+1:]
 	suspended := mailDomainSuspended(rcptDomain)
 	// An address Postfix pinned to itself while its domain was suspended (mail_suspend.go) and
-	// that its forwarder or catch-all would rewrite now: back through Postfix, once.
-	if !suspended && !strings.Contains(headerBlock(message), resubmitHeader) && aliasExpands(recipient) {
+	// that its forwarder or catch-all would rewrite now: back through Postfix, once. Not an address
+	// that is a destination of its own forwarder: this is the mailbox's copy, the others have theirs.
+	// shortcut: such mail pinned in a suspension and filtered after it stays in the mailbox only; mark
+	// pinned mail in the queue when forwarders must get that too.
+	if !suspended && !strings.Contains(headerBlock(message), resubmitHeader) && aliasExpands(recipient) && !aliasKeepsCopy(recipient) {
 		if err := resubmit(sender, recipient, message); err != nil {
 			return nil, err
 		}

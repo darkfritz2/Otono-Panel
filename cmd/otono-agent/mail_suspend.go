@@ -427,6 +427,22 @@ func resubmit(sender, recipient, message string) error {
 	return nil
 }
 
+// aliasKeepsCopy reports whether address is a destination of its own forwarder ("a@d a@d,x@y"): a
+// mailbox that keeps a copy of what it forwards.
+func aliasKeepsCopy(address string) bool {
+	aliases, _ := os.ReadFile("/etc/postfix/otono-aliases")
+	return aliasNamesItself(string(aliases), strings.ToLower(address))
+}
+
+func aliasNamesItself(aliases, address string) bool {
+	for _, line := range strings.Split(strings.ToLower(aliases), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == address {
+			return slices.Contains(strings.Split(f[1], ","), address)
+		}
+	}
+	return false
+}
+
 // aliasExpands reports whether Postfix's own alias maps rewrite this address: a forwarder, or
 // an address that is no mailbox in a domain with a catch-all.
 func aliasExpands(recipient string) bool {

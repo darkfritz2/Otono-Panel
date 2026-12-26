@@ -121,7 +121,7 @@ func TestCPanelFullForwarders(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "va"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	va := "sales@example.ro: a@b.ro\nTeam@example.ro: a@b.ro, c@d.ro\nbox@example.ro: a@b.ro\nself@example.ro: self@example.ro\n" +
+	va := "sales@example.ro: a@b.ro\nTeam@example.ro: a@b.ro, a..b@y.ro, x@-a.ro, c@d.ro\nbox@example.ro: a@b.ro\nself@example.ro: self@example.ro\n" +
 		"boxpipe@example.ro: \"|/home/old/bin/x\"\ntickets@example.ro: \"|/home/old/bin/x\"\nx@other.ro: a@b.ro\n" +
 		"many@example.ro: " + strings.Repeat("somebody@example.com,", 30) + "a@b.ro\n*: a@b.ro\n"
 	if err := os.WriteFile(filepath.Join(dir, "va", "example.ro"), []byte(va), 0600); err != nil {
@@ -137,8 +137,17 @@ func TestCPanelFullForwarders(t *testing.T) {
 	if strings.Join(got, "|") != want || catchall["example.ro"] != "a@b.ro" {
 		t.Errorf("forwarders %q, catch-all %v", got, catchall)
 	}
-	if all := strings.Join(skipped, "\n"); len(skipped) != 3 || !strings.Contains(all, "boxpipe@example.ro to a pipe") || !strings.Contains(all, "x@other.ro@example.ro (invalid name)") || !strings.Contains(all, "many@example.ro (too many") {
+	if all := strings.Join(skipped, "\n"); len(skipped) != 5 || !strings.Contains(all, "boxpipe@example.ro to a pipe") || !strings.Contains(all, "x@other.ro@example.ro (invalid name)") || !strings.Contains(all, "many@example.ro (too many") {
 		t.Errorf("skipped %q", skipped)
+	}
+}
+
+func TestAliasNamesItself(t *testing.T) {
+	aliases := "box@a.test box@a.test,x@b.test\nfwd@a.test x@b.test,box@a.test\n"
+	for address, want := range map[string]bool{"box@a.test": true, "fwd@a.test": false, "none@a.test": false, "x@a.test": false} {
+		if aliasNamesItself(aliases, address) != want {
+			t.Errorf("%s: want %v", address, want)
+		}
 	}
 }
 

@@ -590,7 +590,7 @@ func cpForwarders(source string, domains []string, home string, mailboxes []map[
 				if dest == address { // its own mailbox, added below
 					continue
 				}
-				if cpEmailRE.MatchString(dest) {
+				if cpEmailRE.MatchString(dest) && validMailAddress(dest) { // one bad address would fail the whole forwarder
 					targets = append(targets, dest)
 				} else if dest != "" {
 					skipped = append(skipped, fmt.Sprintf("forwarder %s@%s to %q (only addresses and pipes to bin/ are imported)", local, domain, dest))

@@ -315,7 +315,32 @@ func (w *Worker) jobMailMailboxDelete(j *job) {
 		return
 	}
 	_, _ = w.Store.DB.Exec("DELETE FROM mailboxes WHERE id=?", j.payload.MailboxID)
+	if err := w.forwarderWithoutCopy(email); err != nil {
+		j.fail("the mailbox is deleted, but its forwarder still names it: " + err.Error())
+		return
+	}
 	j.done()
+}
+
+// forwarderWithoutCopy takes a deleted mailbox out of its own forwarder ("a@d" to "a@d,x@y", as
+// cpForwarders writes it): Postfix would tell every sender that the user is unknown.
+func (w *Worker) forwarderWithoutCopy(email string) error {
+	tx, err := w.Store.DB.Begin() // no changed row without its job
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE mail_forwarders SET destination=SUBSTRING(destination,CHAR_LENGTH(source)+2),status='pending' WHERE source=? AND LEFT(destination,CHAR_LENGTH(source)+1)=CONCAT(source,',')", email)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	if _, err := tx.Exec("INSERT INTO jobs(type,status,payload) SELECT 'mail.forwarder','queued',JSON_OBJECT('forwarderId',id) FROM mail_forwarders WHERE source=?", email); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // jobMailMailboxQuota changes a mailbox's size limit.
