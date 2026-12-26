@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// Every built-in language has the common texts (German's list), so a new one is added to all of them.
-// Romanian has nearly every text of the interface on top of these.
+// Every built-in language has the same texts: all of German's, and none that Romanian lacks. A new
+// text is added to every file.
 func TestBuiltinLocales(t *testing.T) {
 	entries, err := builtinLocales.ReadDir("locales")
 	if err != nil || len(entries) < 40 {
@@ -44,5 +44,23 @@ func TestBuiltinLocales(t *testing.T) {
 				t.Errorf("%s: %q = %q is not in ro.json, or holds markup", code, key, text)
 			}
 		}
+	}
+}
+
+// The list is public, so a request must not parse the built-in files again.
+func TestLocaleListIsCheap(t *testing.T) {
+	entries, _ := builtinLocales.ReadDir("locales")
+	list := localeList()
+	if len(list) < len(entries) {
+		t.Fatalf("%d of %d languages listed", len(list), len(entries))
+	}
+	for i, info := range list {
+		if info.Name == "" || (info.Code != "en" && info.Messages == 0) || (i > 0 && list[i-1].Code >= info.Code) {
+			t.Errorf("wrong entry %+v", info)
+		}
+	}
+	// Parsing all files takes hundreds of thousands of allocations; an admin's own files add some.
+	if n := testing.AllocsPerRun(5, func() { localeList() }); n > 50000 {
+		t.Errorf("%.0f allocations for one list", n)
 	}
 }
