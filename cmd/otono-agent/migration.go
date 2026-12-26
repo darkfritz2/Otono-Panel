@@ -363,7 +363,7 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	skipped = append(skipped, more...)
 	mailboxes, more := cpMailboxes(source, domains)
 	skipped = append(skipped, more...)
-	forwarders, catchall, more := cpForwarders(source, domains, home)
+	forwarders, catchall, more := cpForwarders(source, domains, home, mailboxes)
 	skipped = append(skipped, more...)
 	if labelProblem != "" {
 		skipped = append(skipped, labelProblem)

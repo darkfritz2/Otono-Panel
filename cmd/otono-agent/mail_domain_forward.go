@@ -157,7 +157,9 @@ func catchallText(st catchallState, boxes, aliases string, local func(string) bo
 					to = address[:at] + to
 				}
 			}
-			if to == "" || to == address {
+			// shortcut: a forwarder with several destinations ends the search, so a circle behind one of
+			// them is found by Postfix only; follow each of them when domain forwards meet such forwarders.
+			if to == "" || to == address || strings.Contains(to, ",") {
 				return false
 			}
 			address = to

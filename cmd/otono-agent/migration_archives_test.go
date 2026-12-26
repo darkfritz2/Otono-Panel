@@ -104,7 +104,7 @@ func TestCPanelParts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "va", "example.ro"), []byte(va), 0600); err != nil {
 		t.Fatal(err)
 	}
-	fwd, catchall, skippedFwd := cpForwarders(dir, []string{"example.ro"}, "/home/acct")
+	fwd, catchall, skippedFwd := cpForwarders(dir, []string{"example.ro"}, "/home/acct", nil)
 	if len(fwd) != 1 || fwd[0]["source"] != "info@example.ro" || fwd[0]["destination"] != "a@b.ro" || len(catchall) != 0 || len(skippedFwd) < 2 {
 		t.Fatalf("forwarders %v %v %v", fwd, catchall, skippedFwd)
 	}
@@ -112,6 +112,33 @@ func TestCPanelParts(t *testing.T) {
 		if cpCryptRE.MatchString(hash) != want {
 			t.Fatalf("crypt %q", hash)
 		}
+	}
+}
+
+// TestCPanelFullForwarders reads the lines cPanel writes itself: whole addresses, some of them mailboxes.
+func TestCPanelFullForwarders(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "va"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	va := "sales@example.ro: a@b.ro\nTeam@example.ro: a@b.ro, c@d.ro\nbox@example.ro: a@b.ro\nself@example.ro: self@example.ro\n" +
+		"boxpipe@example.ro: \"|/home/old/bin/x\"\ntickets@example.ro: \"|/home/old/bin/x\"\nx@other.ro: a@b.ro\n" +
+		"many@example.ro: " + strings.Repeat("somebody@example.com,", 30) + "a@b.ro\n*: a@b.ro\n"
+	if err := os.WriteFile(filepath.Join(dir, "va", "example.ro"), []byte(va), 0600); err != nil {
+		t.Fatal(err)
+	}
+	boxes := []map[string]any{{"email": "box@example.ro"}, {"email": "self@example.ro"}, {"email": "boxpipe@example.ro"}}
+	fwd, catchall, skipped := cpForwarders(dir, []string{"example.ro"}, "/home/acct", boxes)
+	got := []string{}
+	for _, f := range fwd {
+		got = append(got, str(f, "source")+" "+str(f, "destination"))
+	}
+	want := "sales@example.ro a@b.ro|team@example.ro a@b.ro,c@d.ro|box@example.ro box@example.ro,a@b.ro|tickets@example.ro |/home/acct/bin/x"
+	if strings.Join(got, "|") != want || catchall["example.ro"] != "a@b.ro" {
+		t.Errorf("forwarders %q, catch-all %v", got, catchall)
+	}
+	if all := strings.Join(skipped, "\n"); len(skipped) != 3 || !strings.Contains(all, "boxpipe@example.ro to a pipe") || !strings.Contains(all, "x@other.ro@example.ro (invalid name)") || !strings.Contains(all, "many@example.ro (too many") {
+		t.Errorf("skipped %q", skipped)
 	}
 }
 

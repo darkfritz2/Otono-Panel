@@ -538,13 +538,21 @@ func cpMailboxes(source string, domains []string) (boxes []map[string]any, skipp
 	return boxes, skipped
 }
 
-// cpForwarders reads va/<domain>: "local: destination, destination". Plain addresses are
+// cpForwarders reads va/<domain>: "local@domain: destination, destination", as cPanel writes it (the
+// short "local: destination" is read too). Plain addresses are
 // imported, and a pipe to a script in the old home's bin/ becomes a pipe forwarder to the
 // same script under home (mail_pipe.go: pipes run from ~/bin only). Other pipes, files and
 // the default-account target are named. ":fail:" and ":blackhole:" lines are cPanel's way
 // of refusing an address, which the panel does anyway.
-func cpForwarders(source string, domains []string, home string) (forwarders []map[string]any, catchall map[string]string, skipped []string) {
+//
+// On cPanel an address that is a mailbox too keeps its copy. Postfix sends the mail to the forwarder
+// only, so such an address (in mailboxes) becomes a destination of its own forwarder.
+func cpForwarders(source string, domains []string, home string, mailboxes []map[string]any) (forwarders []map[string]any, catchall map[string]string, skipped []string) {
 	catchall = map[string]string{}
+	isBox := map[string]bool{}
+	for _, box := range mailboxes {
+		isBox[str(box, "email")] = true
+	}
 	for _, domain := range domains {
 		text, ok := cpReadSmall(filepath.Join(source, "va", domain))
 		if !ok {
@@ -555,7 +563,8 @@ func cpForwarders(source string, domains []string, home string) (forwarders []ma
 			if !ok {
 				continue
 			}
-			local, value = strings.ToLower(strings.TrimSpace(local)), strings.TrimSpace(value)
+			local, value = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(local)), "@"+strings.ToLower(domain)), strings.TrimSpace(value)
+			address := local + "@" + domain
 			if strings.HasPrefix(value, ":fail:") || strings.HasPrefix(value, ":blackhole:") {
 				continue
 			}
@@ -578,6 +587,9 @@ func cpForwarders(source string, domains []string, home string) (forwarders []ma
 					continue
 				}
 				dest = strings.ToLower(dest)
+				if dest == address { // its own mailbox, added below
+					continue
+				}
 				if cpEmailRE.MatchString(dest) {
 					targets = append(targets, dest)
 				} else if dest != "" {
@@ -586,17 +598,24 @@ func cpForwarders(source string, domains []string, home string) (forwarders []ma
 			}
 			if pipe != "" {
 				targets = []string{pipe}
+			} else if len(targets) > 0 && isBox[address] {
+				targets = append([]string{address}, targets...)
 			}
+			destination := strings.Join(targets, ",")
 			switch {
 			case len(targets) == 0:
 			case local == "*" && pipe != "":
 				skipped = append(skipped, "catch-all of "+domain+" to a pipe (a catch-all forwards to an address)")
 			case local == "*":
 				catchall[domain] = targets[0]
-			case cpLocalRE.MatchString(local):
-				forwarders = append(forwarders, map[string]any{"source": local + "@" + domain, "destination": strings.Join(targets, ",")})
+			case !cpLocalRE.MatchString(local):
+				skipped = append(skipped, "forwarder "+address+" (invalid name)")
+			case pipe != "" && isBox[address]:
+				skipped = append(skipped, "forwarder "+address+" to a pipe (the address is a mailbox, which would get no more mail)")
+			case len(destination) > 500: // mail_forwarders.destination
+				skipped = append(skipped, "forwarder "+address+" (too many destinations: make a mailing list)")
 			default:
-				skipped = append(skipped, "forwarder "+local+"@"+domain+" (invalid name)")
+				forwarders = append(forwarders, map[string]any{"source": address, "destination": destination})
 			}
 		}
 	}

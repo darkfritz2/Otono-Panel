@@ -829,14 +829,20 @@ func apacheSiteVhost(names, root, safe, poolSocket, phpHandler, wafDirective, ex
 	if !lsws { // LiteSpeed has no such module
 		follow = followSymLinks(options)
 	}
+	allow := fmt.Sprintf("        AllowOverride AuthConfig Indexes Limit Options=%s\n        AllowOverrideList %s\n%s", options, htaccessDirectives, follow)
+	// Apache reads the .htaccess of public_html for a site in a folder below it too. Without this
+	// section the distribution's userdir.conf judges that file: it refuses Options, which gives a
+	// 500 on every page, and allows ProxyFCGISetEnvIf.
+	parent := ""
+	if home, rel, ok := homeSplit(root); ok && strings.HasPrefix(rel, "public_html/") {
+		parent = "    <Directory " + home + "/public_html>\n" + allow + "    </Directory>\n"
+	}
 	vhost := fmt.Sprintf(`<VirtualHost 127.0.0.1:8008>
     ServerName %s
     DocumentRoot %s
     DirectoryIndex index.php index.html index.htm
-    <Directory %s>
+%s    <Directory %s>
         Options -Indexes +SymLinksIfOwnerMatch
-        AllowOverride AuthConfig Indexes Limit Options=%s
-        AllowOverrideList %s
 %s        RewriteEngine On
         Require all granted
     </Directory>
@@ -857,7 +863,7 @@ func apacheSiteVhost(names, root, safe, poolSocket, phpHandler, wafDirective, ex
 %s    ErrorLog /var/log/httpd/otono-%s-error.log
     CustomLog /var/log/httpd/otono-%s-access.log combined
 </VirtualHost>
-`, names, root, root, options, htaccessDirectives, follow, ownHandler, phpHandler, wafDirective, extra, safe, safe)
+`, names, root, parent, root, allow, ownHandler, phpHandler, wafDirective, extra, safe, safe)
 	if lsws {
 		// LiteSpeed ignores AllowOverrideList and the Options= list of AllowOverride (an
 		// .htaccess could turn on CGI and SSI exec), and FastCGI params do not apply to

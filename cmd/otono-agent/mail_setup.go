@@ -621,14 +621,16 @@ func validMailAddress(value string) bool {
 	return mailLocalRE.MatchString(parts[0]) && domainRE.MatchString(parts[1])
 }
 
-// mailForwarder sets or removes one alias line (source to destination). A destination
+// mailForwarder sets or removes one alias line (source to destination, or to several addresses with
+// commas between them, as an import from cPanel has them). A destination
 // "|/home/<user>/bin/script" is a pipe forwarder run as payload "user" (mail_pipe.go).
 func mailForwarder(payload map[string]any) (map[string]any, error) {
 	source := strings.ToLower(str(payload, "source"))
 	destination := str(payload, "destination")
 	remove, _ := payload["remove"].(bool)
 	pipe, isPipe := strings.CutPrefix(destination, "|")
-	if !validMailAddress(source) || (!remove && !isPipe && !validMailAddress(destination)) {
+	invalid := func(address string) bool { return !validMailAddress(address) }
+	if !validMailAddress(source) || (!remove && !isPipe && slices.ContainsFunc(strings.Split(destination, ","), invalid)) {
 		return nil, errors.New("invalid forwarder address")
 	}
 	forwarderMu.Lock()

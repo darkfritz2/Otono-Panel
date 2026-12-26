@@ -93,7 +93,7 @@ func TestCPanelPipeForwarders(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "va", "example.ro"), []byte(va), 0600); err != nil {
 		t.Fatal(err)
 	}
-	fwd, catchall, skipped := cpForwarders(dir, []string{"example.ro"}, "/home/acct")
+	fwd, catchall, skipped := cpForwarders(dir, []string{"example.ro"}, "/home/acct", nil)
 	got := map[string]string{}
 	for _, f := range fwd {
 		got[f["source"].(string)] = f["destination"].(string)
