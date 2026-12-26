@@ -56,14 +56,14 @@ func TestSQLLineCheckStream(t *testing.T) {
 
 func TestSQLLineCheckDefiner(t *testing.T) {
 	for in, want := range map[string]string{
-		"/*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */\n":                                                      "/*!50013  SQL SECURITY DEFINER */\n",
+		"/*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */\n":                                                          "/*!50013  SQL SECURITY DEFINER */\n",
 		"/*!50003 CREATE*/ /*!50017 DEFINER=`a_u`@`10.0.0.%`*/ /*!50003 TRIGGER t BEFORE INSERT ON x FOR EACH ROW SET @a=1 */;;": "/*!50003 CREATE*/ /*!50017 */ /*!50003 TRIGGER t BEFORE INSERT ON x FOR EACH ROW SET @a=1 */;;",
-		"/*!50106 CREATE*/ /*!50117 DEFINER=`u`@`h`*/ /*!50106 EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1 */ ;;\n":          "/*!50106 CREATE*/ /*!50117 */ /*!50106 EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1 */ ;;\n",
-		"CREATE DEFINER=`u`@`h` PROCEDURE `p`()\nBEGIN\n":                                                                    "CREATE  PROCEDURE `p`()\nBEGIN\n",
-		"CREATE DEFINER=\"u\"@\"h\" PACKAGE \"p\" AS\n":                                                                       "CREATE  PACKAGE \"p\" AS\n",
-		"CREATE ALGORITHM=UNDEFINED DEFINER='u'@'%' SQL SECURITY DEFINER VIEW `v` AS SELECT 1;\n":                            "CREATE ALGORITHM=UNDEFINED  SQL SECURITY DEFINER VIEW `v` AS SELECT 1;\n",
-		"  definer = 'bob', other = 1;\n": "  definer = 'bob', other = 1;\n",
-		"INSERT INTO a VALUES ('CREATE DEFINER=`u`@`h` PROCEDURE');\n":                                                       "INSERT INTO a VALUES ('CREATE DEFINER=`u`@`h` PROCEDURE');\n",
+		"/*!50106 CREATE*/ /*!50117 DEFINER=`u`@`h`*/ /*!50106 EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1 */ ;;\n":            "/*!50106 CREATE*/ /*!50117 */ /*!50106 EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1 */ ;;\n",
+		"CREATE DEFINER=`u`@`h` PROCEDURE `p`()\nBEGIN\n":                                                                        "CREATE  PROCEDURE `p`()\nBEGIN\n",
+		"CREATE DEFINER=\"u\"@\"h\" PACKAGE \"p\" AS\n":                                                                          "CREATE  PACKAGE \"p\" AS\n",
+		"CREATE ALGORITHM=UNDEFINED DEFINER='u'@'%' SQL SECURITY DEFINER VIEW `v` AS SELECT 1;\n":                                "CREATE ALGORITHM=UNDEFINED  SQL SECURITY DEFINER VIEW `v` AS SELECT 1;\n",
+		"  definer = 'bob', other = 1;\n":                                                                                        "  definer = 'bob', other = 1;\n",
+		"INSERT INTO a VALUES ('CREATE DEFINER=`u`@`h` PROCEDURE');\n":                                                           "INSERT INTO a VALUES ('CREATE DEFINER=`u`@`h` PROCEDURE');\n",
 	} {
 		if out, err := io.ReadAll(newSQLLineCheck(strings.NewReader(in))); err != nil || string(out) != want {
 			t.Errorf("%q became %q, %v", in, out, err)
@@ -184,7 +184,7 @@ INSERT INTO raw(id,b,big) VALUES (1,UNHEX('0A736F7572636520780A5C2E2078'),CONCAT
 				t.Errorf("%s: %s %s belongs to %s@%s", db, p.kind, p.name, user, host)
 			}
 		}
-		if rows, err := localDB.query(db, "SET NAMES utf8mb4; CALL p(); SELECT n,who FROM v; SELECT n FROM t; SELECT n FROM calls; SELECT pk.one();"); err != nil || fmt.Sprint(rows) != "[[zzdd_u@localhost ț 😀] [1 zzdd_u@localhost] [101] [100] [1]]" {
+		if rows, err := localDB.query(db, "SET NAMES utf8mb4; CALL p(); SELECT n,who FROM v; SELECT n FROM t; SELECT n FROM calls; SET sql_mode=ORACLE; SELECT pk.one();"); err != nil || fmt.Sprint(rows) != "[[zzdd_u@localhost ț 😀] [1 zzdd_u@localhost] [101] [100] [1]]" {
 			t.Errorf("%s: the programs work: %v %v", db, rows, err)
 		}
 	}
