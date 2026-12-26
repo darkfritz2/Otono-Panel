@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -28,7 +29,7 @@ func validateSQLFile(path string) error {
 
 // dumpDefinerRE is the head of a line that makes a view, trigger, routine or event, as mysqldump and
 // phpMyAdmin write it, up to its DEFINER. Rows stay out: a dump escapes the line breaks in them.
-var dumpDefinerRE = regexp.MustCompile("^(\\s*(?:/\\*!\\d+\\s*)?(?:CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:ALGORITHM\\s*=\\s*\\w+\\s+)?|CREATE\\s*\\*/\\s*/\\*!\\d+\\s*)?)" +
+var dumpDefinerRE = regexp.MustCompile("^(\\s*(?:/\\*!\\d+\\s*(?:CREATE\\s*\\*/\\s*/\\*!\\d+\\s*)?|(?:/\\*!\\d+\\s*)?CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:ALGORITHM\\s*=\\s*\\w+\\s+)?))" +
 	"DEFINER\\s*=\\s*(?:`[^`]*`|'[^']*'|\"[^\"]*\"|\\w+)(?:\\s*@\\s*(?:`[^`]*`|'[^']*'|\"[^\"]*\"|[\\w.%]+))?")
 
 // sqlLineCheck passes a dump through and fails at a line that starts with a client command. It leaves
@@ -98,27 +99,13 @@ func importSQL(clock *copyClock, database, name string, dump io.Reader) error {
 	if err := s.importSQL(clock, database, name, newSQLLineCheck(dump)); err != nil {
 		return err
 	}
-	return adoptPrograms(s, database, "")
+	return adoptPrograms(s, database)
 }
 
-// adoptPrograms gives the views, triggers, routines and events that an import made to a user of the
-// database: they belong to the import's own user, which is gone. user "" is the one with the most
-// rights. While nobody has rights yet, as in a cPanel import, they wait for the call after that.
-func adoptPrograms(s *dbServer, database, user string) error {
-	all, err := dbPrograms(s, database)
-	if err != nil {
-		return err
-	}
-	programs, drop := []dbProgram{}, "SET NAMES utf8mb4;\n"
-	for _, p := range all {
-		if _, definer, _, _, ok := p.definer(); ok && strings.HasPrefix(definer, "otono_imp_") {
-			programs = append(programs, p)
-			drop += "DROP " + p.kind + " IF EXISTS " + sqlIdent(p.name) + ";\n"
-		}
-	}
-	if len(programs) == 0 {
-		return nil
-	}
+// adoptPrograms gives the views, triggers, routines and events that an import made to the user of the
+// database with the most rights: they belong to the import's own user, which is gone. While nobody has
+// rights yet, as in a cPanel import, they wait for the call after the users are made.
+func adoptPrograms(s *dbServer, database string) error {
 	grants, err := s.grants([]string{database})
 	if err != nil {
 		return err
@@ -126,9 +113,15 @@ func adoptPrograms(s *dbServer, database, user string) error {
 	if err := grantsSafe(grants); err != nil {
 		return err
 	}
+	// Never a user who may do more than work on databases: what a dump brings would run with their rights.
+	rows, err := s.query("", "SELECT DISTINCT GRANTEE FROM information_schema.USER_PRIVILEGES WHERE PRIVILEGE_TYPE<>'USAGE' OR IS_GRANTABLE='YES';")
+	if err != nil {
+		return err
+	}
 	var owner *dbGrant
 	for i, g := range grants {
-		if dbUserPassing(g.user) || user != "" && g.user != user {
+		if dbUserPassing(g.user) || g.user == "" || g.host == "" || g.user == "root" || s != nil && g.user == s.User ||
+			slices.ContainsFunc(rows, func(r []string) bool { return r[0] == "'"+g.user+"'@'"+g.host+"'" }) {
 			continue
 		}
 		if owner == nil || len(g.privileges) > len(owner.privileges) || len(g.privileges) == len(owner.privileges) && g.host == s.userHost() && owner.host != g.host {
@@ -138,15 +131,38 @@ func adoptPrograms(s *dbServer, database, user string) error {
 	if owner == nil {
 		return nil
 	}
-	for i, p := range programs {
-		head, _, _, rest, _ := p.definer()
-		programs[i].create = head + sqlIdent(owner.user) + "@" + sqlIdent(owner.host) + rest
+	missing := []string{}
+	// Routines first: a view that calls one cannot be read while the routine's user does not exist.
+	for _, kinds := range [][]string{{"PROCEDURE", "FUNCTION", "PACKAGE", "PACKAGE BODY"}, {"VIEW", "TRIGGER", "EVENT"}} {
+		all, err := dbPrograms(s, database, kinds...)
+		if err != nil {
+			return fmt.Errorf("the tables of %s are imported, but not all of its views, triggers, routines and events: %w", database, err)
+		}
+		programs := []dbProgram{}
+		for _, p := range all {
+			head, definer, _, rest, ok := p.definer()
+			if !ok || !strings.HasPrefix(definer, "otono_imp_") {
+				continue
+			}
+			// In one step, so that a failure or a crash loses none and a live site always has them.
+			p.create = "CREATE OR REPLACE " + strings.TrimPrefix(head, "CREATE ") + sqlIdent(owner.user) + "@" + sqlIdent(owner.host) + rest
+			programs = append(programs, p)
+			right := "EXECUTE"
+			if p.kind == "TRIGGER" || p.kind == "EVENT" {
+				right = p.kind
+			} else if p.kind == "VIEW" {
+				right = "SELECT"
+			}
+			if !slices.Contains(owner.privileges, right) && !slices.Contains(missing, right) {
+				missing = append(missing, right)
+			}
+		}
+		if err := createPrograms(s, database, programs); err != nil {
+			return fmt.Errorf("the tables of %s are imported, but not all of its views, triggers, routines and events: %w", database, err)
+		}
 	}
-	if _, err := s.script(database, drop); err != nil {
-		return err
-	}
-	if err := createPrograms(s, database, programs); err != nil {
-		return fmt.Errorf("the tables of %s are imported, but not all of its views, triggers, routines and events: %w", database, err)
+	if len(missing) > 0 {
+		return fmt.Errorf("%s is imported, but its views, triggers, routines and events work only when the user %s gets these rights on it: %s", database, owner.user, strings.Join(missing, ", "))
 	}
 	return nil
 }

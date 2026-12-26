@@ -62,6 +62,7 @@ func TestSQLLineCheckDefiner(t *testing.T) {
 		"CREATE DEFINER=`u`@`h` PROCEDURE `p`()\nBEGIN\n":                                                                    "CREATE  PROCEDURE `p`()\nBEGIN\n",
 		"CREATE DEFINER=\"u\"@\"h\" PACKAGE \"p\" AS\n":                                                                       "CREATE  PACKAGE \"p\" AS\n",
 		"CREATE ALGORITHM=UNDEFINED DEFINER='u'@'%' SQL SECURITY DEFINER VIEW `v` AS SELECT 1;\n":                            "CREATE ALGORITHM=UNDEFINED  SQL SECURITY DEFINER VIEW `v` AS SELECT 1;\n",
+		"  definer = 'bob', other = 1;\n": "  definer = 'bob', other = 1;\n",
 		"INSERT INTO a VALUES ('CREATE DEFINER=`u`@`h` PROCEDURE');\n":                                                       "INSERT INTO a VALUES ('CREATE DEFINER=`u`@`h` PROCEDURE');\n",
 	} {
 		if out, err := io.ReadAll(newSQLLineCheck(strings.NewReader(in))); err != nil || string(out) != want {
@@ -109,7 +110,7 @@ func TestDirectDumpLive(t *testing.T) {
 		}
 	}
 	defer func() {
-		if _, err := localDB.script("", "DROP DATABASE IF EXISTS zzdd_from; DROP DATABASE IF EXISTS zzdd_new; DROP DATABASE IF EXISTS zzdd_old; DROP USER IF EXISTS zzdd_u@localhost; DROP USER IF EXISTS zzdd_less@localhost;"); err != nil {
+		if _, err := localDB.script("", "DROP DATABASE IF EXISTS zzdd_from; DROP DATABASE IF EXISTS zzdd_new; DROP DATABASE IF EXISTS zzdd_old; DROP USER IF EXISTS zzdd_u@localhost; DROP USER IF EXISTS zzdd_less@localhost; DROP USER IF EXISTS zzdd_admin@localhost;"); err != nil {
 			t.Errorf("cleaning up: %v", err)
 		}
 	}()
@@ -124,14 +125,17 @@ INSERT INTO raw(id,b,big) VALUES (1,UNHEX('0A736F7572636520780A5C2E2078'),CONCAT
 		{kind: "TABLE", create: "CREATE TABLE t (n INT)"},
 		{kind: "VIEW", create: "CREATE DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW v AS SELECT CURRENT_USER() AS who, COUNT(*) AS n FROM t"},
 		{kind: "VIEW", create: "CREATE VIEW a_first AS SELECT n FROM v"},
+		{kind: "VIEW", create: "CREATE VIEW calls AS SELECT f() AS n"},
 		{kind: "TRIGGER", create: "CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.n=NEW.n+f()"},
 		{kind: "FUNCTION", create: "CREATE FUNCTION f() RETURNS INT DETERMINISTIC RETURN 100"},
 		{kind: "PROCEDURE", create: "CREATE PROCEDURE p()\nBEGIN\n  INSERT INTO t VALUES (1);\n  SELECT CURRENT_USER(), 'ț 😀';\nEND"},
+		{kind: "PACKAGE", mode: "ORACLE", create: "CREATE PACKAGE pk AS FUNCTION one RETURN INT; END"},
+		{kind: "PACKAGE BODY", mode: "ORACLE", create: "CREATE PACKAGE BODY pk AS FUNCTION one RETURN INT AS BEGIN RETURN 1; END; END"},
 		{kind: "EVENT", create: "CREATE EVENT ev ON SCHEDULE EVERY 1 DAY DISABLE DO DELETE FROM t"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := localDB.script("", "CREATE USER zzdd_u@localhost IDENTIFIED BY 'scratch-Pass-1'; CREATE USER zzdd_less@localhost IDENTIFIED BY 'scratch-Pass-2'; GRANT ALL ON `zzdd\\_new`.* TO zzdd_u@localhost; GRANT SELECT ON `zzdd\\_new`.* TO zzdd_less@localhost;"); err != nil {
+	if _, err := localDB.script("", "CREATE USER zzdd_u@localhost IDENTIFIED BY 'scratch-Pass-1'; CREATE USER zzdd_less@localhost IDENTIFIED BY 'scratch-Pass-2'; GRANT ALL ON `zzdd\\_new`.* TO zzdd_u@localhost; GRANT SELECT ON `zzdd\\_new`.* TO zzdd_less@localhost; CREATE USER zzdd_admin@localhost IDENTIFIED BY 'scratch-Pass-3'; GRANT PROCESS ON *.* TO zzdd_admin@localhost; GRANT ALL ON `zzdd\\_new`.* TO zzdd_admin@localhost;"); err != nil {
 		t.Fatal(err)
 	}
 	sum := func(db string) string {
@@ -167,12 +171,12 @@ INSERT INTO raw(id,b,big) VALUES (1,UNHEX('0A736F7572636520780A5C2E2078'),CONCAT
 			if _, err := localDB.script("", "GRANT ALL ON `zzdd\\_old`.* TO zzdd_u@localhost;"); err != nil {
 				t.Fatal(err)
 			}
-			if err := adoptPrograms(localDB, db, "zzdd_u"); err != nil {
+			if err := adoptPrograms(localDB, db); err != nil {
 				t.Fatalf("%s: %v", db, err)
 			}
 		}
 		programs, err := dbPrograms(localDB, db)
-		if err != nil || len(programs) != 6 {
+		if err != nil || len(programs) != 9 {
 			t.Fatalf("%s: %d programs, %v", db, len(programs), err)
 		}
 		for _, p := range programs {
@@ -180,7 +184,7 @@ INSERT INTO raw(id,b,big) VALUES (1,UNHEX('0A736F7572636520780A5C2E2078'),CONCAT
 				t.Errorf("%s: %s %s belongs to %s@%s", db, p.kind, p.name, user, host)
 			}
 		}
-		if rows, err := localDB.query(db, "SET NAMES utf8mb4; CALL p(); SELECT n,who FROM v; SELECT n FROM t;"); err != nil || fmt.Sprint(rows) != "[[zzdd_u@localhost ț 😀] [1 zzdd_u@localhost] [101]]" {
+		if rows, err := localDB.query(db, "SET NAMES utf8mb4; CALL p(); SELECT n,who FROM v; SELECT n FROM t; SELECT n FROM calls; SELECT pk.one();"); err != nil || fmt.Sprint(rows) != "[[zzdd_u@localhost ț 😀] [1 zzdd_u@localhost] [101] [100] [1]]" {
 			t.Errorf("%s: the programs work: %v %v", db, rows, err)
 		}
 	}

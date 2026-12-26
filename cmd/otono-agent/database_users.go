@@ -270,8 +270,9 @@ var (
 	dbZoneRE      = regexp.MustCompile(`^[A-Za-z0-9_+:/-]{1,64}$`)
 )
 
-// dbPrograms reads everything of a database that is not a table. RENAME TABLE moves none of it.
-func dbPrograms(s *dbServer, db string) ([]dbProgram, error) {
+// dbPrograms reads everything of a database that is not a table, or only these kinds of it. RENAME TABLE
+// moves none of it.
+func dbPrograms(s *dbServer, db string, kinds ...string) ([]dbProgram, error) {
 	out := []dbProgram{}
 	for _, k := range []struct {
 		kind, list   string
@@ -285,6 +286,9 @@ func dbPrograms(s *dbServer, db string) ([]dbProgram, error) {
 		{"TRIGGER", "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='%s' ORDER BY EVENT_OBJECT_TABLE,ACTION_ORDER", 1, 2},
 		{"EVENT", "SELECT EVENT_NAME FROM information_schema.EVENTS WHERE EVENT_SCHEMA='%s'", 1, 3},
 	} {
+		if len(kinds) > 0 && !slices.Contains(kinds, k.kind) {
+			continue
+		}
 		rows, err := s.query("", "SET NAMES utf8mb4; "+fmt.Sprintf(k.list, db)+";")
 		if err != nil {
 			return nil, err

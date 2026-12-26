@@ -938,6 +938,15 @@ func backupSnapshotRestore(payload map[string]any) (map[string]any, error) {
 	if labelProblem != "" {
 		skipped = append(skipped, labelProblem)
 	}
+	for db := range createdDBs { // imported before anybody had rights on them
+		s, err := serverOf(db)
+		if err == nil {
+			err = adoptPrograms(s, db)
+		}
+		if err != nil {
+			skipped = append(skipped, "views, triggers and routines of "+db+" ("+lastLines(err.Error(), 1)+")")
+		}
+	}
 	for _, restorePart := range []func(string, map[string]bool) ([]string, error){
 		func(parts string, owned map[string]bool) ([]string, error) {
 			return restoreSnapshotMail(clockOf(payload), parts, owned)

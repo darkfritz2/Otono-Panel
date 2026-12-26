@@ -322,10 +322,10 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 		databaseUsers[db] = dbUser
 	}
 	// Views, triggers, routines and events of the dumps belong to a user from here on.
-	for _, db := range databases {
+	for _, db := range slices.Concat(databases, replacedDatabases) {
 		s, err := serverOf(db)
 		if err == nil {
-			err = adoptPrograms(s, db, databaseUsers[db])
+			err = adoptPrograms(s, db)
 		}
 		if err != nil {
 			skipped = append(skipped, "views, triggers and routines of "+db+" ("+lastLines(err.Error(), 1)+")")
