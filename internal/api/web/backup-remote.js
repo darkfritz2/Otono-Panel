@@ -32,7 +32,7 @@ export async function backupRemote(content, ui) {
       '1. Where the backups are',
       items.length
         ? `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field" style="min-width:260px"><label for="br-dest">Destination</label><select id="br-dest"><option value="">Choose</option>${items.map((d) => `<option value="${d.id}" ${String(d.id) === chosen ? 'selected' : ''}>${esc(d.name)} (${esc(d.type)})</option>`).join('')}</select></div><button class="btn primary" id="br-read" style="margin-bottom:12px">Show backups</button></div>
-          <p class="small muted">Read as the destination works: over SSH, from the NFS export or the local folder, or through S3, FTP, WebDAV or Google Drive. Nothing is changed there.</p>
+          <p class="small muted">Read as the destination works: over SSH, from the NFS export, from the local folder of every server, or through S3, FTP, WebDAV or Google Drive. Nothing is changed there.</p>
           <button class="btn sm" id="br-key">SSH key of this server</button><div id="br-key-box" aria-live="polite"></div>`
         : '<p>No destination yet. Add the one your old server sent its backups to.</p>',
     ) +
@@ -127,7 +127,9 @@ function drawBackups(box, ui, id, data, run, nodes) {
     if (!k) return { text: 'Not in the panel: a new account is made', ok: true, missing: true };
     if (k.status !== 'active') return { text: `${k.status}: cannot be restored`, ok: false };
     if (!k.local) return { text: `On ${k.server}: files and databases are overwritten`, ok: true };
-    return byUser.get(username)[0].userExists
+    const there = byUser.get(username)[0].userExists;
+    if (there === null) return { text: 'On this server: files and databases that are there are overwritten', ok: true };
+    return there
       ? { text: 'On this server: files and databases are overwritten', ok: true }
       : { text: 'In the panel, files missing', ok: true, missing: true };
   };
@@ -135,12 +137,13 @@ function drawBackups(box, ui, id, data, run, nodes) {
   const panelFirst = fresh && data.panel.length > 0;
   // Ticked: accounts of this panel without files. One the panel does not know was probably deleted on
   // purpose, unless there is no panel backup to tell.
+  const several = new Set(data.accounts.map((a) => a.server)).size > 1; // local folders of several servers
   const rows = [...byUser]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([username, list]) => {
       const s = state(username);
       const domain = data.known[username]?.domain || '';
-      return `<tr data-br-row="${esc(`${username} ${domain}`)}"><td><input type="checkbox" data-br-pick="${esc(username)}" aria-label="Restore ${esc(username)}" ${s.ok ? '' : 'disabled'} ${s.ok && s.missing && (data.known[username] || (fresh && !panelFirst)) ? 'checked' : ''}></td><td>${esc(username)}<div class="small muted">${esc(domain)}</div></td><td>${s.missing ? `<span class="badge warn">${esc(s.text)}</span>` : esc(s.text)}</td><td><select data-br-file="${esc(username)}" aria-label="Backup of ${esc(username)}">${list.map((a) => `<option value="${esc(a.name)}">${esc(when(a.stamp))} (${mb(a.sizeBytes)}${a.encrypted ? ', encrypted' : ''})</option>`).join('')}</select></td></tr>`;
+      return `<tr data-br-row="${esc(`${username} ${domain}`)}"><td><input type="checkbox" data-br-pick="${esc(username)}" aria-label="Restore ${esc(username)}" ${s.ok ? '' : 'disabled'} ${s.ok && s.missing && (data.known[username] || (fresh && !panelFirst)) ? 'checked' : ''}></td><td>${esc(username)}<div class="small muted">${esc(domain)}</div></td><td>${s.missing ? `<span class="badge warn">${esc(s.text)}</span>` : esc(s.text)}</td><td><select data-br-file="${esc(username)}" aria-label="Backup of ${esc(username)}">${list.map((a) => `<option value="${esc(a.name)}">${esc(when(a.stamp))} (${mb(a.sizeBytes)}${a.encrypted ? ', encrypted' : ''}${a.server && (several || (data.known[username] && a.server !== data.known[username].server)) ? `, ${esc(a.server)}` : ''})</option>`).join('')}</select></td></tr>`;
     });
   const left = [
     data.cut ? `${data.cut} older account backups are not listed.` : '',
@@ -169,7 +172,10 @@ function drawBackups(box, ui, id, data, run, nodes) {
           }<button class="btn primary" id="br-go">Restore selected</button><span class="small muted" id="br-count"></span></div><div class="table-wrap" style="max-height:480px;overflow:auto"><table><thead><tr><th></th><th>Account</th><th>Here</th><th>Backup</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
         : '<p class="muted">No account backup of this panel here.</p>',
     ) +
-    (left.length ? `<p class="small muted">${left.map(esc).join(' ')}</p>` : '');
+    (left.length ? `<p class="small muted">${left.map(esc).join(' ')}</p>` : '') +
+    (data.problems?.length
+      ? `<p class="small" role="note"><strong>Not read on every server:</strong> <span>${esc(data.problems.join('; '))}</span></p>`
+      : '');
 
   const go = document.getElementById('br-panel-go');
   if (go)

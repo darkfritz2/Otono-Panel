@@ -135,6 +135,25 @@ func (s *Server) askAll(servers []askedServer, op string, payload map[string]any
 	return servers
 }
 
+// askJoined runs one operation on every server for accounts, the panel's own first. A server that is
+// offline is not asked, it would only wait for its time-out: its answer is that error.
+func (s *Server) askJoined(op string, payload map[string]any) ([]askedServer, error) {
+	servers, err := s.joinedServers("role<>'dns' AND status<>'offline'")
+	if err != nil {
+		return nil, err
+	}
+	away, err := s.joinedServers("role<>'dns' AND status='offline'")
+	if err != nil {
+		return nil, err
+	}
+	answers := s.askAll(servers, op, payload)
+	for _, server := range away {
+		server.err = errors.New("offline")
+		answers = append(answers, server)
+	}
+	return answers, nil
+}
+
 // everyServer asks every server for accounts (?node=all) and returns those that answered. A server
 // that does not is named in problems: the others' rows are still worth showing.
 func (s *Server) everyServer(w http.ResponseWriter, op string, payload map[string]any) (answered []askedServer, problems []string, ok bool) {

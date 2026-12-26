@@ -48,28 +48,43 @@ func (w *Worker) jobBackupFetch(j *job) {
 		fail(err.Error())
 		return
 	}
-	var result map[string]any
+	// The account's server first: it encrypted the backup with its own key, and nothing has to be
+	// copied. Then the panel's. A local folder is another one on each server, so all of them are asked.
+	servers := []fetchServer{{0, "the panel's server", endpoint}}
 	if node != 0 {
-		// The account's server first: it encrypted the backup with its own key, and nothing has to
-		// be copied. A folder only the panel's server has, or a backup made there, is fetched below.
-		if result, err = w.Agent.Call(own, "backup.destination", call); err == nil {
-			endpoint = own
-		} else {
-			j.log.step("not fetched by the account's own server: %v", err)
-			// It may have finished although its answer was lost: no decrypted copy stays there.
-			w.dropFetched(own, fetchedPrefix+strings.TrimSuffix(path.Base(name), ".enc"))
-			node, result = 0, nil
-		}
+		servers = append([]fetchServer{{node, "the account's own server", own}}, servers...)
 	}
-	if result == nil {
-		if result, err = w.Agent.Call(endpoint, "backup.destination", call); err != nil {
+	if typ == "local" {
+		others, err := w.otherFetchServers(node)
+		if err != nil {
 			fail(err.Error())
 			return
 		}
+		servers = append(servers, others...)
+	}
+	var result map[string]any
+	problems := []string{}
+	for _, server := range servers {
+		if result, err = w.Agent.Call(server.endpoint, "backup.destination", call); err == nil {
+			node, endpoint = server.id, server.endpoint
+			break
+		}
+		j.log.step("not fetched by %s: %v", server.name, err)
+		problems = append(problems, server.name+": "+err.Error())
+		// It may have finished although its answer was lost: no decrypted copy stays there.
+		w.dropFetched(server.endpoint, fetchedPrefix+strings.TrimSuffix(path.Base(name), ".enc"))
+	}
+	if err != nil {
+		if len(problems) == 1 {
+			fail(err.Error())
+			return
+		}
+		fail(strings.Join(problems, "; "))
+		return
 	}
 	archive, _ := result["path"].(string)
 	if !known {
-		restore, err := w.RestoreNew(j.payload.RestoreAs, archive, 0, 0, j.payload.NodeID, nil)
+		restore, err := w.RestoreNew(j.payload.RestoreAs, archive, node, 0, j.payload.NodeID, nil)
 		if err != nil {
 			w.dropFetched(endpoint, archive)
 			fail("fetched, but not restored: " + err.Error())
@@ -92,6 +107,30 @@ func (w *Worker) jobBackupFetch(j *job) {
 		return
 	}
 	j.done()
+}
+
+// fetchServer is a server that may have the archive; id 0 is the panel's own.
+type fetchServer struct {
+	id             int64
+	name, endpoint string
+}
+
+// otherFetchServers are the servers for accounts besides the panel's own and except, those that answer.
+func (w *Worker) otherFetchServers(except int64) ([]fetchServer, error) {
+	rows, err := w.Store.DB.Query("SELECT id,name,endpoint FROM nodes WHERE is_local=0 AND id<>? AND role<>'dns' AND status NOT IN ('joining','offline') ORDER BY id", except)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []fetchServer{}
+	for rows.Next() {
+		var s fetchServer
+		if err := rows.Scan(&s.id, &s.name, &s.endpoint); err != nil {
+			return nil, err
+		}
+		list = append(list, s)
+	}
+	return list, rows.Err()
 }
 
 // fetchCall is the agent call that fetches an archive from a destination. The panel's copy of the key

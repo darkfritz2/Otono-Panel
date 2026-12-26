@@ -45,10 +45,27 @@ export async function databaseServers(content, ui) {
         b.disabled = false;
       };
     });
+  // One line for the panel's own server; with more servers, what each of them found.
+  const report = (r) => {
+    if (r.servers.length < 2) return ui.toast(said(r));
+    ui.openModal(
+      'Connection test',
+      'Each server signs in from its own address.',
+      `<div class="table-wrap"><table><thead><tr><th>Server</th><th>Connection</th><th>Seen there as</th></tr></thead><tbody>${r.servers
+        .map((s) =>
+          s.error
+            ? `<tr><td>${esc(s.name)}</td><td colspan="2"><span class="badge danger">no connection</span> <span class="small">${esc(s.error)}</span></td></tr>`
+            : `<tr><td>${esc(s.name)}</td><td>${s.encrypted ? '<span class="badge ok">encrypted</span>' : '<span class="badge danger">not encrypted</span>'}${s.warning ? `<div class="small">${esc(s.warning)}</div>` : ''}</td><td class="mono small">${esc(s.clientHost)}</td></tr>`,
+        )
+        .join('')}</tbody></table></div>`,
+      async () => {},
+      'Close',
+    );
+  };
   const said = (r) =>
     `MariaDB ${String(r.version).split('-')[0]} answers; this server is ${r.clientHost} there. ${r.encrypted ? 'The connection is encrypted.' : 'The connection is NOT encrypted.'}`;
   each('test', async (id) =>
-    ui.toast(said(await ui.api(`/api/server/database-servers/${Number(id)}/test`, { method: 'POST' }))),
+    report(await ui.api(`/api/server/database-servers/${Number(id)}/test`, { method: 'POST' })),
   );
   each('default', async (id) => {
     await ui.api('/api/server/database-servers/default', body('PUT', { id: Number(id) }));
@@ -63,7 +80,7 @@ export async function databaseServers(content, ui) {
   const form = (s = {}) => {
     ui.openModal(
       s.id ? `Change ${s.name}` : 'Add a database server',
-      'The panel signs in there before it saves anything. The administrator needs all rights, with the right to grant them, from the address of this server.',
+      'The panel signs in there before it saves anything. The administrator needs all rights, with the right to grant them, from the address of every server of this panel.',
       ui.field('name', 'Name', s.name || '') +
         `<div class="grid cols-2">${ui.field('host', 'Host name or IPv4 address', s.host || '')}${ui.field('port', 'Port', s.port || 3306, 'number')}</div>` +
         ui.field('user', 'Administrator', s.user || '') +
@@ -77,8 +94,8 @@ export async function databaseServers(content, ui) {
           `/api/server/database-servers${s.id ? `/${Number(s.id)}` : ''}`,
           body(s.id ? 'PATCH' : 'POST', { ...v, port: Number(v.port), tls, ca: tls ? v.ca : '' }),
         );
-        ui.toast(said(r));
         ui.renderPage();
+        report(r);
       },
       'Test and save',
     );
