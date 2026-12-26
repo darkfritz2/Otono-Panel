@@ -298,7 +298,9 @@ func (s *sendStats) count(now time.Time, domain, login, rcpt string, n, limit, s
 	s.roll(now)
 	s.dirty = true
 	if limit > 0 && s.domains[domain]+n > limit {
-		s.limited[domain] = limit
+		if n <= limit { // one mail too big for a whole hour is refused, but says nothing about the hour
+			s.limited[domain] = limit
+		}
 		return true
 	}
 	if _, seen := s.domains[domain]; seen || len(s.domains) < sendKeysMax {

@@ -115,6 +115,16 @@ func TestLocalSMTPLimit(t *testing.T) {
 	if ask("zzspam", "b@x.test", "1", spam); !sendCounts.spammer("local:zzspam", 1) {
 		t.Error("two different recipients are over a threshold of 1")
 	}
+	// Too big for any hour: refused for good, and no sign that the hour's limit was reached.
+	if a := ask("zzbig", "", "4", server); !strings.HasPrefix(a, "REJECT 5.7.1 zzbig ") || sendCounts.limited["local:zzbig"] != 0 {
+		t.Errorf("too big: %q, limited %v", a, sendCounts.limited)
+	}
+	if err := renameSendLimit("zzown", "zznew"); err != nil || sendLimitOf("zznew", 9) != 1 || sendCounts.domains["local:zznew"] != 1 || sendCounts.domains["local:zzown"] != 0 {
+		t.Errorf("rename: %v, counts %v", err, sendCounts.domains)
+	}
+	if err := renameSendLimit("zznew", "zzown"); err != nil {
+		t.Fatal(err)
+	}
 	forgetSendLimit("zzown")
 	if sendLimitOf("zzown", 9) != 9 || sendCounts.domains["local:zzown"] != 0 || sendCounts.domains["local:zzone"] != 3 {
 		t.Error("a terminated account's limit or counts stayed, or another's went")
@@ -125,6 +135,15 @@ func TestSystemMailNotCounted(t *testing.T) {
 	for _, uid := range []int{0, 1, 999, 1 << 30} {
 		if got := panelAccountOf(uid); got != "" {
 			t.Errorf("user %d is account %q", uid, got)
+		}
+	}
+}
+
+func TestSubUIDOwner(t *testing.T) {
+	table := "zzone:524288:65536\nbroken\nzztwo:589824:65536\nzzbad:0:4000000\n"
+	for uid, want := range map[int]string{524287: "", 524288: "zzone", 589823: "zzone", 589824: "zztwo", 655360: "", 5: ""} {
+		if got := subUIDOwner(table, uid); got != want {
+			t.Errorf("%d: %q, want %q", uid, got, want)
 		}
 	}
 }

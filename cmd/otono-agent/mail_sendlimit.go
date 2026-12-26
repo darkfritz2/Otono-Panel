@@ -81,17 +81,54 @@ func forgetSendLimit(account string) {
 	s.dirty = true
 }
 
+// renameSendLimit gives the limit and this hour's counts of a renamed account its new name.
+func renameSendLimit(oldName, newName string) error {
+	s, from, to := sendCounts, "local:"+oldName, "local:"+newName
+	s.mu.Lock()
+	renameKey(s.domains, from, to)
+	renameKey(s.rcpts, from, to)
+	renameKey(s.limited, from, to)
+	s.dirty = true
+	s.mu.Unlock()
+	return os.Rename(filepath.Join(sendLimitDir, oldName), filepath.Join(sendLimitDir, newName))
+}
+
+func renameKey[V any](m map[string]V, from, to string) {
+	if v, ok := m[from]; ok {
+		m[to] = v
+		delete(m, from)
+	}
+}
+
 // panelAccountOf names the panel account with this user id; "" for root, system services and
 // people's own logins, whose mail is never counted.
 func panelAccountOf(uid int) string {
 	if uid < 1000 {
 		return ""
 	}
-	u, err := user.LookupId(strconv.Itoa(uid))
-	if err != nil || !panelAccount(u.Username) {
+	name := ""
+	if u, err := user.LookupId(strconv.Itoa(uid)); err == nil {
+		name = u.Username
+	} else if raw, err := os.ReadFile("/etc/subuid"); err == nil {
+		name = subUIDOwner(string(raw), uid)
+	}
+	if !panelAccount(name) {
 		return ""
 	}
-	return u.Username
+	return name
+}
+
+// subUIDOwner names whose extra user numbers (/etc/subuid, for containers) hold uid: a program can
+// take one of them (podman unshare) and would else send uncounted.
+func subUIDOwner(table string, uid int) string {
+	for _, line := range strings.Split(table, "\n") {
+		if f := strings.Split(line, ":"); len(f) == 3 {
+			if start := atoiOr(f[1]); start >= 1000 && uid >= start && uid-start < atoiOr(f[2]) {
+				return f[0]
+			}
+		}
+	}
+	return ""
 }
 
 // localSMTPLimit counts a mail that a program of account sends over local SMTP and returns Postfix's
@@ -104,15 +141,21 @@ func localSMTPLimit(account string, f map[string]string, c smtpChecks, now time.
 	if limit <= 0 && c.SpamRcptPerHour <= 0 {
 		return ""
 	}
-	key := "local:" + account
-	over := sendCounts.count(now, key, key, strings.ToLower(f["recipient"]), max(1, atoiOr(f["recipient_count"])), limit, c.SpamRcptPerHour)
+	key, n := "local:"+account, max(1, atoiOr(f["recipient_count"]))
+	over := sendCounts.count(now, key, key, strings.ToLower(f["recipient"]), n, limit, c.SpamRcptPerHour)
 	if sendCounts.spammer(key, c.SpamRcptPerHour) {
 		autoHold(account, "", fmt.Sprintf("its programs mailed over %d different recipients this hour", c.SpamRcptPerHour))
 	}
 	if !over {
 		return ""
 	}
-	autoHold(account, "", fmt.Sprintf("its programs reached the limit of %d messages per hour", limit))
+	if n > limit { // never fits, however long the program waits
+		return fmt.Sprintf("REJECT 5.7.1 %s may send %d messages per hour, and this mail has %d recipients", account, limit, n)
+	}
+	if !fileExists(outholdMarker(account)) {
+		// Not waited for: past 5 s Postfix would let the mail through.
+		go autoHold(account, "", fmt.Sprintf("its programs reached the limit of %d messages per hour", limit))
+	}
 	return fmt.Sprintf("DEFER 4.7.1 %s has reached its limit of %d messages per hour, try again later", account, limit)
 }
 
