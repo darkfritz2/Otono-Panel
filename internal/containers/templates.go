@@ -44,7 +44,7 @@ var Templates = []Template{
 		Key: "n8n", Name: "n8n", About: "Automates work between services, with AI steps, in a visual editor.",
 		Note: "It needs a domain with a certificate: its sign-in does not work over plain http. " +
 			"The first visitor makes the owner user: open it right after the start.",
-		Image: "docker.io/n8nio/n8n:latest", Port: 5678, RunAs: 1000, MinMemoryMB: 512, MemoryMB: 1024,
+		Image: "docker.io/n8nio/n8n:latest", Port: 5678, RunAs: 1000, MinMemoryMB: 768, MemoryMB: 1024,
 		// The live updates of the editor come over server-sent events: the Apache stack has no WebSocket.
 		Env:     []Env{{Name: "N8N_PUSH_BACKEND", Value: "sse"}},
 		Volumes: []Volume{{"data", "/home/node/.n8n"}},
