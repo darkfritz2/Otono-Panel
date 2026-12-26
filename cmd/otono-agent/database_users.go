@@ -3,12 +3,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -246,8 +248,27 @@ func grantsSafe(grants []dbGrant) error {
 	return nil
 }
 
-// dbProgram is a view, trigger, routine or event: its statement and the sql_mode it was made in.
-type dbProgram struct{ kind, name, mode, create string }
+// dbProgram is a view, trigger, routine or event: its statement, and the sql_mode, character set,
+// collation and (an event's) time zone it was made in. Texts in it are read and compared in those.
+type dbProgram struct{ kind, name, mode, charset, collation, zone, create string }
+
+// session is the SQL that sets what a program is made in. The statement itself is sent in utf8mb4,
+// which loses no character; literals in it get the collation they had.
+func (p dbProgram) session() string {
+	text := "SET NAMES utf8mb4;\nSET SESSION time_zone=DEFAULT;\n"
+	if dbCollationRE.MatchString(p.collation) {
+		text += "SET SESSION collation_connection='" + p.collation + "';\n"
+	}
+	if dbZoneRE.MatchString(p.zone) {
+		text += "SET SESSION time_zone='" + p.zone + "';\n"
+	}
+	return text + "SET SESSION sql_mode='" + strings.ReplaceAll(p.mode, "'", "") + "';\n"
+}
+
+var (
+	dbCollationRE = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+	dbZoneRE      = regexp.MustCompile(`^[A-Za-z0-9_+:/-]{1,64}$`)
+)
 
 // dbPrograms reads everything of a database that is not a table. RENAME TABLE moves none of it.
 func dbPrograms(s *dbServer, db string) ([]dbProgram, error) {
@@ -258,24 +279,29 @@ func dbPrograms(s *dbServer, db string) ([]dbProgram, error) {
 	}{
 		{"PROCEDURE", "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='%s' AND ROUTINE_TYPE='PROCEDURE'", 1, 2},
 		{"FUNCTION", "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='%s' AND ROUTINE_TYPE='FUNCTION'", 1, 2},
+		{"PACKAGE", "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='%s' AND ROUTINE_TYPE='PACKAGE'", 1, 2},
+		{"PACKAGE BODY", "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='%s' AND ROUTINE_TYPE='PACKAGE BODY'", 1, 2},
 		{"VIEW", "SELECT TABLE_NAME FROM information_schema.VIEWS WHERE TABLE_SCHEMA='%s'", -1, 1},
 		{"TRIGGER", "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='%s' ORDER BY EVENT_OBJECT_TABLE,ACTION_ORDER", 1, 2},
 		{"EVENT", "SELECT EVENT_NAME FROM information_schema.EVENTS WHERE EVENT_SCHEMA='%s'", 1, 3},
 	} {
-		rows, err := s.query("", fmt.Sprintf(k.list, db)+";")
+		rows, err := s.query("", "SET NAMES utf8mb4; "+fmt.Sprintf(k.list, db)+";")
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
 			// In the database itself, so the statement does not name it.
-			shown, err := s.query(db, "SHOW CREATE "+k.kind+" "+sqlIdent(r[0])+";")
+			shown, err := s.query(db, "SET NAMES utf8mb4; SHOW CREATE "+k.kind+" "+sqlIdent(r[0])+";")
 			if err != nil {
 				return nil, err
 			}
-			if len(shown) != 1 || len(shown[0]) <= k.create || !strings.HasPrefix(shown[0][k.create], "CREATE ") {
+			if len(shown) != 1 || len(shown[0]) <= k.create+2 || !strings.HasPrefix(shown[0][k.create], "CREATE ") {
 				return nil, fmt.Errorf("cannot read the definition of %s %s", strings.ToLower(k.kind), r[0])
 			}
-			p := dbProgram{kind: k.kind, name: r[0], create: shown[0][k.create]}
+			p := dbProgram{kind: k.kind, name: r[0], create: shown[0][k.create], charset: shown[0][k.create+1], collation: shown[0][k.create+2]}
+			if k.kind == "EVENT" {
+				p.zone = shown[0][2]
+			}
 			if k.mode > 0 {
 				p.mode = shown[0][k.mode]
 			}
@@ -288,18 +314,34 @@ func dbPrograms(s *dbServer, db string) ([]dbProgram, error) {
 // createPrograms makes them in db. One may need another (a view on a view), so what fails is tried
 // again as long as something else succeeds.
 //
-// They run as root, because a program keeps its own definer. Each text is one statement the server
-// has accepted before, read in the same sql_mode, and the delimiter is random: nothing in it can
-// start a second statement.
+// They are made as the administrator, because a program keeps its own definer. The mariadb client
+// lets the server run several statements of one text, and a customer's body can hide a second one from
+// the server it was made on (a comment for newer versions), so each goes through a connection that
+// takes one statement only.
 func createPrograms(s *dbServer, db string, programs []dbProgram) error {
+	if len(programs) == 0 {
+		return nil
+	}
+	pool, err := s.open(db)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	ctx := context.Background()
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
 	for len(programs) > 0 {
 		var failed []dbProgram
 		var last error
 		for _, p := range programs {
-			delimiter := randomAgentPassword()[:14] // the client cuts a longer one
-			script := fmt.Sprintf("SET SESSION sql_mode='%s';\nDELIMITER %s\n%s\n%s\n", strings.ReplaceAll(p.mode, "'", ""), delimiter, p.create, delimiter)
-			if _, err := s.script(db, script); err != nil {
-				failed, last = append(failed, p), fmt.Errorf("%s %s: %w", strings.ToLower(p.kind), p.name, err)
+			for _, statement := range append(strings.Split(strings.TrimSuffix(p.session(), ";\n"), ";\n"), p.create) {
+				if _, err := conn.ExecContext(ctx, statement); err != nil {
+					failed, last = append(failed, p), fmt.Errorf("%s %s: %w", strings.ToLower(p.kind), p.name, err)
+					break
+				}
 			}
 		}
 		if len(failed) == len(programs) {
@@ -472,7 +514,7 @@ func databaseRename(payload map[string]any) (map[string]any, error) {
 	if reg.Databases[name] == 0 && reg.Databases[newName] != 0 {
 		return map[string]any{"name": newName}, nil
 	}
-	s, err := reg.server(reg.Databases[name])
+	s, err := reg.at(name)
 	if err != nil {
 		return nil, err
 	}

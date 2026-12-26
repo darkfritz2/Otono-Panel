@@ -12,19 +12,25 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 var (
@@ -55,6 +61,9 @@ type dbRegistry struct {
 	Servers   []dbServer       `json:"servers"`
 	Databases map[string]int   `json:"databases"`
 	Users     map[string][]int `json:"users"`
+	// Old are the copies that moves left behind (db_move.go), by name. Nobody may use one, and
+	// nothing else is made or opened in its place.
+	Old map[string]dbOldCopy `json:"old,omitempty"`
 }
 
 func (s *dbServer) id() int {
@@ -151,6 +160,52 @@ func (s *dbServer) command(ctx context.Context, program string, args ...string) 
 	return cmd
 }
 
+// open is a connection to a database as the server's administrator that takes one statement at a time.
+func (s *dbServer) open(database string) (*sql.DB, error) {
+	cfg := mysql.NewConfig()
+	cfg.DBName, cfg.Timeout = database, 10*time.Second
+	if s == nil { // root signs in by the socket, like the client in command
+		rows, err := s.query("", "SELECT @@socket;")
+		if err != nil {
+			return nil, err
+		}
+		cfg.User, cfg.Net, cfg.Addr = "root", "unix", rows[0][0]
+	} else {
+		raw, err := os.ReadFile(s.confFile())
+		if err != nil {
+			return nil, err
+		}
+		cfg.User, cfg.Passwd = s.User, confPassword(string(raw))
+		cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+		if s.TLS {
+			pem, err := os.ReadFile(s.caFile())
+			if err != nil {
+				return nil, err
+			}
+			roots := x509.NewCertPool()
+			if !roots.AppendCertsFromPEM(pem) {
+				return nil, errors.New("the CA certificate of the database server cannot be read")
+			}
+			cfg.TLS = &tls.Config{RootCAs: roots, ServerName: s.Host}
+		}
+	}
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return sql.OpenDB(connector), nil
+}
+
+// confPassword reads the password back from a file that conf wrote.
+func confPassword(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if value, ok := strings.CutPrefix(line, `password="`); ok {
+			return strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(strings.TrimSuffix(value, `"`))
+		}
+	}
+	return ""
+}
+
 // script runs SQL as the server's administrator. It goes in through stdin: arguments show in the
 // process list, and some of it holds passwords.
 func (s *dbServer) script(database, script string) (string, error) {
@@ -245,7 +300,7 @@ func dbRegistryFile() string { return filepath.Join(dbServersDir, "servers.json"
 // readDBRegistry: no file is a server without remote databases. Login files without it mean it
 // was lost, and then no database may be taken for a local one.
 func readDBRegistry() (dbRegistry, error) {
-	reg := dbRegistry{Databases: map[string]int{}, Users: map[string][]int{}}
+	reg := dbRegistry{Databases: map[string]int{}, Users: map[string][]int{}, Old: map[string]dbOldCopy{}}
 	raw, err := os.ReadFile(dbRegistryFile())
 	if os.IsNotExist(err) {
 		if left, _ := filepath.Glob(filepath.Join(dbServersDir, "[0-9]*.cnf")); len(left) > 0 {
@@ -264,6 +319,9 @@ func readDBRegistry() (dbRegistry, error) {
 	}
 	if reg.Users == nil {
 		reg.Users = map[string][]int{}
+	}
+	if reg.Old == nil {
+		reg.Old = map[string]dbOldCopy{}
 	}
 	return reg, nil
 }
@@ -308,13 +366,25 @@ func (reg dbRegistry) server(id int) (*dbServer, error) {
 	return nil, errors.New("the database's server is not known here")
 }
 
-// serverOf is the server a database is on; nil is the local one.
+// errOnlyOldCopy: the database is gone, and what has its name is the copy that a move left behind.
+var errOnlyOldCopy = errors.New("only the old copy of this database is left, from a move to another server: delete it under Databases, Database servers")
+
+// at is the server a database is on; nil is the local one.
+func (reg dbRegistry) at(database string) (*dbServer, error) {
+	id := reg.Databases[database]
+	if old, left := reg.Old[database]; left && old.Server == id {
+		return nil, errOnlyOldCopy
+	}
+	return reg.server(id)
+}
+
+// serverOf is at for the registry as it is now.
 func serverOf(database string) (*dbServer, error) {
 	reg, err := readDBRegistry()
 	if err != nil {
 		return nil, err
 	}
-	return reg.server(reg.Databases[database])
+	return reg.at(database)
 }
 
 // defaultDBServer is where an installer's database goes.
@@ -379,9 +449,18 @@ func claimDatabase(s *dbServer, database, user string) error {
 	if err != nil {
 		return err
 	}
+	for _, st := range dbMoves() { // a move that failed still has to drop what it made there
+		if st.Name == database && st.To == s.id() && !st.Done && !st.committed(reg) {
+			return errors.New("a move of a database of this name is not cleaned up yet: try again later")
+		}
+	}
 	at, known := reg.Databases[database]
 	if known && at != s.id() {
 		return errors.New("a database of this name exists already on another server")
+	}
+	// The live database is made again where it is (a job that runs twice), never the copy.
+	if old, left := reg.Old[database]; left && (!known && s != nil || old.Server == s.id()) {
+		return errOnlyOldCopy
 	}
 	if s == nil {
 		return nil
@@ -567,11 +646,14 @@ func groupByServer(databases []string) ([]dbServerGroup, error) {
 		}
 		id := reg.Databases[name]
 		i, seen := at[id]
+		s, err := reg.at(name)
+		if errors.Is(err, errOnlyOldCopy) {
+			continue // the database is gone; one leftover must not stop the others
+		}
+		if err != nil {
+			return nil, err
+		}
 		if !seen {
-			s, err := reg.server(id)
-			if err != nil {
-				return nil, err
-			}
 			i, at[id] = len(out), len(out)
 			out = append(out, dbServerGroup{server: s})
 		}
@@ -628,14 +710,22 @@ func runRestoreGrants(script string) error {
 	if err != nil {
 		return err
 	}
-	if len(reg.Servers) == 0 {
+	if len(reg.Servers) == 0 && len(reg.Old) == 0 {
 		_, err := localDB.script("", script)
 		return err
 	}
-	perServer, users, err := splitRestoreGrants(script, reg.Databases)
+	const nowhere = -1 // rights on an old copy: it stays closed
+	places := maps.Clone(reg.Databases)
+	for name := range reg.Old {
+		if _, err := reg.at(name); errors.Is(err, errOnlyOldCopy) {
+			places[name] = nowhere
+		}
+	}
+	perServer, users, err := splitRestoreGrants(script, places)
 	if err != nil {
 		return err
 	}
+	delete(perServer, nowhere)
 	for id, part := range perServer {
 		s, err := reg.server(id)
 		if err != nil {
@@ -848,12 +938,32 @@ func dbServerSync(payload map[string]any) (map[string]any, error) {
 	}
 	list, _ := payload["servers"].([]any)
 	if lost && len(list) == 0 {
-		return map[string]any{"databases": reg.Databases, "errors": map[string]string{}}, nil
+		return map[string]any{"databases": reg.Databases, "old": reg.Old, "errors": map[string]string{}}, nil
+	}
+	// Old copies this agent does not know: its list was lost, or the account came from another server.
+	// One on this very server counts only in the first case, or it could be a new database by now.
+	olds, _ := payload["old"].(map[string]any)
+	for name := range olds {
+		id := intValue(olds, name, -1)
+		listed := slices.ContainsFunc(list, func(raw any) bool { p, _ := raw.(map[string]any); return intValue(p, "id", 0) == id })
+		if _, known := reg.Old[name]; !known && databaseIdent(name) && (id == 0 && lost || id > 0 && listed && reg.Databases[name] != id) {
+			// The panel's list may be older than a deletion that just ended.
+			if s, err := reg.server(id); err == nil && !lost {
+				if there, err := s.hasDatabase(name); err == nil && !there {
+					continue
+				}
+			}
+			reg.Old[name] = dbOldCopy{Server: id, At: time.Now().UTC()}
+		}
 	}
 	databases, _ := payload["databases"].(map[string]any)
 	for name := range databases {
 		if _, known := reg.Databases[name]; !known && databaseIdent(name) {
 			if id := intValue(databases, name, 0); id > 0 {
+				// The panel's list is from before a move here: what is there is the old copy.
+				if old, left := reg.Old[name]; left && old.Server == id {
+					continue
+				}
 				// The panel's list may be older than a drop that just ended: only what is really
 				// there comes back. When the server does not answer the entry comes back too,
 				// because a database that is elsewhere must not be taken for a local one.
@@ -894,6 +1004,21 @@ func dbServerSync(payload map[string]any) (map[string]any, error) {
 			return nil, errors.New("a database server that still holds databases cannot be removed")
 		}
 	}
+	for name, old := range reg.Old {
+		if old.Server != 0 && !has(old.Server) {
+			return nil, errors.New("the old copy of the database " + name + " is still on that database server: delete it first")
+		}
+	}
+	for _, st := range dbMoves() {
+		if st.From != 0 && !has(st.From) || st.To != 0 && !has(st.To) {
+			return nil, errors.New("the database " + st.Name + " is being moved from or to that database server")
+		}
+		for _, old := range reg.Servers {
+			if (old.ID == st.From || old.ID == st.To) && slices.ContainsFunc(next, func(e entry) bool { return e.ID == old.ID && (e.Host != old.Host || e.Port != old.Port) }) {
+				return nil, errors.New("the address stays while the database " + st.Name + " is being moved from or to that database server")
+			}
+		}
+	}
 	if reg.Default = intValue(payload, "default", 0); reg.Default != 0 && !has(reg.Default) {
 		return nil, errors.New("the server for new databases is not in the list")
 	}
@@ -926,7 +1051,7 @@ func dbServerSync(payload map[string]any) (map[string]any, error) {
 	for i := range gone {
 		gone[i].uninstall()
 	}
-	return map[string]any{"databases": reg.Databases, "errors": problems}, nil
+	return map[string]any{"databases": reg.Databases, "old": reg.Old, "errors": problems}, nil
 }
 
 // findUsers reads which users are on the other servers from their rights, after the file was lost.

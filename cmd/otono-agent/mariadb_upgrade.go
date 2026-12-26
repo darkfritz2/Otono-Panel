@@ -99,6 +99,7 @@ var mariadbUpgradeBlocks = map[string]bool{
 	"os.update": true, "os.reboot": true, "panel.update": true, "node.update": true, "web.stack": true, "php.stack": true, "php.extension": true,
 	"software.packages": true, "mail.scanners": true, "mail.mailscanner": true, "phptrace.install": true,
 	"dbserver.sync": true, "database.create": true, "database.delete": true, "database.rename": true, "database.repair": true,
+	"database.move": true, "database.move.clean": true,
 	"database.user": true, "database.password": true, "backup.restore": true, "backup.partial": true, "backup.account.restore": true,
 	"migration.restore": true, "pma.sso": true,
 }

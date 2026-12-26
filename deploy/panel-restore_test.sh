@@ -10,7 +10,7 @@ T=$(mktemp -d /root/panel-restore-test.XXXXXX) || exit 1
 trap 'mysql -e "DROP DATABASE IF EXISTS $N; DROP USER IF EXISTS $N@localhost"; rm -rf "${T:?}"' EXIT
 mkdir -p "$T"/{stub,etc/otono,var/otono,root,old/etc/otono,pack}
 sed -e "s#/etc/#$T/etc/#g" -e "s#/var/lib/#$T/var/#g" -e "s#/root/otono-panel#$T/root/otono-panel#g" \
-	-e "s#\"\$WORK/new$T/etc/#\"\$WORK/new/etc/#g" -e "s#\"\$1$T/etc/#\"\$1/etc/#g" -e "s#seq 90#seq 1#" -e "s#stack_of \"\"#stack_of \"$T\"#g" "$HERE/panel-restore.sh" >"$T/run.sh"
+	-e "s#\"\$WORK/new$T/etc/#\"\$WORK/new/etc/#g" -e "s#\"\$1$T/etc/#\"\$1/etc/#g" -e "s#seq 90#seq 1#" -e "s#stack_of \"\"#stack_of \"$T\"#g" -e "s#only \"\"#only \"$T\"#g" "$HERE/panel-restore.sh" >"$T/run.sh"
 if grep -E '(^|[ "=])/(etc|var)/' "$T/run.sh" | grep -v '^#' | grep -q .; then echo "panel-restore.sh changed: this test would touch real files"; exit 1; fi
 echo 'echo "$*" >>"'"$T"'/calls"' >"$T/stub/systemctl"
 echo '[ "$2" = "http://127.0.0.1:8443/api/health" ] && [ ! -e "'"$T"'/sick" ] && echo "{\"status\":\"ok\"}"' >"$T/stub/curl"

@@ -90,7 +90,7 @@ func (w *Worker) updateSettled() bool {
 // (job.writes). An upgrade of MariaDB on another server goes on without the panel: its job follows it
 // again (remoteMariadbUpgrade).
 func (w *Worker) requeueInterrupted() {
-	safe := []string{"'database.rename'"} // the agent finishes or repeats it safely
+	safe := []string{"'database.rename'", "'database.move'", "'database.move.clean'"} // the agent finishes or repeats them safely
 	for jobType := range store.RetryableJobs {
 		safe = append(safe, "'"+jobType+"'") // constants from store, not input
 	}

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"fmt"
+	"strings"
 
 	"otonopanel/v3/internal/notify"
 )
@@ -28,6 +29,9 @@ func (j *job) fail(message string) { j.finish("failed", message) }
 func (j *job) finish(status, message string) {
 	db := j.worker.Store.DB
 	lastActive.Delete(j.id)
+	if len(message) > 60000 { // the column is TEXT: a longer one would leave the job running for ever
+		message = strings.ToValidUTF8(message[:60000], "") + " ..."
+	}
 	if databaseJobs[j.kind] {
 		j.worker.syncDatabaseServers()
 	}
@@ -107,6 +111,8 @@ var jobHandlers = map[string]func(*Worker, *job){
 
 	"database.create":         (*Worker).jobDatabaseCreate,
 	"database.delete":         (*Worker).jobDatabaseDelete,
+	"database.move":           offLoop((*Worker).jobDatabaseMove), // job_database_move.go
+	"database.move.clean":     (*Worker).jobDatabaseMoveClean,
 	"database.password":       (*Worker).jobDatabasePassword,
 	"database.rename":         (*Worker).jobDatabaseRename,
 	"database.remote":         (*Worker).jobDatabaseRemote,

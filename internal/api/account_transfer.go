@@ -44,14 +44,15 @@ func (s *Server) accountOldCopy(accountID int64) (*oldCopy, error) {
 // signed, so the zones cannot go along: the keys stay on the server that signs.
 func (s *Server) transferAccountProblems(id int64) (problems []string, dnssec bool, err error) {
 	var status, home string
-	var busy, external, signed, unready int
+	var busy, external, signed, unready, copies int
 	// A database on an external database server: the copy would be made in the same place.
 	err = s.Store.DB.QueryRow(`SELECT a.status,a.home_dir,
 		(SELECT COUNT(*) FROM jobs j WHERE j.status IN ('queued','running') AND `+worker.JobAccountSQL("j.payload")+`=a.id),
 		(SELECT COUNT(*) FROM database_locations l WHERE l.name IN (SELECT name FROM account_databases WHERE account_id=a.id UNION SELECT db_name FROM app_services WHERE account_id=a.id)),
 		(SELECT COUNT(*) FROM dns_zones z WHERE z.account_id=a.id AND z.dnssec_enabled=1),
-		(SELECT COUNT(*) FROM account_databases d WHERE d.account_id=a.id AND (d.status<>'active' OR d.engine='postgres'))
-		FROM accounts a WHERE a.id=?`, id).Scan(&status, &home, &busy, &external, &signed, &unready)
+		(SELECT COUNT(*) FROM account_databases d WHERE d.account_id=a.id AND (d.status<>'active' OR d.engine='postgres')),
+		(SELECT COUNT(*) FROM database_old_copies o WHERE o.account_id=a.id)
+		FROM accounts a WHERE a.id=?`, id).Scan(&status, &home, &busy, &external, &signed, &unready, &copies)
 	if err != nil {
 		return nil, false, err
 	}
@@ -66,7 +67,10 @@ func (s *Server) transferAccountProblems(id int64) (problems []string, dnssec bo
 		problems = append(problems, "A job of this account is still running or waiting (Jobs)")
 	}
 	if external > 0 {
-		problems = append(problems, "It has databases on an external database server. Such an account cannot be moved yet")
+		problems = append(problems, "It has databases on an external database server. Move them to the account's own server first (Database servers)")
+	}
+	if copies > 0 { // only the server it is on now knows that they are closed
+		problems = append(problems, "Delete the old copies of its moved databases first (Database servers)")
 	}
 	if unready > 0 { // the copy leaves them out, and they would go with the old one
 		problems = append(problems, "One of its databases is not active, or is a PostgreSQL one: repair or delete it first (Databases)")

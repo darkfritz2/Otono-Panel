@@ -991,6 +991,10 @@ func (w *Worker) convertRows(p convertPayload, plan ConvertPlan, srcHome, newHom
 		if n, _ := res.RowsAffected(); n != 1 {
 			return fmt.Errorf("database %d is no longer the source account's", id)
 		}
+		// The copy that a move of it left on another server goes along: the source may be deleted next.
+		if _, err := tx.Exec("UPDATE database_old_copies SET account_id=? WHERE name=(SELECT name FROM account_databases WHERE id=?)", dst, id); err != nil {
+			return err
+		}
 	}
 	for _, u := range p.DBUsers {
 		if _, err := tx.Exec("UPDATE account_database_users SET account_id=? WHERE username=? AND account_id=?", dst, u, src); err != nil {

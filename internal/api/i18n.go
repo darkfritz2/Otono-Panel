@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Interface translations. A locale is a JSON file {"name": "...", "messages": {"key":
@@ -47,11 +48,8 @@ func parseLocale(raw []byte) (locale, error) {
 	return l, nil
 }
 
-// loadLocale reads one locale: the admin's file first, then the built-in one.
-func loadLocale(code string) (locale, bool) {
-	if !localeCodeRE.MatchString(code) {
-		return locale{}, false
-	}
+// adminLocale reads the file an admin added for this language.
+func adminLocale(code string) (locale, bool) {
 	// Public route: check the size before reading, so a huge file is never loaded.
 	path := filepath.Join(localeDir, code+".json")
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() <= maxLocaleBytes {
@@ -61,6 +59,17 @@ func loadLocale(code string) (locale, bool) {
 			}
 		}
 	}
+	return locale{}, false
+}
+
+// loadLocale reads one locale: the admin's file first, then the built-in one.
+func loadLocale(code string) (locale, bool) {
+	if !localeCodeRE.MatchString(code) {
+		return locale{}, false
+	}
+	if l, ok := adminLocale(code); ok {
+		return l, true
+	}
 	if raw, err := builtinLocales.ReadFile("locales/" + code + ".json"); err == nil {
 		if l, err := parseLocale(raw); err == nil {
 			return l, true
@@ -69,38 +78,57 @@ func loadLocale(code string) (locale, bool) {
 	return locale{}, false
 }
 
-func localeCodes() []string {
-	seen := map[string]bool{}
-	if entries, err := builtinLocales.ReadDir("locales"); err == nil {
-		for _, entry := range entries {
-			seen[strings.TrimSuffix(entry.Name(), ".json")] = true
+type localeInfo struct {
+	Code     string `json:"code"`
+	Name     string `json:"name"`
+	Messages int    `json:"messages"`
+}
+
+// builtinLocaleList is read once: the list is public and the files are 16 MB together, too much to
+// parse for every request. Only the names and counts are kept, not the texts.
+var builtinLocaleList = sync.OnceValue(func() []localeInfo {
+	list := []localeInfo{}
+	entries, _ := builtinLocales.ReadDir("locales")
+	for _, entry := range entries {
+		code := strings.TrimSuffix(entry.Name(), ".json")
+		raw, err := builtinLocales.ReadFile("locales/" + entry.Name())
+		if err != nil {
+			continue
 		}
+		if l, err := parseLocale(raw); err == nil {
+			list = append(list, localeInfo{code, l.Name, len(l.Messages)})
+		}
+	}
+	return list
+})
+
+func localeList() []localeInfo {
+	byCode := map[string]localeInfo{}
+	for _, info := range builtinLocaleList() {
+		byCode[info.Code] = info
 	}
 	if entries, err := os.ReadDir(localeDir); err == nil {
 		for _, entry := range entries {
-			if code := strings.TrimSuffix(entry.Name(), ".json"); strings.HasSuffix(entry.Name(), ".json") && localeCodeRE.MatchString(code) {
-				seen[code] = true
+			code, isJSON := strings.CutSuffix(entry.Name(), ".json")
+			if !isJSON || !localeCodeRE.MatchString(code) {
+				continue
+			}
+			if l, ok := adminLocale(code); ok {
+				byCode[code] = localeInfo{code, l.Name, len(l.Messages)}
 			}
 		}
 	}
-	codes := []string{}
-	for code := range seen {
-		if _, ok := loadLocale(code); ok {
-			codes = append(codes, code)
-		}
+	list := make([]localeInfo, 0, len(byCode))
+	for _, info := range byCode {
+		list = append(list, info)
 	}
-	sort.Strings(codes)
-	return codes
+	sort.Slice(list, func(i, j int) bool { return list[i].Code < list[j].Code })
+	return list
 }
 
 // listLocales is public: the sign-in page needs it before anyone signs in.
 func (s *Server) listLocales(w http.ResponseWriter, r *http.Request) {
-	items := []map[string]any{}
-	for _, code := range localeCodes() {
-		l, _ := loadLocale(code)
-		items = append(items, map[string]any{"code": code, "name": l.Name, "messages": len(l.Messages)})
-	}
-	writeJSON(w, 200, map[string]any{"languages": items, "default": "en"})
+	writeJSON(w, 200, map[string]any{"languages": localeList(), "default": "en"})
 }
 
 func (s *Server) getLocale(w http.ResponseWriter, r *http.Request) {

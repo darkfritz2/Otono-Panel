@@ -78,12 +78,17 @@ func importSQLFile(clock *copyClock, database, path string) error {
 
 // importSQL is importSQLFile for a dump that is being read; name is for messages.
 func importSQL(clock *copyClock, database, name string, dump io.Reader) error {
-	if !detectDBAllowed(database) {
-		return errors.New("invalid database name")
-	}
 	s, err := serverOf(database)
 	if err != nil {
 		return err
+	}
+	return s.importSQL(clock, database, name, dump)
+}
+
+// importSQL reads the dump into a database of this server, wherever the registry says it is.
+func (s *dbServer) importSQL(clock *copyClock, database, name string, dump io.Reader) error {
+	if !detectDBAllowed(database) {
+		return errors.New("invalid database name")
 	}
 	user := "otono_imp_" + randomAgentPassword()[:12]
 	password := randomAgentPassword()
@@ -107,7 +112,7 @@ func importSQL(clock *copyClock, database, name string, dump io.Reader) error {
 	// line-start check above misses them in the middle of a line. --sandbox refuses the
 	// rest (source, system), and --local-infile=0 stops LOAD DATA LOCAL INFILE from reading
 	// root's files (this client runs as root) into the user's table.
-	cmd := exec.Command("mariadb", s.defaultsArg(defaultsPath), "--binary-mode", "--sandbox", "--local-infile=0", database)
+	cmd := exec.Command("mariadb", s.defaultsArg(defaultsPath), "--binary-mode", "--sandbox", "--local-infile=0", "--max-allowed-packet=1G", database)
 	cmd.Stdin, cmd.WaitDelay = dump, 5*time.Second
 	if out, err := copyCmdOutput(clock, workQuiet, cmd); err != nil {
 		return fmt.Errorf("import %s: %s", name, strings.TrimSpace(string(out)+" "+err.Error()))

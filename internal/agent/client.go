@@ -181,6 +181,7 @@ var longOps = map[string]bool{
 	"migration.inspect": true, "migration.restore": true, "migration.transfer": true, "account.move": true, "account.convert.copy": true, "account.convert.mail": true, "account.convert.mailsync": true, "account.convert.verify": true,
 	"mail.home.move": true, "mail.import": true, "account.terminate.keephome": true, "malware.scan": true, "mail.scan": true, "web.stack": true, "php.stack": true, "redis.php": true,
 	"container.deploy": true, "container.engine": true, "catalog.install": true, "wordpress.install": true, "wordpress.push": true, "mail.mailscanner": true, "mail.scanners": true, "panel.backup": true, "panel.backup.pack": true, "panel.restore": true,
+	"database.move": true, "database.move.check": true, "database.move.clean": true, // as long as the copy takes, or the count of a large one
 	"backup.prune": true, "backup.engine": true, // restic forget --prune, the restic install
 	// Detections that walk whole homes, many databases or many sites (docs/DETECTIONS.md).
 	"detect.files": true, "detect.wpverify": true, "detect.wphash": true, "detect.db": true, "detect.weblog": true, "detect.cloak": true,

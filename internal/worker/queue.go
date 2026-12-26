@@ -15,7 +15,7 @@ import (
 )
 
 // longJobTypesSQL are the job types that take a long-job slot (processOne).
-const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','wordpress.push','wordpress.lscache','lscache.purge','catalog.install','container.deploy','container.install','panel.setup','server.hosting','node.webmail','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import','backup.create','backup.fetch','backup.restore','backup.upload','mail.home.move','panel.backup.upload','account.transfer','account.transfer.undo','account.transfer.clean'`
+const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','wordpress.push','wordpress.lscache','lscache.purge','catalog.install','container.deploy','container.install','panel.setup','server.hosting','node.webmail','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import','backup.create','backup.fetch','backup.restore','backup.upload','mail.home.move','panel.backup.upload','account.transfer','account.transfer.undo','account.transfer.clean','database.move'`
 
 // importBlocksSQL are the jobs of an account that wait for its running mailbox import. The import
 // can take an hour, and the customer picks the server it reads from, so the account's other jobs
@@ -36,6 +36,7 @@ func JobAccountSQL(col string) string {
 		(SELECT d.account_id FROM mail_forwarders f JOIN mail_domains d ON d.id=f.domain_id WHERE f.id=` + v("forwarderId") + `),
 		(SELECT account_id FROM mailing_lists WHERE id=` + v("listId") + `),
 		(SELECT account_id FROM app_services WHERE id=` + v("appId") + `),
+		(SELECT account_id FROM account_databases WHERE id=` + v("databaseId") + `),
 		(SELECT account_id FROM git_deployments WHERE id=` + v("deploymentId") + `))`
 }
 
@@ -64,6 +65,8 @@ func (w *Worker) nextJobQuery() (string, error) {
 		// archive, and together they could fill the disk beside the accounts that live there.
 		` AND (q.type<>'account.transfer' OR NOT EXISTS (SELECT 1 FROM jobs m JOIN account_transfers mt ON mt.id=JSON_VALUE(m.payload,'$.transferId')
 			JOIN account_transfers qt ON qt.id=JSON_VALUE(q.payload,'$.transferId') AND qt.to_node=mt.to_node WHERE m.type='account.transfer' AND m.status='running'))` +
+		// The agent moves one database at a time; a second job would only hold a slot.
+		` AND (q.type<>'database.move' OR NOT EXISTS (SELECT 1 FROM jobs m WHERE m.type='database.move' AND m.status='running'))` +
 		// Retention counts the finished backups: it waits for the ones queued before it.
 		// A backup or an archive held by these limits keeps its place: the account's later jobs (a restore, a
 		// terminate) do not overtake it.

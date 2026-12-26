@@ -210,3 +210,26 @@ func TestRenameSubIDsUnderServerLock(t *testing.T) {
 		t.Fatal("renameSubIDs waits for a lock its caller holds")
 	}
 }
+
+// systemd loses podman's "ready" now and then: only that failure is tried again.
+func TestRestartContainer(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	calls := filepath.Join(dir, "calls")
+	for _, c := range []struct {
+		result          string
+		fails, restarts int
+		ok              bool
+	}{{"protocol", 1, 2, true}, {"protocol", 9, 3, false}, {"exit-code", 9, 1, false}, {"success", 0, 1, true}} {
+		_ = os.Remove(calls)
+		script := fmt.Sprintf("#!/bin/sh\n[ \"$1\" = show ] && { echo %s; exit 0; }\necho x >>%s\n[ $(wc -l <%s) -gt %d ]\n", c.result, calls, calls, c.fails)
+		if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		_, err := restartContainer("otono-app-zz-web")
+		raw, _ := os.ReadFile(calls)
+		if n := strings.Count(string(raw), "x"); (err == nil) != c.ok || n != c.restarts {
+			t.Errorf("%+v: %d restarts, %v", c, n, err)
+		}
+	}
+}

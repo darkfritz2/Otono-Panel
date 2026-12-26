@@ -131,7 +131,9 @@ func pmaSSO(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	for _, db := range dbs {
-		if reg.Databases[db] != s.id() {
+		if at, err := reg.at(db); err != nil {
+			return nil, err
+		} else if at.id() != s.id() {
 			return nil, errors.New("the database is on another server")
 		}
 	}
