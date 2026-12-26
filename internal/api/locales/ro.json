@@ -4034,6 +4034,15 @@
     "Site Quality Monitoring": "Monitorizarea calității site-ului",
     "Simple page: name, tagline, a paragraph and contact details": "Pagină simplă: nume, slogan, un paragraf și date de contact",
     "Business card: banner header, description and a contact footer": "Carte de vizită: antet cu banner, descriere și subsol cu date de contact",
-    "Coming soon: a full-screen holding page": "În curând: o pagină de așteptare pe tot ecranul"
+    "Coming soon: a full-screen holding page": "În curând: o pagină de așteptare pe tot ecranul",
+    "Everything on this server is offline until it is back, usually some minutes. You can cancel within one minute.": "Tot ce este pe acest server nu este disponibil până când repornește, de obicei câteva minute. Poți anula în decurs de un minut.",
+    "Every site and mailbox on this server and the panel are offline until it is back, usually some minutes. You can cancel within one minute.": "Toate site-urile și căsuțele poștale de pe acest server, precum și panoul, nu sunt disponibile până când repornește, de obicei câteva minute. Poți anula în decurs de un minut.",
+    "· synchronised": "· sincronizat",
+    "· not synchronised": "· nesincronizat",
+    "· installed": "· instalat",
+    "· CSF installed": "· CSF instalat",
+    "· CSF installed · lfd running": "· CSF instalat · lfd rulează",
+    "DDNS on": "DDNS pornit",
+    "DDNS off": "DDNS oprit"
   }
 }
