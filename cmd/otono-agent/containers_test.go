@@ -24,7 +24,7 @@ func TestContainerUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"\nUser=alice\n", "\nGroup=alice\n", "\nSlice=user-1005.slice\n", "\nDelegate=yes\n", "\nMemoryMax=256M\n", "\nCPUQuota=50%\n", "\nEnvironment=PORT=32767\n",
-		"\nLoadCredential=env:/etc/otono/containers/7.env\n", " --cap-drop=all ", " --security-opt=no-new-privileges ", " --pids-limit=512 ", " --cgroups=split ",
+		"\nLoadCredential=env:/etc/otono/containers/7.env\n", " --cap-drop=all ", " --security-opt=no-new-privileges ", " --pids-limit=512 ", " --cgroups=split ", " --log-driver=journald ", "\nRestart=always\n",
 		" --publish=127.0.0.1:32767:80/tcp ", " --volume=/home2/alice/containers/web/data:/var/lib/data:Z ", " --user=0:0 ", " --network=pasta ", " --env-file=%d/env docker.io/library/nginx:1.27\n"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in\n%s", want, text)
@@ -161,6 +161,21 @@ func TestContainerUnitNewHome(t *testing.T) {
 	}
 	if got := appUnitHome("WorkingDirectory=/home/al\nExecStart=/home/al/x /home/alice/y\n", "/home/al", "/home/bo"); got != "WorkingDirectory=/home/bo\nExecStart=/home/bo/x /home/alice/y\n" {
 		t.Error(got)
+	}
+}
+
+func TestRenameSuspendedApps(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "al_a"), []byte("otono-app-al-a-web\notono-app-al-a-db"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // a rename that was cut off runs again
+		if err := renameSuspendedApps(dir, "al_a", "bo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "bo")); err != nil || string(raw) != "otono-app-bo-web\notono-app-bo-db" || fileExists(filepath.Join(dir, "al_a")) {
+		t.Errorf("%q %v", raw, err)
 	}
 }
 

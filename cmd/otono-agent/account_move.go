@@ -186,7 +186,7 @@ func freezeAccount(state *moveState) error {
 	if state.Units == nil {
 		state.Units = []string{}
 		for _, unit := range accountAppUnits(state.Username) {
-			if _, err := runFor(10*time.Second, "systemctl", "is-active", "--quiet", unit); err == nil {
+			if appUnitUp(unit) {
 				state.Units = append(state.Units, unit)
 			}
 		}

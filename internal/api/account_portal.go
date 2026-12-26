@@ -114,7 +114,7 @@ func (s *Server) accountFeatureList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	off := stackModulesOff(s.nodeStack(s.accountNode(accountID)))
-	if !worker.ContainersOn(s.Store) {
+	if !worker.ContainersOn(s.Store, accountID) {
 		off["containers"] = containersOffText
 	}
 	if features["mail_accounts"] && s.mailFilterOff(accountID) {

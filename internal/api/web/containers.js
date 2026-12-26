@@ -101,7 +101,7 @@ function listPage(body, ctx, accounts) {
       <button type="button" class="btn sm primary" data-ct-new="${esc(t.key)}" ${small ? 'disabled' : ''}>Set up</button></div>`;
   };
   body.innerHTML =
-    (data.enabled ? '' : '<div class="card"><strong>Containers are not turned on for this server.</strong></div>') +
+    (data.enabled ? '' : '<div class="card"><strong>Containers are not turned on for this account’s server.</strong></div>') +
     `<div class="card" style="margin-top:14px">${picker}<p class="small muted">${esc(used.maxApps)} of ${esc(max.maxApps)} containers, ${esc(used.memoryMb)} of ${esc(max.memoryMb)} MB of memory and ${esc(used.cpuPct)} of ${esc(max.cpuPct)}% CPU are given out.</p>
     ${table(['Container', 'State', 'Domain', 'Limits', ''], data.items.map(row), 'No containers yet. Set up a ready app below, or use your own image.')}</div><div id="ct-detail"></div>` +
     (data.enabled
@@ -418,15 +418,16 @@ async function serverCard(box, ctx) {
   const { ui, esc } = ctx;
   const s = await ui.api('/api/server/containers');
   const busy = ['queued', 'running'].includes(s.install?.status);
+  const on = s.enabled && s.engine?.installed !== false; // a server that was installed again lost Podman
   const number = (p, key, label) =>
     `<td><input type="number" min="0" required data-package="${esc(p.id)}" data-key="${key}" aria-label="${label} for ${esc(p.name)}" value="${esc(p[key])}" style="width:110px"></td>`;
-  const state = s.enabled
+  const state = on
     ? `On, Podman ${esc(s.engine?.version || '')}. ${esc(s.engine?.memoryAvailableMb ?? '?')} MB of memory is free on the server now.`
     : 'Off. Turning it on installs Podman and its SELinux rules (container-selinux, passt-selinux) from the AlmaLinux repositories.';
-  box.innerHTML = `<details class="card" ${s.enabled ? '' : 'open'}><summary><strong>Server settings</strong></summary>
+  box.innerHTML = `<details class="card" ${on ? '' : 'open'}><summary><strong>Server settings</strong></summary>
     <p class="small">${state}</p>
-    ${s.install?.status === 'failed' && !s.enabled ? `<p class="small" role="alert"><span class="badge danger">Installation failed</span> ${esc(s.install.error)}</p>` : ''}
-    <button type="button" class="btn ${s.enabled ? '' : 'primary'}" id="ct-switch" ${busy ? 'disabled' : ''}>${busy ? 'Installing…' : s.enabled ? 'Turn off' : 'Turn on'}</button>
+    ${s.install?.status === 'failed' && !on ? `<p class="small" role="alert"><span class="badge danger">Installation failed</span> ${esc(s.install.error)}</p>` : ''}
+    <button type="button" class="btn ${on ? '' : 'primary'}" id="ct-switch" ${busy ? 'disabled' : ''}>${busy ? 'Installing…' : on ? 'Turn off' : 'Turn on'}</button>
     <form id="ct-limits" style="margin-top:14px">${ui.field('registries', 'Registries images may come from', s.registries)}
     <label class="small" style="display:block"><input type="checkbox" name="privateRegistries" ${s.privateRegistries ? 'checked' : ''}> Private registries: an account may store a login for another registry and use its images. You no longer decide where all images come from</label>
     <p class="small muted">The limits count for all containers of one account together; 0 allows none. An account also needs "Containers and AI apps" in its <a href="/features">feature list</a>, where it starts off.</p>
@@ -439,17 +440,11 @@ async function serverCard(box, ctx) {
       'No packages.',
     )}<button class="btn primary" style="margin-top:10px">Save</button></form></details>`;
   box.querySelector('#ct-switch').onclick = (e) => {
-    const ask = s.enabled
-      ? 'Turn containers off? Podman stays installed.'
+    const ask = on
+      ? 'Turn containers off on this server? Podman stays installed.'
       : 'Install Podman on this server and allow containers? No running service is restarted.';
     if (!confirm(ask)) return;
-    act(
-      ctx,
-      e.target,
-      () => ui.api('/api/server/containers', post({ action: s.enabled ? 'off' : 'on' })),
-      'Done',
-      1500,
-    );
+    act(ctx, e.target, () => ui.api('/api/server/containers', post({ action: on ? 'off' : 'on' })), 'Done', 1500);
   };
   const form = box.querySelector('#ct-limits');
   form.onsubmit = (e) => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Live test of container apps (docs/CONTAINERS.md) with a throwaway account, through the agent socket.
-# NOT RUN YET: it needs Podman on the server, which is the owner's decision. It downloads two small
-# images, changes no site and no database, and removes the account at the end. Run as root:
+# It needs Podman on the server, which is the owner's decision. It downloads two small images,
+# changes no site and no database, and removes the account at the end. Run as root:
 #   bash deploy/containers_test.sh [/home|/home2]
 # A real pull from a private registry is tested too when these are exported (not on the command line):
 #   ZZ_PRIVATE_IMAGE=registry.example.com/name:tag (any image that answers on port 80) ZZ_PRIVATE_USER= ZZ_PRIVATE_PASSWORD=
@@ -17,7 +17,7 @@ for p in $P1 $P2 31994; do ss -Hltn "sport = :$p" | grep -q . && { echo "port $p
 failed=0
 ok() { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; failed=1; }
-check() { local name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
+check() { local name=$1 out; shift; if out=$("$@" 2>&1); then ok "$name"; else bad "$name: $(tail -n 2 <<<"$out")"; fi; }
 refuse() { local name=$1; shift; if "$@" >/dev/null 2>&1; then bad "$name"; else ok "$name"; fi; }
 agent() { # <operation> <payload>: prints the answer, fails when the agent refuses
   python3 - "$1" "$2" <<'PY'
@@ -32,7 +32,7 @@ sys.exit(0 if answer.get("ok") else 1)
 PY
 }
 denials() { ausearch --input-logs -m avc -ts today </dev/null 2>/dev/null | grep denied | grep -o 'comm="[^"]*"' | sort | uniq -c; }
-answers() { for _ in $(seq 20); do curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$1/" 2>/dev/null && return 0; sleep 2; done; return 1; }
+answers() { for _ in $(seq 20); do curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$1/" 2>/dev/null && return 0; sleep 1; done; return 1; }
 active() { systemctl is-active --quiet "$1"; }
 who() { echo "\"username\":\"$1\",\"homeDir\":\"$BASE/$1\""; }
 deploy() { # <user> <id> <name> <image> <host port> <container port> <number> <volumes> <link>
@@ -45,6 +45,7 @@ cleanup() {
     id "$u" >/dev/null 2>&1 && agent account.terminate "{$(who "$u"),\"domain\":\"$u.test\"}" >/dev/null
   done
   for u in $U $N $OTHER; do id "$u" >/dev/null 2>&1 && echo "LEFT BEHIND: user $u"; done
+  systemctl list-units --all --no-legend "otono-app-zzc*" | grep . && echo "LEFT BEHIND: the units above"
   ls /etc/systemd/system/otono-app-zzc* /etc/otono/containers/99000[124].env 2>/dev/null && echo "LEFT BEHIND: the files above"
   true
 }
@@ -57,7 +58,7 @@ uid=$(id -u $U)
 web=otono-app-$U-web; hello=otono-app-$U-hello
 
 echo "== two containers"
-deploy $U 990001 web docker.io/nginxinc/nginx-unprivileged:alpine $P1 8080 101 '[{"folder":"tmp","path":"/tmp"}]' 0 || bad "web does not start"
+deploy $U 990001 web docker.io/nginxinc/nginx-unprivileged:alpine $P1 8080 101 '[{"folder":"tmp","path":"/tmp"}]' 0 || { bad "web does not start"; journalctl -u $web -n 20 --no-pager; exit 1; }
 deploy $U 990002 hello docker.io/traefik/whoami:latest $P2 80 0 '[]' $P1 || bad "hello does not start"
 check "web answers" answers $P1
 check "hello answers" answers $P2
@@ -114,10 +115,11 @@ fi
 [ -z "$(ls -A /run/otono-registry 2>/dev/null)" ] && ok "no login file is left" || bad "no login file is left"
 
 echo "== log, usage, stop, restart"
-control $U web logs ',"since":0' | grep -q . && ok "log" || bad "log"
+control $U web logs ',"since":0' | grep -q "start worker process" && ok "log of the program" || bad "log of the program"
 control $U web usage
 check "stop" control $U web stop
 refuse "stopped" active $web
+refuse "a stop is not a failure" systemctl is-failed --quiet $web
 refuse "not started at boot" systemctl is-enabled --quiet $web
 check "start again" deploy $U 990001 web docker.io/nginxinc/nginx-unprivileged:alpine $P1 8080 101 '[{"folder":"tmp","path":"/tmp"}]' 0
 check "restart" control $U web restart
@@ -130,9 +132,11 @@ low=$(awk -F: -v u=$U '$1==u{print $2; exit}' /etc/subuid)
 ps -eo uid= | awk -v a="$low" '$1>=a && $1<a+65536' | grep -q . && bad "processes of the container's numbers are left" || ok "no process is left"
 check "unsuspend" agent account.unsuspend "{$(who $U)}"
 check "answers after the unsuspend" answers $P1
+check "suspend for the rename" agent account.suspend "{$(who $U)}" # the panel does it too: a rename needs a locked home
 check "rename" agent account.rename "{$(who $U),\"newUsername\":\"$N\"}"
 check "the numbers moved" grep -q "^$N:$low:" /etc/subuid
 refuse "the old name has no numbers" grep -q "^$U:" /etc/subuid
+check "unsuspend after the rename" agent account.unsuspend "{$(who $N)}"
 check "answers after the rename" answers $P1
 check "hello answers after the rename" answers $P2
 
