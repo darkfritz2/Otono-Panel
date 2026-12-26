@@ -98,15 +98,37 @@ func procAddress(s string) (net.IP, int) {
 // ensureLocalSenderPolicy adds the question to Postfix, before the administrator's own checks.
 // shortcut: no smtpChecksMu here, as in smtpRestrictionsEnsured; no save writes this parameter.
 func ensureLocalSenderPolicy() (changed bool, err error) {
+	// A program that sends its whole session at once and closes would be gone before the question.
+	const pipelining = "smtpd_forbid_unauth_pipelining"
+	value, err := postconfValue(pipelining)
+	if err != nil {
+		return false, err
+	}
+	set, err := exec.Command("postconf", "-n", pipelining).Output()
+	if err != nil {
+		return false, fmt.Errorf("postconf -n %s: %w", pipelining, err)
+	}
+	if forbidPipelining(value, string(set)) {
+		if out, err := exec.Command("postconf", "-e", pipelining+"=yes").CombinedOutput(); err != nil {
+			return false, fmt.Errorf("%s: %s", pipelining, lastLines(string(out), 2))
+		}
+		changed = true
+	}
 	cur, err := postconfValue("smtpd_data_restrictions")
 	if err != nil || strings.Contains(cur, "policy_context=local") {
-		return false, err
+		return changed, err
 	}
 	next := strings.TrimRight(localSenderPolicy+", "+cur, ", ")
 	if out, err := exec.Command("postconf", "-e", "smtpd_data_restrictions="+next).CombinedOutput(); err != nil {
-		return false, fmt.Errorf("smtpd_data_restrictions: %s", lastLines(string(out), 2))
+		return changed, fmt.Errorf("smtpd_data_restrictions: %s", lastLines(string(out), 2))
 	}
 	return true, nil
+}
+
+// forbidPipelining: value is what holds, "" on a Postfix without the option; set is its line in main.cf.
+// An administrator's own choice there stays.
+func forbidPipelining(value, set string) bool {
+	return value == "no" && strings.TrimSpace(set) == ""
 }
 
 // upgradeLocalSenderPolicy (agent start) adds it on servers set up before it existed.
@@ -115,8 +137,10 @@ func upgradeLocalSenderPolicy() {
 		return // no mail server of the panel
 	}
 	changed, err := ensureLocalSenderPolicy()
-	if err == nil && changed {
-		err = reloadPostfix()
+	if changed { // also when only the first of the two was set
+		if rerr := reloadPostfix(); err == nil {
+			err = rerr
+		}
 	}
 	if err != nil {
 		log.Printf("mail: sender of local mail: %v", err)

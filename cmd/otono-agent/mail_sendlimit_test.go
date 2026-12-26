@@ -139,6 +139,18 @@ func TestSystemMailNotCounted(t *testing.T) {
 	}
 }
 
+func TestForbidPipelining(t *testing.T) {
+	const key = "smtpd_forbid_unauth_pipelining = "
+	for _, c := range []struct {
+		value, set string
+		want       bool
+	}{{"no", "\n", true}, {"no", key + "no\n", false}, {"yes", "", false}, {"yes", key + "yes\n", false}, {"", "", false}} {
+		if got := forbidPipelining(c.value, c.set); got != c.want {
+			t.Errorf("%q, %q: %v", c.value, c.set, got)
+		}
+	}
+}
+
 func TestSubUIDOwner(t *testing.T) {
 	table := "zzone:524288:65536\nbroken\nzztwo:589824:65536\nzzbad:0:4000000\n"
 	for uid, want := range map[int]string{524287: "", 524288: "zzone", 589823: "zzone", 589824: "zztwo", 655360: "", 5: ""} {
