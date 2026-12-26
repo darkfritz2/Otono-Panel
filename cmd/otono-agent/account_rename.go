@@ -237,6 +237,7 @@ func renameFollow(payload map[string]any, oldName, newName, home, newHome string
 	check("account file", layout.Default().Rename(oldName, newName, home, newHome))
 	check("shell setting", os.Rename(shellStatePath(oldName), shellStatePath(newName)))
 	check("isolation setting", os.Rename(filepath.Join(isolationDir(), oldName+".json"), filepath.Join(isolationDir(), newName+".json")))
+	check("mail limit", renameSendLimit(oldName, newName))
 	check("system mailbox", os.Rename("/var/spool/mail/"+oldName, "/var/spool/mail/"+newName))
 	suspendMu.Lock()
 	check("kept mail", os.Rename(suspendSpoolDir(oldName), suspendSpoolDir(newName)))

@@ -28,7 +28,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"os/user"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -768,7 +767,7 @@ func pickupUID(message string) (int, bool) {
 var pickupUIDRE = regexp.MustCompile(`\(Postfix, from userid (\d{1,10})\)`)
 
 // localSendLimit counts mail that programs on this server hand to sendmail (PHP mail(),
-// cron) against the same hourly limits as SMTP logins (sendLimitAction), per account: that
+// cron) against the account's hourly limit (sendLimitOf) and the spammer threshold: that
 // mail never meets smtpd's policy service. It returns the account, why it is over the
 // limit ("" when not) and whether it is over the spammer threshold.
 // Only mail without an SMTP client counts (the shim passes client= empty for pickup); the
@@ -778,17 +777,18 @@ func localSendLimit(payload map[string]any, message, recipient string, now time.
 	if !ok || str(client, "address") != "" {
 		return "", "", false // an older shim, or mail that came over SMTP
 	}
-	c := sendLimitConfig()
-	if c.SendLimitPerHour <= 0 && c.SpamRcptPerHour <= 0 {
-		return "", "", false
-	}
 	account = pickupAccount(message)
 	if account == "" {
 		return "", "", false
 	}
+	c := sendLimitConfig()
+	limit := sendLimitOf(account, c.SendLimitPerHour)
+	if limit <= 0 && c.SpamRcptPerHour <= 0 {
+		return "", "", false
+	}
 	key := "local:" + account
-	if sendCounts.count(now, key, key, strings.ToLower(recipient), c.SendLimitPerHour, c.SpamRcptPerHour) {
-		over = fmt.Sprintf("its programs reached the limit of %d messages per hour", c.SendLimitPerHour)
+	if sendCounts.count(now, key, key, strings.ToLower(recipient), 1, limit, c.SpamRcptPerHour) {
+		over = fmt.Sprintf("its programs reached the limit of %d messages per hour", limit)
 	}
 	return account, over, sendCounts.spammer(key, c.SpamRcptPerHour)
 }
@@ -797,15 +797,11 @@ func localSendLimit(payload map[string]any, message, recipient string, now time.
 // topmost Received line, which Postfix's pickup itself writes; "" for anything else.
 func pickupAccount(message string) string {
 	uid, ok := pickupUID(message)
-	if !ok || uid < 1000 {
-		return "" // root and system services (the panel's own notices, released held mail)
-	}
-	account, err := user.LookupId(strconv.Itoa(uid))
-	// Panel accounts only: system users (and vmail, which ran Sieve for every domain on
-	// older layouts) are not one tenant's mail. Dovecot now runs Sieve redirects and
-	// vacation replies as the account, so those count as the account's mail.
-	if err != nil || !panelAccount(account.Username) {
+	if !ok {
 		return ""
 	}
-	return account.Username
+	// Not root and system services (the panel's own notices, released held mail). Panel accounts only: system users (and vmail, which ran Sieve for every domain on
+	// older layouts) are not one tenant's mail. Dovecot now runs Sieve redirects and
+	// vacation replies as the account, so those count as the account's mail.
+	return panelAccountOf(uid)
 }

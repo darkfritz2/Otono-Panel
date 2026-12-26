@@ -2771,6 +2771,17 @@ async function renderResellers(content) {
 }
 
 // ---- Admin: packages (/packages) -----------------------------------------------------------
+const mailLimitText = (n) => (n === null ? 'server-wide limit' : n ? `${fmt(n)} an hour` : 'no limit');
+// mailLimitField: empty is the server-wide number, which the API takes as -1.
+const mailLimitField = (value) =>
+  field(
+    'mailPerHour',
+    'Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)',
+    value,
+    'number',
+    false,
+  );
+const mailLimitValue = (text) => (String(text ?? '').trim() === '' ? -1 : Number(text));
 async function renderPackages(content) {
   const [data, features] = await Promise.all([api('/api/packages'), api('/api/feature-lists')]);
   const featureOptions = features.items.map((f) => ({ value: f.id, label: f.name }));
@@ -2779,7 +2790,7 @@ async function renderPackages(content) {
     'Resource limits and default feature lists.',
     `<button class="btn primary" id="add-package">New package</button>`,
   );
-  content.innerHTML += `<div class="grid cols-2">${data.items.map((p) => `<div class="card"><div style="display:flex;justify-content:space-between"><h2>${esc(p.name)}</h2>${p.isDefault ? '<span class="badge ok">default</span>' : ''}</div><p class="small muted">${esc(p.description)}</p><div class="small">${fmt(p.diskMb)} MB disk · ${fmt(p.bandwidthMb)} MB bandwidth · ${p.maxDomains} domains · ${p.maxDatabases} DB · ${p.maxInodes ? fmt(p.maxInodes) + ' inodes' : 'unlimited inodes'}${p.resellerId ? ' · reseller package' : ''}</div><div class="small">Feature list: <strong>${esc(p.featureList || 'none')}</strong></div><div style="margin-top:10px"><button class="btn sm" data-package-features="${p.id}">Features</button> <button class="btn sm" data-delete-package="${p.id}">Delete</button></div></div>`).join('')}</div>`;
+  content.innerHTML += `<div class="grid cols-2">${data.items.map((p) => `<div class="card"><div style="display:flex;justify-content:space-between"><h2>${esc(p.name)}</h2>${p.isDefault ? '<span class="badge ok">default</span>' : ''}</div><p class="small muted">${esc(p.description)}</p><div class="small">${fmt(p.diskMb)} MB disk · ${fmt(p.bandwidthMb)} MB bandwidth · ${p.maxDomains} domains · ${p.maxDatabases} DB · ${p.maxInodes ? fmt(p.maxInodes) + ' inodes' : 'unlimited inodes'}${p.resellerId ? ' · reseller package' : ''}</div><div class="small">Mail from scripts: <strong>${mailLimitText(p.mailPerHour)}</strong></div><div class="small">Feature list: <strong>${esc(p.featureList || 'none')}</strong></div><div style="margin-top:10px"><button class="btn sm" data-package-features="${p.id}">Features</button> <button class="btn sm" data-package-mail="${p.id}">Mail limit</button> <button class="btn sm" data-delete-package="${p.id}">Delete</button></div></div>`).join('')}</div>`;
   const make = () =>
     openModal(
       'New package',
@@ -2791,6 +2802,7 @@ async function renderPackages(content) {
         field('maxDomains', 'Domains', '5', 'number') +
         field('maxDatabases', 'Databases', '5', 'number') +
         field('maxInodes', 'Max inodes (files; 0 = unlimited)', '0', 'number') +
+        mailLimitField('') +
         field('featureListId', 'Feature list', featureOptions[0]?.value || '', 'text', true, featureOptions),
       async (v) => {
         await api('/api/packages', {
@@ -2802,6 +2814,7 @@ async function renderPackages(content) {
             maxDomains: Number(v.maxDomains),
             maxDatabases: Number(v.maxDatabases),
             maxInodes: Number(v.maxInodes),
+            mailPerHour: mailLimitValue(v.mailPerHour),
             featureListId: Number(v.featureListId),
           }),
         });
@@ -2831,6 +2844,25 @@ async function renderPackages(content) {
               body: JSON.stringify({ featureListId: Number(v.featureListId) }),
             });
             toast('Package feature list updated');
+            renderPage();
+          },
+        );
+      }),
+  );
+  content.querySelectorAll('[data-package-mail]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const pkg = data.items.find((x) => String(x.id) === b.dataset.packageMail);
+        openModal(
+          `Mail limit: ${pkg.name}`,
+          'Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.',
+          mailLimitField(pkg.mailPerHour ?? ''),
+          async (v) => {
+            await api(`/api/packages/${pkg.id}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ ...pkg, mailPerHour: mailLimitValue(v.mailPerHour) }),
+            });
+            toast('Mail limit saved; it is being applied');
             renderPage();
           },
         );
