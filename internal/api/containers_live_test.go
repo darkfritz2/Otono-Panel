@@ -79,9 +79,16 @@ func TestContainersLive(t *testing.T) {
 	// Off for the server, then off in the feature list, then on.
 	one.want(409, "POST", path, form(nil))
 	one.want(403, "PUT", "/api/server/containers", map[string]any{"registries": "evil.example"})
-	if err := l.s.Store.SetSetting("containers.enabled", true); err != nil {
-		t.Fatal(err)
+	// The switch is per server: another server's says nothing about this one.
+	other := l.exec("INSERT INTO nodes(name,hostname,role,endpoint,status,address,containers) VALUES ('zzcnode','zzcnode.example','edge',?,'online','8.8.4.4',1)", "unix://"+socket)
+	defer l.exec("DELETE FROM nodes WHERE name='zzcnode'")
+	onOther := "/api/server/containers?node=" + security.Itoa(other)
+	one.want(409, "POST", path, form(nil))
+	if here, there := admin.want(200, "GET", "/api/server/containers", nil), admin.want(200, "GET", onOther, nil); here["enabled"] != false || there["enabled"] != true {
+		t.Error(here["enabled"], there["enabled"])
 	}
+	l.exec("UPDATE nodes SET containers=1 WHERE is_local=1")
+	defer l.exec("UPDATE nodes SET containers=0")
 	l.exec("UPDATE feature_items SET enabled=0 WHERE feature_key='containers'")
 	one.want(403, "POST", path, form(nil))
 	one.want(403, "GET", path, nil)
@@ -171,6 +178,29 @@ func TestContainersLive(t *testing.T) {
 	}
 
 	admin.want(409, "POST", "/api/server/containers", map[string]any{"action": "off"})
+	noContainers := func() bool {
+		targets, err := l.s.transferTargets(accountID)
+		if err != nil || len(targets) != 1 {
+			t.Fatal(targets, err)
+		}
+		return strings.Contains(strings.Join(targets[0].Problems, " "), "Containers are off")
+	}
+	if noContainers() {
+		t.Error("a server with containers on is refused")
+	}
+	admin.want(202, "POST", onOther, map[string]any{"action": "off"}) // the containers are on the first server
+	if l.count("SELECT COUNT(*) FROM nodes WHERE containers=1") != 1 || !noContainers() {
+		t.Error("off for one server is wrong")
+	}
+	admin.want(202, "POST", onOther, map[string]any{"action": "on"})
+	admin.want(409, "POST", onOther, map[string]any{"action": "on"})
+	if l.count("SELECT COUNT(*) FROM jobs WHERE type='container.install' AND JSON_VALUE(payload,'$.nodeId')=?", other) != 1 {
+		t.Error("the installation does not name its server")
+	}
+	admin.want(409, "POST", onOther, map[string]any{"action": "off"}) // the job would turn them on again
+	l.exec("UPDATE nodes SET role='dns' WHERE id=?", other)
+	l.exec("DELETE FROM jobs WHERE type='container.install'")
+	admin.want(409, "POST", onOther, map[string]any{"action": "on"})
 	admin.want(400, "PUT", "/api/server/containers", map[string]any{"registries": "http://x/"})
 	admin.want(200, "PUT", "/api/server/containers", map[string]any{"registries": "quay.io", "packages": []any{}})
 	if server := admin.want(200, "GET", "/api/server/containers", nil); server["registries"] != "quay.io" || len(server["packages"].([]any)) == 0 {

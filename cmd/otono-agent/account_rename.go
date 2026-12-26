@@ -138,7 +138,7 @@ func renameStart(oldName, newName, home, newHome, notePath string) (renameNote, 
 		}
 	}
 	for _, unit := range accountAppUnits(oldName) {
-		if _, err := runFor(10*time.Second, "systemctl", "is-active", "--quiet", unit); err == nil {
+		if appUnitUp(unit) {
 			note.Units = append(note.Units, unit)
 		}
 	}
@@ -301,6 +301,7 @@ func renameFollow(payload map[string]any, oldName, newName, home, newHome string
 		removeContainerRun(uid)
 	}
 	check("user numbers for containers", renameSubIDs(oldName, newName))
+	check("apps to start again", renameSuspendedApps(suspendedAppsDir, oldName, newName))
 	for _, unit := range note.Units {
 		name := renamedUnit(unit, oldName, newName)
 		if out, err := startAppUnit(name); err != nil {

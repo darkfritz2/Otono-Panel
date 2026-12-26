@@ -24,8 +24,8 @@ func TestContainerUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"\nUser=alice\n", "\nGroup=alice\n", "\nSlice=user-1005.slice\n", "\nDelegate=yes\n", "\nMemoryMax=256M\n", "\nCPUQuota=50%\n", "\nEnvironment=PORT=32767\n",
-		"\nLoadCredential=env:/etc/otono/containers/7.env\n", " --cap-drop=all ", " --security-opt=no-new-privileges ", " --pids-limit=512 ", " --cgroups=split ",
-		" --publish=127.0.0.1:32767:80/tcp ", " --volume=/home2/alice/containers/web/data:/var/lib/data:Z ", " --user=0:0 ", " --network=pasta ", " --env-file=%d/env docker.io/library/nginx:1.27\n"} {
+		"\nLoadCredential=env:/etc/otono/containers/7.env\n", " --cap-drop=all ", " --security-opt=no-new-privileges ", " --pids-limit=512 ", " --cgroups=split ", " --log-driver=journald ", "\nRestart=always\n", "\nRuntimeDirectory=otono-containers/1005\n",
+		" --publish=127.0.0.1:32767:80/tcp ", " --volume=/home2/alice/containers/web/data:/var/lib/data:Z ", " --user=0:0 ", " --network=pasta:-4,-a,10.0.2.100,-n,24,-g,10.0.2.2 ", " --oom-score-adj=500 ", " --env-file=%d/env docker.io/library/nginx:1.27\n"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in\n%s", want, text)
 		}
@@ -38,14 +38,11 @@ func TestContainerUnit(t *testing.T) {
 	if m := containerEnvRE.FindStringSubmatch(text); m == nil || m[1] != "/etc/otono/containers/7.env" {
 		t.Error("the variables file is not found again", m)
 	}
-	if m := containerUIDRE.FindStringSubmatch(text); m == nil || m[1] != "1005" {
-		t.Error("the runtime folder is not found again", m)
-	}
 
 	o := testContainer()
 	o.RunAs, o.LinkPort = 1000, 30001
 	text, err = containerUnit(o, "alice", "/home/alice", 1005)
-	if err != nil || !strings.Contains(text, " --userns=keep-id:uid=1000,gid=1000 ") || !strings.Contains(text, " --network=pasta:-T,30001 ") || strings.Contains(text, "--user=0:0") {
+	if err != nil || !strings.Contains(text, " --userns=keep-id:uid=1000,gid=1000 ") || !strings.Contains(text, " --network=pasta:-4,-a,10.0.2.100,-n,24,-g,10.0.2.2,-T,30001 ") || strings.Contains(text, "--user=0:0") {
 		t.Error(err, text)
 	}
 	// Nothing systemd would read as a specifier, a variable or a second argument.
@@ -161,6 +158,21 @@ func TestContainerUnitNewHome(t *testing.T) {
 	}
 	if got := appUnitHome("WorkingDirectory=/home/al\nExecStart=/home/al/x /home/alice/y\n", "/home/al", "/home/bo"); got != "WorkingDirectory=/home/bo\nExecStart=/home/bo/x /home/alice/y\n" {
 		t.Error(got)
+	}
+}
+
+func TestRenameSuspendedApps(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "al_a"), []byte("otono-app-al-a-web\notono-app-al-a-db"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // a rename that was cut off runs again
+		if err := renameSuspendedApps(dir, "al_a", "bo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "bo")); err != nil || string(raw) != "otono-app-bo-web\notono-app-bo-db" || fileExists(filepath.Join(dir, "al_a")) {
+		t.Errorf("%q %v", raw, err)
 	}
 }
 

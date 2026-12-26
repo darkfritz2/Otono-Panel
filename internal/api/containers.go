@@ -17,11 +17,11 @@ import (
 	"otonopanel/v3/internal/worker"
 )
 
-const containersOffText = "Containers are not turned on for this server."
+const containersOffText = "Containers are not turned on for this account's server."
 
-// containersOn answers 409 while the administrator has containers off.
-func (s *Server) containersOn(w http.ResponseWriter) bool {
-	if !worker.ContainersOn(s.Store) {
+// containersOn answers 409 while the administrator has containers off on the account's server.
+func (s *Server) containersOn(w http.ResponseWriter, accountID int64) bool {
+	if !worker.ContainersOn(s.Store, accountID) {
 		writeError(w, http.StatusConflict, "not_available", containersOffText)
 		return false
 	}
@@ -108,7 +108,7 @@ func (s *Server) listContainers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"privateRegistries": worker.PrivateRegistriesOn(s.Store), "logins": logins,
-		"enabled": worker.ContainersOn(s.Store), "items": items, "limits": limit, "used": used, "templates": containers.Templates,
+		"enabled": worker.ContainersOn(s.Store, accountID), "items": items, "limits": limit, "used": used, "templates": containers.Templates,
 		"registries": worker.ContainerRegistries(s.Store), "domains": domains, "apps": apps})
 }
 
@@ -144,7 +144,7 @@ func (s *Server) stringColumn(query string, args ...any) ([]string, error) {
 // saveContainer: POST .../containers makes one, PUT .../containers/{id} changes one. Both deploy it.
 func (s *Server) saveContainer(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := s.scopedAccount(w, r, "containers")
-	if !ok || !s.containersOn(w) {
+	if !ok || !s.containersOn(w, accountID) {
 		return
 	}
 	var f worker.ContainerForm
@@ -205,7 +205,7 @@ func (s *Server) saveContainer(w http.ResponseWriter, r *http.Request) {
 // the file becomes; with it the file is read again, and its containers are made and started.
 func (s *Server) importCompose(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := s.scopedAccount(w, r, "containers")
-	if !ok || !s.containersOn(w) {
+	if !ok || !s.containersOn(w, accountID) {
 		return
 	}
 	var body struct {
@@ -261,7 +261,7 @@ func (s *Server) importCompose(w http.ResponseWriter, r *http.Request) {
 // replaces the one for that registry. No answer and no log has the password.
 func (s *Server) saveRegistryLogin(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := s.scopedAccount(w, r, "containers")
-	if !ok || !s.containersOn(w) {
+	if !ok || !s.containersOn(w, accountID) {
 		return
 	}
 	if !worker.PrivateRegistriesOn(s.Store) {
@@ -337,7 +337,7 @@ func (s *Server) containerAction(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	if body.Action != "stop" && !s.containersOn(w) {
+	if body.Action != "stop" && !s.containersOn(w, accountID) {
 		return
 	}
 	if t.accountStatus != "active" {
@@ -454,11 +454,18 @@ func (s *Server) containerView(w http.ResponseWriter, r *http.Request, action st
 }
 
 // adminContainers: /api/server/containers. GET shows the engine, the registries and the limits of
-// every package; PUT saves registries and limits; POST {action: on|off} turns containers on
-// (installing Podman in a job) or off.
+// every package; PUT saves registries and limits, the same for all servers; POST {action: on|off}
+// turns containers on (installing Podman in a job) or off on the server of ?node=.
 func (s *Server) adminContainers(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
+	}
+	var node chosenServer
+	if r.Method != http.MethodPut { // what PUT saves is about no single server
+		var ok bool
+		if node, ok = s.chosenServer(w, r); !ok {
+			return
+		}
 	}
 	u := currentUser(r)
 	switch r.Method {
@@ -467,21 +474,27 @@ func (s *Server) adminContainers(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &body) {
 			return
 		}
+		var open int
+		_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='container.install' AND status IN ('queued','running') AND JSON_VALUE(payload,'$.nodeId')=?", node.id).Scan(&open)
+		if open > 0 { // it turns them on at its end
+			writeError(w, 409, "busy", "Podman is being installed already")
+			return
+		}
 		switch body.Action {
 		case "on":
-			var open int
-			_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='container.install' AND status IN ('queued','running')").Scan(&open)
-			if open > 0 {
-				writeError(w, 409, "busy", "Podman is being installed already")
+			var role string
+			if err := s.Store.DB.QueryRow("SELECT role FROM nodes WHERE id=?", node.id).Scan(&role); err != nil || role == "dns" || role == "panel" {
+				writeError(w, 409, "no_accounts", "This server has no accounts: choose another one")
 				return
 			}
-			if s.queueJob("container.install", map[string]any{}) == 0 {
+			if s.queueJob("container.install", map[string]any{"nodeId": node.id}) == 0 {
 				writeError(w, 500, "internal_error", "The installation could not be queued")
 				return
 			}
 		case "off":
 			var n int
-			if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM app_containers").Scan(&n); err != nil {
+			if err := s.Store.DB.QueryRow(`SELECT COUNT(*) FROM app_containers c JOIN app_services s ON s.id=c.app_id JOIN accounts a ON a.id=s.account_id WHERE a.node_id=?
+				OR EXISTS (SELECT 1 FROM account_transfers t WHERE t.account_id=a.id AND ? IN (t.from_node,t.to_node) AND t.status IN ('running','undoing'))`, node.id, node.id).Scan(&n); err != nil {
 				writeError(w, 500, "internal_error", err.Error())
 				return
 			}
@@ -489,7 +502,7 @@ func (s *Server) adminContainers(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 409, "in_use", fmt.Sprintf("%d containers exist on this server: delete them first", n))
 				return
 			}
-			if err := s.Store.SetSetting("containers.enabled", false); err != nil {
+			if _, err := s.Store.DB.Exec("UPDATE nodes SET containers=0 WHERE id=?", node.id); err != nil {
 				writeError(w, 500, "internal_error", err.Error())
 				return
 			}
@@ -497,7 +510,7 @@ func (s *Server) adminContainers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "validation_failed", "Action: on or off")
 			return
 		}
-		_ = s.Store.Audit(u.ID, u.Username, "containers."+body.Action, "settings", "containers.enabled", map[string]any{})
+		_ = s.Store.Audit(u.ID, u.Username, "containers."+body.Action, "node", security.Itoa(node.id), onNode(r, nil))
 		writeJSON(w, 202, map[string]any{"ok": true})
 		return
 	case http.MethodPut:
@@ -566,16 +579,19 @@ func (s *Server) adminContainers(w http.ResponseWriter, r *http.Request) {
 		}
 		packages = append(packages, map[string]any{"id": id, "name": name, "maxApps": l.Apps, "memoryMb": l.MemoryMB, "cpuPct": l.CPUPct, "feature": feature})
 	}
-	result := map[string]any{"enabled": worker.ContainersOn(s.Store), "registries": strings.Join(worker.ContainerRegistries(s.Store), " "),
+	var enabled bool
+	if err := s.Store.DB.QueryRow("SELECT containers FROM nodes WHERE id=?", node.id).Scan(&enabled); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	result := map[string]any{"enabled": enabled, "registries": strings.Join(worker.ContainerRegistries(s.Store), " "),
 		"privateRegistries": worker.PrivateRegistriesOn(s.Store), "packages": packages}
 	var status, jobError string
-	if s.Store.DB.QueryRow("SELECT status,COALESCE(error,'') FROM jobs WHERE type='container.install' ORDER BY id DESC LIMIT 1").Scan(&status, &jobError) == nil {
+	if s.Store.DB.QueryRow("SELECT status,COALESCE(error,'') FROM jobs WHERE type='container.install' AND JSON_VALUE(payload,'$.nodeId')=? ORDER BY id DESC LIMIT 1", node.id).Scan(&status, &jobError) == nil {
 		result["install"] = map[string]any{"status": status, "error": jobError}
 	}
-	if endpoint, err := s.localEndpoint(); err == nil {
-		if engine, err := s.Agent.Call(endpoint, "container.engine", map[string]any{"action": "status"}); err == nil {
-			result["engine"] = engine
-		}
+	if engine, err := s.Agent.Call(node.endpoint, "container.engine", map[string]any{"action": "status"}); err == nil {
+		result["engine"] = engine
 	}
 	writeJSON(w, 200, result)
 }

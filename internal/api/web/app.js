@@ -94,6 +94,7 @@ const serverPages = {
   mailtracking: /^\/api\/mail\/tracking\b/,
   mailfilter: /^\/api\/(mailfilter|mail\/mailscanner)\b/,
   ipaddresses: /^\/api\/server\/addresses\b/,
+  containers: /^\/api\/server\/containers\b/,
 };
 const commonPages = {
   mailserver: /^\/api\/(mail\/(country-filter|smtp-checks|relay|scanners|mailscanner|tls)|server\/config\/postfix)\b/,
@@ -119,6 +120,7 @@ const hostingPages = [
   'crs',
   'ftp',
   'php',
+  'containers',
 ];
 const panelOnly = ['networking'];
 // Delivery tracking and ModSecurity show one server or, with this in state.server, all of them
@@ -199,9 +201,11 @@ async function serverStrip(route) {
             : 'Web servers lists every server for accounts. The clock, log retention, NGINX settings, the skeleton and the configuration files go to all of them. The panel updates, the watchdog and the other cards are about the panel’s own server.'
           : route === 'ipaddresses'
             ? 'The list is the chosen server’s. A move to new addresses is about the panel’s own server.'
-            : state.server === ALL_SERVERS
-              ? 'All servers together. A button in a row changes that row’s server only.'
-              : 'This page shows and changes the chosen server.'
+            : route === 'containers'
+              ? 'Containers are turned on for the chosen server. Registries and limits are the same on every server.'
+              : state.server === ALL_SERVERS
+                ? 'All servers together. A button in a row changes that row’s server only.'
+                : 'This page shows and changes the chosen server.'
     }</span>`;
     strip.querySelector('select').onchange = (event) => {
       state.server = Number(event.target.value);

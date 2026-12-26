@@ -42,10 +42,9 @@ const (
 	containerTasks   = 512
 )
 
-// containerEnvRE and containerUIDRE find the variables file and the runtime folder in a unit's text.
+// containerEnvRE finds the variables file in a unit's text.
 var (
 	containerEnvRE = regexp.MustCompile(`(?m)^LoadCredential=env:(/etc/otono/containers/[0-9]+\.env)$`)
-	containerUIDRE = regexp.MustCompile(`(?m)^RuntimeDirectory=otono-containers/([0-9]+)$`)
 	containerArgRE = regexp.MustCompile(`^[A-Za-z0-9._/:@=,+-]+$`)
 )
 
@@ -85,17 +84,26 @@ type containerOrder struct {
 func containerUnit(o containerOrder, username, home string, uid int) (string, error) {
 	args := append([]string{podmanBinary}, podmanGlobals...)
 	args = append(args, "run", "--name="+o.Name, "--replace", "--rm", "--detach",
-		"--cgroups=split", "--sdnotify=conmon", "--log-driver=passthrough", "--pull=missing",
+		// journald and not passthrough: there the output is the journal's socket, and an image that opens
+		// /dev/stderr by name (nginx) stops with "No such device or address".
+		"--cgroups=split", "--sdnotify=conmon", "--log-driver=journald", "--pull=missing",
 		// Its timers need the user's own systemd, and nothing here reads the result.
 		"--no-healthcheck",
 		// No CHOWN, SETUID or SETGID: everything the container writes belongs to the account, so the
 		// quota counts it and a backup, a restore and a delete can read it.
 		"--cap-drop=all", "--cap-add=dac_override,fowner,net_bind_service",
 		"--security-opt=no-new-privileges", fmt.Sprintf("--pids-limit=%d", containerTasks),
+		// Out of memory, the kernel ends a program of the container and not pasta, which runs under the same
+		// limit: without pasta the container stays up and cannot be reached.
+		"--oom-score-adj=500",
 		fmt.Sprintf("--publish=127.0.0.1:%d:%d/tcp", o.HostPort, o.Port))
-	network := "--network=pasta"
+	// An address of its own: by default pasta gives the container the server's address, and a site on this
+	// server is then looked for inside the container.
+	// shortcut: IPv4 only (-4: else it copies the server's IPv6 address the same way), add an IPv6
+	// address of its own when a container must reach a host that has only IPv6.
+	network := "--network=pasta:-4,-a,10.0.2.100,-n,24,-g,10.0.2.2"
 	if o.LinkPort > 0 {
-		network += fmt.Sprintf(":-T,%d", o.LinkPort) // only this port of the server's 127.0.0.1
+		network += fmt.Sprintf(",-T,%d", o.LinkPort) // only this port of the server's 127.0.0.1
 	}
 	args = append(args, network)
 	if o.RunAs > 0 {
@@ -142,7 +150,7 @@ func containerUnit(o containerOrder, username, home string, uid int) (string, er
 	line("ExecStopPost=%s", remove)
 	line("TimeoutStartSec=1800") // the image is pulled when it is missing
 	line("TimeoutStopSec=40")
-	line("Restart=on-failure")
+	line("Restart=always") // a server program that ends without an error has still ended
 	line("RestartSec=10")
 	line("[Install]")
 	line("WantedBy=multi-user.target")
@@ -343,13 +351,25 @@ func stopContainers(username string) []string {
 		if err != nil || !containerEnvRE.Match(raw) {
 			continue
 		}
-		if _, err := runFor(10*time.Second, "systemctl", "is-active", "--quiet", unit); err == nil {
+		if appUnitUp(unit) {
 			ran = append(ran, unit)
 		}
 		_, _ = runFor(time.Minute, "systemctl", "stop", unit)
+		clearFailed(unit)
 	}
 	return ran
 }
+
+// appUnitUp reports whether an app's unit runs or is about to: between two tries it is "activating",
+// and who stops it then must start it again too.
+func appUnitUp(unit string) bool {
+	out, err := runFor(10*time.Second, "systemctl", "show", "--property=ActiveState", "--value", unit)
+	return err == nil && slices.Contains([]string{"active", "activating", "reloading"}, strings.TrimSpace(out))
+}
+
+// clearFailed forgets the result of a unit that was stopped on purpose: many programs end with an
+// error code on SIGTERM, and the unit would stay "failed", also after its file is gone.
+func clearFailed(unit string) { _ = exec.Command("systemctl", "reset-failed", unit).Run() }
 
 // pauseContainers stops the account's containers while a restore writes their data folders: a
 // database that runs on would mix its open files with the restored ones. The result starts them.
@@ -550,6 +570,7 @@ func containerControl(payload map[string]any) (map[string]any, error) {
 		if out, err := runFor(2*time.Minute, "systemctl", "disable", "--now", unit); err != nil {
 			return nil, errors.New(lastLines(out, 2))
 		}
+		clearFailed(unit)
 		return map[string]any{"active": false}, nil
 	case "restart":
 		if !accountActive(username) {
@@ -606,6 +627,7 @@ func containerDelete(payload map[string]any, username, home string, uid int, uni
 	}
 	if text != "" {
 		_ = exec.Command("systemctl", "disable", "--now", unit).Run()
+		clearFailed(unit)
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}

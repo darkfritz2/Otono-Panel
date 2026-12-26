@@ -41,9 +41,9 @@ var DefaultContainerLimits = ContainerLimits{Apps: 2, MemoryMB: 1024, CPUPct: 10
 // server (small negative, DatabaseServerSecret) has.
 func containerSecret(appID int64) int64 { return -(1<<40 + appID) }
 
-// ContainersOn reports whether an administrator turned containers on for this server.
-func ContainersOn(st *store.Store) bool {
-	on, _ := st.Setting("containers.enabled", false).(bool)
+// ContainersOn reports whether an administrator turned containers on for the account's server.
+func ContainersOn(st *store.Store, accountID int64) (on bool) {
+	_ = st.DB.QueryRow("SELECT n.containers FROM accounts a JOIN nodes n ON n.id=a.node_id WHERE a.id=?", accountID).Scan(&on)
 	return on
 }
 
@@ -323,21 +323,20 @@ func (w *Worker) jobContainerDeploy(j *job) {
 	})
 }
 
-// jobContainerInstall installs Podman on every server of the panel and turns containers on.
+// jobContainerInstall installs Podman on one server and turns containers on there.
 func (w *Worker) jobContainerInstall(j *job) {
-	endpoints, err := w.column("SELECT endpoint FROM nodes WHERE status<>'joining' AND role<>'dns' ORDER BY id")
-	if err != nil {
-		j.fail(err.Error())
+	nodeID := j.payload.NodeID
+	var endpoint string
+	if err := w.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=? AND status<>'joining' AND role NOT IN ('dns','panel')", nodeID).Scan(&endpoint); err != nil {
+		j.fail("the server to install Podman on has no accounts, or is not in the panel any more")
 		return
 	}
 	w.background(j.finish, func() {
-		for _, endpoint := range endpoints {
-			if _, err := w.Agent.Call(fmt.Sprint(endpoint), "container.engine", map[string]any{"action": "install"}); err != nil {
-				j.fail(err.Error())
-				return
-			}
+		_, err := w.Agent.Call(endpoint, "container.engine", map[string]any{"action": "install"})
+		if err == nil {
+			_, err = w.Store.DB.Exec("UPDATE nodes SET containers=1 WHERE id=?", nodeID)
 		}
-		if err := w.Store.SetSetting("containers.enabled", true); err != nil {
+		if err != nil {
 			j.fail(err.Error())
 			return
 		}
@@ -406,10 +405,21 @@ func (w *Worker) containerIDs(accountID int64) ([]int64, error) {
 // account still has keeps its settings and starts again on the restored data. The images are pulled.
 func (w *Worker) restoreContainers(accountID int64, saved any) []string {
 	notes := []string{}
+	if !ContainersOn(w.Store, accountID) {
+		// A server that was installed again: the rows still say "active", and nothing runs there.
+		if _, err := w.Store.DB.Exec(`UPDATE app_services s JOIN app_containers c ON c.app_id=s.id SET s.status='failed',s.last_error='containers were off on this server at the restore: start it'
+			WHERE s.account_id=? AND s.status<>'stopped'`, accountID); err != nil {
+			notes = append(notes, "containers ("+err.Error()+")")
+		}
+		if len(anyList(saved)) > 0 {
+			notes = append(notes, "containers (they are off on this server)")
+		}
+		return notes
+	}
 	if list := anyList(saved); len(list) > 0 {
 		features, err := w.Store.EffectiveFeatures(accountID)
-		if err != nil || !features["containers"] || !ContainersOn(w.Store) {
-			return []string{"containers (they are off on this server or in the account's feature list)"}
+		if err != nil || !features["containers"] {
+			return []string{"containers (they are off in the account's feature list)"}
 		}
 		for _, raw := range list {
 			if note := w.restoreContainer(accountID, raw); note != "" {

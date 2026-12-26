@@ -250,9 +250,8 @@ func TestOwnershipByIDLive(t *testing.T) {
 	if err := security.LoadTOTPKey(keyFile); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.s.Store.SetSetting("containers.enabled", true); err != nil {
-		t.Fatal(err)
-	}
+	l.exec("UPDATE nodes SET containers=1")
+	defer l.exec("UPDATE nodes SET containers=0")
 
 	// A stand-in for the agent keeps what it is asked to do.
 	var mu sync.Mutex

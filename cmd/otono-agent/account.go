@@ -257,6 +257,26 @@ func accountFolder(home, name string, mode os.FileMode) error {
 // suspendedAppsDir holds, per suspended account, the app units that ran when it was suspended.
 const suspendedAppsDir = "/var/lib/otono/suspended-apps"
 
+// renameSuspendedApps gives the list its account's new name, and the units in it theirs: without it
+// the unsuspend after a rename starts none of the apps.
+func renameSuspendedApps(dir, oldName, newName string) error {
+	raw, err := os.ReadFile(filepath.Join(dir, oldName))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	units := strings.Fields(string(raw))
+	for i, unit := range units {
+		units[i] = renamedUnit(unit, oldName, newName)
+	}
+	if err := writeFileAtomic(filepath.Join(dir, newName), []byte(strings.Join(units, "\n")), 0600); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(dir, oldName))
+}
+
 func accountState(payload map[string]any, active bool) (map[string]any, error) {
 	username := str(payload, "username")
 	home := str(payload, "homeDir")
@@ -312,7 +332,7 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 		// What already runs as the user would go on, and could open the home again: its apps
 		// and every process end here, as for a move or a terminate.
 		for _, unit := range accountAppUnits(username) {
-			if exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil {
+			if appUnitUp(unit) {
 				running = append(running, unit)
 			}
 			_, _ = runFor(60*time.Second, "systemctl", "stop", unit)
@@ -566,6 +586,11 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 		if account != nil {
 			_ = exec.Command("pkill", "-KILL", "-u", account.Uid).Run()
 			time.Sleep(time.Second)
+			// Before the user goes, because a terminate that is run again finds no uid; also when the
+			// containers were deleted before.
+			if uid, err := strconv.Atoi(account.Uid); err == nil {
+				removeContainerRun(uid)
+			}
 		}
 		args := []string{"-r", username}
 		if attempt == 5 {

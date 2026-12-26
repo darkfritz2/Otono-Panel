@@ -105,19 +105,21 @@ func (s *Server) transferTargets(id int64) ([]transferTarget, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err = s.Store.DB.Query(`SELECT n.id,n.name,n.address,n.is_local,n.status,n.new_accounts FROM nodes n JOIN accounts a ON a.id=? WHERE n.id<>a.node_id AND n.status<>'joining' AND n.role<>'dns' ORDER BY n.is_local DESC,n.name`, id)
+	rows, err = s.Store.DB.Query(`SELECT n.id,n.name,n.address,n.is_local,n.status,n.new_accounts,
+		n.containers=0 AND EXISTS(SELECT 1 FROM app_containers c JOIN app_services p ON p.id=c.app_id WHERE p.account_id=a.id) FROM nodes n JOIN accounts a ON a.id=? WHERE n.id<>a.node_id AND n.status<>'joining' AND n.role<>'dns' ORDER BY n.is_local DESC,n.name`, id)
 	if err != nil {
 		return nil, err
 	}
 	type node struct {
 		transferTarget
-		local, open bool
-		status      string
+		local, open  bool
+		noContainers bool // it has containers off, and the account has some
+		status       string
 	}
 	nodes := []node{}
 	for rows.Next() {
 		var n node
-		if err := rows.Scan(&n.ID, &n.Name, &n.Address, &n.local, &n.status, &n.open); err != nil {
+		if err := rows.Scan(&n.ID, &n.Name, &n.Address, &n.local, &n.status, &n.open, &n.noContainers); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -138,6 +140,9 @@ func (s *Server) transferTargets(id int64) ([]transferTarget, error) {
 		}
 		if !n.open {
 			n.Problems = append(n.Problems, "This server takes no new accounts (Servers page)")
+		}
+		if n.noContainers {
+			n.Problems = append(n.Problems, "Containers are off on this server and the account has some: turn them on there first (Containers & AI apps)")
 		}
 		if !n.local && n.status != "online" {
 			n.Problems = append(n.Problems, "This server does not answer")

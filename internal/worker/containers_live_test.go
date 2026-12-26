@@ -84,7 +84,7 @@ func TestContainerRestoreLive(t *testing.T) {
 	if notes := w.restoreContainers(account, saved); len(notes) != 1 || count("SELECT COUNT(*) FROM app_containers") != 0 {
 		t.Error("restored while containers are off", notes)
 	}
-	_ = st.SetSetting("containers.enabled", true)
+	exec("UPDATE nodes SET containers=1")
 	exec("INSERT INTO feature_items(list_id,feature_key,enabled) SELECT id,'containers',1 FROM feature_lists ON DUPLICATE KEY UPDATE enabled=1")
 	exec("UPDATE feature_lists SET global_disabled=0")
 	exec("UPDATE packages SET feature_list_id=(SELECT MIN(id) FROM feature_lists)") // no list: containers are off
@@ -98,6 +98,14 @@ func TestContainerRestoreLive(t *testing.T) {
 	if count("SELECT COUNT(*) FROM app_containers c JOIN app_services s ON s.id=c.link_app_id WHERE s.name='back'") != 1 {
 		t.Error("the connection is gone")
 	}
+	// The server was installed again: containers are off there, and nothing may still show as running.
+	exec("UPDATE nodes SET containers=0")
+	exec("UPDATE app_services SET status='active' WHERE name='back'")
+	if notes := w.restoreContainers(account, saved); len(notes) != 1 || count("SELECT COUNT(*) FROM app_services WHERE name='back' AND status='failed' AND last_error<>''") != 1 || count("SELECT COUNT(*) FROM app_services WHERE name='front' AND status='stopped'") != 1 {
+		t.Error("the states after a restore with containers off are wrong", notes)
+	}
+	exec("UPDATE nodes SET containers=1")
+	exec("UPDATE app_services SET status='queued',last_error='' WHERE name='back'")
 	// The login of a private registry: opened for the order only, and restored without its password.
 	exec("DELETE FROM app_services WHERE account_id=?", account)
 	exec("DELETE FROM jobs")
