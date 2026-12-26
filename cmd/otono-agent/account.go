@@ -586,6 +586,11 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 		if account != nil {
 			_ = exec.Command("pkill", "-KILL", "-u", account.Uid).Run()
 			time.Sleep(time.Second)
+			// Before the user goes, because a terminate that is run again finds no uid; also when the
+			// containers were deleted before.
+			if uid, err := strconv.Atoi(account.Uid); err == nil {
+				removeContainerRun(uid)
+			}
 		}
 		args := []string{"-r", username}
 		if attempt == 5 {
@@ -615,9 +620,6 @@ func accountTerminate(payload map[string]any) (map[string]any, error) {
 	if account != nil { // a forced userdel: the uid will be used again
 		_ = exec.Command("pkill", "-KILL", "-u", account.Uid).Run()
 		quarantineForget(account.Uid)
-		if uid, err := strconv.Atoi(account.Uid); err == nil {
-			removeContainerRun(uid) // also when its containers were deleted before
-		}
 	}
 	// Addon, subdomain, alias and redirect sites have their own web server files.
 	extra, _ := payload["domains"].([]any)

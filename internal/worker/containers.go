@@ -405,10 +405,21 @@ func (w *Worker) containerIDs(accountID int64) ([]int64, error) {
 // account still has keeps its settings and starts again on the restored data. The images are pulled.
 func (w *Worker) restoreContainers(accountID int64, saved any) []string {
 	notes := []string{}
+	if !ContainersOn(w.Store, accountID) {
+		// A server that was installed again: the rows still say "active", and nothing runs there.
+		if _, err := w.Store.DB.Exec(`UPDATE app_services s JOIN app_containers c ON c.app_id=s.id SET s.status='failed',s.last_error='containers were off on this server at the restore: start it'
+			WHERE s.account_id=? AND s.status<>'stopped'`, accountID); err != nil {
+			notes = append(notes, "containers ("+err.Error()+")")
+		}
+		if len(anyList(saved)) > 0 {
+			notes = append(notes, "containers (they are off on this server)")
+		}
+		return notes
+	}
 	if list := anyList(saved); len(list) > 0 {
 		features, err := w.Store.EffectiveFeatures(accountID)
-		if err != nil || !features["containers"] || !ContainersOn(w.Store, accountID) {
-			return []string{"containers (they are off on this server or in the account's feature list)"}
+		if err != nil || !features["containers"] {
+			return []string{"containers (they are off in the account's feature list)"}
 		}
 		for _, raw := range list {
 			if note := w.restoreContainer(accountID, raw); note != "" {
