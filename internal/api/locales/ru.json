@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF установлен",
     "· CSF installed · lfd running": "· CSF установлен · lfd работает",
     "DDNS on": "DDNS вкл",
-    "DDNS off": "DDNS выкл"
+    "DDNS off": "DDNS выкл",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Включение контейнеров действует только для выбранного сервера. Реестры и лимиты одинаковы на всех серверах.",
+    "Mail from scripts:": "Почта от скриптов:",
+    "Mail limit": "Лимит почты",
+    "Containers are not turned on for this account’s server.": "Контейнеры не включены для сервера этого аккаунта.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Сверх лимита дальнейшая почта вошедших пользователей отклоняется до следующего часа (почтовая программа повторит отправку), и администратору приходит оповещение. Почта от скриптов аккаунта (PHP mail(), sendmail) сверх лимита хранится в списке «Исходящая почта» аккаунта, пока администратор не отправит или не удалит её; сама в следующий час она больше не уйдёт. Программы, которые отправляют через локальный SMTP без входа, сверх лимита получают отказ. У пакета или аккаунта может быть свой лимит для скриптов и программ («Пакеты», «Изоляция»).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Строка «По умолчанию» задаёт лимиты каждого аккаунта, у которого своё поле пустое. Если там пусто: значение пакета каждого аккаунта. Используемое значение показано серым. 0: без лимита (EP: от 1 до 200). «Писем/ч» считает то, что скрипты и программы аккаунта отправляют без входа; «Сервер» — это число для всего сервера в разделе «Настройки почтового сервера». «Сохранить» применяет строку сразу. Изоляция SSH настраивается на странице «Доступ к оболочке».",
+    "server-wide limit": "лимит всего сервера",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Писем в час от скриптов и программ (0 = без ограничения, пусто = лимит всего сервера)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Почта, которую скрипты (PHP mail(), sendmail) и программы на сервере отправляют без входа (в расчёте на каждый аккаунт). У аккаунта может быть свой лимит в разделе «Изоляция».",
+    "Mail limit saved; it is being applied": "Лимит почты сохранён; он применяется",
+    "Mail/h": "Писем/ч",
+    "messages an hour from its own programs": "писем в час от его собственных программ"
   }
 }

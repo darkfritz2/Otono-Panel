@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF zainstalowany",
     "· CSF installed · lfd running": "· CSF zainstalowany · lfd działa",
     "DDNS on": "DDNS włączony",
-    "DDNS off": "DDNS wyłączony"
+    "DDNS off": "DDNS wyłączony",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Włączenie kontenerów dotyczy tylko wybranego serwera. Rejestry i limity są takie same na każdym serwerze.",
+    "Mail from scripts:": "Poczta ze skryptów:",
+    "Mail limit": "Limit poczty",
+    "Containers are not turned on for this account’s server.": "Kontenery nie są włączone na serwerze tego konta.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Po przekroczeniu limitu kolejna poczta od zalogowanych użytkowników jest odrzucana do następnej godziny (program pocztowy ponowi próbę), a administrator dostaje alert. Poczta ze skryptów konta (PHP mail(), sendmail) ponad limit jest trzymana na liście Poczta wychodząca konta, dopóki administrator jej nie wyśle lub nie usunie; nie wychodzi już sama w następnej godzinie. Programy wysyłające przez lokalny SMTP bez logowania są po przekroczeniu limitu odrzucane. Pakiet lub konto może mieć własny limit dla skryptów i programów (Pakiety, Izolacja).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Wiersz Domyślne ustawia limity każdego konta, którego własne pole jest puste. Gdy tam jest puste: wartość z pakietu danego konta. Obowiązująca wartość jest pokazana na szaro. 0: bez limitu (EP: od 1 do 200). Poczta/h liczy to, co skrypty i programy konta wysyłają bez logowania; „Serwer” to liczba dla całego serwera z Ustawień serwera poczty. Zapisz stosuje wiersz od razu. Więzienie SSH jest na stronie Dostęp do powłoki.",
+    "server-wide limit": "limit całego serwera",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Poczta na godzinę ze skryptów i programów (0 = bez limitu, puste = limit całego serwera)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Poczta, którą skrypty (PHP mail(), sendmail) i programy na serwerze wysyłają bez logowania, na konto. Konto może mieć własny limit w sekcji Izolacja.",
+    "Mail limit saved; it is being applied": "Zapisano limit poczty; jest stosowany",
+    "Mail/h": "Poczta/h",
+    "messages an hour from its own programs": "wiadomości na godzinę z własnych programów"
   }
 }

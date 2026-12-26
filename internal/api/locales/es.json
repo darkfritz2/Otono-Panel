@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF instalado",
     "· CSF installed · lfd running": "· CSF instalado · lfd en ejecución",
     "DDNS on": "DDNS activado",
-    "DDNS off": "DDNS desactivado"
+    "DDNS off": "DDNS desactivado",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "La activación de los contenedores vale solo para el servidor elegido. Los registros y los límites son los mismos en todos los servidores.",
+    "Mail from scripts:": "Correo de los scripts:",
+    "Mail limit": "Límite de correo",
+    "Containers are not turned on for this account’s server.": "Los contenedores no están activados en el servidor de esta cuenta.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Superado el límite, el resto del correo de usuarios identificados se rechaza hasta la hora siguiente (su programa de correo reintenta) y se avisa al administrador. El correo de los scripts de una cuenta (PHP mail(), sendmail) que supere el límite se retiene en la lista de correo saliente de la cuenta hasta que un administrador lo envíe o lo elimine; ya no sale solo a la hora siguiente. Los programas que envían por SMTP local sin identificarse se rechazan una vez superado el límite. Un paquete o una cuenta puede tener su propio límite para scripts y programas (Paquetes, Aislamiento).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "La fila Predeterminado fija los límites de toda cuenta cuyo campo propio esté vacío. Si allí está vacío: el valor del paquete de cada cuenta. El valor en uso se muestra atenuado. 0: sin límite (EP: de 1 a 200). Correos/h cuenta lo que los scripts y programas de la cuenta envían sin identificarse; «Servidor» es la cifra para todo el servidor en Ajustes del servidor de correo. Guardar aplica la fila de inmediato. La jaula SSH está en la página Acceso shell.",
+    "server-wide limit": "límite de todo el servidor",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Correos por hora de scripts y programas (0 = sin límite, vacío = límite de todo el servidor)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Correo que los scripts (PHP mail(), sendmail) y los programas del servidor envían sin identificarse, por cuenta. Una cuenta puede tener su propio límite en Aislamiento.",
+    "Mail limit saved; it is being applied": "Límite de correo guardado; se está aplicando",
+    "Mail/h": "Correos/h",
+    "messages an hour from its own programs": "mensajes por hora de sus propios programas"
   }
 }

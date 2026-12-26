@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF telepítve",
     "· CSF installed · lfd running": "· CSF telepítve · az lfd fut",
     "DDNS on": "DDNS be",
-    "DDNS off": "DDNS ki"
+    "DDNS off": "DDNS ki",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "A konténerek bekapcsolása csak a kiválasztott szerverre vonatkozik. A registryk és a korlátok minden szerveren ugyanazok.",
+    "Mail from scripts:": "Levelek szkriptekből:",
+    "Mail limit": "Levélkorlát",
+    "Containers are not turned on for this account’s server.": "A konténerek nincsenek bekapcsolva ennek a fióknak a szerverén.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "A korláton túl a bejelentkezett felhasználók további leveleit a következő óráig elutasítja (a levelezőalkalmazásuk újrapróbálja), és a rendszergazda riasztást kap. A fiók szkriptjeinek a korláton túli leveleit (PHP mail(), sendmail) a fiók Kimenő levelek listájában tartja, amíg egy rendszergazda el nem küldi vagy törli; a következő órában már nem megy ki magától. A helyi SMTP-n bejelentkezés nélkül küldő programokat a korláton túl elutasítja. Egy csomagnak vagy fióknak saját korlátja lehet a szkriptekre és programokra (Csomagok, Elkülönítés).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Az Alapértelmezett sor minden olyan fiók korlátait állítja be, amelynek a saját mezője üres. Ha ott is üres: az egyes fiókok csomagjának értéke. A használt érték halványan látható. 0: nincs korlát (EP: 1-től 200-ig). A Levél/óra azt számolja, amit a fiók szkriptjei és programjai bejelentkezés nélkül küldenek; a „Szerver” a szerverszintű szám a Levelezőszerver beállításai alatt. A Mentés azonnal alkalmazza a sort. Az SSH-börtön a Shell-hozzáférés oldalon van.",
+    "server-wide limit": "szerverszintű korlát",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Levelek óránként szkriptekből és programokból (0 = nincs korlát, üres = szerverszintű korlát)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Levelek, amelyeket a szerveren lévő szkriptek (PHP mail(), sendmail) és programok bejelentkezés nélkül küldenek, fiókonként. Egy fióknak saját korlátja lehet az Elkülönítés alatt.",
+    "Mail limit saved; it is being applied": "Levélkorlát mentve; alkalmazása folyamatban",
+    "Mail/h": "Levél/óra",
+    "messages an hour from its own programs": "üzenet óránként a saját programjaiból"
   }
 }

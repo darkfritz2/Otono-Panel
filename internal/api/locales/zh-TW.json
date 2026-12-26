@@ -4043,6 +4043,18 @@
     "· CSF installed": "· 已安裝 CSF",
     "· CSF installed · lfd running": "· 已安裝 CSF · lfd 執行中",
     "DDNS on": "DDNS 開啟",
-    "DDNS off": "DDNS 關閉"
+    "DDNS off": "DDNS 關閉",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "開啟容器功能僅對所選伺服器生效。登錄庫和限制在每台伺服器上都相同。",
+    "Mail from scripts:": "指令碼寄出的郵件：",
+    "Mail limit": "郵件上限",
+    "Containers are not turned on for this account’s server.": "此帳戶所在的伺服器未開啟容器功能。",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "超過上限後，已登入使用者的後續郵件在下一個小時前都會被拒收（其郵件程式會重試），並通知管理員。帳戶指令碼（PHP mail()、sendmail）超過上限的郵件會暫緩在帳戶的「寄出郵件」清單中，直到管理員寄出或刪除；不再於下一小時自行寄出。未登入而透過本機 SMTP 寄信的程式，超過上限後會被拒收。方案或帳戶可以為指令碼和程式設定自己的上限（方案、隔離）。",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "「預設」列設定每個自身欄位留空之帳戶的限制。該列留空：使用各帳戶方案的值。實際使用的值以灰色顯示。0：無限制（EP：1 到 200）。「郵件/時」計算帳戶的指令碼和程式未登入而寄出的郵件；「伺服器」是「郵件伺服器設定」中的全伺服器數值。「儲存」會立即套用該列。SSH 受限環境位於「Shell 存取」頁面。",
+    "server-wide limit": "全伺服器上限",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "指令碼和程式每小時郵件數（0 = 不限，留空 = 全伺服器上限）",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "伺服器上的指令碼（PHP mail()、sendmail）和程式未登入而寄出的郵件，依帳戶計算。帳戶可以在「隔離」中設定自己的上限。",
+    "Mail limit saved; it is being applied": "郵件上限已儲存；正在套用",
+    "Mail/h": "郵件/時",
+    "messages an hour from its own programs": "其自身程式每小時寄出的郵件數"
   }
 }

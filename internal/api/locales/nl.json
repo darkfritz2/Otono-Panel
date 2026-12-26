@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF geïnstalleerd",
     "· CSF installed · lfd running": "· CSF geïnstalleerd · lfd draait",
     "DDNS on": "DDNS aan",
-    "DDNS off": "DDNS uit"
+    "DDNS off": "DDNS uit",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Containers inschakelen geldt alleen voor de gekozen server. Registers en limieten zijn op elke server hetzelfde.",
+    "Mail from scripts:": "E-mail van scripts:",
+    "Mail limit": "E-maillimiet",
+    "Containers are not turned on for this account’s server.": "Containers zijn niet ingeschakeld voor de server van dit account.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Boven de limiet wordt verdere e-mail van ingelogde gebruikers geweigerd tot het volgende uur (hun mailapp probeert het opnieuw) en krijgt de beheerder een melding. E-mail van de scripts van een account (PHP mail(), sendmail) boven de limiet blijft in de lijst Uitgaande e-mail van het account tot een beheerder die verzendt of verwijdert; ze vertrekt niet meer vanzelf het volgende uur. Programma's die zonder in te loggen via lokale SMTP verzenden, worden boven de limiet geweigerd. Een pakket of een account kan een eigen limiet voor scripts en programma's hebben (Pakketten, Isolatie).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "De rij Standaard stelt de limieten in van elk account waarvan het eigen veld leeg is. Is het daar leeg: de waarde van het pakket van elk account. De gebruikte waarde wordt grijs getoond. 0: geen limiet (EP: 1 tot 200). E-mails/u telt wat de scripts en programma's van het account verzenden zonder in te loggen; “Server” is het getal voor de hele server in Mailserverinstellingen. Opslaan past de rij direct toe. De SSH-jail staat op de pagina Shell-toegang.",
+    "server-wide limit": "limiet voor de hele server",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "E-mails per uur van scripts en programma's (0 = geen limiet, leeg = limiet voor de hele server)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "E-mail die scripts (PHP mail(), sendmail) en programma's op de server zonder in te loggen verzenden, per account. Een account kan onder Isolatie een eigen limiet hebben.",
+    "Mail limit saved; it is being applied": "E-maillimiet opgeslagen; de limiet wordt toegepast",
+    "Mail/h": "E-mails/u",
+    "messages an hour from its own programs": "berichten per uur van de eigen programma's"
   }
 }

@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF asennettu",
     "· CSF installed · lfd running": "· CSF asennettu · lfd käynnissä",
     "DDNS on": "DDNS päällä",
-    "DDNS off": "DDNS pois"
+    "DDNS off": "DDNS pois",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Konttien käyttöönotto koskee vain valittua palvelinta. Rekisterit ja rajat ovat samat jokaisella palvelimella.",
+    "Mail from scripts:": "Posti skripteiltä:",
+    "Mail limit": "Postiraja",
+    "Containers are not turned on for this account’s server.": "Kontteja ei ole otettu käyttöön tämän tilin palvelimella.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Rajan ylityttyä kirjautuneiden käyttäjien lisäposti hylätään seuraavaan tuntiin asti (heidän sähköpostiohjelmansa yrittää uudelleen), ja ylläpitäjälle lähetetään hälytys. Tilin skripteiltä (PHP mail(), sendmail) tuleva rajan ylittävä posti säilytetään tilin Lähtevä posti -luettelossa, kunnes ylläpitäjä lähettää tai poistaa sen; se ei enää lähde itsestään seuraavalla tunnilla. Ohjelmat, jotka lähettävät paikallisen SMTP:n kautta kirjautumatta, hylätään rajan ylityttyä. Paketilla tai tilillä voi olla oma raja skripteille ja ohjelmille (Paketit, Eristys).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Oletus-rivi asettaa rajat jokaiselle tilille, jonka oma kenttä on tyhjä. Jos kenttä on tyhjä siellä: kunkin tilin paketin arvo. Käytössä oleva arvo näytetään harmaana. 0: ei rajaa (EP: 1–200). Viestejä/h laskee viestit, jotka tilin skriptit ja ohjelmat lähettävät kirjautumatta; ”Palvelin” on koko palvelimen luku kohdassa Postipalvelimen asetukset. Tallenna ottaa rivin käyttöön heti. SSH-eristys on Komentotulkin käyttö -sivulla.",
+    "server-wide limit": "koko palvelimen raja",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Viestejä tunnissa skripteiltä ja ohjelmilta (0 = ei rajaa, tyhjä = koko palvelimen raja)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Posti, jonka palvelimen skriptit (PHP mail(), sendmail) ja ohjelmat lähettävät kirjautumatta, tiliä kohti. Tilillä voi olla oma raja kohdassa Eristys.",
+    "Mail limit saved; it is being applied": "Postiraja tallennettu; sitä otetaan käyttöön",
+    "Mail/h": "Viestejä/h",
+    "messages an hour from its own programs": "viestejä tunnissa sen omilta ohjelmilta"
   }
 }

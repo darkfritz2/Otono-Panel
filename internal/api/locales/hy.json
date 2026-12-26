@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF-ը տեղադրված է",
     "· CSF installed · lfd running": "· CSF-ը տեղադրված է · lfd-ն աշխատում է",
     "DDNS on": "DDNS-ը միացված է",
-    "DDNS off": "DDNS-ն անջատված է"
+    "DDNS off": "DDNS-ն անջատված է",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Կոնտեյներները միացվում են ընտրված սերվերի համար։ Ռեգիստրներն ու սահմանաչափերը բոլոր սերվերներում նույնն են։",
+    "Mail from scripts:": "Նամակներ սկրիպտներից:",
+    "Mail limit": "Փոստի սահմանաչափ",
+    "Containers are not turned on for this account’s server.": "Այս հաշվի սերվերում կոնտեյներները միացված չեն։",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Սահմանաչափը գերազանցելիս մուտք գործած օգտատերերի հետագա նամակները մերժվում են մինչև հաջորդ ժամը (նրանց փոստային հավելվածը կրկին է փորձում), և ադմինիստրատորը ծանուցվում է։ Հաշվի սկրիպտների (PHP mail(), sendmail) սահմանաչափը գերազանցող նամակները պահվում են հաշվի «Ելքային փոստ» ցանկում, մինչև ադմինիստրատորն ուղարկի կամ ջնջի դրանք. դրանք այլևս ինքնաբերաբար չեն մեկնում հաջորդ ժամին։ Տեղական SMTP-ով առանց մուտք գործելու ուղարկող ծրագրերի նամակները սահմանաչափը գերազանցելիս մերժվում են։ Փաթեթը կամ հաշիվը կարող է սկրիպտների և ծրագրերի համար ունենալ իր սահմանաչափը («Փաթեթներ», «Մեկուսացում»)։",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "«Լռելյայն» տողը սահմանում է բոլոր այն հաշիվների սահմանաչափերը, որոնց սեփական դաշտը դատարկ է։ Եթե այնտեղ էլ դատարկ է՝ յուրաքանչյուր հաշվի փաթեթի արժեքը։ Գործող արժեքը ցուցադրվում է մոխրագույնով։ 0՝ առանց սահմանաչափի (EP՝ 1-ից 200)։ «Փոստ/ժ» սյունակը հաշվում է այն, ինչ հաշվի սկրիպտներն ու ծրագրերն ուղարկում են առանց մուտք գործելու. «Սերվեր»-ը ամբողջ սերվերի թիվն է «Փոստային սերվերի կարգավորումներ» էջում։ «Պահպանել»-ն անմիջապես կիրառում է տողը։ SSH մեկուսացումը «Shell մուտք» էջում է։",
+    "server-wide limit": "ամբողջ սերվերի սահմանաչափ",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Նամակներ մեկ ժամում սկրիպտներից և ծրագրերից (0 = առանց սահմանաչափի, դատարկ = ամբողջ սերվերի սահմանաչափ)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Նամակներ, որոնք սերվերի սկրիպտները (PHP mail(), sendmail) և ծրագրերն ուղարկում են առանց մուտք գործելու՝ ըստ հաշվի։ Հաշիվը կարող է ունենալ իր սահմանաչափը «Մեկուսացում» էջում։",
+    "Mail limit saved; it is being applied": "Փոստի սահմանաչափը պահպանվեց. այն կիրառվում է",
+    "Mail/h": "Փոստ/ժ",
+    "messages an hour from its own programs": "նամակներ մեկ ժամում իր սեփական ծրագրերից"
   }
 }

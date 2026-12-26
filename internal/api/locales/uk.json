@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF встановлено",
     "· CSF installed · lfd running": "· CSF встановлено · lfd працює",
     "DDNS on": "DDNS увімкнено",
-    "DDNS off": "DDNS вимкнено"
+    "DDNS off": "DDNS вимкнено",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Увімкнення контейнерів діє лише для вибраного сервера. Реєстри та ліміти однакові на всіх серверах.",
+    "Mail from scripts:": "Пошта від скриптів:",
+    "Mail limit": "Ліміт пошти",
+    "Containers are not turned on for this account’s server.": "Контейнери не увімкнені для сервера цього облікового запису.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Понад ліміт подальша пошта користувачів, які увійшли, відхиляється до наступної години (їхня поштова програма спробує знову), а адміністратор отримує сповіщення. Пошта від скриптів облікового запису (PHP mail(), sendmail) понад ліміт зберігається в списку Вихідна пошта облікового запису, доки адміністратор її не надішле або не видалить; сама вона вже не піде в наступну годину. Програмам, які надсилають через локальний SMTP без входу, понад ліміт відмовляють. Пакет або обліковий запис може мати власний ліміт для скриптів і програм (Пакети, Ізоляція).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Рядок «Типово» задає ліміти кожного облікового запису, власне поле якого порожнє. Порожньо там: значення пакета кожного облікового запису. Чинне значення показано сірим. 0: без ліміту (EP: від 1 до 200). «Пошта/год» рахує те, що скрипти й програми облікового запису надсилають без входу; «Сервер» — це число для всього сервера в розділі Налаштування поштового сервера. «Зберегти» застосовує рядок одразу. Ізоляція SSH — на сторінці Доступ до оболонки.",
+    "server-wide limit": "ліміт усього сервера",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Повідомлень за годину від скриптів і програм (0 = без обмежень, порожньо = ліміт усього сервера)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Пошта, яку скрипти (PHP mail(), sendmail) і програми на сервері надсилають без входу (з розрахунку на кожен обліковий запис). Обліковий запис може мати власний ліміт у розділі Ізоляція.",
+    "Mail limit saved; it is being applied": "Ліміт пошти збережено; він застосовується",
+    "Mail/h": "Пошта/год",
+    "messages an hour from its own programs": "повідомлень за годину від його власних програм"
   }
 }

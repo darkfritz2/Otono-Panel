@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF instalat",
     "· CSF installed · lfd running": "· CSF instalat · lfd rulează",
     "DDNS on": "DDNS pornit",
-    "DDNS off": "DDNS oprit"
+    "DDNS off": "DDNS oprit",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Activarea containerelor este valabilă doar pentru serverul ales. Registrele și limitele sunt aceleași pe toate serverele.",
+    "Mail from scripts:": "E-mail din scripturi:",
+    "Mail limit": "Limită de e-mail",
+    "Containers are not turned on for this account’s server.": "Containerele nu sunt activate pentru serverul acestui cont.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Peste limită, e-mailurile următoare de la utilizatorii autentificați sunt refuzate până la ora următoare (aplicația lor de e-mail reîncearcă) și administratorul este alertat. E-mailul din scripturile unui cont (PHP mail(), sendmail) care depășește limita este păstrat în lista E-mail trimis a contului până când un administrator îl trimite sau îl șterge; nu mai pleacă singur în ora următoare. Programele care trimit prin SMTP local fără autentificare sunt refuzate peste limită. Un pachet sau un cont poate avea propria limită pentru scripturi și programe (Pachete, Izolare).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Rândul Implicit stabilește limitele fiecărui cont al cărui câmp este gol. Gol acolo: valoarea pachetului fiecărui cont. Valoarea folosită este afișată cu gri. 0: fără limită (EP: 1 până la 200). E-mail/h numără ce trimit scripturile și programele contului fără autentificare; „Server” este numărul pentru tot serverul din Setările serverului de e-mail. „Salvează” aplică rândul imediat. Închisoarea SSH (jail) este pe pagina Acces shell.",
+    "server-wide limit": "limita pentru tot serverul",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "E-mailuri pe oră din scripturi și programe (0 = fără limită, gol = limita pentru tot serverul)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "E-mailul pe care scripturile (PHP mail(), sendmail) și programele de pe server îl trimit fără autentificare, per cont. Un cont poate avea propria limită la Izolare.",
+    "Mail limit saved; it is being applied": "Limita de e-mail a fost salvată; este în curs de aplicare",
+    "Mail/h": "E-mail/h",
+    "messages an hour from its own programs": "mesaje pe oră de la programele proprii"
   }
 }

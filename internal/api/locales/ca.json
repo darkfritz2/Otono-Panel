@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF instal·lat",
     "· CSF installed · lfd running": "· CSF instal·lat · lfd en execució",
     "DDNS on": "DDNS activat",
-    "DDNS off": "DDNS desactivat"
+    "DDNS off": "DDNS desactivat",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "L'activació dels contenidors només val per al servidor triat. Els registres i els límits són els mateixos a tots els servidors.",
+    "Mail from scripts:": "Correu dels scripts:",
+    "Mail limit": "Límit de correu",
+    "Containers are not turned on for this account’s server.": "Els contenidors no estan activats al servidor d'aquest compte.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Per damunt del límit, el correu dels usuaris amb la sessió iniciada es refusa fins a l'hora següent (la seva aplicació de correu ho torna a provar) i s'avisa l'administrador. El correu dels scripts d'un compte (PHP mail(), sendmail) que supera el límit es guarda a la llista Correu sortint del compte fins que un administrador l'envia o el suprimeix; ja no surt sol a l'hora següent. Els programes que envien per SMTP local sense iniciar la sessió es refusen per damunt del límit. Un paquet o un compte pot tenir el seu propi límit per a scripts i programes (Paquets, Aïllament).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "La fila Predeterminat defineix els límits de tot compte que tingui el camp propi buit. Si hi és buit: el valor del paquet de cada compte. El valor en ús es mostra en gris. 0: sense límit (EP: d'1 a 200). Correus/h compta el que els scripts i programes del compte envien sense iniciar la sessió; «Servidor» és la xifra per a tot el servidor a Configuració del servidor de correu. «Desa» aplica la fila de seguida. La gàbia SSH és a la pàgina Accés shell.",
+    "server-wide limit": "límit de tot el servidor",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Correus per hora d'scripts i programes (0 = sense límit, buit = límit de tot el servidor)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Correu que els scripts (PHP mail(), sendmail) i els programes del servidor envien sense iniciar la sessió, per compte. Un compte pot tenir el seu propi límit a Aïllament.",
+    "Mail limit saved; it is being applied": "Límit de correu desat; s'està aplicant",
+    "Mail/h": "Correus/h",
+    "messages an hour from its own programs": "missatges per hora dels seus propis programes"
   }
 }

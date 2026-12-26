@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF installert",
     "· CSF installed · lfd running": "· CSF installert · lfd kjører",
     "DDNS on": "DDNS på",
-    "DDNS off": "DDNS av"
+    "DDNS off": "DDNS av",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Å slå på containere gjelder bare for den valgte serveren. Registre og grenser er de samme på alle servere.",
+    "Mail from scripts:": "E-post fra skript:",
+    "Mail limit": "E-postgrense",
+    "Containers are not turned on for this account’s server.": "Containere er ikke slått på for serveren til denne kontoen.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Over grensen avvises mer e-post fra innloggede brukere til neste time (e-postprogrammet prøver igjen), og administratoren varsles. E-post fra en kontos skript (PHP mail(), sendmail) over grensen beholdes i kontoens liste Utgående e-post til en administrator sender eller sletter den; den går ikke lenger av seg selv neste time. Programmer som sender via lokal SMTP uten å logge inn, avvises over grensen. En pakke eller en konto kan ha sin egen grense for skript og programmer (Pakker, Isolering).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Standardraden angir grensene for alle kontoer der eget felt er tomt. Er det tomt der: verdien fra hver kontos pakke. Verdien i bruk vises i grått. 0: ingen grense (EP: 1 til 200). E-poster/t teller det kontoens skript og programmer sender uten å logge inn; «Server» er tallet for hele serveren i Innstillinger for e-postserver. Lagre tar raden i bruk straks. SSH-fengselet ligger på siden Shell-tilgang.",
+    "server-wide limit": "grensen for hele serveren",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "E-poster per time fra skript og programmer (0 = ingen grense, tomt = grensen for hele serveren)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "E-post som skript (PHP mail(), sendmail) og programmer på serveren sender uten å logge inn, per konto. En konto kan ha sin egen grense under Isolering.",
+    "Mail limit saved; it is being applied": "E-postgrensen er lagret; den tas i bruk",
+    "Mail/h": "E-poster/t",
+    "messages an hour from its own programs": "meldinger i timen fra egne programmer"
   }
 }

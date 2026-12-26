@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF installerat",
     "· CSF installed · lfd running": "· CSF installerat · lfd körs",
     "DDNS on": "DDNS på",
-    "DDNS off": "DDNS av"
+    "DDNS off": "DDNS av",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Att slå på containrar gäller bara den valda servern. Register och gränser är desamma på alla servrar.",
+    "Mail from scripts:": "E-post från skript:",
+    "Mail limit": "E-postgräns",
+    "Containers are not turned on for this account’s server.": "Containrar är inte påslagna för det här kontots server.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Över gränsen avvisas mer e-post från inloggade användare till nästa timme (deras e-postprogram försöker igen) och administratören larmas. E-post från ett kontos skript (PHP mail(), sendmail) över gränsen sparas i kontots lista Utgående e-post tills en administratör skickar eller tar bort den; den går inte längre iväg av sig själv nästa timme. Program som skickar via lokal SMTP utan att logga in avvisas över gränsen. Ett paket eller ett konto kan ha en egen gräns för skript och program (Paket, Isolering).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Raden Standard anger gränserna för varje konto vars eget fält är tomt. Tomt där: värdet från varje kontos paket. Värdet som används visas nedtonat. 0: ingen gräns (EP: 1 till 200). E-post/h räknar det som kontots skript och program skickar utan att logga in; ”Server” är talet för hela servern i E-postserverinställningar. Spara tillämpar raden direkt. SSH-fängelset finns på sidan Shell-åtkomst.",
+    "server-wide limit": "gränsen för hela servern",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "E-postmeddelanden per timme från skript och program (0 = ingen gräns, tomt = gränsen för hela servern)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "E-post som skript (PHP mail(), sendmail) och program på servern skickar utan att logga in, per konto. Ett konto kan ha en egen gräns under Isolering.",
+    "Mail limit saved; it is being applied": "E-postgränsen sparad; den tillämpas",
+    "Mail/h": "E-post/h",
+    "messages an hour from its own programs": "meddelanden i timmen från de egna programmen"
   }
 }

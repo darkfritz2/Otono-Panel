@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF instalēts",
     "· CSF installed · lfd running": "· CSF instalēts · lfd darbojas",
     "DDNS on": "DDNS ieslēgts",
-    "DDNS off": "DDNS izslēgts"
+    "DDNS off": "DDNS izslēgts",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Konteineru ieslēgšana attiecas tikai uz izvēlēto serveri. Reģistri un limiti visos serveros ir vienādi.",
+    "Mail from scripts:": "Pasts no skriptiem:",
+    "Mail limit": "Pasta limits",
+    "Containers are not turned on for this account’s server.": "Šī konta serverim konteineri nav ieslēgti.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Pārsniedzot limitu, turpmākais pierakstījušos lietotāju pasts tiek noraidīts līdz nākamajai stundai (viņu pasta lietotne mēģina vēlreiz), un administratoru brīdina. Konta skriptu pasts (PHP mail(), sendmail), kas pārsniedz limitu, paliek konta sarakstā „Izejošais pasts”, līdz administrators to nosūta vai izdzēš; nākamajā stundā tas pats vairs neaiziet. Programmas, kas sūta caur lokālo SMTP bez pierakstīšanās, virs limita tiek noraidītas. Pakotnei vai kontam var būt savs limits skriptiem un programmām („Pakotnes”, „Izolēšana”).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Noklusējuma rinda iestata limitus katram kontam, kura paša lauks ir tukšs. Ja tukšs tur: katra konta pakotnes vērtība. Lietotā vērtība parādīta pelēkā. 0: bez limita (EP: no 1 līdz 200). „Ziņ./st.” skaita to, ko konta skripti un programmas nosūta bez pierakstīšanās; „Serveris” ir visa servera skaitlis sadaļā „Pasta servera iestatījumi”. Saglabāšana rindu lieto uzreiz. SSH ierobežojums ir lapā „Čaulas piekļuve”.",
+    "server-wide limit": "visa servera limits",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Ziņojumi stundā no skriptiem un programmām (0 = bez limita, tukšs = visa servera limits)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Pasts, ko skripti (PHP mail(), sendmail) un programmas serverī nosūta bez pierakstīšanās (rēķinot katram kontam atsevišķi). Kontam var būt savs limits sadaļā „Izolēšana”.",
+    "Mail limit saved; it is being applied": "Pasta limits saglabāts; tas tiek lietots",
+    "Mail/h": "Ziņ./st.",
+    "messages an hour from its own programs": "ziņojumi stundā no paša konta programmām"
   }
 }

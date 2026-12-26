@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF е инсталиран",
     "· CSF installed · lfd running": "· CSF е инсталиран · lfd работи",
     "DDNS on": "DDNS включен",
-    "DDNS off": "DDNS изключен"
+    "DDNS off": "DDNS изключен",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Включването на контейнерите важи само за избрания сървър. Регистрите и лимитите са еднакви на всички сървъри.",
+    "Mail from scripts:": "Поща от скриптове:",
+    "Mail limit": "Лимит за поща",
+    "Containers are not turned on for this account’s server.": "Контейнерите не са включени за сървъра на този акаунт.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Над лимита следващата поща от влезли потребители се отказва до следващия час (пощенското им приложение опитва отново) и администраторът получава сигнал. Пощата от скриптовете на акаунт (PHP mail(), sendmail) над лимита се пази в списъка „Изходяща поща“ на акаунта, докато администратор не я изпрати или изтрие; вече не тръгва сама през следващия час. Програмите, които изпращат през локален SMTP без вход, получават отказ над лимита. Пакет или акаунт може да има собствен лимит за скриптове и програми („Пакети“, „Изолация“).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Редът „По подразбиране“ задава лимитите на всеки акаунт, чието собствено поле е празно. Празно там: стойността от пакета на всеки акаунт. Действащата стойност е показана в сиво. 0: без лимит (EP: от 1 до 200). „Поща/ч“ брои това, което скриптовете и програмите на акаунта изпращат без вход; „Сървър“ е числото за целия сървър в „Настройки на пощенския сървър“. „Запази“ прилага реда веднага. SSH затворът е на страницата „Достъп до шел“.",
+    "server-wide limit": "лимит за целия сървър",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Съобщения на час от скриптове и програми (0 = без лимит, празно = лимит за целия сървър)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Поща, която скриптовете (PHP mail(), sendmail) и програмите на сървъра изпращат без вход (за всеки акаунт поотделно). Акаунт може да има собствен лимит в „Изолация“.",
+    "Mail limit saved; it is being applied": "Лимитът за поща е запазен; прилага се",
+    "Mail/h": "Поща/ч",
+    "messages an hour from its own programs": "съобщения на час от собствените му програми"
   }
 }

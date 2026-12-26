@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF suiteáilte",
     "· CSF installed · lfd running": "· CSF suiteáilte · lfd ag rith",
     "DDNS on": "DDNS air",
-    "DDNS off": "DDNS múchta"
+    "DDNS off": "DDNS múchta",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Cuirtear coimeádáin air don fhreastalaí roghnaithe. Tá na clárlanna agus na teorainneacha mar an gcéanna ar gach freastalaí.",
+    "Mail from scripts:": "Post ó scripteanna:",
+    "Mail limit": "Teorainn phoist",
+    "Containers are not turned on for this account’s server.": "Níl coimeádáin curtha air d'fhreastalaí an chuntais seo.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Thar an teorainn, diúltaítear do phost breise ó úsáideoirí sínithe isteach go dtí an chéad uair an chloig eile (baineann a n-aip phoist triail eile as) agus cuirtear an riarthóir ar an eolas. Coinnítear post ó scripteanna cuntais (PHP mail(), sendmail) thar an teorainn i liosta Post amach an chuntais go dtí go seolann nó go scriosann riarthóir é; ní imíonn sé uaidh féin a thuilleadh san uair an chloig ina dhiaidh sin. Diúltaítear do chláir a sheolann trí SMTP áitiúil gan síniú isteach nuair a bhíonn siad thar an teorainn. Féadfaidh a theorainn féin do scripteanna agus do chláir a bheith ag pacáiste nó ag cuntas (Pacáistí, Leithlisiú).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Socraíonn an ró Réamhshocrú teorainneacha gach cuntais a bhfuil a réimse féin folamh. Folamh ansin: luach phacáiste gach cuntais. Taispeántar an luach atá in úsáid i liath. 0: gan teorainn (EP: 1 go 200). Comhaireann Post/uair an méid a sheolann scripteanna agus cláir an chuntais gan síniú isteach; is é “Freastalaí” an uimhir don fhreastalaí ar fad i Socruithe an fhreastalaí poist. Cuireann Sábháil an ró i bhfeidhm láithreach. Tá an srian SSH ar an leathanach Rochtain bhlaoisce.",
+    "server-wide limit": "teorainn don fhreastalaí ar fad",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Post san uair an chloig ó scripteanna agus ó chláir (0 = gan teorainn, folamh = teorainn don fhreastalaí ar fad)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Post a sheolann scripteanna (PHP mail(), sendmail) agus cláir ar an bhfreastalaí gan síniú isteach, in aghaidh an chuntais. Féadfaidh a theorainn féin a bheith ag cuntas faoi Leithlisiú.",
+    "Mail limit saved; it is being applied": "Sábháladh an teorainn phoist; tá sí á cur i bhfeidhm",
+    "Mail/h": "Post/uair",
+    "messages an hour from its own programs": "teachtaireachtaí san uair an chloig óna chláir féin"
   }
 }

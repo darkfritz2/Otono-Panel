@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF nainstalováno",
     "· CSF installed · lfd running": "· CSF nainstalováno · lfd běží",
     "DDNS on": "DDNS zapnuto",
-    "DDNS off": "DDNS vypnuto"
+    "DDNS off": "DDNS vypnuto",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Zapnutí kontejnerů platí jen pro vybraný server. Registry a limity jsou na všech serverech stejné.",
+    "Mail from scripts:": "Pošta ze skriptů:",
+    "Mail limit": "Limit pošty",
+    "Containers are not turned on for this account’s server.": "Kontejnery nejsou na serveru tohoto účtu zapnuté.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Po překročení limitu se další pošta od přihlášených uživatelů do další hodiny odmítá (jejich poštovní aplikace to zkusí znovu) a správce dostane upozornění. Pošta ze skriptů účtu (PHP mail(), sendmail) nad limit se uchovává v seznamu Odchozí pošta účtu, dokud ji správce neodešle nebo nesmaže; další hodinu už sama neodejde. Programy, které odesílají přes místní SMTP bez přihlášení, jsou nad limit odmítány. Balíček nebo účet může mít vlastní limit pro skripty a programy (Balíčky, Izolace).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Řádek Výchozí nastavuje limity každého účtu, jehož vlastní pole je prázdné. Je-li prázdné tam: platí hodnota z balíčku účtu. Používaná hodnota je zobrazena šedě. 0: bez limitu (EP: 1 až 200). Pošta/h počítá to, co skripty a programy účtu odesílají bez přihlášení; „Server“ je číslo pro celý server v Nastavení poštovního serveru. Uložit řádek použije hned. Uzavření SSH je na stránce Přístup k shellu.",
+    "server-wide limit": "limit pro celý server",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Pošta za hodinu ze skriptů a programů (0 = bez limitu, prázdné = limit pro celý server)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Pošta, kterou skripty (PHP mail(), sendmail) a programy na serveru odesílají bez přihlášení, na účet. Účet může mít vlastní limit v sekci Izolace.",
+    "Mail limit saved; it is being applied": "Limit pošty uložen; uplatňuje se",
+    "Mail/h": "Pošta/h",
+    "messages an hour from its own programs": "zpráv za hodinu z vlastních programů"
   }
 }

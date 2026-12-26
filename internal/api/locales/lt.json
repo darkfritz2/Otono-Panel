@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF įdiegta",
     "· CSF installed · lfd running": "· CSF įdiegta · lfd veikia",
     "DDNS on": "DDNS įjungta",
-    "DDNS off": "DDNS išjungta"
+    "DDNS off": "DDNS išjungta",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Konteinerių įjungimas galioja tik pasirinktam serveriui. Registrai ir limitai visuose serveriuose vienodi.",
+    "Mail from scripts:": "Scenarijų laiškai:",
+    "Mail limit": "Laiškų limitas",
+    "Containers are not turned on for this account’s server.": "Šios paskyros serveryje konteineriai neįjungti.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Viršijus limitą, tolesni prisijungusių naudotojų laiškai iki kitos valandos atmetami (jų pašto programa bando dar kartą), o administratorius įspėjamas. Limitą viršiję paskyros scenarijų laiškai (PHP mail(), sendmail) laikomi paskyros siunčiamų laiškų sąraše, kol administratorius juos išsiunčia arba ištrina; kitą valandą jie savaime nebeišsiunčiami. Programos, siunčiančios per vietinį SMTP neprisijungusios, viršijus limitą atmetamos. Paketas arba paskyra gali turėti savo limitą scenarijams ir programoms (Paketai, Izoliavimas).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Numatytoji eilutė nustato kiekvienos paskyros, kurios laukas tuščias, limitus. Ten tuščia: kiekvienos paskyros paketo reikšmė. Naudojama reikšmė rodoma pilkai. 0: be limito (EP: nuo 1 iki 200). „Laiškų/val.“ skaičiuoja tai, ką paskyros scenarijai ir programos išsiunčia neprisijungę; „Serveris“ yra viso serverio skaičius skiltyje Pašto serverio nustatymai. Išsaugoti pritaiko eilutę iš karto. SSH uždarymas yra puslapyje Apvalkalo prieiga.",
+    "server-wide limit": "viso serverio limitas",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Scenarijų ir programų laiškų per valandą (0 = neribojama, tuščia = viso serverio limitas)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Laiškai, kuriuos serveryje veikiantys scenarijai (PHP mail(), sendmail) ir programos išsiunčia neprisijungę (skaičiuojama kiekvienai paskyrai atskirai). Paskyra gali turėti savo limitą skiltyje Izoliavimas.",
+    "Mail limit saved; it is being applied": "Laiškų limitas išsaugotas; jis taikomas",
+    "Mail/h": "Laiškų/val.",
+    "messages an hour from its own programs": "laiškų per valandą iš pačios paskyros programų"
   }
 }

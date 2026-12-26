@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF je nameščen",
     "· CSF installed · lfd running": "· CSF je nameščen · lfd se izvaja",
     "DDNS on": "DDNS vklopljen",
-    "DDNS off": "DDNS izklopljen"
+    "DDNS off": "DDNS izklopljen",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Vklop vsebnikov velja samo za izbrani strežnik. Registri in omejitve so enaki na vseh strežnikih.",
+    "Mail from scripts:": "Pošta skriptov:",
+    "Mail limit": "Omejitev pošte",
+    "Containers are not turned on for this account’s server.": "Vsebniki za strežnik tega računa niso vklopljeni.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Nad omejitvijo se nadaljnja pošta prijavljenih uporabnikov zavrne do naslednje ure (njihov poštni program poskusi znova), skrbnik pa dobi opozorilo. Pošta skriptov računa (PHP mail(), sendmail) nad omejitvijo se hrani na seznamu Odhodna pošta računa, dokler je skrbnik ne pošlje ali izbriše; naslednjo uro ne odide več sama. Programi, ki pošiljajo prek lokalnega SMTP brez prijave, so nad omejitvijo zavrnjeni. Paket ali račun ima lahko svojo omejitev za skripte in programe (Paketi, Izolacija).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Vrstica Privzeto določa omejitve vsakega računa, katerega lastno polje je prazno. Če je prazno tam: vrednost paketa posameznega računa. Vrednost v uporabi je prikazana sivo. 0: brez omejitve (EP: od 1 do 200). Pošta/h šteje, kar skripti in programi računa pošljejo brez prijave; „Strežnik“ je številka za ves strežnik v Nastavitvah poštnega strežnika. Shrani uveljavi vrstico takoj. Zapora SSH je na strani Dostop do lupine.",
+    "server-wide limit": "omejitev za ves strežnik",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Pošta na uro iz skriptov in programov (0 = brez omejitve, prazno = omejitev za ves strežnik)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Pošta, ki jo skripti (PHP mail(), sendmail) in programi na strežniku pošiljajo brez prijave, na račun. Račun ima lahko svojo omejitev pod Izolacija.",
+    "Mail limit saved; it is being applied": "Omejitev pošte je shranjena; se uveljavlja",
+    "Mail/h": "Pošta/h",
+    "messages an hour from its own programs": "sporočil na uro iz lastnih programov"
   }
 }

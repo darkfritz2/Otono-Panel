@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF инсталиран",
     "· CSF installed · lfd running": "· CSF инсталиран · lfd работи",
     "DDNS on": "DDNS вклучен",
-    "DDNS off": "DDNS исклучен"
+    "DDNS off": "DDNS исклучен",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Вклучувањето на контејнерите важи само за избраниот сервер. Регистрите и ограничувањата се исти на сите сервери.",
+    "Mail from scripts:": "Пошта од скрипти:",
+    "Mail limit": "Ограничување за пошта",
+    "Containers are not turned on for this account’s server.": "Контејнерите не се вклучени за серверот на оваа сметка.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Над ограничувањето, натамошната пошта од најавени корисници се одбива до следниот час (нивната апликација за пошта се обидува повторно) и администраторот се предупредува. Поштата од скриптите на сметката (PHP mail(), sendmail) над ограничувањето се чува во листата Излезна пошта на сметката додека администраторот не ја испрати или избрише; таа повеќе не заминува сама следниот час. Програмите што испраќаат преку локален SMTP без најавување се одбиваат над ограничувањето. Пакет или сметка може да има сопствено ограничување за скрипти и програми (Пакети, Изолација).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Редот Стандардно ги поставува ограничувањата на секоја сметка чие сопствено поле е празно. Ако е празно таму: вредноста од пакетот на секоја сметка. Вредноста во употреба е прикажана во сиво. 0: без ограничување (EP: од 1 до 200). Пошта/час го брои она што скриптите и програмите на сметката го испраќаат без најавување; „Сервер“ е бројот за целиот сервер во Поставки за поштенскиот сервер. Зачувај веднаш го применува редот. SSH затворањето е на страницата Пристап до школка.",
+    "server-wide limit": "ограничување за целиот сервер",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Пораки на час од скрипти и програми (0 = без ограничување, празно = ограничување за целиот сервер)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Пошта што скриптите (PHP mail(), sendmail) и програмите на серверот ја испраќаат без најавување, по сметка. Сметка може да има сопствено ограничување во Изолација.",
+    "Mail limit saved; it is being applied": "Ограничувањето за пошта е зачувано; се применува",
+    "Mail/h": "Пошта/час",
+    "messages an hour from its own programs": "пораки на час од нејзините сопствени програми"
   }
 }

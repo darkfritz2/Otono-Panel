@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF installéiert",
     "· CSF installed · lfd running": "· CSF installéiert · lfd leeft",
     "DDNS on": "DDNS un",
-    "DDNS off": "DDNS aus"
+    "DDNS off": "DDNS aus",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "D'Aschalte vun de Containere gëllt nëmme fir de gewielte Server. Registryen a Limitte sinn op all Server d'selwecht.",
+    "Mail from scripts:": "Mail vu Scripten:",
+    "Mail limit": "Mail-Limitt",
+    "Containers are not turned on for this account’s server.": "Containere sinn net fir de Server vun dësem Kont ageschalt.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Iwwer der Limitt gëtt weider Mail vun ugemellte Benotzer bis bei déi nächst Stonn refuséiert (hir Mail-App probéiert nach eng Kéier) an den Administrateur kritt en Alarm. Mail vun de Scripte vun engem Kont (PHP mail(), sendmail) iwwer der Limitt gëtt an der Lëscht „Erausgoend Mail“ vum Kont behalen, bis en Administrateur se schéckt oder läscht; si geet déi nächst Stonn net méi vum selwen eraus. Programmer, déi iwwer lokalen SMTP schécken, ouni sech unzemellen, ginn iwwer der Limitt refuséiert. E Pak oder e Kont kann eng eege Limitt fir Scripten a Programmer hunn (Päck, Isolatioun).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "D'Zeil „Standard“ setzt d'Limitte vun all Kont, deem säin eegent Feld eidel ass. Eidel do: de Wäert aus dem Pak vun all Kont. De benotzte Wäert gëtt gro gewisen. 0: keng Limitt (EP: 1 bis 200). „Mails/St.“ zielt, wat d'Scripten a Programmer vum Kont schécken, ouni sech unzemellen; „Server“ ass d'Zuel fir de ganze Server an de Mailserver-Astellungen. „Späicheren“ wennt d'Zeil direkt un. Déi agespaart SSH-Shell ass op der Säit Shell-Zougrëff.",
+    "server-wide limit": "Limitt fir de ganze Server",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Mails pro Stonn vu Scripten a Programmer (0 = keng Limitt, eidel = Limitt fir de ganze Server)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Mail, déi Scripten (PHP mail(), sendmail) a Programmer um Server schécken, ouni sech unzemellen, pro Kont. E Kont kann ënner Isolatioun eng eege Limitt hunn.",
+    "Mail limit saved; it is being applied": "Mail-Limitt gespäichert; si gëtt ugewannt",
+    "Mail/h": "Mails/St.",
+    "messages an hour from its own programs": "Messagë pro Stonn vun den eegene Programmer"
   }
 }

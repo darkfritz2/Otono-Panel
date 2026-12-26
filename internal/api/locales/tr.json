@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF kurulu",
     "· CSF installed · lfd running": "· CSF kurulu · lfd çalışıyor",
     "DDNS on": "DDNS açık",
-    "DDNS off": "DDNS kapalı"
+    "DDNS off": "DDNS kapalı",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Kapsayıcıları açmak yalnızca seçili sunucu için geçerlidir. Kayıt depoları ve sınırlar her sunucuda aynıdır.",
+    "Mail from scripts:": "Betiklerden posta:",
+    "Mail limit": "Posta sınırı",
+    "Containers are not turned on for this account’s server.": "Bu hesabın sunucusunda kapsayıcılar açık değil.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Sınır aşıldığında oturum açmış kullanıcıların sonraki postası bir sonraki saate kadar reddedilir (posta uygulamaları yeniden dener) ve yönetici uyarılır. Bir hesabın betiklerinden (PHP mail(), sendmail) gelen ve sınırı aşan posta, yönetici gönderene veya silene kadar hesabın Giden posta listesinde tutulur; artık bir sonraki saatte kendiliğinden çıkmaz. Oturum açmadan yerel SMTP üzerinden gönderen programlar sınır aşıldığında reddedilir. Bir paketin veya hesabın betikler ve programlar için kendi sınırı olabilir (Paketler, Yalıtım).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Varsayılan satırı, kendi alanı boş olan her hesabın sınırlarını belirler. Orada boşsa her hesabın paketinin değeri geçerlidir. Kullanımdaki değer gri gösterilir. 0: sınırsız (EP: 1 ile 200 arası). Posta/sa, hesabın betiklerinin ve programlarının oturum açmadan gönderdiklerini sayar; “Sunucu”, Posta sunucusu ayarları bölümündeki sunucu genelindeki sayıdır. Kaydet satırı hemen uygular. SSH hapsi Shell erişimi sayfasındadır.",
+    "server-wide limit": "sunucu genelindeki sınır",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Betiklerden ve programlardan saatlik posta (0 = sınırsız, boş = sunucu genelindeki sınır)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Sunucudaki betiklerin (PHP mail(), sendmail) ve programların oturum açmadan gönderdiği posta, hesap başına. Bir hesabın Yalıtım altında kendi sınırı olabilir.",
+    "Mail limit saved; it is being applied": "Posta sınırı kaydedildi; uygulanıyor",
+    "Mail/h": "Posta/sa",
+    "messages an hour from its own programs": "kendi programlarından saatlik ileti"
   }
 }

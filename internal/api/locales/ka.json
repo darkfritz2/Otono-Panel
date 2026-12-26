@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF დაინსტალირებულია",
     "· CSF installed · lfd running": "· CSF დაინსტალირებულია · lfd მუშაობს",
     "DDNS on": "DDNS ჩართული",
-    "DDNS off": "DDNS გამორთული"
+    "DDNS off": "DDNS გამორთული",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "კონტეინერები ირთვება არჩეული სერვერისთვის. რეესტრები და ლიმიტები ყველა სერვერზე ერთნაირია.",
+    "Mail from scripts:": "ფოსტა სკრიპტებიდან:",
+    "Mail limit": "ფოსტის ლიმიტი",
+    "Containers are not turned on for this account’s server.": "ამ ანგარიშის სერვერზე კონტეინერები ჩართული არ არის.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "ლიმიტის გადაჭარბებისას სისტემაში შესული მომხმარებლების შემდგომ ფოსტას მომდევნო საათამდე უარი ეთქმება (მათი საფოსტო აპლიკაცია კვლავ ცდის) და ადმინისტრატორს ეცნობება. ანგარიშის სკრიპტების ფოსტა (PHP mail(), sendmail) ლიმიტს ზემოთ ანგარიშის სიაში „გამავალი ფოსტა“ რჩება, სანამ ადმინისტრატორი არ გააგზავნის ან არ წაშლის; ის მომდევნო საათში თავისით აღარ გადის. პროგრამებს, რომლებიც ლოკალური SMTP-ით სისტემაში შესვლის გარეშე აგზავნის, ლიმიტს ზემოთ უარი ეთქმება. პაკეტს ან ანგარიშს შეიძლება საკუთარი ლიმიტი ჰქონდეს სკრიპტებისა და პროგრამებისთვის (პაკეტები, იზოლაცია).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "სტრიქონი „ნაგულისხმევი“ აყენებს ლიმიტებს ყველა ანგარიშისთვის, რომლის საკუთარი ველი ცარიელია. იქ ცარიელი ნიშნავს: თითოეული ანგარიშის პაკეტის მნიშვნელობა. მოქმედი მნიშვნელობა ნაცრისფრად ჩანს. 0: ლიმიტის გარეშე (EP: 1-დან 200-მდე). „ფოსტა/სთ“ ითვლის იმას, რასაც ანგარიშის სკრიპტები და პროგრამები სისტემაში შესვლის გარეშე აგზავნის; „სერვერი“ არის მთელი სერვერის რიცხვი გვერდზე „საფოსტო სერვერის პარამეტრები“. „შენახვა“ სტრიქონს მაშინვე ამოქმედებს. SSH იზოლაცია გვერდზე „Shell წვდომა“ არის.",
+    "server-wide limit": "მთელი სერვერის ლიმიტი",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "ფოსტა საათში სკრიპტებიდან და პროგრამებიდან (0 = ლიმიტის გარეშე, ცარიელი = მთელი სერვერის ლიმიტი)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "ფოსტა, რომელსაც სერვერზე სკრიპტები (PHP mail(), sendmail) და პროგრამები სისტემაში შესვლის გარეშე აგზავნის, თითო ანგარიშზე. ანგარიშს შეიძლება საკუთარი ლიმიტი ჰქონდეს გვერდზე „იზოლაცია“.",
+    "Mail limit saved; it is being applied": "ფოსტის ლიმიტი შენახულია; მიმდინარეობს მისი ამოქმედება",
+    "Mail/h": "ფოსტა/სთ",
+    "messages an hour from its own programs": "წერილები საათში საკუთარი პროგრამებიდან"
   }
 }

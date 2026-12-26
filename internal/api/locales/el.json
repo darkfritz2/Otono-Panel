@@ -4043,6 +4043,18 @@
     "· CSF installed": "· CSF εγκατεστημένο",
     "· CSF installed · lfd running": "· CSF εγκατεστημένο · το lfd εκτελείται",
     "DDNS on": "DDNS ενεργό",
-    "DDNS off": "DDNS ανενεργό"
+    "DDNS off": "DDNS ανενεργό",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "Η ενεργοποίηση των containers αφορά μόνο τον επιλεγμένο διακομιστή. Τα μητρώα και τα όρια είναι ίδια σε όλους τους διακομιστές.",
+    "Mail from scripts:": "Αλληλογραφία από σενάρια:",
+    "Mail limit": "Όριο αλληλογραφίας",
+    "Containers are not turned on for this account’s server.": "Τα containers δεν είναι ενεργοποιημένα στον διακομιστή αυτού του λογαριασμού.",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "Πάνω από το όριο, η περαιτέρω αλληλογραφία από συνδεδεμένους χρήστες απορρίπτεται ως την επόμενη ώρα (η εφαρμογή email τους ξαναδοκιμάζει) και ειδοποιείται ο διαχειριστής. Η αλληλογραφία από τα σενάρια ενός λογαριασμού (PHP mail(), sendmail) πάνω από το όριο κρατείται στη λίστα Εξερχόμενη αλληλογραφία του λογαριασμού ώσπου ένας διαχειριστής να τη στείλει ή να τη διαγράψει· δεν φεύγει πια μόνη της την επόμενη ώρα. Τα προγράμματα που στέλνουν μέσω τοπικού SMTP χωρίς να συνδεθούν απορρίπτονται πάνω από το όριο. Ένα πακέτο ή ένας λογαριασμός μπορεί να έχει δικό του όριο για σενάρια και προγράμματα (Πακέτα, Απομόνωση).",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "Η γραμμή Προεπιλογή ορίζει τα όρια κάθε λογαριασμού του οποίου το δικό του πεδίο είναι κενό. Κενό εκεί: η τιμή του πακέτου κάθε λογαριασμού. Η τιμή που χρησιμοποιείται εμφανίζεται με γκρι. 0: χωρίς όριο (EP: 1 έως 200). Το Email/ώρα μετρά όσα στέλνουν τα σενάρια και τα προγράμματα του λογαριασμού χωρίς να συνδεθούν· «Διακομιστής» είναι ο αριθμός για όλο τον διακομιστή στις Ρυθμίσεις διακομιστή αλληλογραφίας. Η Αποθήκευση εφαρμόζει τη γραμμή αμέσως. Ο περιορισμός SSH βρίσκεται στη σελίδα Πρόσβαση shell.",
+    "server-wide limit": "όριο όλου του διακομιστή",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "Email ανά ώρα από σενάρια και προγράμματα (0 = χωρίς όριο, κενό = όριο όλου του διακομιστή)",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "Αλληλογραφία που τα σενάρια (PHP mail(), sendmail) και τα προγράμματα στον διακομιστή στέλνουν χωρίς να συνδεθούν, ανά λογαριασμό. Ένας λογαριασμός μπορεί να έχει δικό του όριο στην Απομόνωση.",
+    "Mail limit saved; it is being applied": "Το όριο αλληλογραφίας αποθηκεύτηκε· εφαρμόζεται",
+    "Mail/h": "Email/ώρα",
+    "messages an hour from its own programs": "μηνύματα ανά ώρα από τα δικά του προγράμματα"
   }
 }

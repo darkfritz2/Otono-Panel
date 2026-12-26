@@ -4043,6 +4043,18 @@
     "· CSF installed": "· 已安装 CSF",
     "· CSF installed · lfd running": "· 已安装 CSF · lfd 正在运行",
     "DDNS on": "DDNS 开启",
-    "DDNS off": "DDNS 关闭"
+    "DDNS off": "DDNS 关闭",
+    "Containers are turned on for the chosen server. Registries and limits are the same on every server.": "开启容器功能仅对所选服务器生效。镜像仓库和限额在每台服务器上都相同。",
+    "Mail from scripts:": "脚本发送的邮件：",
+    "Mail limit": "邮件限额",
+    "Containers are not turned on for this account’s server.": "此账户所在的服务器未开启容器功能。",
+    "Over the limit, further mail from signed-in users is refused until the next hour (their mail app retries) and the admin is alerted. Mail from an account's scripts (PHP mail(), sendmail) over the limit is kept in the account's Outgoing mail list until an admin sends or deletes it; it no longer leaves by itself the next hour. Programs that send over local SMTP without signing in are refused over the limit. A package or an account can have its own limit for scripts and programs (Packages, Isolation).": "超过限额后，已登录用户的后续邮件会被拒收，直到下一小时（其邮件应用会重试），并向管理员发出警报。账户脚本（PHP mail()、sendmail）发送的超限邮件会保存在账户的“外发邮件”列表中，直到管理员发送或删除；下一小时不会再自动发出。不登录而通过本地 SMTP 发送的程序，超过限额后会被拒收。套餐或账户可以为脚本和程序设置自己的限额（套餐、隔离）。",
+    "The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Mail/h counts what the account’s scripts and programs send without signing in; “Server” is the server-wide number in Mail server settings. Save applies the row at once. The SSH jail is on the Shell access page.": "“默认”行设置所有自身字段为空的账户的限额。该行为空时：使用各账户套餐的值。实际使用的值以灰色显示。0：不限（EP：1 到 200）。“邮件/时”统计账户的脚本和程序不登录而发送的邮件；“服务器”是“邮件服务器设置”中的全服务器数值。保存后该行立即生效。SSH 隔离在“Shell 访问”页面。",
+    "server-wide limit": "全服务器限额",
+    "Mail per hour from scripts and programs (0 = no limit, empty = server-wide limit)": "脚本和程序每小时邮件数（0 = 不限，留空 = 全服务器限额）",
+    "Mail that scripts (PHP mail(), sendmail) and programs on the server send without signing in, per account. An account can have its own limit under Isolation.": "服务器上的脚本（PHP mail()、sendmail）和程序不登录而发送的邮件，按账户计算。账户可以在“隔离”中设置自己的限额。",
+    "Mail limit saved; it is being applied": "邮件限额已保存；正在应用",
+    "Mail/h": "邮件/时",
+    "messages an hour from its own programs": "其自身程序每小时发送的邮件数"
   }
 }
