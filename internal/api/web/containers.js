@@ -49,7 +49,12 @@ export async function containers(content, ui) {
     if (ctx.data.enabled && (edited || params.get('new'))) return formPage(body, ctx, edited, ready);
     listPage(body, ctx, accounts);
   }
-  if (isAdmin) await serverCard(server, ctx);
+  if (isAdmin) {
+    // A chosen server that is offline must not take the account's list away.
+    await serverCard(server, ctx).catch((error) => {
+      server.innerHTML = `<div class="card" role="alert">${ctx.esc(error.message)}</div>`;
+    });
+  }
 }
 
 // act: one request; the button is off meanwhile and the page is drawn again after it.
@@ -101,7 +106,9 @@ function listPage(body, ctx, accounts) {
       <button type="button" class="btn sm primary" data-ct-new="${esc(t.key)}" ${small ? 'disabled' : ''}>Set up</button></div>`;
   };
   body.innerHTML =
-    (data.enabled ? '' : '<div class="card"><strong>Containers are not turned on for this account’s server.</strong></div>') +
+    (data.enabled
+      ? ''
+      : '<div class="card"><strong>Containers are not turned on for this account’s server.</strong></div>') +
     `<div class="card" style="margin-top:14px">${picker}<p class="small muted">${esc(used.maxApps)} of ${esc(max.maxApps)} containers, ${esc(used.memoryMb)} of ${esc(max.memoryMb)} MB of memory and ${esc(used.cpuPct)} of ${esc(max.cpuPct)}% CPU are given out.</p>
     ${table(['Container', 'State', 'Domain', 'Limits', ''], data.items.map(row), 'No containers yet. Set up a ready app below, or use your own image.')}</div><div id="ct-detail"></div>` +
     (data.enabled

@@ -99,8 +99,9 @@ func containerUnit(o containerOrder, username, home string, uid int) (string, er
 		fmt.Sprintf("--publish=127.0.0.1:%d:%d/tcp", o.HostPort, o.Port))
 	// An address of its own: by default pasta gives the container the server's address, and a site on this
 	// server is then looked for inside the container.
-	// shortcut: IPv4 only, add an IPv6 address when a site on the same server has only IPv6.
-	network := "--network=pasta:-a,10.0.2.100,-n,24,-g,10.0.2.2"
+	// shortcut: IPv4 only (-4: else it copies the server's IPv6 address the same way), add an IPv6
+	// address of its own when a container must reach a host that has only IPv6.
+	network := "--network=pasta:-4,-a,10.0.2.100,-n,24,-g,10.0.2.2"
 	if o.LinkPort > 0 {
 		network += fmt.Sprintf(",-T,%d", o.LinkPort) // only this port of the server's 127.0.0.1
 	}

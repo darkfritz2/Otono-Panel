@@ -25,7 +25,7 @@ func TestContainerUnit(t *testing.T) {
 	}
 	for _, want := range []string{"\nUser=alice\n", "\nGroup=alice\n", "\nSlice=user-1005.slice\n", "\nDelegate=yes\n", "\nMemoryMax=256M\n", "\nCPUQuota=50%\n", "\nEnvironment=PORT=32767\n",
 		"\nLoadCredential=env:/etc/otono/containers/7.env\n", " --cap-drop=all ", " --security-opt=no-new-privileges ", " --pids-limit=512 ", " --cgroups=split ", " --log-driver=journald ", "\nRestart=always\n", "\nRuntimeDirectory=otono-containers/1005\n",
-		" --publish=127.0.0.1:32767:80/tcp ", " --volume=/home2/alice/containers/web/data:/var/lib/data:Z ", " --user=0:0 ", " --network=pasta:-a,10.0.2.100,-n,24,-g,10.0.2.2 ", " --oom-score-adj=500 ", " --env-file=%d/env docker.io/library/nginx:1.27\n"} {
+		" --publish=127.0.0.1:32767:80/tcp ", " --volume=/home2/alice/containers/web/data:/var/lib/data:Z ", " --user=0:0 ", " --network=pasta:-4,-a,10.0.2.100,-n,24,-g,10.0.2.2 ", " --oom-score-adj=500 ", " --env-file=%d/env docker.io/library/nginx:1.27\n"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in\n%s", want, text)
 		}
@@ -42,7 +42,7 @@ func TestContainerUnit(t *testing.T) {
 	o := testContainer()
 	o.RunAs, o.LinkPort = 1000, 30001
 	text, err = containerUnit(o, "alice", "/home/alice", 1005)
-	if err != nil || !strings.Contains(text, " --userns=keep-id:uid=1000,gid=1000 ") || !strings.Contains(text, " --network=pasta:-a,10.0.2.100,-n,24,-g,10.0.2.2,-T,30001 ") || strings.Contains(text, "--user=0:0") {
+	if err != nil || !strings.Contains(text, " --userns=keep-id:uid=1000,gid=1000 ") || !strings.Contains(text, " --network=pasta:-4,-a,10.0.2.100,-n,24,-g,10.0.2.2,-T,30001 ") || strings.Contains(text, "--user=0:0") {
 		t.Error(err, text)
 	}
 	// Nothing systemd would read as a specifier, a variable or a second argument.
