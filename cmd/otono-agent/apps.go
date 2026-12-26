@@ -239,10 +239,6 @@ func removeAccountApps(username string) {
 			removed = true
 			closeAppPort(string(raw))
 			removeContainerFiles(string(raw))
-			if m := containerUIDRE.FindStringSubmatch(string(raw)); m != nil {
-				uid, _ := strconv.Atoi(m[1])
-				removeContainerRun(uid)
-			}
 		}
 	}
 	if removed {

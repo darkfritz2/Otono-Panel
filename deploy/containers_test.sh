@@ -47,6 +47,7 @@ cleanup() {
   for u in $U $N $OTHER; do id "$u" >/dev/null 2>&1 && echo "LEFT BEHIND: user $u"; done
   systemctl list-units --all --no-legend "otono-app-zzc*" | grep . && echo "LEFT BEHIND: the units above"
   ls /etc/systemd/system/otono-app-zzc* /etc/otono/containers/99000[124].env 2>/dev/null && echo "LEFT BEHIND: the files above"
+  [ -n "${uid:-}" ] && [ -e "/run/otono-containers/$uid" ] && echo "LEFT BEHIND: /run/otono-containers/$uid"
   true
 }
 trap cleanup EXIT
@@ -71,10 +72,18 @@ main=$(systemctl show "$web" -p MainPID --value)
 [ "$(ps -o uid= -p "$main" | tr -d ' ')" = "$uid" ] && ok "conmon runs as the account" || bad "conmon runs as the account"
 group=/sys/fs/cgroup$(systemctl show "$web" -p ControlGroup --value)
 [ "$(cat "$group/memory.max")" = $((128 << 20)) ] && ok "memory limit" || bad "memory limit"
+pasta=$(pgrep -u "$uid" pasta | head -1)
+[ "$(cat /proc/$pasta/oom_score_adj)" = 0 ] && ok "out of memory does not end pasta first" || bad "out of memory does not end pasta first"
+inside() { nsenter -t "$(pgrep -u "$uid" nginx | head -1)" -n -- bash -c "exec 3<>/dev/tcp/$1/$2"; }
+check "reaches the server's public address" timeout 5 bash -c "$(declare -f inside); uid=$uid; inside $(hostname -I | cut -d' ' -f1) 443"
+for a in 127.0.0.1 10.0.2.2 169.254.1.2; do
+  refuse "another app's port through $a" timeout 3 bash -c "$(declare -f inside); uid=$uid; inside $a $P2"
+done
 for pid in $(find "$group" -name cgroup.procs -exec cat {} +); do
   label=$(cat /proc/$pid/attr/current 2>/dev/null | tr -d '\0')
   case $(cat /proc/$pid/comm 2>/dev/null) in
   nginx)
+    [ "$(cat /proc/$pid/oom_score_adj)" = 500 ] && ok "out of memory ends the container's program" || bad "out of memory ends the container's program"
     [[ $label == *:container_t:* ]] && ok "SELinux type container_t" || bad "SELinux type: $label"
     grep -q '^NoNewPrivs:.*1' /proc/$pid/status && ok "no new privileges" || bad "no new privileges"
     grep -q '^Seccomp:.*2' /proc/$pid/status && ok "seccomp filter" || bad "seccomp filter"

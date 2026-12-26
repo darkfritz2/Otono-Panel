@@ -42,10 +42,9 @@ const (
 	containerTasks   = 512
 )
 
-// containerEnvRE and containerUIDRE find the variables file and the runtime folder in a unit's text.
+// containerEnvRE finds the variables file in a unit's text.
 var (
 	containerEnvRE = regexp.MustCompile(`(?m)^LoadCredential=env:(/etc/otono/containers/[0-9]+\.env)$`)
-	containerUIDRE = regexp.MustCompile(`(?m)^RuntimeDirectory=otono-containers/([0-9]+)$`)
 	containerArgRE = regexp.MustCompile(`^[A-Za-z0-9._/:@=,+-]+$`)
 )
 
@@ -94,10 +93,16 @@ func containerUnit(o containerOrder, username, home string, uid int) (string, er
 		// quota counts it and a backup, a restore and a delete can read it.
 		"--cap-drop=all", "--cap-add=dac_override,fowner,net_bind_service",
 		"--security-opt=no-new-privileges", fmt.Sprintf("--pids-limit=%d", containerTasks),
+		// Out of memory, the kernel ends a program of the container and not pasta, which runs under the same
+		// limit: without pasta the container stays up and cannot be reached.
+		"--oom-score-adj=500",
 		fmt.Sprintf("--publish=127.0.0.1:%d:%d/tcp", o.HostPort, o.Port))
-	network := "--network=pasta"
+	// An address of its own: by default pasta gives the container the server's address, and a site on this
+	// server is then looked for inside the container.
+	// shortcut: IPv4 only, add an IPv6 address when a site on the same server has only IPv6.
+	network := "--network=pasta:-a,10.0.2.100,-n,24,-g,10.0.2.2"
 	if o.LinkPort > 0 {
-		network += fmt.Sprintf(":-T,%d", o.LinkPort) // only this port of the server's 127.0.0.1
+		network += fmt.Sprintf(",-T,%d", o.LinkPort) // only this port of the server's 127.0.0.1
 	}
 	args = append(args, network)
 	if o.RunAs > 0 {
