@@ -279,6 +279,9 @@ CREATE TABLE old1 (a VARCHAR(20)) ENGINE=MyISAM DEFAULT CHARSET=latin1;
 CREATE TABLE `+"`naïve-table`"+` (a INT) ENGINE=Aria;
 CREATE TABLE seen (n INT);
 CREATE SEQUENCE seq START WITH 100;
+CREATE TABLE raw (id INT PRIMARY KEY, b VARBINARY(300), fixed BINARY(6), bits BIT(64), shape GEOMETRY, u UUID, l1 TEXT CHARACTER SET latin1, big LONGBLOB) ENGINE=InnoDB;
+INSERT INTO raw SELECT 0,UNHEX(GROUP_CONCAT(LPAD(HEX(seq),2,'0') ORDER BY seq SEPARATOR '')),UNHEX('00FF27220A5C'),x'80FF00275C0A0D1A',ST_GeomFromText('POINT(39 92.1)'),'00ff2722-0a5c-11ee-8000-00275c0a0d1a','ÿ''\\é',REPEAT(UNHEX(SHA2('x',512)),187500) FROM seq_0_to_255;
+INSERT INTO raw(id,b,big) VALUES (1,UNHEX('0A44454C494D49544552202424'),CONCAT(X'0A','DELIMITER $$',X'0D0A5C','! id',X'0A','\\q',X'C327F09F27E05C27'));
 SELECT NEXTVAL(seq);
 INSERT INTO t(txt,raw) VALUES ('ăîșț €',UNHEX('00FF0A0D275C')),('😀 it''s \\ here',NULL);
 INSERT INTO child VALUES (1,1);
@@ -350,16 +353,27 @@ DELIMITER ;
 	}
 	contents := func(s *dbServer) string {
 		t.Helper()
-		out, err := as(s, u1, pass1, name, "SELECT id,txt,HEX(raw),twice FROM t ORDER BY id; SELECT HEX(a) FROM old1; SELECT * FROM a_top; SELECT f(); SELECT * FROM child;")
+		out, err := as(s, u1, pass1, name, "SELECT id,txt,HEX(raw),twice FROM t ORDER BY id; SELECT HEX(a) FROM old1; SELECT * FROM a_top; CHECKSUM TABLE raw; SELECT id,HEX(b),HEX(fixed),HEX(bits),HEX(shape),u,HEX(l1),SHA2(big,256) FROM raw ORDER BY id; SELECT f(); SELECT * FROM child;")
 		must("contents", err)
 		return out
 	}
 
 	// What the check says, and what stops a move.
 	res := check(5)
-	if len(res["problems"].([]string)) != 0 || !slices.Equal(res["sites"].([]string), []string{"site"}) || !slices.Equal(res["files"].([]string), []string{"shop/.env"}) || res["tables"] != 6 {
+	if len(res["problems"].([]string)) != 0 || !slices.Equal(res["sites"].([]string), []string{"site"}) || !slices.Equal(res["files"].([]string), []string{"shop/.env"}) || res["tables"] != 7 {
 		t.Fatalf("check: %v", res)
 	}
+	// The row of 12 MB: a note when it may fit, a problem when it cannot.
+	if notes := strings.Join(res["notes"].([]string), "\n"); !strings.Contains(notes, "The table raw has a row of 12 MB") {
+		t.Errorf("notes: %s", notes)
+	}
+	_, err = remote.script("", "SET GLOBAL max_allowed_packet=8388608;")
+	must("limit", err)
+	if problems := check(5)["problems"].([]string); len(problems) != 1 || !strings.Contains(problems[0], "at most 8 MB at once") {
+		t.Errorf("a row that cannot fit: %q", problems)
+	}
+	_, err = remote.script("", "SET GLOBAL max_allowed_packet=16777216;")
+	must("limit", err)
 	_, err = localDB.script(name, "CREATE VIEW byroot AS SELECT 1 AS n; GRANT SELECT ON zzmv_main.t TO 'zzmv_u2'@'localhost'; GRANT SELECT ON `zzmv%`.* TO 'zzmv_u2'@'localhost';")
 	must("obstacles", err)
 	_, err = remote.script("", "CREATE USER 'zzmv_u2'@'10.0.0.1' IDENTIFIED BY 'strange';")

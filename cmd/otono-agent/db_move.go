@@ -336,7 +336,7 @@ func planMove(payload map[string]any) (*dbMovePlan, error) {
 	} else if there {
 		return nil, errors.New("a database of this name exists already on the other server")
 	}
-	for _, check := range []func() error{p.checkServers, p.checkTables, p.checkUsers, p.checkTarget, p.checkPrograms, p.checkSpace} {
+	for _, check := range []func() error{p.checkServers, p.checkTables, p.checkUsers, p.checkTarget, p.checkPrograms, p.checkSpace, p.checkRows} {
 		if err := check(); err != nil {
 			return nil, err
 		}
@@ -642,6 +642,57 @@ func (p *dbMovePlan) checkSpace() error {
 	}
 	if free, _ := strconv.ParseInt(rows[0][0], 10, 64); need+1<<30 > free<<10 {
 		p.problem("not enough disk space on the other server: %d MB is needed, and 1 GB must stay free; %d MB is free", need>>20+1, free>>10)
+	}
+	return nil
+}
+
+// checkRows looks for rows that the target refuses: the copy writes a large row as one statement, and
+// a server takes at most max_allowed_packet at once.
+func (p *dbMovePlan) checkRows() error {
+	limit, err := p.to.count("SELECT @@max_allowed_packet;")
+	if err != nil {
+		return err
+	}
+	// shortcut: geometry has no CHARACTER_OCTET_LENGTH and is not measured; when a shape of many MB is
+	// too large, the copy stops there.
+	rows, err := p.from.query("", fmt.Sprintf("SET NAMES utf8mb4; SELECT TABLE_NAME,COLUMN_NAME,CHARACTER_OCTET_LENGTH,CHARACTER_SET_NAME IS NOT NULL FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='%s' AND CHARACTER_OCTET_LENGTH>0 AND GENERATION_EXPRESSION IS NULL ORDER BY TABLE_NAME;", p.st.Name))
+	if err != nil {
+		return err
+	}
+	const around = 1 << 10 // the rest of the statement: names, numbers, dates
+	tables, length, room := []string{}, map[string]string{}, map[string]int{}
+	for _, r := range rows {
+		table, column := r[0], sqlIdent(r[1])
+		if slices.Contains(p.views, table) {
+			continue
+		}
+		if r[3] == "1" { // the copy is utf8mb4, whatever the column is
+			column = "CONVERT(" + column + " USING utf8mb4)"
+		}
+		if length[table] == "" {
+			tables = append(tables, table)
+			length[table] = "0"
+		}
+		most, _ := strconv.Atoi(r[2])
+		length[table] += "+COALESCE(LENGTH(" + column + "),0)"
+		room[table] += most
+	}
+	for _, table := range tables {
+		if room[table]*4+around <= limit { // no row can be that large, also with longer characters and all of them escaped
+			continue
+		}
+		longest, err := p.from.query(p.st.Name, "SET NAMES utf8mb4; SELECT COALESCE(MAX("+length[table]+"),0) FROM "+sqlIdent(table)+";")
+		if err != nil {
+			return err
+		}
+		n, _ := strconv.Atoi(longest[0][0])
+		switch {
+		case n+around > limit:
+			p.problem("the table %s has a row of %d MB, and the other server takes at most %d MB at once: raise max_allowed_packet there", wpText(table, 64), n>>20+1, limit>>20)
+		case n*2+around > limit:
+			// How many characters the copy escapes is not counted: REPLACE takes minutes on such a row.
+			p.notes = append(p.notes, fmt.Sprintf("The table %s has a row of %d MB, and the other server takes at most %d MB at once (max_allowed_packet), where quotes and line breaks count double. When the row does not fit, the move stops and nothing changes.", wpText(table, 64), n>>20+1, limit>>20))
+		}
 	}
 	return nil
 }
@@ -1289,9 +1340,10 @@ func (p *dbMovePlan) makeUsers() error {
 }
 
 // copyTables streams the tables from one server into the other. No file: the password hashes and the
-// data are nowhere on disk, and no room is needed here.
+// data are nowhere on disk, and no room is needed here. Without --hex-blob, which doubles binary data: a
+// file of 9 MB in a row would pass the 16 MB that a server takes in one statement by default.
 func (p *dbMovePlan) copyTables(clock *copyClock) error {
-	args := []string{"--single-transaction", "--quick", "--hex-blob", "--skip-triggers", "--skip-comments", "--no-tablespaces", "--default-character-set=utf8mb4", "--max-allowed-packet=1G"}
+	args := []string{"--single-transaction", "--quick", "--skip-triggers", "--skip-comments", "--no-tablespaces", "--default-character-set=utf8mb4", "--max-allowed-packet=1G"}
 	for _, view := range p.views { // createPrograms makes them
 		args = append(args, "--ignore-table="+p.st.Name+"."+view)
 	}

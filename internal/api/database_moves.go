@@ -120,6 +120,7 @@ func (s *Server) checkDatabaseMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", err.Error())
 		return
 	}
+	extendWriteDeadline(w, 10*time.Minute) // the search in the home and the length of the rows
 	result, err := s.Agent.Call(endpoint, "database.move.check", call)
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
