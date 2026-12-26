@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -627,6 +628,19 @@ func importArchiveCertificate(source, domain string) error {
 	return err
 }
 
+var cronShellRE = regexp.MustCompile(`(?m)^[ \t]*SHELL[ \t]*=[ \t]*["']?([^"'\s]*)["']?[ \t\r]*(?:\n|\z)`)
+
+// cronOwnShell drops SHELL lines that name a program this server lacks, such as cPanel's
+// /usr/local/cpanel/bin/jailshell: crond would run none of the jobs and mail an error each time.
+func cronOwnShell(table string) string {
+	return cronShellRE.ReplaceAllStringFunc(table, func(line string) string {
+		if info, err := os.Stat(cronShellRE.FindStringSubmatch(line)[1]); err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
+			return line
+		}
+		return ""
+	})
+}
+
 // importArchiveCrontab installs the account's crontab.
 func importArchiveCrontab(source, username string) error {
 	if sourceCron := filepath.Join(source, "cron", username); fileExists(sourceCron) {
@@ -634,16 +648,17 @@ func importArchiveCrontab(source, username string) error {
 			return err
 		}
 		target := filepath.Join("/var/spool/cron", username)
-		if out, err := exec.Command("cp", "-a", sourceCron, target).CombinedOutput(); err != nil {
-			return fmt.Errorf("cron copy: %s", strings.TrimSpace(string(out)))
+		raw, ok := cpReadSmall(sourceCron) // no link: the archive comes from outside
+		if !ok {
+			return errors.New("cron copy: not a regular file of at most 4 MB")
+		}
+		if err := writeFileAtomic(target, []byte(cronOwnShell(raw)), 0600); err != nil {
+			return fmt.Errorf("cron copy: %w", err)
 		}
 		if out, err := exec.Command("chown", username+":"+username, target).CombinedOutput(); err != nil {
 			return fmt.Errorf("cron ownership: %s", strings.TrimSpace(string(out)))
 		}
-		if err := os.Chmod(target, 0600); err != nil {
-			return err
-		}
-		// cp -a kept the staging folder's label, and crond refuses a table with that one.
+		// crond refuses a table with another label.
 		if out, err := exec.Command("restorecon", target).CombinedOutput(); err != nil {
 			return fmt.Errorf("cron label: %s", strings.TrimSpace(string(out)))
 		}

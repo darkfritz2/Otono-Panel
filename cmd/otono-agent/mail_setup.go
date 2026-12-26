@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -351,10 +352,45 @@ func ensureBoxtrapperTransport() error {
 	if out, err := exec.Command("postconf", "-e", "otono-boxtrapper_destination_recipient_limit=1").CombinedOutput(); err != nil {
 		return fmt.Errorf("recipient limit: %s", strings.TrimSpace(string(out)))
 	}
+	if err := noSuccessReports(); err != nil {
+		return err
+	}
 	if out, err := exec.Command("postfix", "check").CombinedOutput(); err != nil {
 		return fmt.Errorf("postfix check: %s", strings.TrimSpace(string(out)))
 	}
 	return reloadPostfix()
+}
+
+const dsnKeywords = "smtpd_discard_ehlo_keywords"
+
+// noSuccessReports takes the DSN extension off port 25. With it a sender outside can ask for a report
+// of the delivery, and that names what our filter did: a spammer would read "held-spam". Mailboxes
+// that sign in keep it (submission, smtps).
+func noSuccessReports() error {
+	out, _ := exec.Command("postconf", "-P", "smtp/inet/"+dsnKeywords).Output()
+	_, value, own := strings.Cut(strings.TrimSpace(string(out)), "=")
+	if !own {
+		value, _ = postconfValue(dsnKeywords) // the option replaces main.cf's value for this service
+	}
+	next := withoutDSN(value)
+	if own && next == strings.TrimSpace(value) {
+		return nil
+	}
+	if out, err := exec.Command("postconf", "-P", "smtp/inet/"+dsnKeywords+"="+next).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %s", dsnKeywords, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// withoutDSN adds dsn to a list of SMTP extensions that are not offered.
+func withoutDSN(value string) string {
+	list := strings.FieldsFunc(strings.ToLower(value), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+	for _, word := range []string{"silent-discard", "dsn"} {
+		if !slices.Contains(list, word) {
+			list = append(list, word)
+		}
+	}
+	return strings.Join(list, ",")
 }
 
 // masterWithFilter puts the filter's services at the end of master.cf, once.
@@ -367,6 +403,7 @@ func masterWithFilter(master, overrides string) string {
 		"otono-boxtrapper unix - n n - - pipe flags=Rq user=otono argv=/usr/local/bin/otono-mailfilter ${sender} ${recipient} client=${client_address} helo=${client_helo} rdns=${client_hostname} sasl=${sasl_username}\n" +
 		// private/ socket: root and Postfix only. Postfix treats it as localhost[127.0.0.1] (mynetworks, milters).
 		"otono-reinject unix - - n - - smtpd\n" +
+		"  -o syslog_name=" + reinjectName + "\n" +
 		"  -o content_filter=\n" +
 		"  -o receive_override_options=" + overrides + "\n" +
 		"  -o smtpd_recipient_restrictions=permit_mynetworks,reject\n" +
@@ -375,6 +412,10 @@ func masterWithFilter(master, overrides string) string {
 		"  -o smtpd_client_restrictions=\n  -o smtpd_helo_restrictions=\n  -o smtpd_sender_restrictions=\n  -o smtpd_data_restrictions=\n"
 	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n\n" + addition
 }
+
+// reinjectName marks the log lines of mail our filter hands back: delivery tracking needs to tell
+// them from a program that sends over local SMTP itself.
+const reinjectName = "postfix/otono-reinject"
 
 const filterMarker = "# Otono Panel v3 content filter and loop-free reinjection"
 

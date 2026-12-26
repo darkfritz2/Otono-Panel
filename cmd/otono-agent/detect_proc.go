@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/sys/unix"
 )
@@ -74,6 +75,9 @@ func cleanText(text string, n int) string {
 	return strings.Map(func(r rune) rune {
 		if r < 32 || r == 127 {
 			return ' '
+		}
+		if unicode.Is(unicode.Cf, r) {
+			return '?' // invisible, and some turn the order of what follows around
 		}
 		return r
 	}, strings.ToValidUTF8(text, "?"))

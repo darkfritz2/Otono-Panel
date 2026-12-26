@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,16 @@ var permanent = []string{"invalid envelope", "invalid message encoding", "unknow
 	// Postfix's own answer to the agent: the recipient does not exist on this server. Only mail
 	// from a program here gets this far, smtpd refuses the rest at RCPT.
 	`"error":"reinject: 550 5.1.1 `}
+
+// filterAction is what the agent did with the message: delivered, challenged, held-spam.
+func filterAction(line string) string {
+	if m := actionRE.FindStringSubmatch(line); m != nil {
+		return m[1]
+	}
+	return "done"
+}
+
+var actionRE = regexp.MustCompile(`"action":"([a-z-]{1,40})"`)
 
 // isPermanent: the agent's answer says that the message itself is refused.
 func isPermanent(line string) bool {
@@ -107,6 +118,8 @@ func main() {
 	}
 	// The answer is matched as text, not parsed as JSON.
 	if strings.Contains(line, `"ok":true`) {
+		// Postfix adds it to its log line: delivery tracking then knows a delivered mail from a kept one.
+		fmt.Println(filterAction(line))
 		return
 	}
 	if isPermanent(line) {

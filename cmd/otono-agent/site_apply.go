@@ -206,15 +206,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 	}
 	listen := wild + "80"
 	// Web server config for the engine. ModSecurity and the NGINX cache are per-site options.
-	wafEnabled, _ := payload["wafEnabled"].(bool)
-	wafMode := str(payload, "wafMode")
-	wafDirective := "SecRuleEngine Off"
-	if wafEnabled {
-		wafDirective = "SecRuleEngine On"
-		if wafMode == "detection" {
-			wafDirective = "SecRuleEngine DetectionOnly"
-		}
-	}
+	wafDirective := wafEngine(payload, crsRulesOn())
 	// The rules an administrator switched off for this site (waf_rules.go).
 	rulesOff, err := wafOffRead()
 	if err != nil {
@@ -867,4 +859,18 @@ func apacheSiteVhost(names, root, safe, poolSocket, phpHandler, wafDirective, ex
 		vhost = apacheDirect(vhost, domain)
 	}
 	return vhost, nil
+}
+
+// wafEngine is the ModSecurity switch of a site. wafAuto: the account made no choice, so the firewall
+// blocks while the OWASP rules are on.
+func wafEngine(payload map[string]any, rulesOn bool) string {
+	auto, _ := payload["wafAuto"].(bool)
+	on, _ := payload["wafEnabled"].(bool)
+	switch {
+	case auto && rulesOn, !auto && on && str(payload, "wafMode") != "detection":
+		return "SecRuleEngine On"
+	case !auto && on:
+		return "SecRuleEngine DetectionOnly"
+	}
+	return "SecRuleEngine Off"
 }

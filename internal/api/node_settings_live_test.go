@@ -184,15 +184,43 @@ func ownValuesLive(t *testing.T, l *liveTest, admin *person, own, other *limitsA
 	}
 	installed := map[string]map[string]any{"waf.crs": {"installed": true, "enabled": true, "version": "4.0.0"}}
 	own.results, other.results = installed, installed
+	l.exec("DELETE FROM jobs WHERE type='site.apply'")
+	follows, _ := l.account("zzwafauto")
+	chose, _ := l.account("zzwafown")
+	l.exec("UPDATE accounts SET waf_enabled=1,waf_mode='detection' WHERE id=?", chose)
+	applies := func(account int64) int {
+		return l.count("SELECT COUNT(*) FROM jobs j JOIN sites s ON s.id=JSON_VALUE(j.payload,'$.siteId') WHERE j.type='site.apply' AND j.status='queued' AND s.account_id=?", account)
+	}
 	crs := map[string]any{"action": "install", "confirm": true}
 	admin.want(200, "POST", "/api/security/crs", crs)
 	if own.took("waf.crs", `"install"`) != 1 || other.took("waf.crs", `"install"`) != 1 {
 		t.Error("the rule set was not installed on both servers")
 	}
+	// The firewall of an account follows the rules; a choice of its own stays.
+	if applies(follows) != 1 || applies(chose) != 0 {
+		t.Errorf("%d and %d sites written again after the rules came, want 1 and 0", applies(follows), applies(chose))
+	}
+	wafPath := "/api/accounts/" + security.Itoa(follows) + "/waf"
+	forgetWAFStatus()
+	if out := admin.want(200, "GET", wafPath, nil); out["automatic"] != true || out["enabled"] != true || out["mode"] != "on" {
+		t.Errorf("an account without a choice: %v", out)
+	}
+	admin.want(200, "PATCH", wafPath, map[string]any{"enabled": false})
+	if out := admin.want(200, "GET", wafPath, nil); out["automatic"] != false || out["enabled"] != false {
+		t.Errorf("an account that turned it off: %v", out)
+	}
+	admin.want(200, "PATCH", wafPath, map[string]any{"automatic": true, "enabled": false, "mode": "detection"})
+	if out := admin.want(200, "GET", wafPath, nil); out["automatic"] != true || out["enabled"] != true || out["mode"] != "on" {
+		t.Errorf("an account back on automatic: %v", out)
+	}
 	if on, _ := l.s.Store.Setting(store.CommonCRSKey, false).(bool); !on {
 		t.Error("a server that joins would not get the rule set")
 	}
+	l.exec("DELETE FROM jobs WHERE type='site.apply'")
 	admin.want(200, "POST", "/api/security/crs"+node, map[string]any{"action": "disable", "confirm": true})
+	if n := l.count("SELECT COUNT(*) FROM jobs j JOIN sites s ON s.id=JSON_VALUE(j.payload,'$.siteId') WHERE j.type='site.apply' AND s.node_id<>?", second); n != 0 {
+		t.Errorf("%d sites of other servers written again", n)
+	}
 	if on, _ := l.s.Store.Setting(store.CommonCRSKey, false).(bool); !on || own.took("waf.crs", `"disable"`) != 0 || other.took("waf.crs", `"disable"`) != 1 {
 		t.Error("the rules were not switched off on the chosen server only")
 	}

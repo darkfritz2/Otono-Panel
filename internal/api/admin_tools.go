@@ -16,6 +16,7 @@ import (
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/store"
 	"otonopanel/v3/internal/updatesched"
+	"otonopanel/v3/internal/worker"
 )
 
 // Phase 3 administrator/reseller tools: password policy, forced password change, Security
@@ -300,6 +301,7 @@ func (s *Server) wafCRS(w http.ResponseWriter, r *http.Request) {
 	}
 	if action != "status" {
 		forgetWAFStatus()
+		var node int64 // the sites to write again: of every server, or of the chosen one
 		_ = s.Store.SetSetting("waf.crs.checkError", "")
 		if on := action != "disable"; !s.ownValue(r) { // a server that joins later gets the same
 			_ = s.Store.SetSetting(store.CommonCRSKey, on)
@@ -308,8 +310,18 @@ func (s *Server) wafCRS(w http.ResponseWriter, r *http.Request) {
 		} else if err := s.keepCRSOff(c.id, !on); err != nil {
 			writeError(w, 500, "database_error", "The server did it, but the panel could not keep it as this server's own: "+err.Error())
 			return
+		} else {
+			node = c.id
 		}
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "security.crs."+action, "server", "modsecurity", onNode(r, map[string]any{"version": result["version"]}))
+		// Every account without a choice of its own gets the firewall with the rules, and loses it with
+		// them. Another version of the rules changes nothing in the sites.
+		if action == "install" || action == "enable" || action == "disable" {
+			if err := worker.QueueWAFSites(s.Store, node); err != nil {
+				writeError(w, 500, "database_error", "The rules were changed, but the sites were not told: "+err.Error())
+				return
+			}
+		}
 	}
 	result["channel"], result["auto"] = updatesched.CRSChannel(s.Store), updatesched.CRSAuto(s.Store)
 	result["latest"], result["newLine"] = updatesched.LatestCRS(s.Store)

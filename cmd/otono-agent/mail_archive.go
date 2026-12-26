@@ -145,6 +145,16 @@ func mailArchiveOrigin(payload map[string]any, sender, message string) string {
 
 // mailFilter is the mail.filter op: filterMessage (boxtrapper.go), then the archive copy.
 func mailFilter(payload map[string]any) (map[string]any, error) {
+	result, err := mailFilterDeliver(payload)
+	// Taken, but kept until the account is unsuspended (suspendSpool): the log must not say delivered.
+	recipient := strings.ToLower(str(payload, "recipient"))
+	if action := str(result, "action"); err == nil && (action == "delivered" || action == "delivered-junk") && mailDomainSuspended(recipient[strings.LastIndex(recipient, "@")+1:]) {
+		result["action"] = "held-suspended"
+	}
+	return result, err
+}
+
+func mailFilterDeliver(payload map[string]any) (map[string]any, error) {
 	result, err := filterMessage(payload)
 	if err != nil || len(mailArchiveLoad()) == 0 {
 		return result, err

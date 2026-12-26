@@ -3427,14 +3427,16 @@ let isolationTimer = 0;
 
 // lim: a limit for display; 0 means none.
 const lim = (n) => (Number(n) ? String(n) : '∞');
-// effective: the account's own limit, else its package's.
-const effective = (a, k) => a.limits[k] ?? a.packageLimits[k];
+// inherited: the limit of an account without its own: the Default row's, else its package's.
+const inherited = (a, k) => a.defaults[k] ?? a.packageLimits[k];
+const effective = (a, k) => a.limits[k] ?? inherited(a, k);
 
 async function isolation(content, ui) {
   const { esc } = ui;
   clearInterval(isolationTimer);
   const tab = new URLSearchParams(location.search).get('tab') === 'settings' ? 'settings' : 'usage';
-  const accounts = (await ui.api('/api/isolation/accounts')).items || [];
+  const answer = await ui.api('/api/isolation/accounts');
+  const accounts = (answer.items || []).map((a) => ({ ...a, defaults: answer.defaults }));
   content.innerHTML = ui.head(
     'Isolation',
     'Live resource use of every account against its limits, and the limits and isolation settings themselves.',
@@ -3453,7 +3455,7 @@ async function isolation(content, ui) {
   });
   const body = document.getElementById('iso-body');
   if (tab === 'usage') return isolationUsage(body, ui, accounts);
-  return isolationSettings(body, ui, accounts);
+  return isolationSettings(body, ui, accounts, answer.defaults);
 }
 
 // isolationUsage: one row per account, refreshed every 5 seconds while the page is open
@@ -3499,7 +3501,7 @@ async function isolationUsage(body, ui, accounts) {
 }
 
 // isolationSettings: the server-wide isolation, then a table of every account's limits.
-async function isolationSettings(body, ui, accounts) {
+async function isolationSettings(body, ui, accounts, defaults) {
   const { esc } = ui;
   const iso = await ui.api('/api/security/isolation');
   body.innerHTML = card(
@@ -3518,24 +3520,31 @@ async function isolationSettings(body, ui, accounts) {
     ['ioMbps', 'I/O MB/s', 'read and write each'],
     ['iops', 'IOPS', 'read and write each'],
   ];
+  const inputs = (name, values, empty) =>
+    fields
+      .map(
+        ([k, l]) =>
+          `<td><input type="number" min="0" data-k="${k}" aria-label="${esc(`${name} ${l}`)}" value="${esc(values[k] ?? '')}" placeholder="${esc(empty(k))}" style="width:90px"></td>`,
+      )
+      .join('');
   body.innerHTML += card(
     'Account limits',
-    accounts.length
-      ? `<input id="iso-q" placeholder="Search accounts" style="max-width:240px">
-      <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Account</th><th>Package</th>${fields.map(([, l, t]) => `<th title="${esc(t)}">${esc(l)}</th>`).join('')}<th></th></tr></thead><tbody>${accounts
+    `<input id="iso-q" placeholder="Search accounts" style="max-width:240px">
+      <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Account</th><th>Package</th>${fields.map(([, l, t]) => `<th title="${esc(t)}">${esc(l)}</th>`).join('')}<th></th></tr></thead><tbody><tr data-iso-row="default"><td><strong>Default</strong><div class="small muted">All accounts without a value of their own</div></td><td class="small muted">Any</td>${inputs('Default', defaults, () => 'Package')}<td><button class="btn sm primary" data-iso-save="default" disabled>Save</button></td></tr>${accounts
         .map(
           (a) =>
-            `<tr data-iso-row="${a.id}" data-search="${esc(`${a.username} ${a.domain} ${a.package}`.toLowerCase())}"><td>${esc(a.username)}<div class="small muted">${esc(a.domain)}</div></td><td class="small">${esc(a.package)}</td>${fields.map(([k, l]) => `<td><input type="number" min="0" data-k="${k}" aria-label="${esc(`${a.username} ${l}`)}" value="${esc(a.limits[k] ?? '')}" placeholder="${esc(lim(a.packageLimits[k]))}" style="width:90px"></td>`).join('')}<td><button class="btn sm primary" data-iso-save="${a.id}" disabled>Save</button></td></tr>`,
+            `<tr data-iso-row="${a.id}" data-search="${esc(`${a.username} ${a.domain} ${a.package}`.toLowerCase())}"><td>${esc(a.username)}<div class="small muted">${esc(a.domain)}</div></td><td class="small">${esc(a.package)}</td>${inputs(a.username, a.limits, (k) => lim(inherited(a, k)))}<td><button class="btn sm primary" data-iso-save="${a.id}" disabled>Save</button></td></tr>`,
         )
         .join('')}</tbody></table></div>
-      <p class="small muted">Empty: the package's value (shown greyed). 0: no limit (EP: 1 to 200). Save applies the row at once. The SSH jail is on the Shell access page.</p>`
-      : '<p class="muted">No accounts.</p>',
+      <p class="small muted">The Default row sets the limits of every account whose own field is empty. Empty there: the value of each account's package. The value in use is shown greyed. 0: no limit (EP: 1 to 200). Save applies the row at once. The SSH jail is on the Shell access page.</p>`,
   );
   const q = document.getElementById('iso-q');
   if (q) {
     q.oninput = () => {
       const t = q.value.trim().toLowerCase();
-      document.querySelectorAll('[data-iso-row]').forEach((r) => (r.hidden = !!t && !r.dataset.search.includes(t)));
+      document
+        .querySelectorAll('[data-iso-row]')
+        .forEach((r) => (r.hidden = !!t && !!r.dataset.search && !r.dataset.search.includes(t)));
     };
   }
   // A row's Save turns on once one of its values changes.
@@ -3544,6 +3553,9 @@ async function isolationSettings(body, ui, accounts) {
   });
   each(body, 'iso-save', async (id, btn) => {
     const row = btn.closest('tr');
+    // Text that is no number reads as empty, which would take the limit away.
+    if ([...row.querySelectorAll('input')].some((i) => i.validity.badInput))
+      return ui.toast('Enter whole numbers only');
     const limits = {};
     for (const [k] of fields) {
       const v = row.querySelector(`[data-k="${k}"]`).value.trim();
@@ -3551,6 +3563,17 @@ async function isolationSettings(body, ui, accounts) {
     }
     btn.disabled = true;
     try {
+      if (id === 'default') {
+        await ui.api('/api/isolation/defaults', { method: 'PUT', ...j({ limits }) });
+        ui.toast('Saved; limits are being applied');
+        // The greyed values follow; what was typed in other rows stays.
+        for (const a of accounts) {
+          a.defaults = limits;
+          for (const [k] of fields)
+            document.querySelector(`[data-iso-row="${a.id}"] [data-k="${k}"]`).placeholder = lim(inherited(a, k));
+        }
+        return;
+      }
       const r = await ui.api(`/api/accounts/${Number(id)}/limits`, {
         method: 'PUT',
         ...j({ limits }),

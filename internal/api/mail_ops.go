@@ -120,18 +120,45 @@ func (s *Server) queueAccountFilter(w http.ResponseWriter, accountID int64, serv
 	return true
 }
 
-// mailTracking searches the mail log (admin).
+// mailTracking searches the mail log (admin), with ?node=all of every server for accounts.
 func (s *Server) mailTracking(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	server, ok := s.chosenServer(w, r)
-	if !ok {
+	all := r.URL.Query().Get("node") == "all"
+	var server chosenServer
+	if !all {
+		var ok bool
+		if server, ok = s.chosenServer(w, r); !ok {
+			return
+		}
+	}
+	filter := strings.TrimSpace(r.URL.Query().Get("q"))
+	rows, err := s.Store.DB.Query(`SELECT a.domain,a.username FROM accounts a WHERE a.status<>'terminated' UNION SELECT m.domain,a.username FROM mail_domains m JOIN accounts a ON a.id=m.account_id WHERE a.status<>'terminated'`)
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	endpoint := server.endpoint
-	filter := strings.TrimSpace(r.URL.Query().Get("q"))
-	result, err := s.Agent.Call(endpoint, "mail.tracking", map[string]any{"filter": filter, "limit": 500})
+	defer rows.Close()
+	owners := map[string]string{} // whose mail it is, for the Account column
+	for rows.Next() {
+		var domain, username string
+		if err := rows.Scan(&domain, &username); err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		owners[strings.ToLower(domain)] = username
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	payload := map[string]any{"filter": filter, "owners": owners, "limit": trackingRows}
+	if all {
+		s.mailTrackingAll(w, payload)
+		return
+	}
+	result, err := s.Agent.Call(server.endpoint, "mail.tracking", payload)
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return
@@ -139,9 +166,27 @@ func (s *Server) mailTracking(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, result)
 }
 
+const trackingRows = 500
+
+// mailTrackingAll merges the newest rows of every server and names the server in each.
+func (s *Server) mailTrackingAll(w http.ResponseWriter, payload map[string]any) {
+	servers, problems, ok := s.everyServer(w, "mail.tracking", payload)
+	if !ok {
+		return
+	}
+	entries := []map[string]any{}
+	for _, server := range servers {
+		entries = append(entries, ofServer(server, "entries")...)
+	}
+	newestFirst(entries)
+	entries = entries[:min(len(entries), trackingRows)]
+	writeJSON(w, 200, map[string]any{"entries": entries, "count": len(entries), "problems": problems})
+}
+
 // accountMailTracking shows the deliveries whose sender or recipient domain is exactly one
 // of the account's domains: its primary domain and its mail domains (which must be the
-// account's own, see createMailDomain). q narrows the result inside that scope only.
+// account's own, see createMailDomain), and the mail its own programs sent, such as a cron
+// job's output, whose sender is empty. q narrows the result inside that scope only.
 func (s *Server) accountMailTracking(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := s.requireAccountFeature(w, r, "mail_accounts")
 	if !ok {
@@ -160,14 +205,17 @@ func (s *Server) accountMailTracking(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows.Close()
-	var endpoint string
-	err = s.Store.AccountEndpoint(accountID, &endpoint) // the mail log of the account's own server
+	var endpoint, username string
+	err = s.Store.DB.QueryRow(`SELECT username FROM accounts WHERE id=?`, accountID).Scan(&username)
+	if err == nil {
+		err = s.Store.AccountEndpoint(accountID, &endpoint) // the mail log of the account's own server
+	}
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	filter := strings.TrimSpace(r.URL.Query().Get("q"))
-	result, err := s.Agent.Call(endpoint, "mail.tracking", map[string]any{"filter": filter, "domains": domains, "limit": 300})
+	result, err := s.Agent.Call(endpoint, "mail.tracking", map[string]any{"filter": filter, "domains": domains, "username": username, "limit": 300})
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return

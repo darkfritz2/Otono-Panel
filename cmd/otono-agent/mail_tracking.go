@@ -3,18 +3,22 @@ package main
 // Delivery tracking (mail.tracking): the Postfix lines of /var/log/maillog turned into one
 // row per message and recipient (time, sender, recipient, status, DSN, relay, reason), the
 // way a delivery report shows them. An account sees only rows whose sender or
-// recipient domain is exactly one of its domains, which the panel sends; the agent checks
-// the names again.
+// recipient domain is exactly one of its domains, which the panel sends (the agent checks
+// the names again), and the mail its own programs handed in, such as a cron job's output.
 
 import (
 	"bufio"
 	"errors"
 	"io"
 	"os"
+	"os/user"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const mailLogPath = "/var/log/maillog"
@@ -41,14 +45,25 @@ type trackEntry struct {
 	Reason    string    `json:"reason,omitempty"`
 	MessageID string    `json:"messageId,omitempty"`
 	Client    string    `json:"client,omitempty"`
+	Login     string    `json:"login,omitempty"`   // the mailbox that signed in to send it
+	Account   string    `json:"account,omitempty"` // who sent it; empty for mail from outside
+
+	uid    string    // a program on this server handed it in as this user
+	handed time.Time // and when
 }
 
 // trackMessage collects the lines of one queue ID.
 type trackMessage struct {
+	id         string
 	first      time.Time
 	from       string
 	messageID  string
 	client     string
+	login      string
+	uid        string
+	handed     time.Time
+	returned   bool            // our own filter handed it back to Postfix
+	refiled    []*trackMessage // the same mail, back from the filter: one per recipient
 	recipients map[string]*trackEntry
 	order      []string
 }
@@ -74,6 +89,12 @@ func mailTracking(payload map[string]any) (map[string]any, error) {
 	if scoped && len(domains) == 0 {
 		return map[string]any{"entries": []trackEntry{}, "count": 0}, nil // an account without domains sees nothing
 	}
+	username := str(payload, "username")
+	if username != "" && !usernameRE.MatchString(username) {
+		return nil, errors.New("invalid username")
+	}
+	domainOwner, _ := payload["owners"].(map[string]any) // domain: account, for the administrator's page
+	sender := mailSender()
 	f, err := os.Open(mailLogPath)
 	if err != nil {
 		return nil, err
@@ -85,10 +106,24 @@ func mailTracking(payload map[string]any) (map[string]any, error) {
 	entries := parseMailLog(f, time.Now())
 	out := []trackEntry{}
 	for _, e := range entries {
-		if scoped && !inDomains(e.From, domains) && !inDomains(e.To, domains) {
+		if e.uid == "0" && listForBounce(e.From) != nil {
+			e.Account, _ = domainOwner[strings.ToLower(e.From[strings.LastIndex(e.From, "@")+1:])].(string)
+		} else if e.uid == "0" && e.From != "" && !strings.HasPrefix(e.From, "root@") {
+			e.Account = "" // handed in by the panel for somebody: kept mail after an unsuspend, a test
+		} else if e.uid != "" {
+			e.Account = sender(e.uid, e.handed)
+		} else {
+			e.Account = e.ownerByDomain(domainOwner)
+		}
+		own := username != "" && e.uid != "" && e.Account == username
+		if scoped && !own && !inDomains(e.From, domains) && !inDomains(e.To, domains) && !inDomains(e.Login, domains) {
 			continue
 		}
-		if filter != "" && !strings.Contains(strings.ToLower(e.From+" "+e.To+" "+e.QueueID+" "+e.MessageID+" "+e.Status), filter) {
+		// Another account's mail to this one: its user and mailbox are not this customer's to see.
+		if scoped && !own && !inDomains(e.Login, domains) {
+			e.Account, e.Login = "", ""
+		}
+		if filter != "" && !strings.Contains(strings.ToLower(e.From+" "+e.To+" "+e.QueueID+" "+e.MessageID+" "+e.Status+" "+e.Login+" "+e.Account), filter) {
 			continue
 		}
 		out = append(out, e)
@@ -98,6 +133,47 @@ func mailTracking(payload map[string]any) (map[string]any, error) {
 		out = out[:limit]
 	}
 	return map[string]any{"entries": out, "count": len(out)}, nil
+}
+
+// ownerByDomain is the account of the mailbox that signed in, or of the sender's domain when a
+// program here sent it over SMTP. Anybody outside can write any sender: that names nobody.
+func (e trackEntry) ownerByDomain(owners map[string]any) string {
+	addr := e.Login
+	if addr == "" && (strings.Contains(e.Client, "[127.0.0.1]") || strings.Contains(e.Client, "[::1]")) {
+		addr = e.From
+	}
+	name, _ := owners[strings.ToLower(addr[strings.LastIndex(addr, "@")+1:])].(string)
+	return name
+}
+
+// mailSender names the user of a uid in the log. A new account can get the uid of a deleted one:
+// lines older than its home folder are not its mail and stay without a name.
+func mailSender() func(uid string, at time.Time) string {
+	type owner struct {
+		name  string
+		since time.Time
+	}
+	known := map[string]owner{}
+	return func(uid string, at time.Time) string {
+		o, ok := known[uid]
+		if !ok {
+			if u, err := user.LookupId(uid); err == nil {
+				o.name = u.Username
+				if strings.HasPrefix(u.HomeDir, "/home/") {
+					var st unix.Statx_t
+					if unix.Statx(unix.AT_FDCWD, u.HomeDir, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BTIME, &st) != nil || st.Mask&unix.STATX_BTIME == 0 {
+						o.name = ""
+					}
+					o.since = time.Unix(st.Btime.Sec, 0)
+				}
+			}
+			known[uid] = o
+		}
+		if at.Before(o.since) {
+			return ""
+		}
+		return o.name
+	}
 }
 
 // inDomains reports whether the address's domain is exactly one of domains.
@@ -119,7 +195,8 @@ func inDomains(addr string, domains []string) bool {
 // status wins) plus one per NOQUEUE reject. now dates the year-less syslog timestamps.
 func parseMailLog(r io.Reader, now time.Time) []trackEntry {
 	msgs := map[string]*trackMessage{}
-	var order []string
+	inFilter := map[string]*trackMessage{} // by Message-ID: mail Postfix has not finished yet
+	var order []*trackMessage
 	var rejects []trackEntry
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
@@ -137,16 +214,49 @@ func parseMailLog(r io.Reader, now time.Time) []trackEntry {
 			continue
 		}
 		m := msgs[id]
-		if m == nil {
-			m = &trackMessage{first: at, recipients: map[string]*trackEntry{}}
+		// Postfix uses a queue ID again: another mail begins, with its own sender and recipients.
+		again := m != nil && m.from+m.messageID != "" && (strings.HasPrefix(rest, "client=") || strings.HasPrefix(rest, "uid="))
+		if m == nil || again {
+			m = &trackMessage{id: id, first: at, recipients: map[string]*trackEntry{}}
 			msgs[id] = m
-			order = append(order, id)
+			order = append(order, m)
 		}
 		switch {
 		case strings.HasPrefix(rest, "client="):
-			m.client = strings.TrimPrefix(rest, "client=")
+			m.client, m.login = value(rest, "client="), value(rest, "sasl_username=")
+			// Its client is our filter, not who sent it: unknown until the first queue ID is found.
+			if m.returned = prog == reinjectName+"/smtpd"; m.returned {
+				m.client = ""
+			}
+		case strings.HasPrefix(rest, "uid="):
+			m.uid, _, _ = strings.Cut(strings.TrimPrefix(rest, "uid="), " ")
+			m.from = angle(rest, "from=")
+			m.handed = at
+		case rest == "removed":
+			if inFilter[m.messageID] == m {
+				delete(inFilter, m.messageID)
+			}
 		case strings.HasPrefix(rest, "message-id="):
 			m.messageID = strings.Trim(strings.TrimPrefix(rest, "message-id="), "<>")
+			first := inFilter[m.messageID]
+			switch {
+			case m.returned && first != nil: // the filter hands a mail back before Postfix ends the first one
+				m.client, m.login, m.uid, m.handed = first.client, first.login, first.uid, first.handed
+				first.refiled = append(first.refiled, m)
+			case m.returned || m.messageID == "":
+			case first != nil && first != m && m.uid == "0":
+				// The filter gave the mail back to Postfix (resubmit, handleListMessage). What it sends
+				// on for a forwarder is still the first sender's mail; a list's copies are the list's.
+				if listForBounce(m.from) == nil {
+					m.client, m.login, m.uid, m.handed = first.client, first.login, first.uid, first.handed
+				}
+				inFilter[m.messageID] = m
+			case first != nil && first != m:
+				// Two mails with one Message-ID, perhaps on purpose: nobody can tell whose comes back.
+				inFilter[m.messageID] = &trackMessage{}
+			default:
+				inFilter[m.messageID] = m
+			}
 		case strings.HasPrefix(rest, "from=<"):
 			m.from = angle(rest, "from=")
 			if strings.Contains(rest, "status=expired") {
@@ -169,26 +279,47 @@ func parseMailLog(r io.Reader, now time.Time) []trackEntry {
 			e.Delay = value(rest, "delay=")
 			e.DSN = value(rest, "dsn=")
 			status, reason := statusOf(rest)
+			switch {
+			case status == "sent" && e.Relay == "otono-boxtrapper":
+				status = filterStatus(reason)
+			case status == "sent" && prog == "postfix/discard":
+				status = "discarded" // Postfix says sent, but the mail is gone
+			}
 			e.Status, e.Reason = status, reason
 		}
 	}
 	out := []trackEntry{}
-	for _, id := range order {
-		m := msgs[id]
+	for _, m := range order {
 		if len(m.order) == 0 {
 			if m.from == "" {
 				continue // only a client= or cleanup line: not a message yet
 			}
-			out = append(out, trackEntry{Time: m.first, QueueID: id, From: m.from, Status: "accepted", MessageID: m.messageID, Client: m.client})
+			out = append(out, trackEntry{Time: m.first, QueueID: m.id, From: m.from, Status: "accepted", MessageID: m.messageID, Client: m.client, Login: m.login, uid: m.uid, handed: m.handed})
 			continue
 		}
 		for _, to := range m.order {
 			e := *m.recipients[to]
-			e.QueueID, e.From, e.MessageID, e.Client = id, m.from, m.messageID, m.client
+			if e.Relay == "otono-boxtrapper" && slices.ContainsFunc(m.refiled, func(r *trackMessage) bool { return r.recipients[to] != nil }) {
+				continue // the line of the mail that came back says what happened
+			}
+			e.QueueID, e.From, e.MessageID, e.Client, e.Login, e.uid, e.handed = m.id, m.from, m.messageID, m.client, m.login, m.uid, m.handed
 			out = append(out, e)
 		}
 	}
 	return append(out, rejects...)
+}
+
+// filterStatus reads what our filter did with a mail, "delivered via otono-boxtrapper service
+// (held-spam)". Without that word (a line of an older version) it most likely delivered it itself.
+func filterStatus(reason string) string {
+	_, action, _ := strings.Cut(reason, " service (")
+	switch action = strings.TrimSuffix(action, ")"); {
+	case strings.HasPrefix(action, "held-"), action == "challenged", action == "quarantined":
+		return "filter"
+	case action == "deleted", action == "discarded", action == "refused", action == "no-members", strings.HasPrefix(action, "dropped"):
+		return "discarded"
+	}
+	return "sent"
 }
 
 // splitSyslog splits "Mmm dd hh:mm:ss host prog[pid]: msg" or the RFC 3339 form.

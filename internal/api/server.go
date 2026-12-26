@@ -563,6 +563,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/security/malware/clamav", s.malwareClamAV) // malware_clamav.go
 	mux.HandleFunc("POST /api/security/malware/clamav", s.malwareClamAV)
 	mux.HandleFunc("GET /api/security/malware/{list}", s.malwareLists)
+	mux.HandleFunc("GET /api/security/malware/findings/{id}/code", s.malwareFindingCode)
 	mux.HandleFunc("POST /api/security/malware/findings/{id}/{action}", s.malwareFindingAction)
 	mux.HandleFunc("POST /api/security/malware/quarantine/{id}/restore", s.malwareQuarantineItem)
 	mux.HandleFunc("DELETE /api/security/malware/quarantine/{id}", s.malwareQuarantineItem)
@@ -710,6 +711,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/account/resources", s.myResourceUsage)
 	mux.HandleFunc("GET /api/server/resource-usage", s.serverResourceUsage)
 	mux.HandleFunc("GET /api/isolation/accounts", s.isolationAccounts)
+	mux.HandleFunc("PUT /api/isolation/defaults", s.saveLimitDefaults)
 	mux.HandleFunc("PUT /api/accounts/{id}/limits", s.saveAccountLimits)
 	mux.HandleFunc("GET /api/webhooks", s.listWebhooks)
 	mux.HandleFunc("POST /api/webhooks", s.createWebhook)

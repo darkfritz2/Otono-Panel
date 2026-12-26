@@ -97,6 +97,7 @@ func (s *Server) serverFor(w http.ResponseWriter, r *http.Request, op string, pa
 }
 
 type askedServer struct {
+	id             int64
 	name, endpoint string
 	result         map[string]any
 	err            error
@@ -104,7 +105,7 @@ type askedServer struct {
 
 // joinedServers lists the servers that have joined; where is SQL text, constants only.
 func (s *Server) joinedServers(where string) ([]askedServer, error) {
-	rows, err := s.Store.DB.Query("SELECT name,endpoint FROM nodes WHERE status<>'joining' AND " + where + " ORDER BY is_local DESC,id")
+	rows, err := s.Store.DB.Query("SELECT id,name,endpoint FROM nodes WHERE status<>'joining' AND " + where + " ORDER BY is_local DESC,id")
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +113,7 @@ func (s *Server) joinedServers(where string) ([]askedServer, error) {
 	var list []askedServer
 	for rows.Next() {
 		var v askedServer
-		if err := rows.Scan(&v.name, &v.endpoint); err != nil {
+		if err := rows.Scan(&v.id, &v.name, &v.endpoint); err != nil {
 			return nil, err
 		}
 		list = append(list, v)
@@ -132,6 +133,36 @@ func (s *Server) askAll(servers []askedServer, op string, payload map[string]any
 	}
 	wait.Wait()
 	return servers
+}
+
+// everyServer asks every server for accounts (?node=all) and returns those that answered. A server
+// that does not is named in problems: the others' rows are still worth showing.
+func (s *Server) everyServer(w http.ResponseWriter, op string, payload map[string]any) (answered []askedServer, problems []string, ok bool) {
+	where := "role<>'dns'"
+	if s.Store.PanelOnly() {
+		where += " AND is_local=0"
+	}
+	away, err := s.joinedServers(where + " AND status='offline'") // not asked: each would wait for its time-out
+	var servers []askedServer
+	if err == nil {
+		servers, err = s.joinedServers(where + " AND status<>'offline'")
+	}
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return nil, nil, false
+	}
+	problems = []string{}
+	for _, server := range away {
+		problems = append(problems, server.name+": offline")
+	}
+	for _, server := range s.askAll(servers, op, payload) {
+		if server.err != nil {
+			problems = append(problems, server.name+": "+server.err.Error())
+		} else {
+			answered = append(answered, server)
+		}
+	}
+	return answered, problems, true
 }
 
 // onNode adds the chosen server to the details of an audit entry.

@@ -518,6 +518,8 @@ type provision struct {
 func (w *Worker) provisionPayload(accountID int64) (*provision, error) {
 	var username, domain, home, endpoint, packageName, featureListID, ipAddress string
 	var diskMB, bandwidthMB, inodes int64
+	var wafEnabled sql.NullBool // as in sitePayload
+	var wafMode string
 	var siteID int64
 	var siteDomain, documentRoot, phpVersion, siteEngine string
 	var zoneID int64
@@ -525,13 +527,13 @@ func (w *Worker) provisionPayload(accountID int64) (*provision, error) {
 	var serial int64
 	var dnssec bool // set when the account takes over a zone kept from an earlier one
 	var ddnsKey, ddnsSecret string
-	err := w.Store.DB.QueryRow(`SELECT a.username,a.domain,a.home_dir,COALESCE(a.feature_list_id,0),a.ip_address,n.endpoint,p.name,p.disk_mb,p.bandwidth_mb,p.max_inodes
+	err := w.Store.DB.QueryRow(`SELECT a.username,a.domain,a.home_dir,COALESCE(a.feature_list_id,0),a.ip_address,n.endpoint,p.name,p.disk_mb,p.bandwidth_mb,p.max_inodes,a.waf_enabled,a.waf_mode
 			FROM accounts a JOIN nodes n ON n.id=a.node_id JOIN packages p ON p.id=a.package_id WHERE a.id=?`, accountID).Scan(
-		&username, &domain, &home, &featureListID, &ipAddress, &endpoint, &packageName, &diskMB, &bandwidthMB, &inodes)
+		&username, &domain, &home, &featureListID, &ipAddress, &endpoint, &packageName, &diskMB, &bandwidthMB, &inodes, &wafEnabled, &wafMode)
 	var resellerID int64
 	_ = w.Store.DB.QueryRow("SELECT COALESCE(reseller_id,0) FROM accounts WHERE id=?", accountID).Scan(&resellerID)
 	var entryProcesses int
-	_ = w.Store.DB.QueryRow("SELECT COALESCE(a.lim_entry_processes,p.entry_processes) FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?", accountID).Scan(&entryProcesses)
+	_ = w.Store.DB.QueryRow("SELECT COALESCE(a.lim_entry_processes,d.lim_entry_processes,p.entry_processes) FROM accounts a JOIN packages p ON p.id=a.package_id LEFT JOIN account_limit_defaults d ON d.id=1 WHERE a.id=?", accountID).Scan(&entryProcesses)
 	if err != nil {
 		return nil, err
 	}
@@ -551,7 +553,8 @@ func (w *Worker) provisionPayload(accountID int64) (*provision, error) {
 		if err != nil {
 			return nil, err
 		}
-		agentPayload["site"] = map[string]any{"domain": siteDomain, "noWww": noWWW, "documentRoot": documentRoot, "phpVersion": phpVersion, "engine": siteEngine, "ipAddress": ipAddress, "entryProcesses": entryProcesses}
+		agentPayload["site"] = map[string]any{"domain": siteDomain, "noWww": noWWW, "documentRoot": documentRoot, "phpVersion": phpVersion, "engine": siteEngine, "ipAddress": ipAddress, "entryProcesses": entryProcesses,
+			"wafAuto": !wafEnabled.Valid, "wafEnabled": wafEnabled.Bool, "wafMode": wafMode}
 	}
 	if zoneID > 0 {
 		agentPayload["dns"] = map[string]any{"domain": zoneDomain, "primaryNs": primaryNS, "adminEmail": adminEmail, "serial": serial, "records": dnsRecords, "dnssec": dnssec, "ddnsKeyName": ddnsKey, "ddnsSecret": ddnsSecret}
@@ -717,14 +720,13 @@ func (w *Worker) deleteAccountRecords(accountID int64) error {
 	return tx.Commit()
 }
 
-// applyResources sets the account's CPU, memory and process limits (its own, set on the
-// Isolation page, else its package's) on
-// the user slice. With sites it also re-applies every site, which picks up the package's
+// applyResources sets the account's CPU, memory and process limits (its own or the default,
+// set on the Isolation page, else its package's) on the user slice. With sites it also re-applies every site, which picks up the package's
 // PHP worker count (entry processes).
 func (w *Worker) applyResources(accountID int64, sites bool) error {
 	var endpoint, username, status string
 	var cpu, memory, tasks, iops, ioMB int
-	if err := w.Store.DB.QueryRow(`SELECT n.endpoint,a.username,a.status,COALESCE(a.lim_cpu_pct,p.lve_cpu_pct),COALESCE(a.lim_memory_mb,p.lve_memory_mb),COALESCE(a.lim_max_processes,p.max_processes),COALESCE(a.lim_iops,p.lve_iops),COALESCE(a.lim_io_mbps,p.lve_io_mbps) FROM accounts a JOIN nodes n ON n.id=a.node_id JOIN packages p ON p.id=a.package_id WHERE a.id=?`, accountID).Scan(&endpoint, &username, &status, &cpu, &memory, &tasks, &iops, &ioMB); err != nil {
+	if err := w.Store.DB.QueryRow(`SELECT n.endpoint,a.username,a.status,COALESCE(a.lim_cpu_pct,d.lim_cpu_pct,p.lve_cpu_pct),COALESCE(a.lim_memory_mb,d.lim_memory_mb,p.lve_memory_mb),COALESCE(a.lim_max_processes,d.lim_max_processes,p.max_processes),COALESCE(a.lim_iops,d.lim_iops,p.lve_iops),COALESCE(a.lim_io_mbps,d.lim_io_mbps,p.lve_io_mbps) FROM accounts a JOIN nodes n ON n.id=a.node_id JOIN packages p ON p.id=a.package_id LEFT JOIN account_limit_defaults d ON d.id=1 WHERE a.id=?`, accountID).Scan(&endpoint, &username, &status, &cpu, &memory, &tasks, &iops, &ioMB); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		} // account deleted

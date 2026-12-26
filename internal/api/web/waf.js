@@ -30,8 +30,11 @@ export async function modSecurity(content, ui, accounts) {
   await tabs[tab][1](box, ui);
 }
 
+// node: the server of a row in the list of all servers; undefined for the server chosen above.
+const at = (path, node) => (node ? `${path}${path.includes('?') ? '&' : '?'}node=${node}` : path);
+
 // switchOff asks where and why, then switches the rule off.
-function switchOff(ui, id, site) {
+function switchOff(ui, id, site, node) {
   const where = [{ value: '', label: 'The whole server' }];
   if (site) where.unshift({ value: site, label: `Only ${site}` });
   ui.openModal(
@@ -40,7 +43,7 @@ function switchOff(ui, id, site) {
     ui.field('site', 'Where', where[0].value, 'text', false, where) +
       ui.field('reason', 'Reason (optional)', '', 'text', false),
     async (v) => {
-      await post(ui, api, { action: 'off', rule: id, ...v });
+      await post(ui, at(api, node), { action: 'off', rule: id, ...v });
       ui.toast(`Rule ${id} is off`);
       ui.renderSoon(0);
     },
@@ -48,11 +51,11 @@ function switchOff(ui, id, site) {
   );
 }
 
-async function switchOn(ui, button, rule, site) {
+async function switchOn(ui, button, rule, site, node) {
   if (!confirm(`Switch rule ${rule} on again for ${site || 'the whole server'}? The web server reloads.`)) return;
   button.disabled = true;
   try {
-    await post(ui, api, { action: 'on', rule, site });
+    await post(ui, at(api, node), { action: 'on', rule, site });
     ui.toast(`Rule ${rule} is on again`);
     ui.renderSoon(0);
   } catch (e) {
@@ -72,6 +75,7 @@ async function rules(box, ui) {
     box.innerHTML = `<div class="card" role="alert">The rules could not be read: ${esc(e.message)}</div>`;
     return;
   }
+  const together = data.rules.some((r) => r.server);
   const own = (r) => r.vendor === data.ownVendor;
   const status = (r) =>
     r.off
@@ -94,11 +98,11 @@ async function rules(box, ui) {
           ['off', 'Switched off'],
         ],
         f.state,
-      )}</select><button class="btn">Show</button><button type="button" class="btn primary" id="waf-add" ${data.nextOwn ? '' : 'disabled'}>Add rule</button></form>${table(
-        ['Rule', 'Message', 'Vendor', 'Severity', 'Status', 'Actions'],
+      )}</select><button class="btn">Show</button><button type="button" class="btn primary" id="waf-add" ${data.nextOwn ? '' : 'disabled title="Choose one server above to add a rule"'}>Add rule</button></form>${table(
+        ['Rule', ...(together ? ['Server'] : []), 'Message', 'Vendor', 'Severity', 'Status', 'Actions'],
         data.rules.map(
           (r, i) =>
-            `<tr><td class="mono small" style="white-space:nowrap">${esc(r.id)}</td><td class="small" style="overflow-wrap:anywhere">${esc(r.message)}</td><td class="small">${esc(r.vendor)}<div class="muted" style="overflow-wrap:anywhere">${esc(r.file)}</div></td><td class="small">${esc(r.severity.toLowerCase())}</td><td>${status(r)}</td><td><div style="display:flex;gap:4px;flex-wrap:wrap">${button('view', i, own(r) ? 'Edit' : 'View', r.id)}${own(r) ? button('copy', i, 'Copy', r.id) + button('delete', i, 'Delete', r.id, 'danger') : ''}${r.locked ? `<span class="small muted" title="${esc(r.locked)}">always on</span>` : r.off ? button('switch-on', i, 'Switch on', r.id) : r.removed ? '' : button('switch-off', i, 'Switch off', r.id)}</div></td></tr>`,
+            `<tr><td class="mono small" style="white-space:nowrap">${esc(r.id)}</td>${together ? `<td class="small">${esc(r.server)}</td>` : ''}<td class="small" style="overflow-wrap:anywhere">${esc(r.message)}</td><td class="small">${esc(r.vendor)}<div class="muted" style="overflow-wrap:anywhere">${esc(r.file)}</div></td><td class="small">${esc(r.severity.toLowerCase())}</td><td>${status(r)}</td><td><div style="display:flex;gap:4px;flex-wrap:wrap">${button('view', i, own(r) ? 'Edit' : 'View', r.id)}${own(r) ? button('copy', i, 'Copy', r.id) + button('delete', i, 'Delete', r.id, 'danger') : ''}${r.locked ? `<span class="small muted" title="${esc(r.locked)}">always on</span>` : r.off ? button('switch-on', i, 'Switch on', r.id) : r.removed ? '' : button('switch-off', i, 'Switch off', r.id)}</div></td></tr>`,
         ),
         'No rule matches.',
       )}<div style="display:flex;gap:8px;align-items:center;margin-top:10px"><button class="btn sm" id="waf-prev" ${data.page > 1 ? '' : 'disabled'}>Previous</button><span class="small muted">Page ${data.page} of ${data.pages}, ${data.total} rules</span><button class="btn sm" id="waf-next" ${data.page < data.pages ? '' : 'disabled'}>Next</button></div>`,
@@ -111,13 +115,13 @@ async function rules(box, ui) {
   };
   const byId = (id) => document.getElementById(id);
   // edit opens the text of an own rule; old = 0 for a new one.
-  const edit = (text, old) => {
+  const edit = (text, old, node) => {
     ui.openModal(
       old ? `Edit rule ${old}` : 'Add a rule',
       'One SecRule or SecAction, with its chain. It is checked by the web server before it counts, on every site whose firewall is on. The number (id) is from 1 to 89999.',
       ui.field('text', 'Rule', text, 'textarea'),
       async (v) => {
-        const r = await post(ui, `${api}/rules`, { action: 'save', old, text: v.text });
+        const r = await post(ui, at(`${api}/rules`, node), { action: 'save', old, text: v.text });
         ui.toast(`Rule ${r.rule} is in use`);
         ui.renderSoon(0);
       },
@@ -130,13 +134,13 @@ async function rules(box, ui) {
   const load = async (b, i, then) => {
     b.disabled = true;
     try {
-      then(await ui.api(`${api}/rules?${new URLSearchParams({ id: data.rules[i].id })}`));
+      then(await ui.api(at(`${api}/rules?${new URLSearchParams({ id: data.rules[i].id })}`, data.rules[i].node)));
     } catch (e) {
       ui.toast(e.message);
     }
     b.disabled = false;
   };
-  const copy = (r) => edit(r.rule.text.replace(/\bid:\s*'?\d+'?/, `id:${r.nextOwn}`), 0);
+  const copy = (r, node) => edit(r.rule.text.replace(/\bid:\s*'?\d+'?/, `id:${r.nextOwn}`), 0, node);
 
   byId('waf-rules').onsubmit = (e) => {
     e.preventDefault();
@@ -156,24 +160,24 @@ async function rules(box, ui) {
     });
   each('view', (b, i, row) =>
     load(b, i, (r) => {
-      if (own(row)) return edit(r.rule.text, row.id);
+      if (own(row)) return edit(r.rule.text, row.id, row.node);
       ui.openModal(
         `Rule ${row.id}`,
         r.rule.file,
         `<pre class="mono small" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto">${esc(r.rule.text)}</pre>`,
-        async () => copy(r),
+        async () => copy(r, row.node),
         'Copy to an own rule',
       );
     }),
   );
-  each('copy', (b, i) => load(b, i, copy));
-  each('switch-off', (b, i, row) => switchOff(ui, row.id));
-  each('switch-on', (b, i, row) => switchOn(ui, b, row.id, ''));
+  each('copy', (b, i, row) => load(b, i, (r) => copy(r, row.node)));
+  each('switch-off', (b, i, row) => switchOff(ui, row.id, '', row.node));
+  each('switch-on', (b, i, row) => switchOn(ui, b, row.id, '', row.node));
   each('delete', async (b, i, row) => {
     if (!confirm(`Delete your rule ${row.id}? The web server reloads.`)) return;
     b.disabled = true;
     try {
-      await post(ui, `${api}/rules`, { action: 'delete', old: row.id });
+      await post(ui, at(`${api}/rules`, row.node), { action: 'delete', old: row.id });
       ui.toast(`Rule ${row.id} is deleted`);
       ui.renderSoon(0);
     } catch (e) {
@@ -195,6 +199,7 @@ async function hits(box, ui) {
     return;
   }
 
+  const together = [...data.hits, ...data.off].some((r) => r.server);
   const rule = (r, i) => {
     const text = `<a class="mono" href="/waf?tab=rules&q=${esc(r.id)}">${esc(r.id)}</a> ${esc(r.message || 'No description')}${r.severity ? ` <span class="badge">${esc(r.severity.toLowerCase())}</span>` : ''}`;
     if (r.locked) return `<div class="small muted" title="${esc(r.locked)}">${text}</div>`;
@@ -211,10 +216,10 @@ async function hits(box, ui) {
     card(
       'Blocked and flagged requests',
       `${data.note ? `<div class="alert">${esc(data.note)}</div>` : ''}<form id="waf-filter" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">${input('site', 'Site')}${input('ip', 'Address')}${input('rule', 'Rule number')}<button class="btn">Show</button></form>${table(
-        ['Time', 'From', 'Request', 'Result', 'Rules'],
+        ['Time', ...(together ? ['Server'] : []), 'From', 'Request', 'Result', 'Rules'],
         data.hits.map(
           (h, i) =>
-            `<tr><td class="small">${esc(when(h.time))}</td><td class="mono small">${esc(h.ip)}</td><td class="small" style="overflow-wrap:anywhere"><strong>${esc(h.host || 'no host name')}</strong><br>${esc(h.method)} ${esc(h.path)}</td><td><span class="badge ${h.blocked ? 'danger' : ''}">${h.blocked ? 'Blocked' : 'Only logged'}</span> <span class="small muted">${esc(h.status || '')}</span></td><td>${rules(h, i)}</td></tr>`,
+            `<tr><td class="small">${esc(when(h.time))}</td>${together ? `<td class="small">${esc(h.server)}</td>` : ''}<td class="mono small">${esc(h.ip)}</td><td class="small" style="overflow-wrap:anywhere"><strong>${esc(h.host || 'no host name')}</strong><br>${esc(h.method)} ${esc(h.path)}</td><td><span class="badge ${h.blocked ? 'danger' : ''}">${h.blocked ? 'Blocked' : 'Only logged'}</span> <span class="small muted">${esc(h.status || '')}</span></td><td>${rules(h, i)}</td></tr>`,
         ),
         'No request matched a rule.',
       )}`,
@@ -223,10 +228,10 @@ async function hits(box, ui) {
     card(
       'Rules switched off',
       table(
-        ['Rule', 'Where', 'Reason', 'By', 'Since', ''],
+        ['Rule', ...(together ? ['Server'] : []), 'Where', 'Reason', 'By', 'Since', ''],
         data.off.map(
           (o, i) =>
-            `<tr><td class="small"><a class="mono" href="/waf?tab=rules&q=${esc(o.rule)}">${esc(o.rule)}</a> ${esc(o.message || '')}</td><td class="small">${o.site ? esc(o.site) : '<strong>Whole server</strong>'}</td><td class="small" style="overflow-wrap:anywhere">${esc(o.reason)}</td><td class="small">${esc(o.by)}</td><td class="small">${esc(when(o.at))}</td><td><button class="btn sm" data-waf-on="${i}" aria-label="Switch on rule ${esc(o.rule)}">Switch on</button></td></tr>`,
+            `<tr><td class="small"><a class="mono" href="/waf?tab=rules&q=${esc(o.rule)}">${esc(o.rule)}</a> ${esc(o.message || '')}</td>${together ? `<td class="small">${esc(o.server)}</td>` : ''}<td class="small">${o.site ? esc(o.site) : '<strong>Whole server</strong>'}</td><td class="small" style="overflow-wrap:anywhere">${esc(o.reason)}</td><td class="small">${esc(o.by)}</td><td class="small">${esc(when(o.at))}</td><td><button class="btn sm" data-waf-on="${i}" aria-label="Switch on rule ${esc(o.rule)}">Switch on</button></td></tr>`,
         ),
         'Every rule is on.',
       ),
@@ -239,10 +244,11 @@ async function hits(box, ui) {
     ui.navigate(`/waf?${new URLSearchParams(values)}`);
   };
   box.querySelectorAll('[data-waf-off]').forEach((b) => {
-    b.onclick = () => switchOff(ui, Number(b.dataset.rule), data.hits[b.dataset.wafOff].site);
+    const h = data.hits[b.dataset.wafOff];
+    b.onclick = () => switchOff(ui, Number(b.dataset.rule), h.site, h.node);
   });
   box.querySelectorAll('[data-waf-on]').forEach((b) => {
     const o = data.off[b.dataset.wafOn];
-    b.onclick = () => switchOn(ui, b, o.rule, o.site);
+    b.onclick = () => switchOn(ui, b, o.rule, o.site, o.node);
   });
 }

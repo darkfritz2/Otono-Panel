@@ -416,20 +416,30 @@ func (w *Worker) jobWebDiskSync(j *job) {
 	j.done()
 }
 
+// QueueWAFSites applies the sites of the accounts whose firewall follows their server again, after
+// the OWASP rules were turned on or off there; nodeID 0 is every server.
+func QueueWAFSites(st *store.Store, nodeID int64) error {
+	_, err := st.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'site.apply','queued',CONCAT('{"siteId":',s.id,'}') FROM sites s JOIN accounts a ON a.id=s.account_id
+		WHERE a.waf_enabled IS NULL AND (?=0 OR s.node_id=?) AND s.status NOT IN ('suspended','terminated') AND a.status='active'
+		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.type='site.apply' AND j.status='queued' AND j.payload=CONCAT('{"siteId":',s.id,'}'))`, nodeID, nodeID)
+	return err
+}
+
 // sitePayload builds the site.apply call for a site. skip is true while the site or its
 // account is suspended or terminated: it is applied again on unsuspend, and applying
 // now would restore it.
 func (w *Worker) sitePayload(siteID int64) (endpoint string, call map[string]any, skip bool, err error) {
 	var domain, root, phpVersion, engine, username, ipAddress string
-	var cacheEnabled, cacheTTL, wafEnabled int
+	var cacheEnabled, cacheTTL int
+	var wafEnabled sql.NullBool // NULL: on while the server has the OWASP rules on (wafAuto)
 	var wafMode, siteType, redirectTo string
 	var entryProcesses int
 	var mimeTypes, handlers, compression, compressionTypes string
 	var accountStatus, siteStatus, lscacheSite string
 	var lscache int
-	if err := w.Store.DB.QueryRow(`SELECT s.domain,s.document_root,s.php_version,s.engine,a.username,n.endpoint,a.ip_address,a.nginx_cache,a.nginx_cache_ttl,a.waf_enabled,a.waf_mode,s.site_type,s.redirect_to,COALESCE(a.lim_entry_processes,p.entry_processes,10),
+	if err := w.Store.DB.QueryRow(`SELECT s.domain,s.document_root,s.php_version,s.engine,a.username,n.endpoint,a.ip_address,a.nginx_cache,a.nginx_cache_ttl,a.waf_enabled,a.waf_mode,s.site_type,s.redirect_to,COALESCE(a.lim_entry_processes,d.lim_entry_processes,p.entry_processes,10),
 		COALESCE(s.mime_types,'[]'),COALESCE(s.handlers,'[]'),s.compression,COALESCE(s.compression_types,'[]'),a.status,s.status,`+store.LSCacheOnSQL+`,`+store.LSCacheSiteSQL+`
-		FROM sites s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=s.node_id LEFT JOIN packages p ON p.id=a.package_id WHERE s.id=?`, siteID).Scan(
+		FROM sites s JOIN accounts a ON a.id=s.account_id JOIN nodes n ON n.id=s.node_id LEFT JOIN packages p ON p.id=a.package_id LEFT JOIN account_limit_defaults d ON d.id=1 WHERE s.id=?`, siteID).Scan(
 		&domain, &root, &phpVersion, &engine, &username, &endpoint, &ipAddress, &cacheEnabled, &cacheTTL, &wafEnabled, &wafMode, &siteType, &redirectTo, &entryProcesses,
 		&mimeTypes, &handlers, &compression, &compressionTypes, &accountStatus, &siteStatus, &lscache, &lscacheSite); err != nil {
 		return "", nil, false, err
@@ -454,7 +464,7 @@ func (w *Worker) sitePayload(siteID int64) (endpoint string, call map[string]any
 	if err != nil {
 		return "", nil, false, err
 	}
-	return endpoint, map[string]any{"appPort": appPort, "domain": domain, "noWww": noWWW, "documentRoot": root, "phpVersion": phpVersion, "engine": engine, "account": username, "ipAddress": ipAddress, "cacheEnabled": cacheEnabled != 0, "cacheTTL": cacheTTL, "wafEnabled": wafEnabled != 0, "wafMode": wafMode, "siteType": siteType, "redirectTo": redirectTo, "entryProcesses": entryProcesses,
+	return endpoint, map[string]any{"appPort": appPort, "domain": domain, "noWww": noWWW, "documentRoot": root, "phpVersion": phpVersion, "engine": engine, "account": username, "ipAddress": ipAddress, "cacheEnabled": cacheEnabled != 0, "cacheTTL": cacheTTL, "wafAuto": !wafEnabled.Valid, "wafEnabled": wafEnabled.Bool, "wafMode": wafMode, "siteType": siteType, "redirectTo": redirectTo, "entryProcesses": entryProcesses,
 		"mimeTypes": mimeList, "handlers": handlerList, "compression": compression, "compressionTypes": compressionList,
 		"phpSettings": phpSettings, "phpExtOn": phpExtOn, "phpExtOff": phpExtOff, "phpDomains": phpDomains,
 		"lscache": lscache != 0, "lscacheSite": lscacheSite}, false, nil

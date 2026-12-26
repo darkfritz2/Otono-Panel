@@ -121,9 +121,16 @@ const hostingPages = [
   'php',
 ];
 const panelOnly = ['networking'];
+// Delivery tracking and ModSecurity show one server or, with this in state.server, all of them
+// together. A request for the server of one row names it itself (node=).
+const togetherPages = ['mailtracking', 'waf'];
+const ALL_SERVERS = -1;
 const serverPath = (path) =>
-  state.server && state.user?.role === 'admin' && (serverPages[state.route] || commonPages[state.route])?.test(path)
-    ? `${path}${path.includes('?') ? '&' : '?'}node=${state.server}`
+  state.server &&
+  state.user?.role === 'admin' &&
+  (serverPages[state.route] || commonPages[state.route])?.test(path) &&
+  !/[?&]node=/.test(path)
+    ? `${path}${path.includes('?') ? '&' : '?'}node=${state.server === ALL_SERVERS ? 'all' : state.server}`
     : path;
 
 // serverStrip: the server choice above a page, or a line that says which servers it is about.
@@ -142,11 +149,16 @@ async function serverStrip(route) {
   if (state.route !== route) return; // the user went on meanwhile
   document.getElementById('server-strip')?.remove();
   // A server that was removed must not leave its number behind: the next page would ask for it.
-  if (shown && !list.some((n) => n.id === state.server && !n.isLocal)) state.server = 0;
+  const everywhere = state.server === ALL_SERVERS && togetherPages.includes(route);
+  if (shown && !everywhere && !list.some((n) => n.id === state.server && !n.isLocal)) state.server = 0;
   // Where a save becomes the server's own setting, a choice made on another page does not count.
   if ((common || route === 'serverconfig') && state.serverRoute !== route) state.server = 0;
   const alone = list.some((n) => n.isLocal && n.role === 'panel') && list.length > 1; // the panel's server hosts nothing
-  if (alone && hostingPages.includes(route)) {
+  const withoutPanel = alone && hostingPages.includes(route);
+  const canAll = togetherPages.includes(route) && list.length - (withoutPanel ? 1 : 0) > 1;
+  if (canAll && !state.server && state.serverRoute !== route) state.server = ALL_SERVERS;
+  if (!canAll && state.server === ALL_SERVERS) state.server = 0;
+  if (withoutPanel) {
     list = list.filter((n) => !n.isLocal);
     if (!common && !state.server) {
       state.server = list[0].id;
@@ -157,7 +169,7 @@ async function serverStrip(route) {
   strip.id = 'server-strip';
   strip.className = 'content server-strip small'; // content: the page's own side margins
   if (choice) {
-    strip.innerHTML = `<label for="server-pick">Server</label><select id="server-pick">${common ? '<option value="0">All servers</option>' : ''}${list
+    strip.innerHTML = `<label for="server-pick">Server</label><select id="server-pick">${common ? '<option value="0">All servers</option>' : ''}${canAll ? `<option value="${ALL_SERVERS}" ${state.server === ALL_SERVERS ? 'selected' : ''}>All servers</option>` : ''}${list
       .filter((n) => !common || !n.isLocal)
       .map((n) => {
         const id = n.isLocal ? 0 : n.id;
@@ -187,7 +199,9 @@ async function serverStrip(route) {
             : 'Web servers lists every server for accounts. The clock, log retention, NGINX settings, the skeleton and the configuration files go to all of them. The panel updates, the watchdog and the other cards are about the panel’s own server.'
           : route === 'ipaddresses'
             ? 'The list is the chosen server’s. A move to new addresses is about the panel’s own server.'
-            : 'This page shows and changes the chosen server.'
+            : state.server === ALL_SERVERS
+              ? 'All servers together. A button in a row changes that row’s server only.'
+              : 'This page shows and changes the chosen server.'
     }</span>`;
     strip.querySelector('select').onchange = (event) => {
       state.server = Number(event.target.value);
@@ -4264,10 +4278,16 @@ async function renderDatabases(content) {
         ...listed.filter((s) => Number(s.id) !== 0),
       ]
     : listed;
+  // One button; with several servers a list next to it, with a search box when the list is long.
+  const pmaPicker = `${pmaServers.length > 8 ? '<input id="pma-q" placeholder="Search server" aria-label="Search server" style="max-width:150px"> ' : ''}${
+    pmaServers.length > 1
+      ? `<select id="pma-server" aria-label="phpMyAdmin server" style="width:auto;max-width:220px">${pmaServers.map((s, i) => `<option value="${i}">${esc(s.name || s.host)}</option>`).join('')}</select> `
+      : ''
+  }<button class="btn" id="pma-open">phpMyAdmin</button>`;
   content.innerHTML = head(
     'Databases',
     'MariaDB/MySQL databases, remote grants.',
-    `${isAdmin() ? '<button class="btn" id="remote-mysql">Remote MySQL</button> ' : ''}<button class="btn primary" id="add-db">Create database</button> ${pma.installed ? pmaServers.map((s) => `<button class="btn" data-pma="${esc(s.id)}" data-node="${esc(s.node || '')}">phpMyAdmin${pmaServers.length > 1 ? `: ${esc(s.name || s.host)}` : ''}</button>`).join(' ') : ''}`,
+    `${isAdmin() ? '<button class="btn" id="remote-mysql">Remote MySQL</button> ' : ''}<button class="btn primary" id="add-db">Create database</button> ${pma.installed ? pmaPicker : ''}`,
   );
   content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Database</th><th>User</th><th>Account</th><th>Engine</th><th>Host for your app</th><th>Charset</th><th>Size</th><th>Remote</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((d) => `<tr><td class="mono">${esc(d.name)}</td><td class="mono">${esc(d.username)}</td><td>${esc(d.account)}</td><td>${esc(d.engine)}</td><td class="mono small">${esc(d.host)}${d.tls ? '<div class="muted">with TLS</div>' : ''}</td><td>${esc(d.charset || 'utf8mb4')}</td><td>${stats.sizes?.[d.name] !== undefined ? stats.sizes[d.name] + ' MB' : '—'}</td><td class="small">${esc((d.remoteHosts || []).join(', ') || 'local')}</td><td>${badge(d.status)}</td><td><button class="btn sm" data-db-pass="${d.id}">Password</button> <button class="btn sm" data-db-remote="${d.id}">Remote</button> ${d.status === 'active' ? `<button class="btn sm" data-db-rename="${d.id}">Rename</button>` : ''} ${d.status === 'active' && d.engine !== 'postgres' ? `<button class="btn sm" data-db-repair="${d.id}">Check</button>` : ''} <button class="btn sm danger" data-delete-db="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="10" class="muted">No databases.</td></tr>'}</tbody></table></div><div id="db-users" style="margin-top:20px"></div>`;
   databaseUsersCard(document.getElementById('db-users'), isAdmin() ? accounts.items : []);
@@ -4290,12 +4310,23 @@ async function renderDatabases(content) {
     };
   // phpMyAdmin single sign-on: the tab opens at once (a popup blocker allows it during the
   // click) and is sent to the one-time URL once the panel has made it.
-  content.querySelectorAll('[data-pma]').forEach((pmaButton) => {
-    pmaButton.onclick = async () => {
+  const pmaSelect = document.getElementById('pma-server');
+  if (document.getElementById('pma-q')) {
+    selectSearch('pma-q', 'pma-server', () => {});
+    // Never a server that the search hides: the button would open it.
+    document.getElementById('pma-q').addEventListener('input', () => {
+      const first = [...pmaSelect.options].find((o) => !o.hidden);
+      if (first && pmaSelect.selectedOptions[0]?.hidden) pmaSelect.value = first.value;
+      document.getElementById('pma-open').disabled = !first;
+    });
+  }
+  if (pma.installed)
+    document.getElementById('pma-open').onclick = async () => {
+      const chosen = pmaServers[Number(pmaSelect?.value || 0)];
       const tab = window.open('about:blank', '_blank');
       try {
         const { url } = await api(
-          `/api/databases/phpmyadmin/sso?server=${encodeURIComponent(pmaButton.dataset.pma)}${pmaButton.dataset.node ? `&node=${encodeURIComponent(pmaButton.dataset.node)}` : ''}`,
+          `/api/databases/phpmyadmin/sso?server=${encodeURIComponent(chosen.id)}${chosen.node ? `&node=${encodeURIComponent(chosen.node)}` : ''}`,
           {
             method: 'POST',
           },
@@ -4309,7 +4340,6 @@ async function renderDatabases(content) {
         toast(error.message);
       }
     };
-  });
   document.getElementById('add-db').onclick = () =>
     openModal(
       'Create database',
@@ -4613,21 +4643,33 @@ async function accountWAF(content) {
   }
   const base = isAccount ? '/api/account' : `/api/accounts/${accountId}`;
   const waf = await api(`${base}/waf`);
-  content.innerHTML += `<div class="card">${isAccount ? '' : `<label class="small">Account <select id="waf-account">${accounts.items.map((a) => `<option value="${a.id}" ${a.id === accountId ? 'selected' : ''}>${esc(a.domain)}</option>`).join('')}</select></label>`}${waf.unavailable ? `<div class="alert">${esc(waf.unavailable)}</div>` : ''}<div style="margin-top:8px"><label class="small"><input type="checkbox" id="waf-enabled" ${waf.enabled ? 'checked' : ''} ${waf.unavailable ? 'disabled' : ''}> Enable ModSecurity WAF for this account</label></div><label class="small">Mode <select id="waf-mode" ${waf.unavailable ? 'disabled' : ''}><option value="on" ${waf.mode !== 'detection' ? 'selected' : ''}>Blocking</option><option value="detection" ${waf.mode === 'detection' ? 'selected' : ''}>Detection only</option></select></label> <button class="btn primary" id="save-waf" ${waf.unavailable ? 'disabled' : ''}>Save WAF</button><p class="small muted">The sites are written again in the background.</p></div>`;
+  const chosen = waf.automatic ? 'auto' : waf.enabled ? waf.mode : 'off';
+  content.innerHTML += `<div class="card">${isAccount ? '' : `<label class="small">Account <select id="waf-account">${accounts.items.map((a) => `<option value="${a.id}" ${a.id === accountId ? 'selected' : ''}>${esc(a.domain)}</option>`).join('')}</select></label>`}${waf.unavailable ? `<div class="alert">${esc(waf.unavailable)}</div>` : ''}<div style="margin:8px 0"><label class="small">ModSecurity <select id="waf-mode" ${waf.unavailable ? 'disabled' : ''}>${[
+    ['auto', 'Automatic: blocking while the OWASP rules are on'],
+    ['on', 'Blocking'],
+    ['detection', 'Detection only'],
+    ['off', 'Off'],
+  ]
+    .map(([v, l]) => `<option value="${v}" ${v === chosen ? 'selected' : ''}>${l}</option>`)
+    .join(
+      '',
+    )}</select></label></div><button class="btn primary" id="save-waf" ${waf.unavailable ? 'disabled' : ''}>Save WAF</button><p class="small muted">The sites are written again in the background.</p></div>`;
   if (!isAccount)
     document.getElementById('waf-account').onchange = (e) => {
       state.wafAccount = Number(e.target.value);
       renderPage();
     };
   document.getElementById('save-waf').onclick = async () => {
+    const mode = document.getElementById('waf-mode').value;
     const r = await api(`${base}/waf`, {
       method: 'PATCH',
       body: JSON.stringify({
-        enabled: document.getElementById('waf-enabled').checked,
-        mode: document.getElementById('waf-mode').value,
+        automatic: mode === 'auto',
+        enabled: mode !== 'off',
+        mode: mode === 'detection' ? 'detection' : 'on',
       }),
     });
-    toast(`WAF ${r.enabled ? 'enabled' : 'disabled'} for ${r.sites} site(s)`);
+    toast(`ModSecurity saved for ${r.sites} site(s)`);
     renderPage();
   };
 }
@@ -4639,6 +4681,7 @@ const trackStatusClass = {
   sent: 'ok',
   deferred: 'warn',
   accepted: 'warn',
+  discarded: 'danger',
   bounced: 'danger',
   expired: 'danger',
   rejected: 'danger',
@@ -4647,6 +4690,8 @@ const trackStatusHelp = {
   sent: 'Delivered',
   deferred: 'Temporary failure; Postfix keeps retrying',
   accepted: 'Accepted, not delivered yet',
+  filter: "Kept by this server's own mail filter; the result says why",
+  discarded: 'Thrown away by this server, not delivered',
   bounced: 'Permanent failure; a bounce went back to the sender',
   expired: 'Gave up after retrying; returned to the sender',
   rejected: 'Refused while the sending server was connected',
@@ -4660,6 +4705,7 @@ async function renderMailTracking(content) {
     : `/api/mail/tracking?q=${encodeURIComponent(q)}`;
   const data = await api(path);
   const all = data.entries || [];
+  const everywhere = !isAccount && state.server === ALL_SERVERS;
   const counts = {};
   for (const e of all) counts[e.status] = (counts[e.status] || 0) + 1;
   const rows = only ? all.filter((e) => e.status === only) : all;
@@ -4675,7 +4721,7 @@ async function renderMailTracking(content) {
   content.innerHTML = head(
     'Delivery Tracking',
     isAccount
-      ? 'Mail sent from or to your domains, newest first.'
+      ? 'Mail sent from or to your domains, and mail your scripts and cron jobs sent, newest first.'
       : 'Every message Postfix handled, newest first. One row per recipient.',
   );
   content.innerHTML += `<div class="card">
@@ -4683,9 +4729,10 @@ async function renderMailTracking(content) {
       <input id="track-q" type="search" placeholder="Address, domain, queue ID or message ID" value="${esc(q)}" style="flex:1;min-width:220px">
       <button class="btn" id="track-run">Search</button>
     </div>
+    ${data.problems?.length ? `<p class="small">Not shown, no answer: ${esc(data.problems.join('; '))}</p>` : ''}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">${all.length ? `<button class="btn sm ${only ? '' : 'primary'}" data-track-status="">all ${fmt(all.length)}</button> ${chips}` : ''}</div>
     <div class="table-wrap" style="margin-top:10px"><table>
-      <thead><tr><th>Time</th><th>Status</th><th>From</th><th>To</th><th>Result</th><th>${isAccount ? 'Server' : 'Relay / client'}</th></tr></thead>
+      <thead><tr><th>Time</th>${everywhere ? '<th>Server</th>' : ''}<th>Status</th>${isAccount ? '' : '<th>Account</th>'}<th>From</th><th>To</th><th>Result</th><th>${isAccount ? 'Server' : 'Relay / client'}</th></tr></thead>
       <tbody>${
         rows
           .map(
@@ -4693,13 +4740,15 @@ async function renderMailTracking(content) {
               e,
             ) => `<tr title="Queue ID ${esc(e.queueId || '—')}${e.messageId ? ` · Message-ID ${esc(e.messageId)}` : ''}">
         <td class="small" style="white-space:nowrap">${new Date(e.time).toLocaleString()}</td>
+        ${everywhere ? `<td class="small">${esc(e.server)}</td>` : ''}
         <td>${statusPill(e.status)}</td>
-        <td class="mono small">${esc(e.from || '<>')}</td>
+        ${isAccount ? '' : `<td class="small">${esc(e.account || '—')}</td>`}
+        <td class="mono small">${esc(e.from || '<>')}${e.login && e.login !== e.from ? `<br><span class="muted">${esc(e.login)}</span>` : ''}</td>
         <td class="mono small">${esc(e.to || '—')}</td>
         <td class="small">${e.dsn ? `<span class="mono">${esc(e.dsn)}</span> ` : ''}${esc(e.reason || '')}${e.delay ? ` <span class="muted">(${esc(e.delay)} s)</span>` : ''}</td>
         <td class="mono small">${esc(e.relay || e.client || '')}</td></tr>`,
           )
-          .join('') || '<tr><td colspan="6" class="muted">No deliveries found.</td></tr>'
+          .join('') || '<tr><td colspan="8" class="muted">No deliveries found.</td></tr>'
       }</tbody></table></div></div>`;
   const run = () => {
     state.trackQuery = document.getElementById('track-q').value.trim();
@@ -7949,7 +7998,7 @@ async function renderCRS(content) {
     ${s.checkError ? `<p class="error">${esc(s.checkError)}</p>` : ''}
     ${servers}
     ${s.noServer ? '' : `<div class="actions" style="justify-content:flex-start;flex-wrap:wrap">${buttons.join('')}</div>`}
-    <p class="small muted">The rules apply only to sites whose WAF mode is On (blocking) or Detection only (log). Start with Detection only and check the logs for false positives before blocking.</p>
+    <p class="small muted">While the rules are on, ModSecurity is on and blocking for every account of the server. An account with a choice of its own (ModSecurity, Accounts) keeps it. When a normal request is blocked, switch off the rule that did it on the ModSecurity page.</p>
     ${s.customDir ? `<p class="small muted">Your own settings and exceptions: <span class="mono">${esc(s.customDir)}</span>. Updates leave them alone.</p>` : ''}</div>
     <form class="card" id="crs-settings" ${state.server ? 'hidden' : ''}><h2>Updates</h2>
     ${field('channel', 'Version', s.channel, 'text', true, [
@@ -7972,7 +8021,12 @@ async function renderCRS(content) {
   content.querySelectorAll('[data-crs]').forEach((b) => {
     b.onclick = () => {
       const action = b.dataset.crs;
-      const extra = action === 'previous' ? ' Automatic updates are switched off.' : '';
+      const extra =
+        action === 'previous'
+          ? ' Automatic updates are switched off.'
+          : action === 'install' || action === 'enable'
+            ? ' ModSecurity then blocks attacks on the sites of every account that has no choice of its own.'
+            : '';
       if (action !== 'check' && !confirm(`${b.textContent}? Apache is reloaded.${extra}`)) return;
       b.textContent = 'Working…';
       send({ action, confirm: true }, b, action === 'check' ? 'Checked' : 'Done');

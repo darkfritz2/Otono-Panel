@@ -1023,7 +1023,7 @@ func msReconcile() {
 	// mail is held and scanned again until the hop limit bounces it. Before the hold line.
 	// Also moves an older 127.0.0.1:2525 listener to the private socket.
 	if master, err := os.ReadFile("/etc/postfix/master.cf"); err == nil && strings.Contains(string(master), "otono-boxtrapper") &&
-		(!strings.Contains(string(master), "receive_override_options="+reinjectOverrides()+"\n") || !strings.Contains(string(master), "\notono-reinject unix") || !strings.Contains(string(master), "smtpd_relay_restrictions=permit_mynetworks,reject\n")) {
+		(!strings.Contains(string(master), "receive_override_options="+reinjectOverrides()+"\n") || !strings.Contains(string(master), "\notono-reinject unix") || !strings.Contains(string(master), "syslog_name="+reinjectName+"\n") || !strings.Contains(string(master), "-o "+dsnKeywords+"=") || !strings.Contains(string(master), "smtpd_relay_restrictions=permit_mynetworks,reject\n")) {
 		if err := ensureBoxtrapperTransport(); err != nil {
 			log.Printf("mailscanner: reinjection: %v", err)
 		}

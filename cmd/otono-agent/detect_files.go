@@ -207,9 +207,14 @@ func inUploads(dir string) bool {
 
 // harmlessUpload: a PHP file in an upload folder that does nothing: empty, one that ends at its first line, or a small
 // placeholder index.php.
-// A .phar (also x.phar.php) goes on after its first line: another file can run what is packed in it.
 func harmlessUpload(name string, size int64, head []byte) bool {
-	return size == 0 || phpEndsRE.Match(head) && !strings.Contains(strings.ToLower(name), ".phar") || strings.EqualFold(name, "index.php") && size < 4096 && !phpRiskyRE.Match(head)
+	return size == 0 || endsAtStart(name, head) || strings.EqualFold(name, "index.php") && size < 4096 && !phpRiskyRE.Match(head)
+}
+
+// endsAtStart: PHP stops before the file does anything, whatever follows.
+// A .phar (also x.phar.php) goes on after its first line: another file can run what is packed in it.
+func endsAtStart(name string, head []byte) bool {
+	return phpEndsRE.Match(head) && !strings.Contains(strings.ToLower(name), ".phar")
 }
 
 // checkHtaccess returns the dangerous lines of one .htaccess, or nothing.

@@ -67,7 +67,8 @@ func AccountSettings(accountID int64, query func(string, ...any) *sql.Rows, fail
 		return nil
 	})
 	each("SELECT nginx_cache,nginx_cache_ttl,waf_enabled,waf_mode FROM accounts WHERE id=?", func(rows *sql.Rows) error {
-		var cache, waf bool
+		var cache bool
+		var waf sql.NullBool
 		var ttl int
 		var mode string
 		if err := rows.Scan(&cache, &ttl, &waf, &mode); err != nil {
@@ -76,8 +77,8 @@ func AccountSettings(accountID int64, query func(string, ...any) *sql.Rows, fail
 		if cache {
 			out["cache"] = map[string]any{"enabled": true, "ttl": ttl}
 		}
-		if waf {
-			out["waf"] = map[string]any{"enabled": true, "mode": mode}
+		if waf.Valid { // the account's own choice, also off
+			out["waf"] = map[string]any{"enabled": waf.Bool, "mode": mode}
 		}
 		return nil
 	})

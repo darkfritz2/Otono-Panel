@@ -2,6 +2,8 @@
 // reactions. Every value from the server goes through ui.esc(); reactions are confirmed first
 // and never run on their own.
 
+import { fileCode } from './malware-scan.js';
+
 const checkLabels = {
   processes: 'Processes',
   mail: 'Outgoing mail',
@@ -237,11 +239,13 @@ export async function detections(content, ui) {
               `<tr><td class="small">${esc(when(ev.createdAt))}</td><td>${esc(ev.action)}${ev.ok ? '' : ' (failed)'}${ev.undoneAt ? ' (undone)' : ''}</td><td>${esc(ev.actor)}</td><td class="mono small" style="word-break:break-all">${esc(val(ev.result))}</td></tr>`,
           )
           .join('');
+        const code =
+          (f.details.pathB64 || f.details.path) && ['file', 'malware'].includes(f.kind) ? await fileCode(ui, f.id) : '';
         // openModal escapes the title and subtitle itself.
         ui.openModal(
           f.title,
           `${f.kind} · ${f.rule} · first seen ${when(f.firstSeen)} · last seen ${when(f.lastSeen)}`,
-          `<div class="table-wrap"><table><tbody>${details || '<tr><td class="muted">No details.</td></tr>'}</tbody></table></div><h3 style="margin-top:12px">History</h3><div class="table-wrap"><table><tbody>${events || '<tr><td class="muted">Nothing done yet.</td></tr>'}</tbody></table></div>`,
+          `<div class="table-wrap"><table><tbody>${details || '<tr><td class="muted">No details.</td></tr>'}</tbody></table></div>${code}<h3 style="margin-top:12px">History</h3><div class="table-wrap"><table><tbody>${events || '<tr><td class="muted">Nothing done yet.</td></tr>'}</tbody></table></div>`,
           async () => {},
           'Close',
         );

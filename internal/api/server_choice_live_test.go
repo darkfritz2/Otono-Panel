@@ -84,6 +84,35 @@ func serverPagesLive(t *testing.T, l *liveTest, admin *person, own, other *limit
 			}
 		}
 	}
+	// All servers together: newest first across time zones, each row with its server.
+	ownResults := own.results
+	own.results = map[string]map[string]any{"mail.tracking": {"entries": []any{map[string]any{"queueId": "OLD", "time": "2026-12-26T02:30:00+02:00"}}}}
+	other.results = map[string]map[string]any{"mail.tracking": {"entries": []any{map[string]any{"queueId": "NEW", "time": "2026-12-26T01:00:00Z"}}}}
+	merged, _ := admin.want(200, "GET", "/api/mail/tracking?node=all", nil)["entries"].([]any)
+	if len(merged) != 2 || merged[0].(map[string]any)["queueId"] != "NEW" || merged[0].(map[string]any)["server"] == merged[1].(map[string]any)["server"] || merged[1].(map[string]any)["server"] == nil {
+		t.Errorf("delivery tracking of all servers: %v", merged)
+	}
+	// The same for the ModSecurity lists. The second server has fewer pages than were asked for.
+	answer := func(id int, page int) map[string]map[string]any {
+		return map[string]map[string]any{
+			"waf.hits":  {"hits": []any{map[string]any{"time": "2026-12-26T01:00:00Z"}}, "off": []any{map[string]any{"rule": id}}, "note": ""},
+			"waf.rules": {"rules": []any{map[string]any{"id": id}}, "vendors": []any{"OWASP"}, "total": 60, "page": page, "pages": page, "note": ""},
+		}
+	}
+	own.results, other.results = answer(942100, 2), answer(941100, 1)
+	hits := admin.want(200, "GET", "/api/server/waf?node=all", nil)
+	if list, _ := hits["hits"].([]any); len(list) != 2 || list[0].(map[string]any)["node"] == list[1].(map[string]any)["node"] {
+		t.Errorf("hits of all servers: %v", hits)
+	}
+	if list, _ := hits["off"].([]any); len(list) != 2 {
+		t.Errorf("rules switched off on all servers: %v", hits)
+	}
+	ruleList := admin.want(200, "GET", "/api/server/waf/rules?page=2&node=all", nil)
+	if list, _ := ruleList["rules"].([]any); len(list) != 1 || list[0].(map[string]any)["id"] != float64(942100) || ruleList["total"] != float64(120) || ruleList["pages"] != float64(2) {
+		t.Errorf("rules of all servers: %v", ruleList)
+	}
+	admin.want(404, "POST", "/api/server/waf?node=all", map[string]any{"action": "off", "rule": 942100})
+	own.results = ownResults
 	if l.count("SELECT COUNT(*) FROM audit_logs WHERE action='security.waf.rule_off' AND metadata LIKE ?", `%"node"%`) != 1 {
 		t.Error("the audit log does not say on which server a rule was switched off")
 	}

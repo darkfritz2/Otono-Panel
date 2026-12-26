@@ -249,13 +249,13 @@ func (s *Server) usageAccounts(where string, args ...any) ([]usageAccount, error
 	return list, rows.Err()
 }
 
-// packageLimitsFor returns the resource limits of the account's package.
+// packageLimitsFor returns the resource limits that hold for the account.
 func (s *Server) packageLimitsFor(accountID int64) map[string]any {
-	// The account's own limits (Isolation page) win over its package's.
+	// The account's own limits (Isolation page) win over the default, that over its package's.
 	var cpu, memory, tasks, entry, ioMB, iops int
-	if err := s.Store.DB.QueryRow(`SELECT COALESCE(a.lim_cpu_pct,p.lve_cpu_pct),COALESCE(a.lim_memory_mb,p.lve_memory_mb),COALESCE(a.lim_max_processes,p.max_processes),
-		COALESCE(a.lim_entry_processes,p.entry_processes),COALESCE(a.lim_io_mbps,p.lve_io_mbps),COALESCE(a.lim_iops,p.lve_iops)
-		FROM accounts a JOIN packages p ON p.id=a.package_id WHERE a.id=?`, accountID).Scan(&cpu, &memory, &tasks, &entry, &ioMB, &iops); err != nil {
+	if err := s.Store.DB.QueryRow(`SELECT COALESCE(a.lim_cpu_pct,d.lim_cpu_pct,p.lve_cpu_pct),COALESCE(a.lim_memory_mb,d.lim_memory_mb,p.lve_memory_mb),COALESCE(a.lim_max_processes,d.lim_max_processes,p.max_processes),
+		COALESCE(a.lim_entry_processes,d.lim_entry_processes,p.entry_processes),COALESCE(a.lim_io_mbps,d.lim_io_mbps,p.lve_io_mbps),COALESCE(a.lim_iops,d.lim_iops,p.lve_iops)
+		FROM accounts a JOIN packages p ON p.id=a.package_id LEFT JOIN account_limit_defaults d ON d.id=1 WHERE a.id=?`, accountID).Scan(&cpu, &memory, &tasks, &entry, &ioMB, &iops); err != nil {
 		return map[string]any{}
 	}
 	return map[string]any{"cpuPct": cpu, "memoryMb": memory, "maxProcesses": tasks, "entryProcesses": entry, "ioMbps": ioMB, "iops": iops}

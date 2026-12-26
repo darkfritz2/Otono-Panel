@@ -582,7 +582,12 @@ func (s *Server) nodeVersion(id int64, endpoint string) {
 		return
 	}
 	version, _ := result["version"].(string)
-	nodeVersions.Store(id, version)
+	if before, seen := nodeVersions.Swap(id, version); seen && before != version {
+		// An older agent does not know wafAuto and wrote those sites without their firewall.
+		if err := worker.QueueWAFSites(s.Store, id); err != nil {
+			log.Printf("ModSecurity of the sites on node %d: %v", id, err)
+		}
+	}
 	status, _ := result["status"].(map[string]any)
 	if version == "" || status["state"] == "applying" || !selfupdate.Newer(selfupdate.Version, version) {
 		return

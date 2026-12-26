@@ -337,6 +337,16 @@ func crsMove(enable bool) error {
 	return nil
 }
 
+// crsRulesOn: Apache loads the OWASP rules, the package's or the panel's own. Files only, so that no
+// slow rpm can read as "off".
+func crsRulesOn() bool {
+	if fileExists(crsSetup) {
+		return true
+	}
+	own := crsOwnStatus()
+	return own != nil && own["enabled"] == true
+}
+
 // crsStatus reports whether the rule set is installed and enabled. "source" is "panel" for the
 // project's own releases (waf_crs_update.go), "package" for the distribution's older one.
 func crsStatus() map[string]any {

@@ -101,6 +101,14 @@ func TestMasterCfDoesNotGrow(t *testing.T) {
 	}
 }
 
+func TestWithoutDSN(t *testing.T) {
+	for in, want := range map[string]string{"": "silent-discard,dsn", "chunking, DSN": "chunking,dsn,silent-discard", "silent-discard,dsn": "silent-discard,dsn"} {
+		if got := withoutDSN(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
 // Only the panel's own services go from master.cf; an admin's line that names one of them stays.
 func TestMasterCfKeepsAdminLines(t *testing.T) {
 	admin := "# was otono-boxtrapper, otono-reinject and 127.0.0.1:2525, see otono-ip-x\n" +

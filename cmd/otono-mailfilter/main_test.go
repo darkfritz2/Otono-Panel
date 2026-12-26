@@ -36,3 +36,15 @@ func TestIsPermanent(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterAction(t *testing.T) {
+	for line, want := range map[string]string{
+		`{"ok":true,"result":{"action":"held-spam"}}`:        "held-spam",
+		`{"ok":true,"result":{}}`:                            "done",
+		`{"ok":true,"result":{"action":"a) status=sent ("}}`: "done",
+	} {
+		if got := filterAction(line); got != want {
+			t.Errorf("%s: %q, want %q", line, got, want)
+		}
+	}
+}

@@ -1386,7 +1386,8 @@ func databaseHost(value string) bool {
 }
 
 // accountIsolation: POST /api/accounts/{id}/isolation. Turns cgroup limits and the SSH jail
-// of an account on or off. Limits not sent come from the package.
+// of an account on or off. Limits not sent are the ones that hold for the
+// account (Isolation page, else its package).
 func (s *Server) accountIsolation(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -1405,8 +1406,8 @@ func (s *Server) accountIsolation(w http.ResponseWriter, r *http.Request) {
 	}
 	var username, home, endpoint string
 	var lveMemory, lveCPU int
-	if err := s.Store.DB.QueryRow(`SELECT a.username,a.home_dir,n.endpoint,p.lve_memory_mb,p.lve_cpu_pct
-		FROM accounts a JOIN nodes n ON n.id=a.node_id JOIN packages p ON p.id=a.package_id WHERE a.id=?`, id).Scan(&username, &home, &endpoint, &lveMemory, &lveCPU); err != nil {
+	if err := s.Store.DB.QueryRow(`SELECT a.username,a.home_dir,n.endpoint,COALESCE(a.lim_memory_mb,d.lim_memory_mb,p.lve_memory_mb),COALESCE(a.lim_cpu_pct,d.lim_cpu_pct,p.lve_cpu_pct)
+		FROM accounts a JOIN nodes n ON n.id=a.node_id JOIN packages p ON p.id=a.package_id LEFT JOIN account_limit_defaults d ON d.id=1 WHERE a.id=?`, id).Scan(&username, &home, &endpoint, &lveMemory, &lveCPU); err != nil {
 		writeError(w, 404, "not_found", "Account not found")
 		return
 	}
