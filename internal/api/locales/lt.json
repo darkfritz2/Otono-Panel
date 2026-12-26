@@ -4080,10 +4080,12 @@
     "What to change": "Ką pakeisti",
     "The old copy is being deleted": "Senoji kopija trinama",
     "Delete the copy": "Ištrinti kopiją",
-    "Internal address only:": "Tik vidinis adresas:",
+    "Internal address only": "Tik vidinis adresas",
     "Public address": "Viešasis adresas",
     "Public IP address": "Viešasis IP adresas",
     "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Adresas, kurį naudoja lankytojai. Jis skiriasi nuo to, prie kurio jungiasi skydelis, kai serveris yra už maršrutizatoriaus (NAT).",
-    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP adresas, kuriuo lankytojai pasiekia šį serverį. Jį gauna naujos paskyros ir DNS zonos. Skydelis ir toliau jungiasi prie serverio kaip anksčiau."
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP adresas, kuriuo lankytojai pasiekia šį serverį. Jį gauna naujos paskyros ir DNS zonos. Skydelis ir toliau jungiasi prie serverio kaip anksčiau.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "Lankytojai negali pasiekti šio serverio adresu, kurį žino skydelis. Paspauskite Viešasis adresas ir įrašykite tą, kurį naudoja jie; tada jį gauna naujos paskyros.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "Jame jau esančios paskyros savo DNS įrašuose išlaiko seną adresą. Naują joms suteikite mygtuku Keisti IP puslapyje Paskyros."
   }
 }

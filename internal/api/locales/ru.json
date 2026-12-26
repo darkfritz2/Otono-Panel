@@ -4080,10 +4080,12 @@
     "What to change": "Что изменить",
     "The old copy is being deleted": "Старая копия удаляется",
     "Delete the copy": "Удалить копию",
-    "Internal address only:": "Только внутренний адрес:",
+    "Internal address only": "Только внутренний адрес",
     "Public address": "Публичный адрес",
     "Public IP address": "Публичный IP-адрес",
     "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Адрес, которым пользуются посетители. Он отличается от того, к которому подключается панель, если сервер находится за маршрутизатором (NAT).",
-    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP-адрес, по которому посетители попадают на этот сервер. Его получают новые аккаунты и DNS-зоны. Панель по-прежнему подключается к серверу так же, как раньше."
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP-адрес, по которому посетители попадают на этот сервер. Его получают новые аккаунты и DNS-зоны. Панель по-прежнему подключается к серверу так же, как раньше.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "Посетители не могут попасть на этот сервер по адресу, который знает панель. Нажмите «Публичный адрес» и введите тот, которым пользуются они; после этого его получают новые аккаунты.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "Аккаунты, которые уже на нём находятся, сохраняют старый адрес в своих DNS-записях. Задайте им новый с помощью «Изменить IP» на странице «Аккаунты»."
   }
 }

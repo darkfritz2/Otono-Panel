@@ -4080,10 +4080,12 @@
     "What to change": "Kas jāmaina",
     "The old copy is being deleted": "Vecā kopija tiek dzēsta",
     "Delete the copy": "Dzēst kopiju",
-    "Internal address only:": "Tikai iekšējā adrese:",
+    "Internal address only": "Tikai iekšējā adrese",
     "Public address": "Publiskā adrese",
     "Public IP address": "Publiskā IP adrese",
     "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Adrese, ko izmanto apmeklētāji. Tā atšķiras no adreses, kurai pieslēdzas panelis, ja serveris ir aiz maršrutētāja (NAT).",
-    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP adrese, kurā apmeklētāji sasniedz šo serveri. To saņem jaunie konti un DNS zonas. Panelis turpina pieslēgties serverim tāpat kā līdz šim."
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP adrese, kurā apmeklētāji sasniedz šo serveri. To saņem jaunie konti un DNS zonas. Panelis turpina pieslēgties serverim tāpat kā līdz šim.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "Apmeklētāji nevar sasniegt šo serveri adresē, ko zina panelis. Nospiediet „Publiskā adrese” un ievadiet to, ko izmanto viņi; pēc tam to saņem jaunie konti.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "Konti, kas tajā jau ir, savos DNS ierakstos patur veco adresi. Piešķiriet tiem jauno ar „Mainīt IP” lapā „Konti”."
   }
 }

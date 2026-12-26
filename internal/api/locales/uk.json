@@ -4080,10 +4080,12 @@
     "What to change": "Що змінити",
     "The old copy is being deleted": "Стара копія видаляється",
     "Delete the copy": "Видалити копію",
-    "Internal address only:": "Лише внутрішня адреса:",
+    "Internal address only": "Лише внутрішня адреса",
     "Public address": "Публічна адреса",
     "Public IP address": "Публічна IP-адреса",
     "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Адреса, якою користуються відвідувачі. Вона відрізняється від тієї, до якої під'єднується панель, коли сервер розташований за маршрутизатором (NAT).",
-    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP-адреса, за якою відвідувачі потрапляють на цей сервер. Її отримують нові облікові записи та DNS-зони. Панель і надалі під'єднується до сервера, як раніше."
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP-адреса, за якою відвідувачі потрапляють на цей сервер. Її отримують нові облікові записи та DNS-зони. Панель і надалі під'єднується до сервера, як раніше.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "Відвідувачі не можуть потрапити на цей сервер за адресою, яку знає панель. Натисніть Публічна адреса і введіть ту, якою користуються вони; після цього її отримують нові облікові записи.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "Облікові записи, які вже є на ньому, зберігають стару адресу у своїх DNS-записах. Надайте їм нову за допомогою Змінити IP на сторінці Облікові записи."
   }
 }

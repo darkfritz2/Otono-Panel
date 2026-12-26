@@ -4080,10 +4080,12 @@
     "What to change": "Mit kell módosítani",
     "The old copy is being deleted": "A régi másolat törlése folyamatban",
     "Delete the copy": "Másolat törlése",
-    "Internal address only:": "Csak belső cím:",
+    "Internal address only": "Csak belső cím",
     "Public address": "Nyilvános cím",
     "Public IP address": "Nyilvános IP-cím",
     "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "A látogatók által használt cím. Eltér attól, amelyhez a panel csatlakozik, ha a szerver útválasztó (NAT) mögött van.",
-    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Az IP-cím, amelyen a látogatók elérik ezt a szervert. Az új fiókok és DNS-zónák ezt kapják. A panel továbbra is a korábbi módon csatlakozik a szerverhez."
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Az IP-cím, amelyen a látogatók elérik ezt a szervert. Az új fiókok és DNS-zónák ezt kapják. A panel továbbra is a korábbi módon csatlakozik a szerverhez.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "A látogatók nem érik el ezt a szervert azon a címen, amelyet a panel ismer. Nyomja meg a Nyilvános cím gombot, és adja meg azt, amelyet ők használnak; az új fiókok ezután ezt kapják.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "A már rajta lévő fiókok DNS-rekordjaiban a régi cím marad. Az újat az IP módosítása gombbal adja meg nekik a Fiókok oldalon."
   }
 }

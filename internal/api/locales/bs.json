@@ -4080,10 +4080,12 @@
     "What to change": "Šta promijeniti",
     "The old copy is being deleted": "Stara kopija se briše",
     "Delete the copy": "Obriši kopiju",
-    "Internal address only:": "Samo interna adresa:",
+    "Internal address only": "Samo interna adresa",
     "Public address": "Javna adresa",
     "Public IP address": "Javna IP adresa",
     "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Adresa koju koriste posjetioci. Razlikuje se od one na koju se panel povezuje kada je server iza rutera (NAT).",
-    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP adresa na kojoj posjetioci dolaze do ovog servera. Dobijaju je novi računi i DNS zone. Panel se i dalje povezuje na server kao i do sada."
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP adresa na kojoj posjetioci dolaze do ovog servera. Dobijaju je novi računi i DNS zone. Panel se i dalje povezuje na server kao i do sada.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "Posjetioci ne mogu doći do ovog servera na adresi koju panel zna. Pritisnite Javna adresa i unesite onu koju oni koriste; novi računi je tada dobijaju.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "Računi koji su već na njemu zadržavaju staru adresu u svojim DNS zapisima. Dodijelite im novu pomoću Promijeni IP na stranici Računi."
   }
 }

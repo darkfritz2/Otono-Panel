@@ -4080,10 +4080,12 @@
     "What to change": "Qué cambiar",
     "The old copy is being deleted": "Se está eliminando la copia antigua",
     "Delete the copy": "Eliminar la copia",
-    "Internal address only:": "Solo dirección interna:",
+    "Internal address only": "Solo dirección interna",
     "Public address": "Dirección pública",
     "Public IP address": "Dirección IP pública",
     "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "La dirección que usan los visitantes. Es distinta de aquella a la que se conecta el panel cuando el servidor está detrás de un router (NAT).",
-    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "La dirección IP con la que los visitantes llegan a este servidor. La reciben las cuentas y las zonas DNS nuevas. El panel sigue conectándose al servidor como antes."
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "La dirección IP con la que los visitantes llegan a este servidor. La reciben las cuentas y las zonas DNS nuevas. El panel sigue conectándose al servidor como antes.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "Los visitantes no pueden llegar a este servidor en la dirección que conoce el panel. Pulse Dirección pública y escriba la que usan ellos; a partir de entonces la reciben las cuentas nuevas.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "Las cuentas que ya están en él conservan la dirección antigua en sus registros DNS. Deles la nueva con Cambiar IP en la página Cuentas."
   }
 }

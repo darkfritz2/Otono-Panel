@@ -4080,10 +4080,12 @@
     "What to change": "Wat u moet wijzigen",
     "The old copy is being deleted": "De oude kopie wordt verwijderd",
     "Delete the copy": "De kopie verwijderen",
-    "Internal address only:": "Alleen intern adres:",
+    "Internal address only": "Alleen intern adres",
     "Public address": "Openbaar adres",
     "Public IP address": "Openbaar IP-adres",
     "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Het adres dat bezoekers gebruiken. Het is een ander adres dan dat waarmee het paneel verbindt als de server achter een router (NAT) staat.",
-    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Het IP-adres waarop bezoekers deze server bereiken. Nieuwe accounts en DNS-zones krijgen het. Het paneel blijft net als voorheen met de server verbinden."
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Het IP-adres waarop bezoekers deze server bereiken. Nieuwe accounts en DNS-zones krijgen het. Het paneel blijft net als voorheen met de server verbinden.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "Bezoekers kunnen deze server niet bereiken op het adres dat het paneel kent. Druk op Openbaar adres en voer het adres in dat zij gebruiken; nieuwe accounts krijgen het dan.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "De accounts die er al op staan, behouden het oude adres in hun DNS-records. Geef ze het nieuwe met IP wijzigen op de pagina Accounts."
   }
 }

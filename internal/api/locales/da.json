@@ -4080,10 +4080,12 @@
     "What to change": "Hvad der skal ændres",
     "The old copy is being deleted": "Den gamle kopi slettes",
     "Delete the copy": "Slet kopien",
-    "Internal address only:": "Kun intern adresse:",
+    "Internal address only": "Kun intern adresse",
     "Public address": "Offentlig adresse",
     "Public IP address": "Offentlig IP-adresse",
     "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Den adresse, besøgende bruger. Den er en anden end den, panelet forbinder til, når serveren står bag en router (NAT).",
-    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Den IP-adresse, hvor besøgende når denne server. Nye konti og DNS-zoner får den. Panelet forbinder fortsat til serveren som før."
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "Den IP-adresse, hvor besøgende når denne server. Nye konti og DNS-zoner får den. Panelet forbinder fortsat til serveren som før.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "Besøgende kan ikke nå denne server på den adresse, panelet kender. Tryk på Offentlig adresse, og indtast den, de bruger; nye konti får den derefter.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "De konti, der allerede er på den, beholder den gamle adresse i deres DNS-poster. Giv dem den nye med Skift IP på siden Konti."
   }
 }

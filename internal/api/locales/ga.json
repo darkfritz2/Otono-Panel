@@ -4080,10 +4080,12 @@
     "What to change": "Cad atá le hathrú",
     "The old copy is being deleted": "Tá an tseanchóip á scriosadh",
     "Delete the copy": "Scrios an chóip",
-    "Internal address only:": "Seoladh inmheánach amháin:",
+    "Internal address only": "Seoladh inmheánach amháin",
     "Public address": "Seoladh poiblí",
     "Public IP address": "Seoladh IP poiblí",
     "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "An seoladh a úsáideann cuairteoirí. Tá sé difriúil ón gceann a gceanglaíonn an painéal leis nuair atá an freastalaí taobh thiar de ródaire (NAT).",
-    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "An seoladh IP trína sroicheann cuairteoirí an freastalaí seo. Faigheann cuntais nua agus criosanna DNS nua é. Leanann an painéal air ag ceangal leis an bhfreastalaí mar a rinne sé roimhe seo."
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "An seoladh IP trína sroicheann cuairteoirí an freastalaí seo. Faigheann cuntais nua agus criosanna DNS nua é. Leanann an painéal air ag ceangal leis an bhfreastalaí mar a rinne sé roimhe seo.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "Ní féidir le cuairteoirí an freastalaí seo a shroicheadh ag an seoladh atá ar eolas ag an bpainéal. Brúigh Seoladh poiblí agus cuir isteach an ceann a úsáideann siad; faigheann cuntais nua é ansin.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "Coinníonn na cuntais atá air cheana an seanseoladh ina dtaifid DNS. Tabhair an ceann nua dóibh le Athraigh IP ar an leathanach Cuntais."
   }
 }
