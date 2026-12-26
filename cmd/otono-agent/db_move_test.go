@@ -165,7 +165,9 @@ if ($args[0] === 'eval') {
 	mysqli_report(MYSQLI_REPORT_OFF);
 	$m = $h === 'localhost' ? @mysqli_connect($h, DB_USER, DB_PASSWORD, DB_NAME) : @mysqli_connect($h, DB_USER, DB_PASSWORD, DB_NAME, (int) $p);
 	if (!$m) { echo mysqli_connect_error(); exit(1); }
-	echo "Notice: something\n\n" . $m->query('SELECT CURRENT_USER()')->fetch_row()[0]; exit;
+	$wpdb = new class($m) { function __construct(public $m) {} function get_var($q) { return $this->m->query($q)->fetch_row()[0]; } };
+	echo "Notice: something\n"; eval($args[1]);
+	fwrite(STDERR, "WordPress database error UPDATE command denied to user 'x'@'y' for query UPDATE wp_options"); exit; // its cron, at the end
 }
 [, $verb, $name] = $args;
 if ($verb === 'get') { include $file; if (!defined($name)) { echo "Error: The constant '$name' is not defined in the 'wp-config.php' file.\n"; exit(1); } echo constant($name), "\n"; exit; }

@@ -115,7 +115,7 @@ func (s *dbServer) importSQL(clock *copyClock, database, name string, dump io.Re
 	cmd := exec.Command("mariadb", s.defaultsArg(defaultsPath), "--binary-mode", "--sandbox", "--local-infile=0", "--max-allowed-packet=1G", database)
 	cmd.Stdin, cmd.WaitDelay = dump, 5*time.Second
 	if out, err := copyCmdOutput(clock, workQuiet, cmd); err != nil {
-		return fmt.Errorf("import %s: %s", name, strings.TrimSpace(string(out)+" "+err.Error()))
+		return fmt.Errorf("import %s: %s", name, strings.TrimSpace(clientError(string(out))+" "+err.Error()))
 	}
 	return nil
 }

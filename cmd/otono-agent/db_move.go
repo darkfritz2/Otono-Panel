@@ -784,11 +784,15 @@ func (st *dbMoveState) moveSite(site dbMoveSite, to *dbServer) error {
 		return err
 	}
 	// The host the server sees the user at is another one on each of the two.
-	out, err := wp.wp(false, time.Minute, "eval", `global $wpdb; echo "\n" . $wpdb->get_var( 'SELECT CURRENT_USER()' );`)
+	// The answer is a marked line of its own: the database takes no changes now, so WordPress' own
+	// cron writes "command denied" errors behind it.
+	out, err := wp.wp(false, time.Minute, "eval", `global $wpdb; echo "\notono-user=" . $wpdb->get_var( 'SELECT CURRENT_USER()' ) . "\n";`)
 	if err != nil {
 		return fmt.Errorf("the site does not work with the other server: %w", err)
 	}
-	if !strings.HasSuffix(strings.TrimSpace(lastLines(out, 1)), "@"+to.userHost()) {
+	if !slices.ContainsFunc(strings.Split(out, "\n"), func(line string) bool {
+		return strings.HasPrefix(line, "otono-user=") && strings.HasSuffix(strings.TrimSpace(line), "@"+to.userHost())
+	}) {
 		return errors.New("the site did not take the new address: something else sets its database")
 	}
 	return nil

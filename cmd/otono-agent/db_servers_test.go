@@ -445,3 +445,23 @@ func serverOfID(id int) (*dbServer, error) {
 	}
 	return reg.server(id)
 }
+
+func TestClientErrorHidesTheStatement(t *testing.T) {
+	const dashes, why = "--------------\n", "ERROR 1064 (42000) at line 1: You have an error"
+	for text, want := range map[string]string{
+		why: why,
+		dashes + "CREATE USER 'a'@'b' IDENTIFIED BY 'secret'\n" + dashes + "\n" + why + "\n":                why,
+		"Warning: x\n" + dashes + "INSERT INTO t VALUES ('secret\n" + dashes + "')\n" + dashes + "\n" + why: "Warning: x\n" + why,
+		dashes + "INSERT INTO t VALUES ('secret":                                                            "",
+	} {
+		if got := clientError(text); got != want {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+	if os.Getenv("OTONO_TEST_DBMOVE") == "" {
+		return // the rest needs a MariaDB
+	}
+	if _, err := localDB.script("", "SELECT 'secret' FROM nowhere.nothing;"); err == nil || strings.Contains(err.Error(), "secret") || !strings.Contains(err.Error(), "ERROR") {
+		t.Errorf("the client's error: %v", err)
+	}
+}

@@ -541,7 +541,7 @@ func importHomeDumps(clock *copyClock, staging string, dumps []string) error {
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/root", "LANG=C.UTF-8"}
 		cmd.Stdin = dump
 		if out, err := copyCmdOutput(clock, workQuiet, cmd); err != nil {
-			failed = append(failed, db+" ("+lastLines(string(out), 1)+")")
+			failed = append(failed, db+" ("+lastLines(clientError(string(out)), 1)+")")
 		}
 		dump.Close()
 	}

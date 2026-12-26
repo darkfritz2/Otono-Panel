@@ -231,7 +231,7 @@ func (s *dbServer) scriptCtx(ctx context.Context, database, script string) (stri
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		what := strings.TrimSpace(stderr.String())
+		what := clientError(stderr.String())
 		if what == "" {
 			what = err.Error()
 		}
@@ -241,6 +241,22 @@ func (s *dbServer) scriptCtx(ctx context.Context, database, script string) (stri
 		return "", fmt.Errorf("mysql: %s", what)
 	}
 	return strings.TrimRight(string(out), "\n"), nil
+}
+
+// clientError is what the MariaDB client said, without the statement that it prints between two
+// lines of dashes before the error: that one can hold a password or rows of a customer's table, and
+// errors go into the panel's jobs and logs.
+func clientError(text string) string {
+	const line = "--------------\n"
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if from := strings.Index(text, line); from >= 0 {
+		end := strings.LastIndex(text, line)
+		if end == from { // cut off: nothing of the statement may stay
+			return strings.TrimSpace(text[:from])
+		}
+		text = text[:from] + strings.TrimLeft(text[end+len(line):], "\n")
+	}
+	return strings.TrimSpace(text)
 }
 
 // query returns the rows of a query: fields by tab, with the client's escapes taken back.
