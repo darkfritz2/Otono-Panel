@@ -336,7 +336,7 @@ func planMove(payload map[string]any) (*dbMovePlan, error) {
 	} else if there {
 		return nil, errors.New("a database of this name exists already on the other server")
 	}
-	for _, check := range []func() error{p.checkServers, p.checkTables, p.checkUsers, p.checkTarget, p.checkPrograms, p.checkSpace, p.checkRows} {
+	for _, check := range []func() error{p.checkServers, p.checkTables, p.checkUsers, p.checkTarget, p.checkPrograms, p.checkSpace} {
 		if err := check(); err != nil {
 			return nil, err
 		}
@@ -647,15 +647,19 @@ func (p *dbMovePlan) checkSpace() error {
 }
 
 // checkRows looks for rows that the target refuses: the copy writes a large row as one statement, and
-// a server takes at most max_allowed_packet at once.
+// a server takes at most max_allowed_packet at once. Not part of planMove, which a move runs a second
+// time under the lock: this reads whole tables, and a MyISAM one cannot be written meanwhile.
 func (p *dbMovePlan) checkRows() error {
+	if len(p.problems) > 0 { // the move does not start anyway
+		return nil
+	}
 	limit, err := p.to.count("SELECT @@max_allowed_packet;")
 	if err != nil {
 		return err
 	}
-	// shortcut: geometry has no CHARACTER_OCTET_LENGTH and is not measured; when a shape of many MB is
-	// too large, the copy stops there.
-	rows, err := p.from.query("", fmt.Sprintf("SET NAMES utf8mb4; SELECT TABLE_NAME,COLUMN_NAME,CHARACTER_OCTET_LENGTH,CHARACTER_SET_NAME IS NOT NULL FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='%s' AND CHARACTER_OCTET_LENGTH>0 AND GENERATION_EXPRESSION IS NULL ORDER BY TABLE_NAME;", p.st.Name))
+	// shortcut: geometry (no CHARACTER_OCTET_LENGTH) and columns up to TEXT are not measured; when only
+	// they make a row too large, the copy stops there.
+	rows, err := p.from.query("", fmt.Sprintf("SET NAMES utf8mb4; SELECT TABLE_NAME,COLUMN_NAME,CHARACTER_OCTET_LENGTH,CHARACTER_SET_NAME IS NOT NULL FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='%s' AND CHARACTER_OCTET_LENGTH>65535 AND GENERATION_EXPRESSION IS NULL ORDER BY TABLE_NAME;", p.st.Name))
 	if err != nil {
 		return err
 	}
@@ -681,7 +685,7 @@ func (p *dbMovePlan) checkRows() error {
 		if room[table]*4+around <= limit { // no row can be that large, also with longer characters and all of them escaped
 			continue
 		}
-		longest, err := p.from.query(p.st.Name, "SET NAMES utf8mb4; SELECT COALESCE(MAX("+length[table]+"),0) FROM "+sqlIdent(table)+";")
+		longest, err := p.from.query(p.st.Name, "SET NAMES utf8mb4; SET SESSION max_statement_time=0; SELECT COALESCE(MAX("+length[table]+"),0) FROM "+sqlIdent(table)+";")
 		if err != nil {
 			return err
 		}
@@ -1074,6 +1078,9 @@ func databaseMoveCheck(payload map[string]any) (map[string]any, error) {
 	if err == nil {
 		err = p.findApps(payload)
 	}
+	if err == nil {
+		err = p.checkRows()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1110,6 +1117,9 @@ func databaseMove(payload map[string]any) (map[string]any, error) {
 	before, err := planMove(payload)
 	if err == nil {
 		err = before.findApps(payload)
+	}
+	if err == nil {
+		err = before.checkRows()
 	}
 	if err != nil {
 		return nil, err
