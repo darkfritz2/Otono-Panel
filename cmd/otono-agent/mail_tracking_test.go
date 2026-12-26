@@ -84,14 +84,22 @@ Dec  9 22:00:05 h postfix/smtp[6]: 6666666666: to=<c@far.test>, relay=none, dsn=
 Dec  9 22:00:06 h postfix/smtpd[3]: 7777777777: client=evil[192.0.2.8]
 Dec  9 22:00:06 h postfix/qmgr[5]: 7777777777: from=<bob@shop.test>, size=1, nrcpt=1 (queue active)
 Dec  9 22:00:06 h postfix/lmtp[6]: 7777777777: to=<d@shop.test>, relay=dovecot, dsn=2.0.0, status=sent (ok)
+Dec  9 22:00:07 h postfix/smtpd[3]: 8888888888: client=localhost[127.0.0.1]
+Dec  9 22:00:07 h postfix/smtpd[3]: 8888888888: warn: DATA from localhost[127.0.0.1]: otono-uid=5003; from=<bob@shop.test> to=<e@far.test> proto=ESMTP helo=<x>
+Dec  9 22:00:07 h postfix/cleanup[2]: 8888888888: message-id=<8@h>
+Dec  9 22:00:07 h postfix/smtp[6]: 8888888888: to=<e@far.test>, relay=none, dsn=2.0.0, status=sent (ok)
+Dec  9 22:00:08 h postfix/smtpd[3]: 9999999999: client=localhost[127.0.0.1]
+Dec  9 22:00:08 h postfix/smtpd[3]: 9999999999: warn: DATA from localhost[127.0.0.1]: other text; from=<otono-uid=5009;@shop.test> to=<f@far.test> proto=ESMTP helo=<warn: DATA from x: otono-uid=5009;>
+Dec  9 22:00:08 h postfix/qmgr[5]: 9999999999: from=<bob@shop.test>, size=1, nrcpt=1 (queue active)
+Dec  9 22:00:08 h postfix/smtp[6]: 9999999999: to=<f@far.test>, relay=none, dsn=2.0.0, status=sent (ok)
 `
 	byTo := map[string]trackEntry{}
 	entries := parseMailLog(strings.NewReader(log), time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local))
 	for _, e := range entries {
 		byTo[e.To] = e
 	}
-	if len(entries) != 4 {
-		t.Fatalf("got %d rows, want 4 (one per mail): %+v", len(entries), entries)
+	if len(entries) != 6 {
+		t.Fatalf("got %d rows, want 6 (one per mail): %+v", len(entries), entries)
 	}
 	if e := byTo["a@far.test"]; e.uid != "5001" || e.Status != "bounced" {
 		t.Errorf("the cron mail lost its user or its result: %+v", e)
@@ -105,6 +113,12 @@ Dec  9 22:00:06 h postfix/lmtp[6]: 7777777777: to=<d@shop.test>, relay=dovecot, 
 	}
 	if e := byTo["d@shop.test"]; e.ownerByDomain(owners) != "" {
 		t.Errorf("a forged sender from outside counts as the account's mail: %+v", e)
+	}
+	if e := byTo["e@far.test"]; e.uid != "5003" || e.handed.IsZero() {
+		t.Errorf("a program that used SMTP here lost its user: %+v", e)
+	}
+	if e := byTo["f@far.test"]; e.uid != "" || e.ownerByDomain(owners) != "" {
+		t.Errorf("a sender's own words name an account: %+v", e)
 	}
 }
 

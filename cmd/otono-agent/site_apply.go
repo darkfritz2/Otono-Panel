@@ -147,6 +147,17 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 	if children < 1 || children > 200 {
 		children = 10
 	}
+	// ModSecurity is a per-site option, with the rules an administrator switched off for this site
+	// (waf_rules.go).
+	rulesOff, err := wafOffRead()
+	if err != nil {
+		return nil, err
+	}
+	wafDirective := wafEngine(payload, crsRulesOn()) + wafOffLines(rulesOff, domain)
+	olsWAF := ""
+	if ols && currentStack() == "openlitespeed" {
+		olsWAF = olsWAFSite(wafDirective)
+	}
 	if ols {
 		// Per-site extensions: the vhost's own lsphp starts with the site's php.d
 		// (olsVhostConf adds PHP_INI_SCAN_DIR when the folder exists).
@@ -172,7 +183,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		} else {
 			_ = os.RemoveAll(olsScanRoot(safe))
 		}
-		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, WWW: www, Children: children, AppPort: appPort, Cache: cacheLines, FPMSocket: poolSocket, PHP: phpOpts, batch: batch}, runtime)
+		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, WWW: www, Children: children, AppPort: appPort, Cache: cacheLines, WAF: olsWAF, FPMSocket: poolSocket, PHP: phpOpts, batch: batch}, runtime)
 		if err != nil {
 			if !scanExisted {
 				_ = os.RemoveAll(olsScanRoot(safe))
@@ -205,14 +216,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		wild = "[::]:"
 	}
 	listen := wild + "80"
-	// Web server config for the engine. ModSecurity and the NGINX cache are per-site options.
-	wafDirective := wafEngine(payload, crsRulesOn())
-	// The rules an administrator switched off for this site (waf_rules.go).
-	rulesOff, err := wafOffRead()
-	if err != nil {
-		return nil, err
-	}
-	wafDirective += wafOffLines(rulesOff, domain)
+	// Web server config for the engine.
 	apachePath := "/etc/httpd/conf.d/otono-" + safe + ".conf"
 	var config string
 	cachePrelude, cacheDirectives := nginxCache(payload, engine, safe)
@@ -244,7 +248,7 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		if lsws {
 			phpHandler = phpBlock + cacheLines
 		}
-		if appPort > 0 && !nginxFront() {
+		if appPort > 0 {
 			if err := ensureAppGate(); err != nil {
 				return nil, err
 			}
@@ -276,7 +280,9 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		}
 		config = nginxOwnSite(listen, nginxNames(domain, www), root, phpBlock)
 	}
-	if appPort > 0 {
+	if appPort > 0 && engine == "apache" {
+		config = appNginxApache(config, appPort)
+	} else if appPort > 0 {
 		config = appNginx(config, appPort)
 	}
 	if nginxFront() { // with the Apache stack the Apache config above is the whole site
@@ -438,7 +444,7 @@ func applyRedirectSite(batch *olsBatch, domain, www, redirectTo, listenHost stri
 			return nil, errors.New("on the OpenLiteSpeed web stack a redirect target cannot contain %")
 		}
 		safe := strings.ReplaceAll(domain, ".", "_")
-		if _, err := olsApplySite(olsSite{Domain: domain, User: "nobody", Root: "/var/www/html", Safe: safe, WWW: www, Redirect: redirectTo, batch: batch}, nil); err != nil {
+		if _, err := olsApplySite(olsSite{Domain: domain, User: "nobody", Root: "/var/www/html", Safe: safe, WWW: www, Redirect: redirectTo, WAF: olsWAFSite("SecRuleEngine Off"), batch: batch}, nil); err != nil {
 			return nil, err
 		}
 		apachePath := "/etc/httpd/conf.d/otono-" + safe + ".conf"

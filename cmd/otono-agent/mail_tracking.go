@@ -1,6 +1,6 @@
 package main
 
-// Delivery tracking (mail.tracking): the Postfix lines of /var/log/maillog turned into one
+// Delivery tracking (mail.tracking): the Postfix lines of the mail log (mail_logfiles.go) turned into one
 // row per message and recipient (time, sender, recipient, status, DSN, relay, reason), the
 // way a delivery report shows them. An account sees only rows whose sender or
 // recipient domain is exactly one of its domains, which the panel sends (the agent checks
@@ -10,7 +10,6 @@ import (
 	"bufio"
 	"errors"
 	"io"
-	"os"
 	"os/user"
 	"regexp"
 	"slices"
@@ -20,12 +19,6 @@ import (
 
 	"golang.org/x/sys/unix"
 )
-
-const mailLogPath = "/var/log/maillog"
-
-// shortcut: reads the last 64 MB of the current maillog only, not rotated files; read
-// maillog-* too when customers ask for more than the current rotation (a week by default).
-const mailLogTail = 64 << 20
 
 var (
 	syslogPrefixRE = regexp.MustCompile(`^([A-Z][a-z]{2} [ 0-9]\d \d\d:\d\d:\d\d) \S+ (\S+?)(?:\[\d+\])?: (.*)$`)
@@ -73,11 +66,23 @@ func mailTracking(payload map[string]any) (map[string]any, error) {
 	if len(filter) > 200 {
 		return nil, errors.New("filter too long")
 	}
-	limit := intValue(payload, "limit", 300)
-	if limit < 1 || limit > 2000 {
-		limit = 300
+	limit := intValue(payload, "limit", 100)
+	if limit < 1 || limit > 10000 {
+		limit = 100
+	}
+	now, status := time.Now(), str(payload, "status")
+	from, to := now.AddDate(0, 0, -mailLogDays), now.Add(time.Hour)
+	for key, at := range map[string]*time.Time{"from": &from, "to": &to} {
+		if text := str(payload, key); text != "" {
+			t, err := time.Parse(time.RFC3339, text)
+			if err != nil {
+				return nil, errors.New("invalid date")
+			}
+			*at = t
+		}
 	}
 	var domains []string
+	since := map[string]time.Time{}
 	scoped := payload["domains"] != nil
 	for _, d := range stringList(payload["domains"]) {
 		d = strings.ToLower(strings.TrimSpace(d))
@@ -86,8 +91,17 @@ func mailTracking(payload map[string]any) (map[string]any, error) {
 		}
 		domains = append(domains, d)
 	}
+	begun, _ := payload["since"].(map[string]any)
+	for d, text := range begun {
+		text, _ := text.(string)
+		at, err := time.Parse(time.RFC3339, text)
+		if err != nil {
+			return nil, errors.New("invalid date")
+		}
+		since[d] = at
+	}
 	if scoped && len(domains) == 0 {
-		return map[string]any{"entries": []trackEntry{}, "count": 0}, nil // an account without domains sees nothing
+		return map[string]any{"entries": []trackEntry{}, "count": 0, "counts": map[string]int{}}, nil // an account without domains sees nothing
 	}
 	username := str(payload, "username")
 	if username != "" && !usernameRE.MatchString(username) {
@@ -95,17 +109,19 @@ func mailTracking(payload map[string]any) (map[string]any, error) {
 	}
 	domainOwner, _ := payload["owners"].(map[string]any) // domain: account, for the administrator's page
 	sender := mailSender()
-	f, err := os.Open(mailLogPath)
+	mailLogMu.Lock()
+	defer mailLogMu.Unlock()
+	files := mailLogFiles(mailLogPath)
+	lines, cut, done, err := mailLogOpen(files, from, to, now, mailLogMax)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	if st, err := f.Stat(); err == nil && st.Size() > mailLogTail {
-		_, _ = f.Seek(st.Size()-mailLogTail, io.SeekStart)
-	}
-	entries := parseMailLog(f, time.Now())
-	out := []trackEntry{}
-	for _, e := range entries {
+	defer done()
+	out, counts, total := []trackEntry{}, map[string]int{}, 0
+	for _, e := range parseMailLog(lines, now) {
+		if e.Time.Before(from) || !e.Time.Before(to) {
+			continue
+		}
 		if e.uid == "0" && listForBounce(e.From) != nil {
 			e.Account, _ = domainOwner[strings.ToLower(e.From[strings.LastIndex(e.From, "@")+1:])].(string)
 		} else if e.uid == "0" && e.From != "" && !strings.HasPrefix(e.From, "root@") {
@@ -114,6 +130,10 @@ func mailTracking(payload map[string]any) (map[string]any, error) {
 			e.Account = sender(e.uid, e.handed)
 		} else {
 			e.Account = e.ownerByDomain(domainOwner)
+		}
+		domains := domains
+		if len(since) > 0 { // mail from before the domain came to this account is another customer's
+			domains = slices.DeleteFunc(slices.Clone(domains), func(d string) bool { return e.Time.Before(since[d]) })
 		}
 		own := username != "" && e.uid != "" && e.Account == username
 		if scoped && !own && !inDomains(e.From, domains) && !inDomains(e.To, domains) && !inDomains(e.Login, domains) {
@@ -126,23 +146,28 @@ func mailTracking(payload map[string]any) (map[string]any, error) {
 		if filter != "" && !strings.Contains(strings.ToLower(e.From+" "+e.To+" "+e.QueueID+" "+e.MessageID+" "+e.Status+" "+e.Login+" "+e.Account), filter) {
 			continue
 		}
-		out = append(out, e)
+		counts[e.Status]++ // of every status, for the buttons that choose one
+		total++
+		if status == "" || e.Status == status {
+			out = append(out, e)
+		}
 	}
+	matches := len(out)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
 	if len(out) > limit {
 		out = out[:limit]
 	}
-	return map[string]any{"entries": out, "count": len(out)}, nil
+	result := map[string]any{"entries": out, "count": matches, "counts": counts, "total": total, "cut": cut}
+	if oldest := mailLogStart(files, now); !oldest.IsZero() {
+		result["oldest"] = oldest
+	}
+	return result, nil
 }
 
-// ownerByDomain is the account of the mailbox that signed in, or of the sender's domain when a
-// program here sent it over SMTP. Anybody outside can write any sender: that names nobody.
+// ownerByDomain is the account of the mailbox that signed in. Anybody can write any sender: that
+// names nobody.
 func (e trackEntry) ownerByDomain(owners map[string]any) string {
-	addr := e.Login
-	if addr == "" && (strings.Contains(e.Client, "[127.0.0.1]") || strings.Contains(e.Client, "[::1]")) {
-		addr = e.From
-	}
-	name, _ := owners[strings.ToLower(addr[strings.LastIndex(addr, "@")+1:])].(string)
+	name, _ := owners[strings.ToLower(e.Login[strings.LastIndex(e.Login, "@")+1:])].(string)
 	return name
 }
 
@@ -232,6 +257,10 @@ func parseMailLog(r io.Reader, now time.Time) []trackEntry {
 			m.uid, _, _ = strings.Cut(strings.TrimPrefix(rest, "uid="), " ")
 			m.from = angle(rest, "from=")
 			m.handed = at
+		case strings.HasPrefix(rest, "warn: "):
+			if u := localSenderRE.FindStringSubmatch(rest); u != nil && !m.returned {
+				m.uid, m.handed = u[1], at // a program here, over SMTP
+			}
 		case rest == "removed":
 			if inFilter[m.messageID] == m {
 				delete(inFilter, m.messageID)
@@ -244,7 +273,7 @@ func parseMailLog(r io.Reader, now time.Time) []trackEntry {
 				m.client, m.login, m.uid, m.handed = first.client, first.login, first.uid, first.handed
 				first.refiled = append(first.refiled, m)
 			case m.returned || m.messageID == "":
-			case first != nil && first != m && m.uid == "0":
+			case first != nil && first != m && m.uid == "0" && m.client == "":
 				// The filter gave the mail back to Postfix (resubmit, handleListMessage). What it sends
 				// on for a forwarder is still the first sender's mail; a list's copies are the list's.
 				if listForBounce(m.from) == nil {

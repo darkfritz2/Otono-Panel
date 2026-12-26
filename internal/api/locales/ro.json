@@ -3676,6 +3676,9 @@
     "I have stored the fingerprint": "Am salvat amprenta",
     "Its WordPress, plugins and themes become those of the copy, also when they are older.": "WordPress, pluginurile și temele lui devin cele din copie, chiar dacă sunt mai vechi.",
     "An earlier push to it can no longer be undone.": "O publicare anterioară în el nu mai poate fi anulată.",
-    "Undo the last push? Orders, comments and other changes made to this site since then can be lost. A plugin, theme or WordPress updated since then may need the update again.": "Anulezi ultima publicare? Comenzile, comentariile și alte modificări făcute în acest site de atunci se pot pierde. Un plugin, o temă sau un WordPress actualizat de atunci poate avea nevoie din nou de actualizare."
+    "Undo the last push? Orders, comments and other changes made to this site since then can be lost. A plugin, theme or WordPress updated since then may need the update again.": "Anulezi ultima publicare? Comenzile, comentariile și alte modificări făcute în acest site de atunci se pot pierde. Un plugin, o temă sau un WordPress actualizat de atunci poate avea nevoie din nou de actualizare.",
+    "The last 7 days.": "Ultimele 7 zile.",
+    "The mail log goes back to": "Jurnalul de e-mail începe la",
+    "The log of this time is very large: only its newest part is searched. Choose fewer days to see the rest.": "Jurnalul acestei perioade este foarte mare: se caută doar în partea cea mai nouă. Alege mai puține zile ca să vezi restul."
   }
 }

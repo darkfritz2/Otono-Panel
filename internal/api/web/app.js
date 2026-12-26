@@ -4700,15 +4700,20 @@ async function renderMailTracking(content) {
   const isAccount = state.user.role === 'account';
   const q = state.trackQuery || '';
   const only = state.trackStatus || '';
-  const path = isAccount
-    ? `/api/account/mail/tracking?q=${encodeURIComponent(q)}`
-    : `/api/mail/tracking?q=${encodeURIComponent(q)}`;
-  const data = await api(path);
-  const all = data.entries || [];
+  // The days as the reader's clock has them: from the start of the first to the end of the last.
+  const [first, last] = [state.trackFrom || '', state.trackTo || ''];
+  const params = new URLSearchParams({ q, status: only, page: state.trackPage || 1 });
+  if (first) params.set('from', new Date(`${first}T00:00:00`).toISOString());
+  if (last) {
+    const end = new Date(`${last}T00:00:00`);
+    end.setDate(end.getDate() + 1);
+    params.set('to', end.toISOString());
+    if (!first) params.set('from', new Date(0).toISOString());
+  }
+  const data = await api(`${isAccount ? '/api/account/mail/tracking' : '/api/mail/tracking'}?${params}`);
+  const rows = data.entries || [];
   const everywhere = !isAccount && state.server === ALL_SERVERS;
-  const counts = {};
-  for (const e of all) counts[e.status] = (counts[e.status] || 0) + 1;
-  const rows = only ? all.filter((e) => e.status === only) : all;
+  const counts = data.counts || {};
   const statusPill = (st) =>
     `<span class="badge ${trackStatusClass[st] || 'warn'}" title="${esc(trackStatusHelp[st] || '')}">${esc(st)}</span>`;
   const chips = Object.keys(trackStatusHelp)
@@ -4726,11 +4731,15 @@ async function renderMailTracking(content) {
   );
   content.innerHTML += `<div class="card">
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-      <input id="track-q" type="search" placeholder="Address, domain, queue ID or message ID" value="${esc(q)}" style="flex:1;min-width:220px">
+      <input id="track-q" type="search" aria-label="Search" placeholder="Address, domain, queue ID or message ID" value="${esc(q)}" style="flex:1;min-width:220px">
+      <label class="small">From <input id="track-from" type="date" value="${esc(first)}" style="width:auto"></label>
+      <label class="small">To <input id="track-to" type="date" value="${esc(last)}" style="width:auto"></label>
       <button class="btn" id="track-run">Search</button>
     </div>
+    <p class="small muted">${first || last ? '' : '<span>The last 7 days.</span> '}${data.oldest ? `<span>The mail log goes back to</span> ${esc(new Date(data.oldest).toLocaleDateString())}.` : ''}</p>
+    ${data.cut ? '<p class="small">The log of this time is very large: only its newest part is searched. Choose fewer days to see the rest.</p>' : ''}
     ${data.problems?.length ? `<p class="small">Not shown, no answer: ${esc(data.problems.join('; '))}</p>` : ''}
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">${all.length ? `<button class="btn sm ${only ? '' : 'primary'}" data-track-status="">all ${fmt(all.length)}</button> ${chips}` : ''}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">${data.total ? `<button class="btn sm ${only ? '' : 'primary'}" data-track-status="">all ${fmt(data.total)}</button> ${chips}` : ''}</div>
     <div class="table-wrap" style="margin-top:10px"><table>
       <thead><tr><th>Time</th>${everywhere ? '<th>Server</th>' : ''}<th>Status</th>${isAccount ? '' : '<th>Account</th>'}<th>From</th><th>To</th><th>Result</th><th>${isAccount ? 'Server' : 'Relay / client'}</th></tr></thead>
       <tbody>${
@@ -4749,9 +4758,20 @@ async function renderMailTracking(content) {
         <td class="mono small">${esc(e.relay || e.client || '')}</td></tr>`,
           )
           .join('') || '<tr><td colspan="8" class="muted">No deliveries found.</td></tr>'
-      }</tbody></table></div></div>`;
+      }</tbody></table></div>
+    ${
+      data.pages > 1
+        ? `<div style="display:flex;gap:8px;align-items:center;margin-top:10px">
+      <button class="btn sm" data-track-page="${data.page - 1}" ${data.page > 1 ? '' : 'disabled'}>Newer</button>
+      <span class="small">Page ${fmt(data.page)} of ${fmt(data.pages)}</span>
+      <button class="btn sm" data-track-page="${data.page + 1}" ${data.page < data.pages ? '' : 'disabled'}>Older</button></div>`
+        : ''
+    }</div>`;
   const run = () => {
     state.trackQuery = document.getElementById('track-q').value.trim();
+    state.trackFrom = document.getElementById('track-from').value;
+    state.trackTo = document.getElementById('track-to').value;
+    state.trackPage = 1;
     renderPage();
   };
   document.getElementById('track-run').onclick = run;
@@ -4761,6 +4781,13 @@ async function renderMailTracking(content) {
   content.querySelectorAll('[data-track-status]').forEach((b) => {
     b.onclick = () => {
       state.trackStatus = b.dataset.trackStatus;
+      state.trackPage = 1;
+      renderPage();
+    };
+  });
+  content.querySelectorAll('[data-track-page]').forEach((b) => {
+    b.onclick = () => {
+      state.trackPage = Number(b.dataset.trackPage);
       renderPage();
     };
   });
@@ -8027,7 +8054,7 @@ async function renderCRS(content) {
           : action === 'install' || action === 'enable'
             ? ' ModSecurity then blocks attacks on the sites of every account that has no choice of its own.'
             : '';
-      if (action !== 'check' && !confirm(`${b.textContent}? Apache is reloaded.${extra}`)) return;
+      if (action !== 'check' && !confirm(`${b.textContent}? The web server is reloaded.${extra}`)) return;
       b.textContent = 'Working…';
       send({ action, confirm: true }, b, action === 'check' ? 'Checked' : 'Done');
     };

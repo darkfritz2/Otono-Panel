@@ -1274,7 +1274,10 @@ func startStack(stack string) error {
 		if err := run("enable", olsUnit); err != nil {
 			return err
 		}
-		return run("restart", olsUnit)
+		if err := run("restart", olsUnit); err != nil || !fileExists(olsWAFConf) {
+			return err
+		}
+		return olsWAFCheck(30 * time.Second)
 	}
 	if stack == "apache" {
 		if installedPackage("nginx") {

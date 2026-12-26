@@ -697,6 +697,8 @@ type olsSite struct {
 	FPMSocket string
 	// Cache is the site's "module cache" block (lscache.go); empty behind NGINX.
 	Cache string
+	// WAF is the site's ModSecurity part (olsWAFSite); empty behind NGINX.
+	WAF string
 	// PHP is the site's own PHP options (php_site.go), for lsphp; empty for the defaults.
 	PHP phpSiteOpts
 	// batch is set when several sites are applied with one reload (ols_batch.go).
@@ -762,6 +764,7 @@ func olsRender(config string, sites []olsSite) (string, error) {
 // otonotools host (phpMyAdmin and webmail through Apache) for every other name.
 func olsRenderFor(config string, sites []olsSite, stack string) (string, error) {
 	front := stack == "openlitespeed"
+	wafBlock, wafMap := olsWAFServer(front && fileExists(olsWAFConf))
 	addr, proxyHeader := olsAddr, "2"
 	if front {
 		addr, proxyHeader = "*:80", "0"
@@ -782,7 +785,7 @@ func olsRenderFor(config string, sites []olsSite, stack string) (string, error) 
 	}
 	if front {
 		const tools = "    map                      otonotools *\n"
-		listener += tools
+		listener += wafMap + tools
 		crt, key := olsSecureCert()
 		block += "listener otonoSecure {\n    address                  *:443\n    secure                   1\n" +
 			"    keyFile                  " + key + "\n    certFile                 " + crt + "\n" + secure + tools + "}\n" +
@@ -792,7 +795,7 @@ func olsRenderFor(config string, sites []olsSite, stack string) (string, error) 
 			"listener otonoWebmail {\n    address                  *:" + webmailPort + "\n    secure                   1\n" +
 			"    keyFile                  " + key + "\n    certFile                 " + crt + "\n" + tools + "}\n" +
 			"virtualhost otonotools {\n  vhRoot                  /var/www/html/\n  configFile              " + olsToolsConf + "\n" +
-			"  allowSymbolLink         0\n  enableScript           0\n  restrained              1\n}\n"
+			"  allowSymbolLink         0\n  enableScript           0\n  restrained              1\n}\n" + wafBlock
 	}
 	listener += "}"
 	block += olsEnd + "\n"
@@ -1052,8 +1055,10 @@ func olsCommitSites(probes []olsSite, undo func()) error {
 	if err != nil {
 		return err
 	}
+	undoWAF, wafChanged := func() {}, false
 	rollback := func(cause error) error {
 		undo()
+		undoWAF()
 		_ = writeKeepingOwner(olsConf, original)
 		if olsRunning() {
 			_, _ = olsReload()
@@ -1062,6 +1067,9 @@ func olsCommitSites(probes []olsSite, undo func()) error {
 	}
 	if currentStack() == "openlitespeed" {
 		if err := olsToolsVhost(); err != nil {
+			return rollback(err)
+		}
+		if wafChanged, undoWAF, err = olsWAFWrite(); err != nil {
 			return rollback(err)
 		}
 	}
@@ -1103,6 +1111,11 @@ func olsCommitSites(probes []olsSite, undo func()) error {
 			was = -1
 		}
 		if err := olsProbe(site.Domain, site.Root, was); err != nil {
+			return rollback(err)
+		}
+	}
+	if wafChanged && fileExists(olsWAFConf) {
+		if err := olsWAFCheck(15 * time.Second); err != nil {
 			return rollback(err)
 		}
 	}
@@ -1201,7 +1214,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	if site.Redirect != "" {
 		// safeRedirect (site_apply.go) keeps spaces, quotes and $ out of the target.
 		fmt.Fprintf(&b, "docRoot                   %s/\nvhDomain                  %s\n\nrewrite  {\n  enable                  1\n  autoLoadHtaccess        0\n  rules                   <<<END_rules\nRewriteRule ^ %s [R=301,L]\nEND_rules\n}\n", site.Root, site.Domain, site.Redirect)
-		b.WriteString(olsTLSBlock(site.Domain, front))
+		b.WriteString(olsTLSBlock(site.Domain, front) + site.WAF)
 		return b.String()
 	}
 	if site.AppPort > 0 {
@@ -1214,7 +1227,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 		if front {
 			b.WriteString(olsLogBlocks(site.Safe))
 		}
-		b.WriteString(olsTLSBlock(site.Domain, front) + site.Cache + appOLS(site.AppPort))
+		b.WriteString(olsTLSBlock(site.Domain, front) + site.Cache + site.WAF + appOLS(site.AppPort))
 		return b.String()
 	}
 	// .htaccess password and deny rules, translated (ols_access.go); empty blocks keep the
@@ -1254,7 +1267,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 	}
 	b.WriteString(olsTLSBlock(site.Domain, front))
 	b.WriteString(accessContexts)
-	b.WriteString(site.Cache)
+	b.WriteString(site.Cache + site.WAF)
 	// A rule of the site's .htaccess can lead another address to such a file, and nothing above is asked
 	// again. This handler has nobody behind it: the visitor gets a 503, never the source. Without a PHP
 	// version it also takes the place of the server's own PHP, which has no open_basedir.
@@ -1580,7 +1593,8 @@ func olsToolsVhost() error {
 		_ = os.Chmod(olsDefaultKey, 0600)
 		_, _ = runFor(time.Minute, "chcon", "-t", "cert_t", olsDefaultCert, olsDefaultKey)
 	}
-	conf := "docRoot                   /var/www/html/\n\n" +
+	// The engine stays off here, as under Apache: SQL and HTML mail are the normal traffic of these two.
+	conf := "docRoot                   /var/www/html/\n\n" + olsWAFSite("SecRuleEngine Off") +
 		"extprocessor otonotools-apache {\n  type                    proxy\n  address                 127.0.0.1:8008\n  maxConns                100\n  initTimeout             60\n  retryTimeout            0\n  respBuffer              0\n}\n\n" +
 		"context /phpmyadmin {\n  type                    proxy\n  handler                 otonotools-apache\n  addDefaultCharset       off\n}\n\n" +
 		"context /webmail {\n  type                    proxy\n  handler                 otonotools-apache\n  addDefaultCharset       off\n}\n\n" +

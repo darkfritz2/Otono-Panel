@@ -355,6 +355,9 @@ func ensureBoxtrapperTransport() error {
 	if err := noSuccessReports(); err != nil {
 		return err
 	}
+	if _, err := ensureLocalSenderPolicy(); err != nil {
+		return err
+	}
 	if out, err := exec.Command("postfix", "check").CombinedOutput(); err != nil {
 		return fmt.Errorf("postfix check: %s", strings.TrimSpace(string(out)))
 	}

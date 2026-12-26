@@ -456,8 +456,10 @@ func crsProbeAll(base string) error {
 // crsApacheReady: the panel's own set is written for Apache, which must run and be healthy, so
 // that a fault from before is not blamed on the rules.
 func crsApacheReady() error {
-	if s := currentStack(); s != "apache" && s != "nginx_apache" {
+	if s := currentStack(); s != "apache" && s != "nginx_apache" && s != "openlitespeed" {
 		return errors.New("this rule set needs Apache, which does not serve the sites on this web stack")
+	} else if s == "openlitespeed" && !fileExists(olsWAFModule) {
+		return errors.New("this OpenLiteSpeed has no ModSecurity module; update OpenLiteSpeed first")
 	}
 	if !fileExists(modSecurityModule) {
 		return errors.New("ModSecurity is not installed")
@@ -529,7 +531,7 @@ func crsActivate(version string) (err error) {
 	if out, err := runFor(time.Minute, "systemctl", "is-active", "httpd"); err != nil {
 		return fmt.Errorf("Apache stopped after the reload (%s)", out)
 	}
-	return nil
+	return olsWAFSync() // which leaves nothing changed when it fails
 }
 
 // crsUpdate installs the newest version of a channel; newLine moves to a newer LTS line. The

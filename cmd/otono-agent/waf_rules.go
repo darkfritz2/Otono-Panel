@@ -50,17 +50,23 @@ type wafHit struct {
 	Status  int       `json:"status"`
 	Blocked bool      `json:"blocked"`
 	Rules   []wafRule `json:"rules"`
+
+	id string // of the request, as the web server wrote it
 }
 
+var wafSeverities = []string{"EMERGENCY", "ALERT", "CRITICAL", "ERROR", "WARNING", "NOTICE", "INFO", "DEBUG"}
+
 var (
-	wafEndRE     = regexp.MustCompile(`^--([0-9a-f]{8})-Z--$`)
-	wafStartRE   = regexp.MustCompile(`^\[([^\]]{10,60})\] \S+ (\S+) \d+ `)
+	// --0a1b2c3d-Z-- from Apache, 16 digits from LiteSpeed Enterprise, ---WE4xun9z---Z-- from OpenLiteSpeed.
+	wafEndRE     = regexp.MustCompile(`^(-{2,3}[0-9A-Za-z]{8,16}-{1,3})Z--$`)
+	wafStartRE   = regexp.MustCompile(`^\[([^\]]{10,60})\] (\S+) (\S+) \d+ `)
+	wafDeniedRE  = regexp.MustCompile(`^(?:Message|ModSecurity): Access denied with code (\d{3}) `)
 	wafRequestRE = regexp.MustCompile(`^([A-Za-z_-]{1,20}) (\S+)`)
 	wafStatusRE  = regexp.MustCompile(`^HTTP/\S+ (\d{3})`)
 	// What ModSecurity itself appends to a message. It escapes quotes in the matched data but not
 	// in the name of a form field, which comes before: the last match is the real one.
 	wafMetaRE     = regexp.MustCompile(`\[file "[^"]*"\] \[line "\d+"\] \[id "(\d{1,10})"\]`)
-	wafSeverityRE = regexp.MustCompile(`\[severity "([A-Z]{1,12})"\]`)
+	wafSeverityRE = regexp.MustCompile(`\[severity "([A-Z]{1,12}|[0-7])"\]`)
 )
 
 // wafParseLog reads a serial audit log from its end, newest request first, and returns those for
@@ -70,8 +76,18 @@ var (
 // An entry is found by its last line and then its first, which carry the same random mark. Read
 // forwards, a body that a client filled with log lines could pass as an entry when the part read
 // starts in the middle of it.
+//
+// LiteSpeed Enterprise writes one entry for each rule of a request, all with the request's ID.
 func wafParseLog(raw []byte, proxied bool, max int, keep func(*wafHit) bool) (hits []wafHit, oldest string) {
 	hits = []wafHit{}
+	var request *wafHit
+	flush := func() {
+		if request != nil && keep(request) && len(hits) < max {
+			hits = append(hits, *request)
+		}
+		request = nil
+	}
+	defer flush()
 	for end := len(raw); end > 0 && len(hits) < max; {
 		i := bytes.LastIndex(raw[:end], []byte("-Z--\n"))
 		if i < 0 {
@@ -83,7 +99,7 @@ func wafParseLog(raw []byte, proxied bool, max int, keep func(*wafHit) bool) (hi
 			end = i
 			continue
 		}
-		first := "--" + string(m[1]) + "-A--\n"
+		first := string(m[1]) + "A--\n"
 		start := bytes.LastIndex(raw[:line], []byte("\n"+first)) + 1
 		if start == 0 && !bytes.HasPrefix(raw, []byte(first)) {
 			break // the part read starts inside this entry
@@ -92,18 +108,36 @@ func wafParseLog(raw []byte, proxied bool, max int, keep func(*wafHit) bool) (hi
 		if at != "" {
 			oldest = at
 		}
-		if hit != nil && keep(hit) {
-			hits = append(hits, *hit)
+		if hit != nil {
+			if request == nil || request.id != hit.id {
+				flush()
+				request = hit
+			} else {
+				request.merge(hit)
+			}
 		}
 		end = start
 	}
 	return hits, oldest
 }
 
+// merge adds an earlier entry of the same request.
+func (h *wafHit) merge(earlier *wafHit) {
+	for _, r := range h.Rules {
+		if !slices.ContainsFunc(earlier.Rules, func(e wafRule) bool { return e.ID == r.ID }) {
+			earlier.Rules = append(earlier.Rules, r)
+		}
+	}
+	h.Rules = earlier.Rules
+	if earlier.Blocked && !h.Blocked {
+		h.Blocked, h.Status = true, earlier.Status
+	}
+}
+
 // wafParseEntry returns nil when no rule matched: the log holds every refused request.
 func wafParseEntry(entry, mark string, proxied bool) (*wafHit, string) {
 	parts := map[string]string{}
-	heads := regexp.MustCompile(`(?m)^--`+mark+`-([A-Z])--\n`).FindAllStringSubmatchIndex(entry, -1)
+	heads := regexp.MustCompile(`(?m)^`+mark+`([A-Z])--\n`).FindAllStringSubmatchIndex(entry, -1)
 	for i, h := range heads {
 		end := len(entry)
 		if i+1 < len(heads) {
@@ -119,15 +153,20 @@ func wafParseEntry(entry, mark string, proxied bool) (*wafHit, string) {
 	if err != nil {
 		return nil, ""
 	}
-	hit := &wafHit{Time: at.Format(time.RFC3339), Rules: []wafRule{}}
-	if ip := net.ParseIP(m[2]); ip != nil {
+	hit := &wafHit{Time: at.Format(time.RFC3339), Rules: []wafRule{}, id: m[2]}
+	if ip := net.ParseIP(m[3]); ip != nil {
 		hit.IP = ip.String()
 	}
+	denied := 0
 	for _, line := range strings.Split(parts["H"], "\n") {
+		if m := wafDeniedRE.FindStringSubmatch(line); m != nil {
+			hit.Blocked = true
+			denied, _ = strconv.Atoi(m[1])
+		}
 		switch {
 		case strings.HasPrefix(line, "Action: Intercepted"):
 			hit.Blocked = true
-		case strings.HasPrefix(line, "Message: "):
+		case strings.HasPrefix(line, "Message: "), strings.HasPrefix(line, "ModSecurity: "):
 			all := wafMetaRE.FindAllStringSubmatchIndex(line, -1)
 			if all == nil {
 				continue
@@ -140,6 +179,9 @@ func wafParseEntry(entry, mark string, proxied bool) (*wafHit, string) {
 			rule := wafRule{ID: id, Locked: wafRuleLocked(id)}
 			if s := wafSeverityRE.FindStringSubmatch(line[meta[1]:]); s != nil {
 				rule.Severity = s[1]
+				if n := int(s[1][0] - '0'); n >= 0 && n < len(wafSeverities) { // OpenLiteSpeed writes the number
+					rule.Severity = wafSeverities[n]
+				}
 			}
 			hit.Rules = append(hit.Rules, rule)
 		}
@@ -173,6 +215,9 @@ func wafParseEntry(entry, mark string, proxied bool) (*wafHit, string) {
 	}
 	if m := wafStatusRE.FindStringSubmatch(parts["F"]); m != nil {
 		hit.Status, _ = strconv.Atoi(m[1])
+	}
+	if denied > 0 { // LiteSpeed Enterprise logs before it answers
+		hit.Status = denied
 	}
 	return hit, hit.Time
 }
@@ -232,17 +277,22 @@ func wafHits(payload map[string]any) (map[string]any, error) {
 		off[i].Message = texts[off[i].Rule]
 	}
 	result := map[string]any{"stack": stack, "hits": []wafHit{}, "off": off, "oldest": "", "note": "", "max": wafHitsMax}
+	path := wafAuditLog
 	switch {
-	case stack == "openlitespeed":
-		result["note"] = "OpenLiteSpeed runs no ModSecurity in this panel: nothing is checked or listed. Rules switched off here count again after a switch to a web stack with Apache."
-		return result, nil
 	case !fileExists(modSecurityModule):
 		result["note"] = "ModSecurity is not installed. Install it on the OWASP rule set page."
 		return result, nil
 	case stack == "lsws":
-		result["note"] = "LiteSpeed Enterprise checks requests with an engine of its own. Only what it writes to Apache's ModSecurity log is listed, so the list can be empty or incomplete."
+		result["note"] = "LiteSpeed Enterprise checks requests with an engine of its own. It leaves out some rules, mostly about uploads (docs/SECURITY_TOOLS.md)."
+	case stack == "openlitespeed":
+		path = olsWAFLog
+		if !olsWAFWanted() {
+			result["note"] = "The OWASP rules are off or not installed (OWASP rule set page): OpenLiteSpeed checks nothing."
+		} else if err := olsWAFCheck(0); err != nil {
+			result["note"] = err.Error()
+		}
 	}
-	raw, err := tailFile(wafAuditLog, wafReadMax)
+	raw, err := tailFile(path, wafReadMax)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("read the ModSecurity log: %w", err)
 	}
@@ -255,6 +305,11 @@ func wafHits(payload map[string]any) (map[string]any, error) {
 		h := &hits[i]
 		if domainRE.MatchString(h.Host) && fileExists(wafSiteConf(h.Host)) {
 			h.Site = h.Host
+		}
+		if stack == "lsws" && h.Blocked && h.Site != "" { // it says "denied" also where it only logs
+			if conf, err := os.ReadFile(wafSiteConf(h.Site)); err == nil && strings.Contains(string(conf), "SecRuleEngine DetectionOnly") {
+				h.Blocked, h.Status = false, 0
+			}
 		}
 		for j := range h.Rules {
 			r := &h.Rules[j]
@@ -303,6 +358,9 @@ func wafRuleLocked(id int) string {
 }
 
 func wafSiteConf(domain string) string {
+	if currentStack() == "openlitespeed" {
+		return olsWAFSiteConf(domain)
+	}
 	return "/etc/httpd/conf.d/otono-" + strings.ReplaceAll(domain, ".", "_") + ".conf"
 }
 
@@ -387,9 +445,6 @@ func wafOffChange(list []wafOff, action string, entry wafOff) ([]wafOff, error) 
 
 // wafRuleSwitch switches one rule off or on again. The caller holds serverToolMu.
 func wafRuleSwitch(payload map[string]any) (map[string]any, error) {
-	if currentStack() == "openlitespeed" {
-		return nil, errors.New("OpenLiteSpeed runs no ModSecurity in this panel, so there is no rule to switch")
-	}
 	if !fileExists(modSecurityModule) {
 		return nil, errors.New("ModSecurity is not installed")
 	}
@@ -411,14 +466,18 @@ func wafRuleSwitch(payload map[string]any) (map[string]any, error) {
 	if entry.Site != "" {
 		path = wafSiteConf(entry.Site)
 	}
+	ols := currentStack() == "openlitespeed"
 	old, err := os.ReadFile(path)
 	if err != nil && (entry.Site != "" && action == "off" || !os.IsNotExist(err)) {
 		return nil, fmt.Errorf("read the web config: %w", err)
 	}
 	if entry.Site != "" {
 		var ok bool
-		if text, ok = wafOffSiteConf(string(old), after, entry.Site); !ok && action == "off" {
-			return nil, errors.New("this site is a redirect or suspended and has no firewall rules of its own")
+		if text, ok = wafOffSiteConf(string(old), after, entry.Site); ols {
+			text, ok = olsWAFSiteOff(string(old), after, entry.Site)
+		}
+		if !ok && action == "off" {
+			return nil, errors.New("this site has no firewall rules of its own: it is a redirect, suspended, or its firewall is off")
 		}
 	}
 	// The list first: if the agent stops in between, the next site.apply writes what it says.
@@ -426,7 +485,11 @@ func wafRuleSwitch(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	if text != string(old) {
-		if err := wafPutConf(path, old, text); err != nil {
+		put := func() error { return wafPutConf(path, old, text) }
+		if ols && entry.Site != "" {
+			put = func() error { return olsWAFSiteSwitch(after, entry.Site) }
+		}
+		if err := put(); err != nil {
 			if werr := wafOffWrite(before); werr != nil {
 				err = fmt.Errorf("%w; the list of rules could not be put back: %v", err, werr)
 			}
@@ -471,7 +534,7 @@ func wafPutConf(path string, old []byte, text string) (err error) {
 	if out, err := runFor(time.Minute, "systemctl", "is-active", httpdUnit()); err != nil {
 		return fmt.Errorf("the web server stopped after the reload (%s)", out)
 	}
-	return nil
+	return olsWAFSync()
 }
 
 // wafOffForget drops the entries of a removed site: a later owner of the name starts with all rules.

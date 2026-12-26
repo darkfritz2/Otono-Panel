@@ -58,11 +58,18 @@ func wafLoadedFiles() []wafRuleFile {
 			list = append(list, wafRuleFile{f, v})
 		}
 	}
-	add("ModSecurity", "/etc/httpd/conf.d/mod_security.conf")
+	ols := currentStack() == "openlitespeed"
+	if !ols {
+		add("ModSecurity", "/etc/httpd/conf.d/mod_security.conf")
+	}
 	if version := crsReadState().Version; version != "" && fileExists(crsInclude) {
 		add("Otono Panel", crsInclude)
 		add("OWASP "+version, crsBase+"/custom/*.conf")
 		add("OWASP "+version, crsBase+"/"+version+"/rules/*.conf")
+	}
+	if ols { // waf_ols.go hands on the panel's files only
+		add(wafOwnVendor, wafOwnConf)
+		return list
 	}
 	add("Other", crsDir+"/activated_rules/*.conf")
 	add("Local files", crsDir+"/local_rules/*.conf")
@@ -203,9 +210,6 @@ func wafNextOwn(rules []wafRuleEntry) int {
 
 // wafRulesList is the waf.rules op: one page of the rules, or with id one rule and its text.
 func wafRulesList(payload map[string]any) (map[string]any, error) {
-	if currentStack() == "openlitespeed" {
-		return map[string]any{"note": "OpenLiteSpeed runs no ModSecurity in this panel, so no rule is loaded.", "rules": []wafRuleEntry{}, "vendors": []string{}, "total": 0, "page": 1, "pages": 1}, nil
-	}
 	if !fileExists(modSecurityModule) {
 		return map[string]any{"note": "ModSecurity is not installed. Install it on the OWASP rule set page.", "rules": []wafRuleEntry{}, "vendors": []string{}, "total": 0, "page": 1, "pages": 1}, nil
 	}
@@ -424,8 +428,8 @@ func wafOwnRender(list []wafOwn) string {
 // wafOwnRule is the waf.own op: save (with old = the number it replaces, 0 for a new rule) or
 // delete. The caller holds serverToolMu.
 func wafOwnRule(payload map[string]any) (map[string]any, error) {
-	if currentStack() == "openlitespeed" {
-		return nil, errors.New("OpenLiteSpeed runs no ModSecurity in this panel, so there is no place for a rule")
+	if currentStack() == "openlitespeed" && !olsWAFWanted() {
+		return nil, errors.New("OpenLiteSpeed reads your own rules only while the OWASP rules are on; enable those first")
 	}
 	if !fileExists(modSecurityModule) {
 		return nil, errors.New("ModSecurity is not installed")

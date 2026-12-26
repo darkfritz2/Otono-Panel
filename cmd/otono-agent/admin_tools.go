@@ -322,6 +322,9 @@ func crsRename(enable bool) (undo func(), err error) {
 // crsMove switches the package's rules on or off, then checks Apache's config; on a bad
 // config it moves them back.
 func crsMove(enable bool) error {
+	if enable && currentStack() == "openlitespeed" {
+		return errors.New("OpenLiteSpeed does not read the distribution's rule set; update the rules first")
+	}
 	undo, err := crsRename(enable)
 	if err != nil {
 		return err
@@ -340,6 +343,9 @@ func crsMove(enable bool) error {
 // crsRulesOn: Apache loads the OWASP rules, the package's or the panel's own. Files only, so that no
 // slow rpm can read as "off".
 func crsRulesOn() bool {
+	if currentStack() == "openlitespeed" {
+		return olsWAFWanted() && crsOwnStatus() != nil
+	}
 	if fileExists(crsSetup) {
 		return true
 	}
@@ -358,7 +364,7 @@ func crsStatus() map[string]any {
 	if err != nil {
 		return map[string]any{"installed": false, "source": "", "version": "", "enabled": false, "activeFiles": 0}
 	}
-	return map[string]any{"installed": true, "source": "package", "version": version, "enabled": fileExists(crsSetup), "activeFiles": len(crsFiles(false))}
+	return map[string]any{"installed": true, "source": "package", "version": version, "enabled": crsRulesOn(), "activeFiles": len(crsFiles(false))}
 }
 
 // wafCRS installs, updates, enables or disables the OWASP Core Rule Set and returns its status.
@@ -379,6 +385,9 @@ func wafCRS(payload map[string]any) (map[string]any, error) {
 		status["latest"], status["newLine"] = latest, newLine
 		return status, nil
 	}
+	// Not while a stack switch writes and tests the same files; it takes the two locks in this order.
+	webStackMu.RLock()
+	defer webStackMu.RUnlock()
 	serverToolMu.Lock()
 	defer serverToolMu.Unlock()
 	source := crsStatus()["source"]

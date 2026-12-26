@@ -17,7 +17,7 @@ import (
 
 // wafEntry is one made-up entry in the shape ModSecurity 2.9 writes.
 func wafEntry(mark, ip, request, headers, body, status, h string) string {
-	return "--" + mark + "-A--\n[20/Dec/2026:19:12:25.123456 +0200] aUbVmAbCdEfGh " + ip + " 51514 203.0.113.9 443\n" +
+	return "--" + mark + "-A--\n[20/Dec/2026:19:12:25.123456 +0200] aUbVm" + mark + " " + ip + " 51514 203.0.113.9 443\n" +
 		"--" + mark + "-B--\n" + request + "\n" + headers + "\n" +
 		"--" + mark + "-C--\n" + body + "\n" +
 		"--" + mark + "-F--\nHTTP/1.1 " + status + "\nContent-Type: text/html\n\n" +

@@ -72,3 +72,23 @@ func TestAppGate(t *testing.T) {
 		}
 	}
 }
+
+// NGINX with Apache behind it: no way to the app that ModSecurity does not see.
+func TestAppNginxApache(t *testing.T) {
+	out := appNginxApache(nginxApacheSite("80", "app.test", ""), 31001)
+	check, socket, found := strings.Cut(out, "location @otono_websocket {")
+	if !found || strings.Contains(check, "31001") || !strings.HasPrefix(strings.TrimSpace(socket), "auth_request /otono-websocket-check;") {
+		t.Errorf("the app can be reached around Apache:\n%s", out)
+	}
+	for _, want := range []string{"        internal;\n        proxy_pass http://127.0.0.1:8008$request_uri;", "location / {\n        set $otono_app", "location ~ /\\.(?!well-known) { deny all; }"} {
+		if strings.Count(out, want) != 1 {
+			t.Errorf("%q must occur once in\n%s", want, out)
+		}
+	}
+	w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil)
+	r.Header.Set(appGateCheck, "1")
+	appGateHandler(func(*http.Request) map[string]string { return map[string]string{"OTONO_APP_PORT": "31001"} }).ServeHTTP(w, r)
+	if w.Code != http.StatusNoContent {
+		t.Errorf("the check of a WebSocket: %d", w.Code)
+	}
+}

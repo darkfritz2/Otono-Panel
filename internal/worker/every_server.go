@@ -500,7 +500,7 @@ func (w *Worker) likeTheOthers(j *job, n settingsNode) {
 			j.log.agentLines([]string{"Country database: " + err.Error()}, -1)
 		}
 	}
-	if on, _ := w.Store.Setting(store.CommonCRSKey, false).(bool); on && !strings.HasPrefix(n.stack, "openlitespeed") {
+	if on, _ := w.Store.Setting(store.CommonCRSKey, false).(bool); on {
 		channel, _ := w.Store.Setting("waf.crs.channel", "").(string)
 		if _, err := w.Agent.Call(n.endpoint, "waf.crs", map[string]any{"action": "install", "channel": channel}); err != nil {
 			j.log.agentLines([]string{"ModSecurity and its rules: " + err.Error()}, -1)

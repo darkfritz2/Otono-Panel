@@ -363,7 +363,7 @@ type crsServer struct {
 
 // crsServers asks every server for accounts, or the one of ?node=, for an action on the rule set,
 // all at once. The answer is the first server's status with all of them in "servers"; it fails
-// only when no server did it. OpenLiteSpeed has no ModSecurity and is left out.
+// only when no server did it.
 func (s *Server) crsServers(w http.ResponseWriter, r *http.Request, action string) (map[string]any, bool) {
 	targets, ok := s.accountServers(w, r)
 	if !ok {
@@ -378,10 +378,6 @@ func (s *Server) crsServers(w http.ResponseWriter, r *http.Request, action strin
 	var wait sync.WaitGroup
 	for i, target := range targets {
 		list[i] = crsServer{Name: target.Name, Label: target.Label}
-		if target.Stack == "openlitespeed" {
-			list[i].Problem = "OpenLiteSpeed has no ModSecurity"
-			continue
-		}
 		if slices.Contains(off, target.ID) {
 			list[i].Problem = "turned off for this server alone: choose it above the page to change it"
 			continue

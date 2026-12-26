@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // mailQueue lists the Postfix queue (GET) or acts on messages (POST). Admin only.
@@ -133,7 +134,10 @@ func (s *Server) mailTracking(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	filter := strings.TrimSpace(r.URL.Query().Get("q"))
+	ask, page, ok := trackingQuestion(w, r)
+	if !ok {
+		return
+	}
 	rows, err := s.Store.DB.Query(`SELECT a.domain,a.username FROM accounts a WHERE a.status<>'terminated' UNION SELECT m.domain,a.username FROM mail_domains m JOIN accounts a ON a.id=m.account_id WHERE a.status<>'terminated'`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
@@ -153,34 +157,102 @@ func (s *Server) mailTracking(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	payload := map[string]any{"filter": filter, "owners": owners, "limit": trackingRows}
+	ask["owners"] = owners
 	if all {
-		s.mailTrackingAll(w, payload)
+		s.mailTrackingAll(w, ask, page)
 		return
 	}
-	result, err := s.Agent.Call(server.endpoint, "mail.tracking", payload)
+	s.mailTrackingOne(w, server.endpoint, ask, page)
+}
+
+const (
+	trackingRows  = 100 // on a page
+	trackingPages = 100
+)
+
+// trackingQuestion reads what the page asks for. A server returns its newest rows up to the end of the
+// page: only so can the rows of several servers be put in order.
+func trackingQuestion(w http.ResponseWriter, r *http.Request) (ask map[string]any, page int, ok bool) {
+	q := r.URL.Query()
+	page = 1
+	if v := q.Get("page"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > trackingPages {
+			writeError(w, 400, "invalid_page", "The page must be 1 to "+strconv.Itoa(trackingPages)+". Choose a shorter time for older mail.")
+			return nil, 0, false
+		}
+		page = n
+	}
+	ask = map[string]any{"filter": strings.TrimSpace(q.Get("q")), "status": q.Get("status"), "limit": page * trackingRows}
+	for _, key := range []string{"from", "to"} {
+		if v := q.Get(key); v != "" {
+			at, err := time.Parse(time.RFC3339, v)
+			if err != nil {
+				writeError(w, 400, "invalid_date", "from and to are dates like 2026-12-24T00:00:00Z")
+				return nil, 0, false
+			}
+			ask[key] = at.Format(time.RFC3339)
+		}
+	}
+	return ask, page, true
+}
+
+// trackingPage is the part of rows, newest first, that stands on a page.
+func trackingPage[T any](rows []T, page int) []T {
+	from := min((page-1)*trackingRows, len(rows))
+	return rows[from:min(from+trackingRows, len(rows))]
+}
+
+func trackingPagesOf(count int) int {
+	return min(max(1, (count+trackingRows-1)/trackingRows), trackingPages)
+}
+
+func (s *Server) mailTrackingOne(w http.ResponseWriter, endpoint string, ask map[string]any, page int) {
+	result, err := s.Agent.Call(endpoint, "mail.tracking", ask)
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return
 	}
+	rows, _ := result["entries"].([]any)
+	count, _ := result["count"].(float64)
+	result["entries"], result["page"], result["pages"] = trackingPage(rows, page), page, trackingPagesOf(int(count))
 	writeJSON(w, 200, result)
 }
 
-const trackingRows = 500
-
 // mailTrackingAll merges the newest rows of every server and names the server in each.
-func (s *Server) mailTrackingAll(w http.ResponseWriter, payload map[string]any) {
-	servers, problems, ok := s.everyServer(w, "mail.tracking", payload)
+func (s *Server) mailTrackingAll(w http.ResponseWriter, ask map[string]any, page int) {
+	servers, problems, ok := s.everyServer(w, "mail.tracking", ask)
 	if !ok {
 		return
 	}
-	entries := []map[string]any{}
+	entries, counts, count, total, cut, oldest := []map[string]any{}, map[string]int{}, 0, 0, false, ""
 	for _, server := range servers {
 		entries = append(entries, ofServer(server, "entries")...)
+		n, _ := server.result["count"].(float64)
+		t, _ := server.result["total"].(float64)
+		count, total = count+int(n), total+int(t)
+		by, _ := server.result["counts"].(map[string]any)
+		for status, v := range by {
+			n, _ := v.(float64)
+			counts[status] += int(n)
+		}
+		less, _ := server.result["cut"].(bool)
+		cut = cut || less
+		// The latest start: from there on every server's log is complete.
+		if from, _ := server.result["oldest"].(string); laterTime(from, oldest) {
+			oldest = from
+		}
 	}
 	newestFirst(entries)
-	entries = entries[:min(len(entries), trackingRows)]
-	writeJSON(w, 200, map[string]any{"entries": entries, "count": len(entries), "problems": problems})
+	writeJSON(w, 200, map[string]any{"entries": trackingPage(entries, page), "count": count, "counts": counts, "total": total, "cut": cut,
+		"oldest": oldest, "page": page, "pages": trackingPagesOf(count), "problems": problems})
+}
+
+// laterTime compares two RFC 3339 times of servers that may write other time zones.
+func laterTime(a, b string) bool {
+	x, err := time.Parse(time.RFC3339, a)
+	y, _ := time.Parse(time.RFC3339, b)
+	return err == nil && x.After(y)
 }
 
 // accountMailTracking shows the deliveries whose sender or recipient domain is exactly one
@@ -192,16 +264,23 @@ func (s *Server) accountMailTracking(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.Store.DB.Query(`SELECT domain FROM accounts WHERE id=? UNION SELECT domain FROM mail_domains WHERE account_id=?`, accountID, accountID)
+	rows, err := s.Store.DB.Query(`SELECT domain,created_at FROM accounts WHERE id=? UNION ALL SELECT domain,created_at FROM mail_domains WHERE account_id=?`, accountID, accountID)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	domains := []string{}
+	domains, since := []string{}, map[string]string{}
 	for rows.Next() {
 		var d string
-		if rows.Scan(&d) == nil && d != "" {
-			domains = append(domains, strings.ToLower(d))
+		var at time.Time
+		if rows.Scan(&d, &at) == nil && d != "" {
+			// The later of the two: the main domain can change to one that was another customer's.
+			if d = strings.ToLower(d); since[d] == "" {
+				domains = append(domains, d)
+				since[d] = at.Format(time.RFC3339)
+			} else if text := at.Format(time.RFC3339); laterTime(text, since[d]) {
+				since[d] = text
+			}
 		}
 	}
 	rows.Close()
@@ -214,13 +293,12 @@ func (s *Server) accountMailTracking(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	filter := strings.TrimSpace(r.URL.Query().Get("q"))
-	result, err := s.Agent.Call(endpoint, "mail.tracking", map[string]any{"filter": filter, "domains": domains, "username": username, "limit": 300})
-	if err != nil {
-		writeError(w, 502, "agent_error", err.Error())
+	ask, page, ok := trackingQuestion(w, r)
+	if !ok {
 		return
 	}
-	writeJSON(w, 200, result)
+	ask["domains"], ask["since"], ask["username"] = domains, since, username
+	s.mailTrackingOne(w, endpoint, ask, page)
 }
 
 // webmailURL is Roundcube's address. The server's catch-all HTTPS host serves /webmail/

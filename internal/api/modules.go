@@ -65,9 +65,6 @@ func forgetWAFStatus() {
 // ModSecurity rule set is installed and on there. A failed status call counts as on (logged): the
 // page then shows its own errors.
 func (s *Server) wafOff(nodeID int64) string {
-	if s.nodeStack(nodeID) == "openlitespeed" {
-		return "This server runs OpenLiteSpeed, on which the panel has no ModSecurity, so the WAF switch has no effect."
-	}
 	wafStatus.Lock()
 	known, ok := wafStatus.servers[nodeID]
 	wafStatus.Unlock()

@@ -358,14 +358,16 @@ func sendLimitHandle(conn net.Conn) {
 	}
 }
 
-// policyAction: the port serves the send limit and, under their own contexts, the country check
-// and greylisting.
+// policyAction: the port serves the send limit and, under their own contexts, the country check,
+// greylisting and the sender of local mail.
 func policyAction(fields map[string]string) string {
 	switch fields["policy_context"] {
 	case "country":
 		return mailCountryAction(fields, mailCountryLoad(), mailCountryDB.Lookup)
 	case "greylist":
 		return greylistDecide(greylists, fields, time.Now().UTC())
+	case "local":
+		return localSenderAction(fields)
 	}
 	return sendLimitAction(fields, sendLimitConfig(), time.Now())
 }

@@ -1,0 +1,111 @@
+package main
+
+// Which program on this server sent a mail over SMTP without signing in (127.0.0.1:25). Such a mail can
+// name any sender, so its address proves nothing. Postfix asks this policy service at DATA, while the
+// program's connection is still open: the kernel knows whose socket that is. The answer only writes a
+// line into the mail log, which delivery tracking reads (mail_tracking.go); it never refuses mail.
+
+import (
+	"encoding/hex"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+const localSenderPolicy = "check_policy_service { inet:" + sendLimitAddr + ", policy_context=local, timeout=5s, default_action=DUNNO }"
+
+// localSenderRE reads the line Postfix writes for the answer:
+// "warn: DATA from localhost[127.0.0.1]: otono-uid=1001; from=<a@b> ...".
+var localSenderRE = regexp.MustCompile(`^warn: (?:DATA|BDAT) from \S+: otono-uid=(\d{1,10});`)
+
+func localSenderAction(f map[string]string) string {
+	client := net.ParseIP(f["client_address"])
+	if f["protocol_state"] != "DATA" && f["protocol_state"] != "BDAT" || f["sasl_username"] != "" || client == nil || !ownAddress(client) {
+		return "DUNNO"
+	}
+	for _, table := range []string{"/proc/net/tcp", "/proc/net/tcp6"} { // tcp6 also holds IPv4 of a dual-stack program
+		raw, _ := os.ReadFile(table)
+		if uid, ok := socketUser(string(raw), client, atoiOr(f["client_port"]), net.ParseIP(f["server_address"]), atoiOr(f["server_port"])); ok {
+			return fmt.Sprintf("WARN otono-uid=%d", uid)
+		}
+	}
+	return "DUNNO"
+}
+
+// ownAddress: the client is this server itself.
+func ownAddress(ip net.IP) bool {
+	if ip.IsLoopback() {
+		return true
+	}
+	list, _ := net.InterfaceAddrs()
+	for _, a := range list {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// socketUser finds the owner of the open connection ip:port -> server:to in /proc/net/tcp(6).
+func socketUser(table string, ip net.IP, port int, server net.IP, to int) (uid int, ok bool) {
+	for _, line := range strings.Split(table, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 8 || f[3] != "01" { // ESTABLISHED
+			continue
+		}
+		local, localPort := procAddress(f[1])
+		if remote, remotePort := procAddress(f[2]); port == 0 || localPort != port || remotePort != to || !local.Equal(ip) || !remote.Equal(server) {
+			continue
+		}
+		uid, err := strconv.Atoi(f[7])
+		return uid, err == nil
+	}
+	return 0, false
+}
+
+// procAddress reads "0100007F:0019": 32-bit groups in the machine's (little-endian) order, and the port.
+func procAddress(s string) (net.IP, int) {
+	addr, port, _ := strings.Cut(s, ":")
+	raw, err := hex.DecodeString(addr)
+	n, perr := strconv.ParseUint(port, 16, 16)
+	if err != nil || perr != nil || len(raw)%4 != 0 {
+		return nil, 0
+	}
+	for i := 0; i < len(raw); i += 4 {
+		raw[i], raw[i+1], raw[i+2], raw[i+3] = raw[i+3], raw[i+2], raw[i+1], raw[i]
+	}
+	return net.IP(raw), int(n)
+}
+
+// ensureLocalSenderPolicy adds the question to Postfix, before the administrator's own checks.
+// shortcut: no smtpChecksMu here, as in smtpRestrictionsEnsured; no save writes this parameter.
+func ensureLocalSenderPolicy() (changed bool, err error) {
+	cur, err := postconfValue("smtpd_data_restrictions")
+	if err != nil || strings.Contains(cur, "policy_context=local") {
+		return false, err
+	}
+	next := strings.TrimRight(localSenderPolicy+", "+cur, ", ")
+	if out, err := exec.Command("postconf", "-e", "smtpd_data_restrictions="+next).CombinedOutput(); err != nil {
+		return false, fmt.Errorf("smtpd_data_restrictions: %s", lastLines(string(out), 2))
+	}
+	return true, nil
+}
+
+// upgradeLocalSenderPolicy (agent start) adds it on servers set up before it existed.
+func upgradeLocalSenderPolicy() {
+	if cur, err := postconfValue("content_filter"); err != nil || !strings.Contains(cur, "otono-boxtrapper") {
+		return // no mail server of the panel
+	}
+	changed, err := ensureLocalSenderPolicy()
+	if err == nil && changed {
+		err = reloadPostfix()
+	}
+	if err != nil {
+		log.Printf("mail: sender of local mail: %v", err)
+	}
+}

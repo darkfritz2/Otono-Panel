@@ -2,7 +2,7 @@ package main
 
 // A Node.js, Python or Ruby app on one of its account's domains: the site sends every request to
 // the app's port on 127.0.0.1, except Let's Encrypt's check, which stays in the document root.
-// NGINX and OpenLiteSpeed proxy to the app themselves. Apache's HTTP proxy modules are unloaded
+// OpenLiteSpeed proxies to the app itself, and so does NGINX for a site without Apache. Apache's HTTP proxy modules are unloaded
 // (docs/WEB_SERVER.md: an .htaccess could use them), so Apache hands the request over FastCGI to a
 // small gateway, this binary as "otono-agent app-gate", which runs as its own unprivileged user.
 //
@@ -67,6 +67,52 @@ func appNginx(config string, port int) string {
 `, port)
 	return strings.Replace(config, "    location / {", app+"    location ^~ "+acmePrefix+" {\n        location ~ \""+phpSourceFiles(false)+"\" { deny all; }\n       ", 1)
 }
+
+// appNginxApache is for a site of the NGINX and Apache web stack: requests go through Apache and its
+// gateway, so ModSecurity checks them. A WebSocket cannot (the gateway speaks FastCGI): NGINX connects it
+// to the app after Apache has checked its opening request, which the gateway answers with a 204.
+func appNginxApache(config string, port int) string {
+	config = strings.Replace(config, "    location / {\n", `    location / {
+        set $otono_app "$request_method $http_upgrade";
+        if ($otono_app ~* "^GET websocket$") { return 418; }
+        error_page 418 = @otono_websocket;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+`, 1)
+	return strings.Replace(config, "    location ~ /\\.(?!well-known)", fmt.Sprintf(`    location = /otono-websocket-check {
+        internal;
+        proxy_pass http://127.0.0.1:8008$request_uri;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header %s 1;
+    }
+    location @otono_websocket {
+        auth_request /otono-websocket-check;
+        proxy_pass http://127.0.0.1:%d;
+        proxy_pass_request_body off;
+        proxy_http_version 1.1;
+        proxy_set_header Content-Length "";
+        proxy_set_header Upgrade websocket;
+        proxy_set_header Connection upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_read_timeout 300s;
+    }
+    location ~ /\.(?!well-known)`, appGateCheck, port), 1)
+}
+
+// appGateCheck marks a request that only asks whether ModSecurity lets it through. A visitor who
+// sends it gets the empty answer.
+const appGateCheck = "X-Otono-Check"
 
 // appApache are the lines of an Apache site that sends everything to the gateway. ProxyPass at
 // this level answers before any folder or .htaccess is looked at.
@@ -169,6 +215,10 @@ func appGateHandler(env func(*http.Request) map[string]string) http.Handler {
 		port, _ := strconv.Atoi(name)
 		if !appGatePortRE.MatchString(name) || port < appPortMin || port > appPortMax {
 			http.Error(w, "Not found", http.StatusNotFound)
+			return
+		}
+		if r.Header.Get(appGateCheck) != "" {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		// RequestURI as the client sent it: the URL rebuilt from CGI variables may be decoded.
