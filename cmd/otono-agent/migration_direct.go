@@ -308,6 +308,13 @@ func (s *directSource) copyHome(payload map[string]any, sizes directSizes, usern
 	})
 }
 
+// directDump is the command that writes a database on the cPanel server. Without --hex-blob, which
+// doubles binary data: a file of 9 MB in a row would pass the 16 MB that MariaDB takes in one statement
+// by default. mysqldump itself stops at 24 MB for a row unless it is told more.
+func directDump(db string) string {
+	return "mysqldump --single-transaction --quick --routines --triggers --events --no-tablespaces --default-character-set=utf8mb4 --max-allowed-packet=1G " + db
+}
+
 // importDatabase pipes one database from the cPanel server into the local one of that name.
 func (s *directSource) importDatabase(payload map[string]any, db string) error {
 	if !databaseIdent(db) {
@@ -317,7 +324,7 @@ func (s *directSource) importDatabase(payload map[string]any, db string) error {
 	jobPercent(payload, 65)
 	clock := clockOf(payload)
 	counter := newStepWriter(payload, clock, "copying the database "+db, 0, 0, 0)
-	return s.watched(clock, workQuiet, counter, "mysqldump --single-transaction --quick --routines --triggers --events --hex-blob --no-tablespaces --default-character-set=utf8mb4 "+db,
+	return s.watched(clock, workQuiet, counter, directDump(db),
 		func(r io.Reader) error { return importSQL(clock, db, db, newSQLLineCheck(r)) }, "-C")
 }
 

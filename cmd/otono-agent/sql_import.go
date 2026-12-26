@@ -115,7 +115,11 @@ func (s *dbServer) importSQL(clock *copyClock, database, name string, dump io.Re
 	cmd := exec.Command("mariadb", s.defaultsArg(defaultsPath), "--binary-mode", "--sandbox", "--local-infile=0", "--max-allowed-packet=1G", database)
 	cmd.Stdin, cmd.WaitDelay = dump, 5*time.Second
 	if out, err := copyCmdOutput(clock, workQuiet, cmd); err != nil {
-		return fmt.Errorf("import %s: %s", name, strings.TrimSpace(clientError(string(out))+" "+err.Error()))
+		what := strings.TrimSpace(clientError(string(out)) + " " + err.Error())
+		if strings.Contains(what, "ERROR 2006 ") || strings.Contains(what, "ERROR 1153 ") { // the server hangs up on a statement that is too large
+			what += "; when the server did not restart meanwhile, a row is larger than its max_allowed_packet: raise that and try again"
+		}
+		return fmt.Errorf("import %s: %s", name, what)
 	}
 	return nil
 }
