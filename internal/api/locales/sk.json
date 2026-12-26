@@ -4079,6 +4079,13 @@
     "Copy on": "Kópia na",
     "What to change": "Čo zmeniť",
     "The old copy is being deleted": "Stará kópia sa maže",
-    "Delete the copy": "Zmazať kópiu"
+    "Delete the copy": "Zmazať kópiu",
+    "Internal address only": "Iba interná adresa",
+    "Public address": "Verejná adresa",
+    "Public IP address": "Verejná IP adresa",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Adresa, ktorú používajú návštevníci. Líši sa od tej, ku ktorej sa pripája panel, keď je server za routerom (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP adresa, na ktorej sa návštevníci dostanú na tento server. Dostanú ju nové účty a DNS zóny. Panel sa k serveru pripája naďalej ako doteraz.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "Návštevníci sa na tento server nedostanú na adrese, ktorú pozná panel. Stlačte Verejná adresa a zadajte tú, ktorú používajú oni; nové účty ju potom dostanú.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "Účty, ktoré na ňom už sú, si vo svojich DNS záznamoch ponechajú starú adresu. Novú im dajte pomocou Zmeniť IP na stránke Účty."
   }
 }

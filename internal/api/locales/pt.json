@@ -4079,6 +4079,13 @@
     "Copy on": "Cópia em",
     "What to change": "O que alterar",
     "The old copy is being deleted": "A cópia antiga está a ser eliminada",
-    "Delete the copy": "Eliminar a cópia"
+    "Delete the copy": "Eliminar a cópia",
+    "Internal address only": "Apenas endereço interno",
+    "Public address": "Endereço público",
+    "Public IP address": "Endereço IP público",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "O endereço que os visitantes usam. É diferente daquele a que o painel se liga quando o servidor está atrás de um router (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "O endereço IP através do qual os visitantes chegam a este servidor. As contas novas e as zonas DNS novas recebem-no. O painel continua a ligar-se ao servidor como antes.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "Os visitantes não conseguem chegar a este servidor no endereço que o painel conhece. Prima Endereço público e introduza o que eles usam; a partir daí, as contas novas recebem-no.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "As contas que já estão nele mantêm o endereço antigo nos seus registos DNS. Atribua-lhes o novo com Alterar IP na página Contas."
   }
 }

@@ -4079,6 +4079,13 @@
     "Copy on": "Копието е на",
     "What to change": "Какво да се промени",
     "The old copy is being deleted": "Старото копие се изтрива",
-    "Delete the copy": "Изтрий копието"
+    "Delete the copy": "Изтрий копието",
+    "Internal address only": "Само вътрешен адрес",
+    "Public address": "Публичен адрес",
+    "Public IP address": "Публичен IP адрес",
+    "The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).": "Адресът, който използват посетителите. Различен е от този, към който се свързва панелът, когато сървърът е зад маршрутизатор (NAT).",
+    "The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.": "IP адресът, на който посетителите достигат този сървър. Новите акаунти и DNS зони го получават. Панелът продължава да се свързва със сървъра както досега.",
+    "Visitors cannot reach this server at the address the panel knows. Press Public address and enter the one they use; new accounts then get it.": "Посетителите не могат да достигнат този сървър на адреса, който панелът знае. Натиснете „Публичен адрес“ и въведете този, който те използват; след това новите акаунти го получават.",
+    "The accounts that are on it keep the old address in their DNS records. Give them the new one with Change IP on the Accounts page.": "Акаунтите, които вече са на него, запазват стария адрес в своите DNS записи. Дайте им новия с „Смени IP“ на страницата „Акаунти“."
   }
 }
