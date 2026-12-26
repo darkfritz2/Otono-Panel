@@ -29,7 +29,8 @@ export async function databaseServers(content, ui) {
       '<button class="btn primary" id="dbs-add">Add server</button>',
     ) +
     `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Address</th><th>Administrator</th><th>Connection</th><th>Databases</th><th></th><th></th></tr></thead><tbody><tr><td><strong>This server</strong></td><td class="mono small">localhost</td><td></td><td></td><td></td><td>${own ? '<span class="badge">new databases</span>' : ''}</td><td>${own ? '' : '<button class="btn sm" data-dbs-default="0">Use for new databases</button>'}</td></tr>${rows}</tbody></table></div>
-    <p class="small muted">Databases that exist stay where they are. These work on this server only: the Remote MySQL switch and the database part of the Monitor. The version below is the one of the server chosen above.</p>` +
+    <p class="small muted">Databases that exist stay where they are until you move them below. These work on this server only: the Remote MySQL switch and the database part of the Monitor. The version below is the one of the server chosen above.</p>` +
+    card('Move a database', '<div id="dbm-form"></div><div id="dbm-lists"></div>') +
     card('MariaDB version', '<div id="mdb-version"><p class="small muted">Reading the package list…</p></div>');
 
   const each = (key, fn) =>
@@ -92,6 +93,165 @@ export async function databaseServers(content, ui) {
   document.getElementById('dbs-add').onclick = () => form();
   each('edit', async (id) => form(items.find((s) => String(s.id) === id)));
   versionCard(content.querySelector('#mdb-version'), ui);
+  moveCard(content.querySelector('#dbm-form'), content.querySelector('#dbm-lists'), ui, items);
+}
+
+// moveCard moves a database to another server and lists the copies that moves left behind. The form
+// is drawn once; only the lists are read again while a move runs, so nothing typed is lost.
+async function moveCard(form, lists, ui, servers) {
+  const { esc } = ui;
+  let d;
+  try {
+    d = await ui.api('/api/server/database-moves');
+  } catch (e) {
+    if (form.isConnected) form.innerHTML = `<p class="small">${esc(e.message)}</p>`;
+    return;
+  }
+  if (!form.isConnected) return;
+  const serverName = (id, node) =>
+    id
+      ? (servers.find((s) => s.id === id) || { name: `server ${id}` }).name
+      : node
+        ? `the account's own server (${node})`
+        : "the account's own server";
+  moveLists(lists, ui, d, serverName);
+  if (!servers.length) {
+    form.innerHTML = '<p class="small muted">Add a database server first.</p>';
+    return;
+  }
+  if (!d.databases.length) {
+    form.innerHTML = '<p class="small muted">There are no customer databases to move.</p>';
+    return;
+  }
+  form.innerHTML = `<p class="small muted">While it is copied, sites can read the database but not save anything. The old copy stays where it was, closed, until you delete it here. The panel changes the address in the settings of WordPress sites; for other apps it tells you what to change.</p>
+    <div class="grid cols-2"><div class="field"><label for="dbm-q">Search</label><input id="dbm-q" type="search" placeholder="Database or account"></div>
+    <div class="field"><label for="dbm-name">Database</label><select id="dbm-name">${d.databases.map((x) => `<option value="${esc(x.name)}">${esc(x.name)} (${esc(x.account)}, on ${esc(serverName(x.serverId, x.node))})</option>`).join('')}</select></div>
+    <div class="field"><label for="dbm-to">Move to</label><select id="dbm-to"></select></div></div>
+    <p><button class="btn" id="dbm-check">Check this move</button></p><div id="dbm-plan" aria-live="polite"></div>`;
+  const get = (id) => form.querySelector(`#${id}`);
+  const name = get('dbm-name');
+  const to = get('dbm-to');
+  const plan = get('dbm-plan');
+  const targets = () => {
+    const x = d.databases.find((v) => v.name === name.value);
+    // Between two other servers the way is over the account's own.
+    to.innerHTML = x.serverId
+      ? `<option value="0">${esc(serverName(0, x.node))}</option>`
+      : servers.map((s) => `<option value="${Number(s.id)}">${esc(s.name)} (${esc(s.host)})</option>`).join('');
+    plan.innerHTML = '';
+  };
+  const pick = (v) => {
+    name.value = v;
+    targets();
+  };
+  ui.selectSearch('dbm-q', 'dbm-name', pick);
+  // Never a database that the search hides.
+  get('dbm-q').addEventListener('input', () => {
+    const first = [...name.options].find((o) => !o.hidden);
+    if (first && name.selectedOptions[0]?.hidden) pick(first.value);
+  });
+  name.onchange = targets;
+  to.onchange = () => (plan.innerHTML = '');
+  targets();
+  get('dbm-check').onclick = async (event) => {
+    const button = event.target;
+    const move = { name: name.value, serverId: Number(to.value) };
+    const target = to.selectedOptions[0].textContent;
+    const current = () => name.value === move.name && Number(to.value) === move.serverId;
+    const list = (items) => `<ul class="small">${items.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`;
+    button.disabled = true;
+    plan.innerHTML = '<p class="small muted">Checking both servers…</p>';
+    try {
+      const r = await ui.api('/api/server/database-moves/check', body('POST', move));
+      if (!current()) return;
+      const version = (v) => esc(String(v).split('-')[0]);
+      plan.innerHTML =
+        `<p>${esc(r.tables)} tables, ${size(r.size)}, MariaDB ${version(r.from)} to ${version(r.to)}.</p>` +
+        (r.problems.length
+          ? `<p><span class="badge danger">cannot be moved</span></p>${list(r.problems)}`
+          : `${r.sites.length ? `<p class="small">The panel changes these WordPress sites:</p>${list(r.sites)}` : ''}
+            ${r.files.length ? `<p class="small"><strong>These files name the database, and the panel does not change them.</strong> Change the host from ${esc(r.oldHost)} to ${esc(r.host)} there right after the move:</p>${list(r.files)}` : ''}
+            <p class="small">Any other program that uses this database needs the host <span class="mono">${esc(r.host)}</span> after the move. Name, user and password stay.</p>`) +
+        (r.notes.length ? list(r.notes) : '') +
+        (r.problems.length ? '' : '<p><button class="btn primary" id="dbm-go">Move the database</button></p>');
+      const go = get('dbm-go');
+      if (go)
+        go.onclick = () =>
+          ui.openModal(
+            `Move ${move.name}`,
+            `To ${target}. Sites cannot save anything in this database until the move is over. If a step fails, the database stays in use where it is.`,
+            ui.field('confirm', `Type ${move.name} to confirm`, ''),
+            async (v) => {
+              await ui.api('/api/server/database-moves', body('POST', { ...move, confirm: v.confirm.trim() }));
+              ui.toast('The move is queued');
+              plan.innerHTML = '';
+              refreshMoves(lists, ui, serverName);
+            },
+            'Move',
+          );
+    } catch (e) {
+      if (current()) plan.innerHTML = `<p class="small">${esc(e.message)}</p>`;
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
+async function refreshMoves(lists, ui, serverName) {
+  try {
+    const d = await ui.api('/api/server/database-moves');
+    if (!lists.isConnected) return;
+    // A move that ended changes the servers' counts and the choices above.
+    if (!moveLists(lists, ui, d, serverName)) ui.renderSoon(0);
+  } catch (e) {
+    ui.toast(e.message);
+    clearTimeout(lists.refreshTimer);
+    lists.refreshTimer = setTimeout(() => lists.isConnected && refreshMoves(lists, ui, serverName), 15000);
+  }
+}
+
+// moveLists draws the moves and the old copies; true while one is waiting or running.
+function moveLists(lists, ui, d, serverName) {
+  const { esc } = ui;
+  const open = (j) => ['queued', 'running'].includes(j.status);
+  const state = { completed: 'ok', failed: 'danger' };
+  const text = (t) => esc(t).replaceAll('\n', '<br>');
+  lists.innerHTML =
+    (d.jobs.length
+      ? `<h3>Moves of the last 7 days</h3><div class="table-wrap"><table><thead><tr><th>Database</th><th></th><th>Status</th><th>Started</th></tr></thead><tbody>${d.jobs
+          .map(
+            (j) =>
+              `<tr><td class="mono small">${esc(j.name)}</td><td class="small">${j.clean ? 'delete the old copy on' : 'to'} ${esc(serverName(j.serverId))}</td><td><span class="badge ${state[j.status] || 'warn'}">${esc(j.status)}</span>${j.message ? `<details ${j.status === 'failed' ? 'open' : ''}><summary class="small">Details</summary><p class="small">${text(j.message)}</p></details>` : ''}</td><td class="small">${esc(new Date(j.createdAt).toLocaleString())}</td></tr>`,
+          )
+          .join('')}</tbody></table></div>`
+      : '') +
+    (d.copies.length
+      ? `<h3>Old copies</h3><p class="small muted">Nobody can use them, and what is saved now is not in them. Delete one when everything works with the new place. A database cannot go back while its old copy is there.</p><div class="table-wrap"><table><thead><tr><th>Database</th><th>Account</th><th>Copy on</th><th>Moved</th><th></th></tr></thead><tbody>${d.copies
+          .map(
+            (c) =>
+              `<tr><td class="mono small">${esc(c.name)}${c.note ? `<details><summary class="small">What to change</summary><p class="small">${text(c.note)}</p></details>` : ''}</td><td>${esc(c.account)}</td><td class="small">${esc(serverName(c.serverId, c.node))}</td><td class="small">${esc(new Date(c.movedAt).toLocaleString())}</td><td><button class="btn sm danger" data-dbm-delete="${Number(c.id)}">Delete the old copy</button></td></tr>`,
+          )
+          .join('')}</tbody></table></div>`
+      : '');
+  lists.querySelectorAll('[data-dbm-delete]').forEach((b) => {
+    const c = d.copies.find((x) => String(x.id) === b.dataset.dbmDelete);
+    b.onclick = () =>
+      ui.openModal(
+        `Delete the old copy of ${c.name}`,
+        `The copy on ${serverName(c.serverId, c.node)} from before the move is deleted for good. The database in use stays.`,
+        ui.field('confirm', `Type ${c.name} to confirm`, ''),
+        async (v) => {
+          await ui.api(`/api/server/database-copies/${Number(c.id)}`, body('DELETE', { confirm: v.confirm.trim() }));
+          ui.toast('The old copy is being deleted');
+          refreshMoves(lists, ui, serverName);
+        },
+        'Delete the copy',
+      );
+  });
+  const busy = d.jobs.some(open);
+  clearTimeout(lists.refreshTimer); // one refresh chain
+  if (busy) lists.refreshTimer = setTimeout(() => lists.isConnected && refreshMoves(lists, ui, serverName), 5000);
+  return busy;
 }
 
 const outcome = {

@@ -114,13 +114,18 @@ func (s *Server) databaseServer(w http.ResponseWriter, r *http.Request) {
 	// An app removed with its database leaves its entry until the next look at the agent's list.
 	_, _ = worker.SyncDatabaseServers(s.Store, s.Agent)
 	var name string
-	var used int
-	if err := s.Store.DB.QueryRow("SELECT name,(SELECT COUNT(*) FROM database_locations WHERE server_id=s.id) FROM database_servers s WHERE id=?", id).Scan(&name, &used); err != nil {
+	var used, copies, moves int
+	if err := s.Store.DB.QueryRow(`SELECT name,(SELECT COUNT(*) FROM database_locations WHERE server_id=s.id),(SELECT COUNT(*) FROM database_old_copies WHERE server_id=s.id),
+		(SELECT COUNT(*) FROM jobs WHERE type='database.move' AND status IN ('queued','running') AND JSON_VALUE(payload,'$.serverId')=s.id) FROM database_servers s WHERE id=?`, id).Scan(&name, &used, &copies, &moves); err != nil {
 		writeError(w, 404, "not_found", "Database server not found")
 		return
 	}
 	if used > 0 {
-		writeError(w, 409, "conflict", strconv.Itoa(used)+" database(s) are on this server: delete them first")
+		writeError(w, 409, "conflict", strconv.Itoa(used)+" database(s) are on this server: move or delete them first")
+		return
+	}
+	if copies > 0 || moves > 0 {
+		writeError(w, 409, "conflict", "Old copies of moved databases are on this server, or a database is being moved to it: delete the copies or wait for the move first")
 		return
 	}
 	// Inside a transaction: when the agent still knows databases there, the row stays.
@@ -165,12 +170,12 @@ func (s *Server) saveDatabaseServer(w http.ResponseWriter, r *http.Request, id i
 	if id != 0 {
 		var host string
 		var port, used int
-		if err := s.Store.DB.QueryRow("SELECT host,port,(SELECT COUNT(*) FROM database_locations WHERE server_id=s.id) FROM database_servers s WHERE id=?", id).Scan(&host, &port, &used); err != nil {
+		if err := s.Store.DB.QueryRow("SELECT host,port,(SELECT COUNT(*) FROM database_locations WHERE server_id=s.id)+(SELECT COUNT(*) FROM database_old_copies WHERE server_id=s.id)+(SELECT COUNT(*) FROM jobs WHERE type='database.move' AND status IN ('queued','running') AND JSON_VALUE(payload,'$.serverId')=s.id) FROM database_servers s WHERE id=?", id).Scan(&host, &port, &used); err != nil {
 			writeError(w, 404, "not_found", "Database server not found")
 			return
 		}
 		if used > 0 && (host != body.Host || port != body.Port) {
-			writeError(w, 409, "conflict", "The address stays while databases are on the server: sites have it in their settings")
+			writeError(w, 409, "conflict", "The address stays while databases are on the server or move there: sites have it in their settings")
 			return
 		}
 	}
@@ -279,7 +284,7 @@ func (s *Server) restoreDatabaseServers(before [][]any) error {
 		}
 	}
 	marks := strings.TrimSuffix(strings.Repeat("?,", len(keep)), ",")
-	if _, err := tx.Exec("DELETE FROM database_servers WHERE id NOT IN ("+marks+") AND id NOT IN (SELECT server_id FROM database_locations)", keep...); err != nil {
+	if _, err := tx.Exec("DELETE FROM database_servers WHERE id NOT IN ("+marks+") AND id NOT IN (SELECT server_id FROM database_locations) AND id NOT IN (SELECT server_id FROM database_old_copies)", keep...); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

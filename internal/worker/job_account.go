@@ -879,5 +879,21 @@ func (w *Worker) accountServices(accountID int64) (items []accountService, errs 
 	} else {
 		listFailed(err)
 	}
+	// After the databases: a user goes with the last of its rights.
+	if rows, err := w.Store.DB.Query("SELECT id,name,server_id FROM database_old_copies WHERE account_id=?", accountID); err == nil {
+		for rows.Next() {
+			var id, server int64
+			var name string
+			if err := rows.Scan(&id, &name, &server); err != nil {
+				listFailed(err)
+				continue
+			}
+			items = append(items, accountService{id, "database.move.clean", map[string]any{"name": name, "serverId": server}, "DELETE FROM database_old_copies WHERE id=?"})
+		}
+		listFailed(rows.Err())
+		rows.Close()
+	} else {
+		listFailed(err)
+	}
 	return items, errs
 }

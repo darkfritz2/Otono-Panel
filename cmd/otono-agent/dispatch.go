@@ -38,6 +38,11 @@ func dispatch(req request) (map[string]any, error) {
 		webStackMu.RLock()
 		defer webStackMu.RUnlock()
 	}
+	endDBOp, err := beginDBOp(req.Op, req.Payload)
+	if err != nil {
+		return nil, err
+	}
+	defer endDBOp()
 	if err := offsiteOnly(req.Op, req.Payload); err != nil {
 		return nil, err
 	}
@@ -400,6 +405,12 @@ func dispatch(req request) (map[string]any, error) {
 		return databaseUser(req.Payload)
 	case "database.rename":
 		return databaseRename(req.Payload)
+	case "database.move": // db_move.go
+		return databaseMove(req.Payload)
+	case "database.move.check":
+		return databaseMoveCheck(req.Payload)
+	case "database.move.clean":
+		return databaseMoveClean(req.Payload)
 	case "database.repair":
 		return databaseRepair(req.Payload)
 	case "server.logs": // server_logs.go

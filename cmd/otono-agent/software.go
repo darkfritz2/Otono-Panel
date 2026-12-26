@@ -63,9 +63,21 @@ func ensureTool(binary string, packages ...string) error {
 // group included, and pipes held by children do not keep it waiting.
 func userRun(username, home string, timeout time.Duration, stdin string, env []string, args ...string) (string, error) {
 	// The user controls what these commands print (wp-cli runs wp-config.php): keep 1 MB.
-	out := &cappedBuffer{limit: 1 << 20}
-	err := userRunIO(username, home, timeout, env, strings.NewReader(stdin), out, out, args...)
-	return out.String(), err
+	for try := 0; ; try++ {
+		out := &cappedBuffer{limit: 1 << 20}
+		err := userRunIO(username, home, timeout, env, strings.NewReader(stdin), out, out, args...)
+		if err == nil || try == 10 || !scopeRefused(out.String()) {
+			return out.String(), err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// scopeRefused: systemd did not start the command at all, because the user's slice was just being
+// stopped after the command before it. The next try starts it again.
+func scopeRefused(out string) bool {
+	line, _, _ := strings.Cut(out, "\n")
+	return strings.HasPrefix(line, "Failed to start transient scope unit: Transaction for otono-sw-") && strings.Contains(line, "is destructive")
 }
 
 // userRunIO is userRun with streams: stdin, stdout and stderr are the caller's (an archive

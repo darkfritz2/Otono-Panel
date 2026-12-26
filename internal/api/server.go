@@ -737,6 +737,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/server/database-servers/{id}", s.databaseServer)
 	mux.HandleFunc("DELETE /api/server/database-servers/{id}", s.databaseServer)
 	mux.HandleFunc("POST /api/server/database-servers/{id}/test", s.testDatabaseServer)
+	mux.HandleFunc("GET /api/server/database-moves", s.databaseMoves) // database_moves.go
+	mux.HandleFunc("POST /api/server/database-moves", s.moveDatabase)
+	mux.HandleFunc("POST /api/server/database-moves/check", s.checkDatabaseMove)
+	mux.HandleFunc("DELETE /api/server/database-copies/{id}", s.deleteDatabaseCopy)
 	mux.HandleFunc("GET /api/server/mariadb-upgrade", s.mariadbUpgrade)
 	mux.HandleFunc("POST /api/server/mariadb-upgrade", s.mariadbUpgrade)
 	mux.HandleFunc("DELETE /api/server/mariadb-upgrade/copies", s.mariadbUpgradeClean)

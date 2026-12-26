@@ -169,6 +169,7 @@ func main() {
 			retryLiftedQuotas()
 		}
 	}()
+	go settleMoves() // a move of a database to another server, the same (db_move.go)
 	go undoRenames() // a database rename cut off by a crash (database_users.go)
 	// The gateway runs this program too: after an update it must not stay on the old one.
 	go func() { _, _ = runFor(time.Minute, "systemctl", "try-restart", appGateUnit) }()

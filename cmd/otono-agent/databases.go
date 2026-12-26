@@ -129,6 +129,9 @@ func databaseDelete(payload map[string]any) (map[string]any, error) {
 		return map[string]any{"name": name, "engine": "postgres", "deleted": true}, nil
 	}
 	s, err := serverOf(name)
+	if errors.Is(err, errOnlyOldCopy) { // the job ran again: the database is gone, its old copy is not this one's
+		return map[string]any{"name": name, "engine": "mariadb", "deleted": true}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +179,25 @@ func databaseDelete(payload map[string]any) (map[string]any, error) {
 	if !shared {
 		if err := rememberDBUser(s, username, false); err != nil {
 			return nil, err
+		}
+	}
+	// A move leaves the user on the other server, without rights when its old copy is there.
+	for _, at := range servers {
+		if !kept && at.id() != s.id() {
+			drop := ""
+			for _, host := range append([]string{at.userHost()}, databaseRemoteHosts(payload)...) {
+				drop += fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s';\n", username, host)
+			}
+			if _, err := at.script("", drop); err != nil {
+				return nil, err
+			}
+			if left, err := at.hasUser(username); err != nil {
+				return nil, err
+			} else if !left {
+				if err := rememberDBUser(at, username, false); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	if err := forgetDatabase(name); err != nil {
