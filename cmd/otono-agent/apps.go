@@ -232,15 +232,13 @@ func removeAccountApps(username string) {
 		if err != nil || !strings.Contains(string(raw), "\nUser="+username+"\n") {
 			continue
 		}
-		_ = exec.Command("systemctl", "disable", "--now", strings.TrimSuffix(filepath.Base(path), ".service")).Run()
+		unit := strings.TrimSuffix(filepath.Base(path), ".service")
+		_ = exec.Command("systemctl", "disable", "--now", unit).Run()
+		clearFailed(unit)
 		if os.Remove(path) == nil {
 			removed = true
 			closeAppPort(string(raw))
 			removeContainerFiles(string(raw))
-			if m := containerUIDRE.FindStringSubmatch(string(raw)); m != nil {
-				uid, _ := strconv.Atoi(m[1])
-				removeContainerRun(uid)
-			}
 		}
 	}
 	if removed {

@@ -33,9 +33,8 @@ func TestContainerImportLive(t *testing.T) {
 		t.Fatal("admin sign-in", status)
 	}
 	const path = "/api/account/containers"
-	if err := l.s.Store.SetSetting("containers.enabled", true); err != nil {
-		t.Fatal(err)
-	}
+	l.exec("UPDATE nodes SET containers=1")
+	defer l.exec("UPDATE nodes SET containers=0")
 	l.exec("DELETE FROM feature_items WHERE feature_key='containers'")
 	l.exec("INSERT INTO feature_items(list_id,feature_key,enabled) SELECT id,'containers',1 FROM feature_lists WHERE global_disabled=0")
 	l.exec("DELETE FROM container_limits")

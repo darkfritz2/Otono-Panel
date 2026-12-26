@@ -84,7 +84,7 @@ func TestContainerRestoreLive(t *testing.T) {
 	if notes := w.restoreContainers(account, saved); len(notes) != 1 || count("SELECT COUNT(*) FROM app_containers") != 0 {
 		t.Error("restored while containers are off", notes)
 	}
-	_ = st.SetSetting("containers.enabled", true)
+	exec("UPDATE nodes SET containers=1")
 	exec("INSERT INTO feature_items(list_id,feature_key,enabled) SELECT id,'containers',1 FROM feature_lists ON DUPLICATE KEY UPDATE enabled=1")
 	exec("UPDATE feature_lists SET global_disabled=0")
 	exec("UPDATE packages SET feature_list_id=(SELECT MIN(id) FROM feature_lists)") // no list: containers are off

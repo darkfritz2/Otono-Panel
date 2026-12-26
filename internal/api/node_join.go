@@ -429,7 +429,7 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	var before string
 	_ = s.Store.DB.QueryRow("SELECT address FROM nodes WHERE id=? AND role=?", node.id, store.DNSRole).Scan(&before)
 	res, err = s.Store.DB.Exec(`UPDATE nodes SET agent_ca=?,agent_client_cert=?,agent_client_key=?,cert_fingerprint=?,cert_expires_at=?,
-		endpoint=?,hostname=?,address=?,status='unknown',replaced_by=NULL,join_step='Certificate issued; waiting for the server to answer' WHERE id=? AND join_token_hash=?`,
+		endpoint=?,hostname=?,address=?,status='unknown',replaced_by=NULL,containers=0,join_step='Certificate issued; waiting for the server to answer' WHERE id=? AND join_token_hash=?`,
 		ca, clientCert, security.SealNodeKey(clientKey), fingerprint, expires.UTC(), nodeEndpoint, hostname, address, node.id, node.token)
 	if err != nil {
 		fail(500, "internal_error", err.Error())
