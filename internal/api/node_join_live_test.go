@@ -182,6 +182,33 @@ func TestLiveNodeJoin(t *testing.T) {
 	}
 	admin.want(200, "PATCH", path, map[string]any{"name": name})
 
+	// Behind NAT visitors use another address. The panel goes on connecting to the one it joined from.
+	for _, bad := range []string{"10.0.0.7", "100.64.0.1", "127.0.0.1", "node2.example", "8.8.4.4:80", "8.8.4.4'"} {
+		admin.want(400, "PATCH", path, map[string]any{"address": bad})
+	}
+	script.want(403, "PATCH", path, map[string]any{"address": "8.8.4.4"})
+	admin.want(409, "PATCH", "/api/nodes/"+local, map[string]any{"address": "8.8.4.4"})
+	l.exec("UPDATE nodes SET hostname=address WHERE id=?", id)
+	admin.want(200, "PATCH", path, map[string]any{"address": "8.8.4.4"})
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND address='8.8.4.4' AND hostname='8.8.4.4' AND endpoint=? AND name=?", id, endpoint, name) != 1 {
+		t.Error("the public address was not kept, or something else changed")
+	}
+	if l.count("SELECT COUNT(*) FROM audit_logs WHERE action='node.update' AND target_id=? AND metadata LIKE '%8.8.4.4%'", id) == 0 {
+		t.Error("no audit entry with the new address")
+	}
+	l.exec("INSERT INTO nodes(name,role,endpoint,address,status,is_local) VALUES ('zz-taken','edge','tls://198.51.100.99:7443','8.8.8.8','online',0)")
+	admin.want(409, "PATCH", path, map[string]any{"address": "8.8.8.8"})
+	admin.want(409, "PATCH", path, map[string]any{"address": "198.51.100.99"})
+	l.exec("DELETE FROM nodes WHERE name='zz-taken'")
+
+	// The Jobs page names the server.
+	job := l.count("SELECT COALESCE(MAX(id),0)+1000 FROM jobs")
+	l.exec("INSERT INTO jobs(id,type,status,payload) VALUES (?,'node.webmail','completed',JSON_OBJECT('nodeId',?))", job, id)
+	if out := admin.want(200, "GET", "/api/jobs", nil); out["servers"].(float64) < 2 || out["items"].([]any)[0].(map[string]any)["server"] != name {
+		t.Errorf("the newest job is not on %s: %v", name, out["items"].([]any)[0])
+	}
+	l.exec("DELETE FROM jobs WHERE id=?", job)
+
 	// A server with accounts does not join again; an hour later the token is over.
 	accountID, _ := l.account("zzjoin")
 	l.exec("UPDATE accounts SET node_id=? WHERE id=?", id, accountID)
@@ -211,6 +238,14 @@ func TestLiveNodeJoin(t *testing.T) {
 		t.Error("the refused machine used the command up")
 	}
 	l.exec("UPDATE accounts SET node_id=(SELECT id FROM nodes WHERE is_local=1) WHERE id=?", accountID)
+	// Without accounts, from another internal address: behind the same router, so the public address stays.
+	l.exec("UPDATE nodes SET address='8.8.4.4' WHERE id=?", id)
+	late.ip = "10.0.0.9"
+	late.want(200, "POST", "/join/csr", map[string]any{"csr": "request"})
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND address='8.8.4.4' AND endpoint='tls://10.0.0.9:7443'", id) != 1 {
+		t.Error("the public address was lost with the new internal one")
+	}
+	l.exec("UPDATE nodes SET address='198.51.100.7',hostname='198.51.100.7',endpoint='tls://198.51.100.7:7443',joined_at=NULL WHERE id=?", id)
 
 	// The same machine joins under a new command (it was installed again): it takes the
 	// place of its old entry, so that one endpoint has one set of keys.
@@ -246,14 +281,17 @@ func TestLiveNodeJoin(t *testing.T) {
 		t.Error("a refused request removed the machine's old entry")
 	}
 	agent.took("", "")
+	// The public address that was set for this machine stays (NAT).
+	l.exec("UPDATE nodes SET address='8.8.4.4' WHERE id=?", id)
 	// A host name that does not point at the server is not taken over.
 	again2.want(200, "POST", "/join/csr", map[string]any{"csr": "request", "hostname": "panel.example"})
 	if agent.took("node.forget", `"name":"node-`) != 1 {
 		t.Error("the old entry's keys were not removed")
 	}
-	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND hostname='198.51.100.7'", secondID) != 1 {
-		t.Error("a host name that points elsewhere was stored")
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND hostname='8.8.4.4' AND address='8.8.4.4'", secondID) != 1 {
+		t.Error("a host name that points elsewhere was stored, or the public address was lost")
 	}
+	l.exec("UPDATE nodes SET hostname='198.51.100.7',address='198.51.100.7' WHERE id=?", secondID)
 	if l.count("SELECT COUNT(*) FROM nodes WHERE endpoint='tls://198.51.100.7:7443'") != 1 || l.count("SELECT COUNT(*) FROM nodes WHERE id=?", id) != 0 {
 		t.Error("two entries for one machine")
 	}

@@ -179,7 +179,7 @@ func (s *Server) createAccountFrom(w http.ResponseWriter, r *http.Request, body 
 			// internal network) is no address for DNS: the administrator names the public one.
 			joined, _ := netip.ParseAddr(node.Address)
 			if !joined.IsValid() || joined.IsPrivate() || joined.IsLoopback() || joined.IsLinkLocalUnicast() {
-				writeError(w, 400, "validation_failed", "The panel knows the server "+node.Name+" by an internal address only ("+node.Address+"): give the account's public IP address")
+				writeError(w, 400, "validation_failed", "The panel knows the server "+node.Name+" by an internal address only ("+node.Address+"): give the account's public IP address, or set the server's own under Servers")
 				return 0, false
 			}
 			body.IPAddress = node.Address
@@ -772,6 +772,7 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 		var lastSeen, certExpires sql.NullTime
 		if rows.Scan(&n.ID, &n.Name, &n.Hostname, &n.Role, &n.Endpoint, &n.Fingerprint, &n.Status, &local, &lastSeen, &n.Address, &n.NewAccounts, &n.JoinStep, &certExpires, &n.Accounts, &n.ReplacedBy) == nil {
 			n.IsLocal = local != 0
+			n.InternalAddress = !n.IsLocal && n.Address != "" && !publicIP(net.ParseIP(n.Address))
 			// Kept until the server answers: "the panel cannot reach port 7443" is the
 			// likeliest way a join ends, and it ends after the certificate.
 			if n.Status == "online" || n.IsLocal {
@@ -876,7 +877,8 @@ func (s *Server) nodeNameFree(w http.ResponseWriter, id int64, name string) bool
 
 // updateNode: PATCH /api/nodes/{id}. The panel's own server keeps its role: the installer sets it.
 // What is left out stays. Jobs carry passwords to that address, so it changes only
-// before a server has joined or holds accounts, and only from a panel session.
+// before a server has joined or holds accounts, and only from a panel session. address is the one visitors
+// use, for DNS records and links: the panel goes on connecting to the endpoint.
 func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -890,10 +892,10 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &n) {
 		return
 	}
-	var name, hostname, role, endpoint, fingerprint string
-	var inUse bool
-	if err := s.Store.DB.QueryRow(`SELECT name,hostname,role,endpoint,fingerprint,is_local=1 OR joined_at IS NOT NULL OR EXISTS(SELECT 1 FROM accounts WHERE node_id=nodes.id)
-		FROM nodes WHERE id=?`, id).Scan(&name, &hostname, &role, &endpoint, &fingerprint, &inUse); err != nil {
+	var name, hostname, role, endpoint, fingerprint, address string
+	var inUse, local bool
+	if err := s.Store.DB.QueryRow(`SELECT name,hostname,role,endpoint,fingerprint,address,is_local=1,is_local=1 OR joined_at IS NOT NULL OR EXISTS(SELECT 1 FROM accounts WHERE node_id=nodes.id)
+		FROM nodes WHERE id=?`, id).Scan(&name, &hostname, &role, &endpoint, &fingerprint, &address, &local, &inUse); err != nil {
 		writeError(w, 404, "not_found", "Server not found")
 		return
 	}
@@ -929,6 +931,15 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	newAddress := ""
+	if n.Address != "" && n.Address != address {
+		if newAddress, ok = s.nodeAddressFree(w, r, id, local, endpoint, n.Address); !ok {
+			return
+		}
+		if n.Hostname == address { // a server without a name goes by its address
+			n.Hostname = newAddress
+		}
+	}
 	// What is installed there decides whether a server is for DNS only.
 	if n.Role == store.DNSRole {
 		n.Role = "edge"
@@ -941,11 +952,51 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		// Not over what a server that joins just now has written.
 		_, err = s.Store.DB.Exec("UPDATE nodes SET endpoint=?,fingerprint=? WHERE id=? AND endpoint=? AND joined_at IS NULL", n.Endpoint, n.Fingerprint, id, endpoint)
 	}
+	if err == nil && newAddress != "" {
+		if _, err = s.Store.DB.Exec("UPDATE nodes SET address=? WHERE id=? AND endpoint=?", newAddress, id, endpoint); err == nil {
+			if role == store.DNSRole {
+				err = s.replacePlannedDNS(address, newAddress)
+			}
+			auditNote(r, "address", newAddress)
+			go func() { // the servers copy each other's DNS zones by these addresses
+				if err := s.syncDNSCluster(); err != nil {
+					log.Printf("DNS copies after a server's new address: %v", err)
+				}
+			}()
+		}
+	}
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// nodeAddressFree checks the public address an administrator gives another server, one behind NAT or
+// one that joined over a private network. It returns the address as the records are to have it.
+func (s *Server) nodeAddressFree(w http.ResponseWriter, r *http.Request, id int64, local bool, endpoint, text string) (string, bool) {
+	if sessionFrom(r) == nil { // new accounts and sign-on links lead there
+		writeError(w, 403, "forbidden", "Sign in to the panel for this")
+		return "", false
+	}
+	if local || !strings.HasPrefix(endpoint, "tls://") {
+		writeError(w, 409, "conflict", "This is for another server that has joined. The panel's own address is under Server configuration")
+		return "", false
+	}
+	ip := net.ParseIP(strings.TrimSpace(text))
+	if ip == nil || !publicIP(ip) {
+		writeError(w, 400, "validation_failed", "Enter the public IP address under which visitors reach this server")
+		return "", false
+	}
+	if refused := s.addressElsewhere(chosenServer{id: id}, ip.String()); refused != nil {
+		refused.write(w)
+		return "", false
+	}
+	if refused := s.addressOnServer(chosenServer{id: id}, []string{ip.String()}); refused != nil {
+		refused.write(w)
+		return "", false
+	}
+	return ip.String(), true
 }
 
 // deleteNode: DELETE /api/nodes/{id}. The local node stays. ?lost=1 with {password}: the server is
@@ -1873,7 +1924,8 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query(`SELECT id,type,status,COALESCE(error,''),created_at,started_at,finished_at FROM jobs ORDER BY id DESC LIMIT 200`)
+	rows, err := s.Store.DB.Query(`SELECT j.id,j.type,j.status,COALESCE(j.error,''),j.created_at,j.started_at,j.finished_at,COALESCE(n.name,'') FROM
+		(SELECT id,type,status,error,created_at,started_at,finished_at,COALESCE(node_id,` + worker.JobServerSQL("q.payload") + `) server FROM jobs q ORDER BY id DESC LIMIT 200) j LEFT JOIN nodes n ON n.id=j.server ORDER BY j.id DESC`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -1883,7 +1935,7 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var j store.Job
 		var started, finished sql.NullTime
-		if rows.Scan(&j.ID, &j.Type, &j.Status, &j.Error, &j.CreatedAt, &started, &finished) == nil {
+		if rows.Scan(&j.ID, &j.Type, &j.Status, &j.Error, &j.CreatedAt, &started, &finished, &j.Server) == nil {
 			if started.Valid {
 				j.StartedAt = &started.Time
 			}
@@ -1893,7 +1945,9 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 			items = append(items, j)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"items": items})
+	var servers int
+	_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes").Scan(&servers)
+	writeJSON(w, 200, map[string]any{"items": items, "servers": servers})
 }
 
 // retryableJobs: see store.RetryableJobs.

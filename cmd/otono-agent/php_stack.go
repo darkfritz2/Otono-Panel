@@ -1329,7 +1329,7 @@ func olsVhostConf(site olsSite, rt *phprt.Runtime) string {
 		if !front {
 			fmt.Fprintf(&b, "RewriteCond %%{HTTP:X-Otono-Proxy} !^%s$\nRewriteRule .* - [F,L]\n", site.ProxySecret)
 		}
-		b.WriteString("RewriteCond %{REQUEST_URI} /\\.(?!well-known/)\nRewriteRule .* - [F,L]\nRewriteCond %{REQUEST_URI} ^/\\.well-known/acme-challenge/.*\\.(php[0-9]?|phtml|phar|pht)$ [NC]\nRewriteRule .* - [F,L]\nEND_rules\n}\n\n")
+		b.WriteString("RewriteCond %{REQUEST_URI} /\\.(?!well-known/)\nRewriteRule .* - [F,L]\nRewriteCond %{REQUEST_URI} ^/\\.well-known/acme-challenge/.*\\.(php[0-9]?|phtml|phar|pht)$ [NC]\nRewriteRule .* - [F,L]\n" + appOLSRule(site.AppPort) + "END_rules\n}\n\n")
 		if front {
 			b.WriteString(olsLogBlocks(site.Safe))
 		}

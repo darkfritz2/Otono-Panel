@@ -40,6 +40,31 @@ func JobAccountSQL(col string) string {
 		(SELECT account_id FROM git_deployments WHERE id=` + v("deploymentId") + `))`
 }
 
+// JobServerSQL is the id of the server a job's payload is about, or NULL: one that the payload names (0 is the
+// panel's own), else the one its account is on now. col is a trusted column name.
+func JobServerSQL(col string) string {
+	v := func(key string) string { return "JSON_VALUE(" + col + ",'$." + key + "')" }
+	account := `COALESCE(` + JobAccountSQL(col) + `,
+		(SELECT account_id FROM certificates WHERE id=` + v("certificateId") + `),
+		(SELECT account_id FROM ftp_accounts WHERE id=` + v("ftpId") + `),
+		(SELECT account_id FROM sites WHERE id=` + v("siteIds[0]") + `))`
+	return `COALESCE((SELECT MIN(id) FROM nodes WHERE id=` + v("nodeId") + ` OR ` + v("nodeId") + `='0' AND is_local=1),
+		(SELECT node_id FROM accounts WHERE id=` + account + `),
+		(SELECT node_id FROM migrations WHERE id=` + v("migrationId") + `))`
+}
+
+// noteServer keeps the server a starting job runs on, for the Jobs page. The job runs without it too.
+func (w *Worker) noteServer(id int64) {
+	var node sql.NullInt64
+	err := w.Store.DB.QueryRow("SELECT "+JobServerSQL("q.payload")+" FROM jobs q WHERE id=?", id).Scan(&node)
+	if err == nil && node.Valid {
+		_, err = w.Store.DB.Exec("UPDATE jobs SET node_id=? WHERE id=?", node.Int64, id)
+	}
+	if err != nil {
+		log.Printf("the server of job %d: %v", id, err)
+	}
+}
+
 // nextJobQuery selects the oldest job that may start now.
 func (w *Worker) nextJobQuery() (string, error) {
 	// One account, one job at a time: a job waits while a background job of the same account
@@ -121,6 +146,7 @@ func (w *Worker) processOne() error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil
 	}
+	w.noteServer(j.id)
 	// The job's progress log (job_log): its own steps, and the agent's while a call runs.
 	j.log = w.jobLogger(j.id)
 	j.log.step("started")

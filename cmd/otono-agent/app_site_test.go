@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,10 +25,13 @@ func TestAppNginxKeepsCertificateCheck(t *testing.T) {
 
 func TestAppOLSVhost(t *testing.T) {
 	conf := olsVhostConf(olsSite{Domain: "app.test", User: "nobody", Root: "/home/x/public_html", Safe: "app_test", AppPort: 31001}, nil)
-	for _, want := range []string{"autoLoadHtaccess        0", "address                 127.0.0.1:31001", "handler                 otono-app"} {
+	for _, want := range []string{"autoLoadHtaccess        0", "RewriteRule .* - [E=OTONO_APP_PORT:31001]\nEND_rules", "address                 " + appGateAddr, "extprocessor otono-app-31001 {", "handler                 otono-app-31001\n", "websocket / {\n  address                 127.77.121.25:1010\n"} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("missing %q in\n%s", want, conf)
 		}
+	}
+	if strings.Contains(conf, "127.0.0.1:31001") {
+		t.Errorf("the app can be reached around the gateway:\n%s", conf)
 	}
 	if strings.Contains(conf, olsAccessBegin) || strings.Contains(conf, "lsapi") {
 		t.Errorf("an app site has no .htaccess or PHP blocks:\n%s", conf)
@@ -90,5 +94,82 @@ func TestAppNginxApache(t *testing.T) {
 	appGateHandler(func(*http.Request) map[string]string { return map[string]string{"OTONO_APP_PORT": "31001"} }).ServeHTTP(w, r)
 	if w.Code != http.StatusNoContent {
 		t.Errorf("the check of a WebSocket: %d", w.Code)
+	}
+}
+
+// A WebSocket on OpenLiteSpeed: the app gets it only after the web server let the same request through.
+func TestAppSocket(t *testing.T) {
+	reached := 0
+	app := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached++
+		fmt.Fprint(w, r.Host, " ", r.RequestURI, " ", r.Header["X-Forwarded-For"], " ", r.Header.Get("X-Real-IP"), " ", r.Header.Get("X-Forwarded-Proto"), " ", r.Header.Get("Upgrade"))
+	}))
+	listener, port := freeAppPort(t)
+	app.Listener.Close()
+	app.Listener = listener
+	app.Start()
+	defer app.Close()
+
+	// OpenLiteSpeed's part: a refused address, and the site's app as the vhost names it.
+	site := port
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "shop.test" || r.Header.Get("Upgrade") != "" || strings.Contains(r.RequestURI, "attack") {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		appGateHandler(func(*http.Request) map[string]string { return map[string]string{"OTONO_APP_PORT": site} }).ServeHTTP(w, r)
+	}))
+	defer front.Close()
+
+	number, _ := strconv.Atoi(port)
+	host, _, _ := net.SplitHostPort(appSocketAddr(number))
+	socket, err := net.Listen("tcp4", host+":0")
+	if err != nil {
+		t.Skip(err)
+	}
+	gate := httptest.NewUnstartedServer(appSocketHandler(front.Listener.Addr().String()))
+	gate.Listener.Close()
+	gate.Listener = socket
+	gate.Start()
+	defer gate.Close()
+
+	ask := func(method, path, body string, change func(http.Header)) (int, string) {
+		r, _ := http.NewRequest(method, gate.URL+path, strings.NewReader(body))
+		r.Host = "shop.test"
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Upgrade", "websocket")
+		r.Header["X-Forwarded-For"] = []string{"10.0.0.1", "203.0.113.5"}
+		r.Header["X-Forwarded-Proto"] = []string{"gopher", "https"}
+		r.Header.Set("X-Real-IP", "10.0.0.1")
+		if change != nil {
+			change(r.Header)
+		}
+		answer, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer answer.Body.Close()
+		text, _ := io.ReadAll(answer.Body)
+		return answer.StatusCode, string(text)
+	}
+	if code, body := ask("GET", "/a%2Fb?x=1;y", "", nil); code != 200 || body != "shop.test /a%2Fb?x=1;y [203.0.113.5] 203.0.113.5 https websocket" {
+		t.Errorf("got %d %q", code, body)
+	}
+	reached = 0
+	for name, got := range map[string]func() (int, string){
+		"attack":     func() (int, string) { return ask("GET", "/attack", "", nil) },
+		"post":       func() (int, string) { return ask("POST", "/", "x=1", nil) },
+		"body":       func() (int, string) { return ask("GET", "/", "x=1", nil) },
+		"no upgrade": func() (int, string) { return ask("GET", "/", "", func(h http.Header) { h.Del("Upgrade") }) },
+		"no address": func() (int, string) { return ask("GET", "/", "", func(h http.Header) { h.Del("X-Forwarded-For") }) },
+		"bad address": func() (int, string) {
+			return ask("GET", "/", "", func(h http.Header) { h.Set("X-Forwarded-For", "x") })
+		},
+		"other site": func() (int, string) { site = "30001"; return ask("GET", "/", "", nil) },
+	} {
+		if code, body := got(); code < 400 || code > 499 || reached != 0 {
+			t.Errorf("%s: %d %q, reached the app %d times", name, code, body, reached)
+		}
+		site = port
 	}
 }

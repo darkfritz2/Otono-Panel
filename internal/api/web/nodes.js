@@ -158,6 +158,9 @@ export async function nodes(content, ui) {
           ? `<button class="btn sm" data-join="${n.id}" data-role="${esc(n.role)}">New command</button> `
           : `<button class="btn sm" data-test="${n.id}">Test</button> ${n.status === 'offline' && !dnsOnly && n.accounts ? `<button class="btn sm" data-replace="${n.id}" title="The server is gone for good: bring its accounts back on another one">Replace</button> ` : ''}${dnsOnly ? '' : `<button class="btn sm" data-cert="${n.id}" title="The certificate for the server's own name, which mail programs need. The panel also gets it by itself.">Mail certificate</button> `}${n.certExpiresAt ? `<button class="btn sm" data-renew="${n.id}" title="A new certificate for the connection between the panel and this server. Nothing stops meanwhile.">Renew certificate</button> ` : ''}`) +
         `<button class="btn sm danger" data-remove="${n.id}">Remove</button>`;
+    const internal = n.internalAddress
+      ? `<div class="small" style="margin-top:6px"><strong>Internal address only:</strong> the panel knows this server as ${esc(n.address)}, which visitors cannot reach. Press Public address and enter the one they use; new accounts then get it.</div>`
+      : '';
     // Off keeps the accounts that are there: the panel's own server can then only run the panel.
     const placing =
       n.isLocal && n.role === 'panel'
@@ -169,8 +172,12 @@ export async function nodes(content, ui) {
       n.status === 'online' && !dnsOnly && n.role !== 'panel'
         ? `<button class="btn sm" data-webmail="${n.id}" title="Installs Roundcube, and Radicale for calendars and contacts, for the mailboxes on this server. Nothing changes where they run already.">Webmail and calendars</button> `
         : '';
+    const address =
+      n.isLocal || joining
+        ? ''
+        : `<button class="btn sm" data-address="${n.id}" title="The address visitors use. Another one than the panel connects to when the server is behind a router (NAT).">Public address</button> `;
     const rename = `<button class="btn sm" data-rename="${n.id}" title="What this panel calls the server. Its host name stays.">Rename</button> `;
-    return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><h2>${esc(n.name)} ${n.isLocal ? '<span class="badge">panel</span>' : ''}</h2>${ui.badge(n.status)}</div>${line}${placing}<div style="margin-top:10px">${rename}${webmail}${buttons}</div></div>`;
+    return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><h2>${esc(n.name)} ${n.isLocal ? '<span class="badge">panel</span>' : ''}</h2>${ui.badge(n.status)}</div>${line}${internal}${placing}<div style="margin-top:10px">${rename}${address}${webmail}${buttons}</div></div>`;
   };
   // Servers named in the setup or the installer that have not joined yet.
   const plannedCard = ({ ip, role }) =>
@@ -227,6 +234,25 @@ export async function nodes(content, ui) {
         async (values) => {
           await api(`/api/nodes/${n.id}`, { method: 'PATCH', body: JSON.stringify({ name: values.name }) });
           toast('Renamed');
+          ui.renderSoon(0);
+        },
+        'Save',
+      );
+  });
+  content.querySelectorAll('[data-address]').forEach((b) => {
+    const n = items.find((item) => item.id === Number(b.dataset.address));
+    b.onclick = () =>
+      ui.openModal(
+        `Public address of ${n.name}`,
+        'The IP address under which visitors reach this server. New accounts and DNS zones get it. The panel goes on connecting to the server as before.',
+        `<div class="field"><label for="node-address">Public IP address</label><input id="node-address" name="address" value="${esc(n.internalAddress ? '' : n.address || '')}" maxlength="45" required></div>
+         ${n.accounts ? `<p class="small muted">The ${Number(n.accounts)} accounts that are on it keep the address in their DNS records. Give them the new one with Change IP on the Accounts page.</p>` : ''}`,
+        async (values) => {
+          await api(`/api/nodes/${n.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ address: values.address.trim() }),
+          });
+          toast('Saved');
           ui.renderSoon(0);
         },
         'Save',

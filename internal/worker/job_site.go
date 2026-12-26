@@ -146,6 +146,7 @@ func (w *Worker) claimSiteApplies(j *job) []*job {
 		if n, _ := res.RowsAffected(); n == 0 {
 			continue
 		}
+		w.noteServer(other.id)
 		_ = json.Unmarshal(other.raw, &other.payload)
 		other.log = w.jobLogger(other.id)
 		other.log.step("started together with job %d", j.id)
