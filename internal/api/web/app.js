@@ -5989,9 +5989,10 @@ async function renderBackups(content, view = 'config') {
 // ---- Admin: jobs (/jobs) -------------------------------------------------------------------
 async function renderJobs(content) {
   const data = await api('/api/jobs');
+  const several = data.servers > 1;
   content.innerHTML =
     head('Jobs', 'Queued and completed control-plane jobs.') +
-    `<div class="table-wrap"><table><thead><tr><th>Type</th><th>Status</th><th>Error</th><th>Created</th><th></th></tr></thead><tbody>${data.items.map((j) => `<tr><td><strong>${esc(j.type)}</strong></td><td>${badge(j.status)}</td><td class="small muted">${esc(j.error)}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td><td>${j.status === 'failed' ? `<button class="btn sm" data-retry-job="${esc(j.id)}">Retry</button>` : ''}${j.status === 'queued' ? `<button class="btn sm" data-cancel-job="${esc(j.id)}">Cancel</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No jobs.</td></tr>'}</tbody></table></div>`;
+    `<div class="table-wrap"><table><thead><tr><th>Type</th>${several ? '<th>Server</th>' : ''}<th>Status</th><th>Error</th><th>Created</th><th></th></tr></thead><tbody>${data.items.map((j) => `<tr><td><strong>${esc(j.type)}</strong></td>${several ? `<td class="small">${esc(j.server || '–')}</td>` : ''}<td>${badge(j.status)}</td><td class="small muted">${esc(j.error)}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td><td>${j.status === 'failed' ? `<button class="btn sm" data-retry-job="${esc(j.id)}">Retry</button>` : ''}${j.status === 'queued' ? `<button class="btn sm" data-cancel-job="${esc(j.id)}">Cancel</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No jobs.</td></tr>'}</tbody></table></div>`;
   content.querySelectorAll('[data-retry-job]').forEach((button) =>
     button.addEventListener('click', async () => {
       try {

@@ -133,7 +133,7 @@ func (s *Server) addressElsewhere(c chosenServer, ip string) *actionError {
 		return internalError(err)
 	}
 	if use != "" {
-		return &actionError{409, "conflict", ip + " was not added: " + use}
+		return &actionError{409, "conflict", ip + " was not saved: " + use}
 	}
 	return nil
 }
@@ -161,7 +161,7 @@ func (s *Server) addressOnServer(c chosenServer, list []string) *actionError {
 			for _, ip := range list {
 				if worker.PublicAddress(ip) != "" && state.has(ip) { // internal ones may repeat in other networks
 					mu.Lock()
-					found = ip + " was not added: it is on the server " + name + ". Remove it there first"
+					found = ip + " was not saved: it is on the server " + name + ". Remove it there first"
 					mu.Unlock()
 				}
 			}

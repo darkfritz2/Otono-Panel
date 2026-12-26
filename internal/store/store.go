@@ -76,7 +76,9 @@ type Node struct {
 	IsLocal     bool       `json:"isLocal"`
 	LastSeenAt  *time.Time `json:"lastSeenAt,omitempty"`
 	Address     string     `json:"address"`
-	NewAccounts bool       `json:"newAccounts"` // whether new accounts may be placed on it
+	// InternalAddress: Address is one of a private network, which no visitor can reach.
+	InternalAddress bool `json:"internalAddress,omitempty"`
+	NewAccounts     bool `json:"newAccounts"` // whether new accounts may be placed on it
 	// JoinStep is what a joining server last reported; Accounts is how many accounts live on it.
 	JoinStep string `json:"joinStep,omitempty"`
 	Accounts int    `json:"accounts"`
@@ -372,6 +374,7 @@ type Job struct {
 	Type       string     `json:"type"`
 	Status     string     `json:"status"`
 	Error      string     `json:"error"`
+	Server     string     `json:"server,omitempty"` // the name of the server it runs on; "" when it is about none in particular
 	CreatedAt  time.Time  `json:"createdAt"`
 	StartedAt  *time.Time `json:"startedAt,omitempty"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`

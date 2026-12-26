@@ -183,6 +183,11 @@ func siteApplyIn(batch *olsBatch, payload map[string]any) (result map[string]any
 		} else {
 			_ = os.RemoveAll(olsScanRoot(safe))
 		}
+		if appPort > 0 {
+			if err := ensureAppGate(); err != nil {
+				return nil, err
+			}
+		}
 		undo, err := olsApplySite(olsSite{Domain: domain, User: username, Root: root, Safe: safe, WWW: www, Children: children, AppPort: appPort, Cache: cacheLines, WAF: olsWAF, FPMSocket: poolSocket, PHP: phpOpts, batch: batch}, runtime)
 		if err != nil {
 			if !scanExisted {

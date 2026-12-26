@@ -336,22 +336,37 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	address := ip.String()
+	nodeEndpoint := "tls://" + net.JoinHostPort(address, "7443")
+	// The address visitors use is another one behind NAT. What an administrator set for this machine stays
+	// when it joins again, also from another internal address.
+	public := address
+	var known string
+	if err := s.Store.DB.QueryRow("SELECT address FROM nodes WHERE endpoint=? OR (id=? AND ?) ORDER BY endpoint=? DESC LIMIT 1", nodeEndpoint, node.id, !publicIP(ip), nodeEndpoint).Scan(&known); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if worker.PublicAddress(known) != "" {
+		public = known
+	}
 	hostname := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(body.Hostname), "."))
 	dns := []any{}
 	// The name is the server's own word: it is kept only when DNS says it is this address,
 	// or links to the server (phpMyAdmin) could be sent to a host of somebody's choosing.
-	if len(hostname) <= 253 && joinNodeHostRE.MatchString(hostname) && net.ParseIP(hostname) == nil && hostname != "localhost" && resolvesTo(hostname, address) {
+	if len(hostname) <= 253 && joinNodeHostRE.MatchString(hostname) && net.ParseIP(hostname) == nil && hostname != "localhost" && (resolvesTo(hostname, address) || resolvesTo(hostname, public)) {
 		dns = append(dns, hostname)
 	} else {
-		hostname = address
+		hostname = public
 	}
 	// The accounts of a server that is installed again have its address in their DNS records. Another
 	// machine is another server.
-	var had string
+	var had, joinedAs string
 	var holds int
-	if err := s.Store.DB.QueryRow("SELECT address,(SELECT COUNT(*) FROM accounts a WHERE a.node_id=nodes.id) FROM nodes WHERE id=? AND hostname<>''", node.id).Scan(&had, &holds); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := s.Store.DB.QueryRow("SELECT address,endpoint,(SELECT COUNT(*) FROM accounts a WHERE a.node_id=nodes.id) FROM nodes WHERE id=? AND hostname<>''", node.id).Scan(&had, &joinedAs, &holds); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
+	}
+	if from := endpointIP(joinedAs); from != "" {
+		had = from
 	}
 	if holds > 0 && had != "" && had != address {
 		writeError(w, 409, "conflict", fmt.Sprintf("This command is for the server %s (%s), which holds %d accounts, and this machine is %s. Run it at the old address, or add this machine as a new server and press Replace on the old one", node.name, had, holds, address))
@@ -373,7 +388,6 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	}
 	// One row per machine: otonod finds a node's key by its endpoint. A machine that was
 	// installed again takes the place of its old row; one that holds accounts is not replaced.
-	nodeEndpoint := "tls://" + net.JoinHostPort(address, "7443")
 	var oldID int64
 	var oldName, oldKey string
 	var oldAccounts, oldBackups int
@@ -430,7 +444,7 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	_ = s.Store.DB.QueryRow("SELECT address FROM nodes WHERE id=? AND role=?", node.id, store.DNSRole).Scan(&before)
 	res, err = s.Store.DB.Exec(`UPDATE nodes SET agent_ca=?,agent_client_cert=?,agent_client_key=?,cert_fingerprint=?,cert_expires_at=?,
 		endpoint=?,hostname=?,address=?,status='unknown',replaced_by=NULL,containers=0,join_step='Certificate issued; waiting for the server to answer' WHERE id=? AND join_token_hash=?`,
-		ca, clientCert, security.SealNodeKey(clientKey), fingerprint, expires.UTC(), nodeEndpoint, hostname, address, node.id, node.token)
+		ca, clientCert, security.SealNodeKey(clientKey), fingerprint, expires.UTC(), nodeEndpoint, hostname, public, node.id, node.token)
 	if err != nil {
 		fail(500, "internal_error", err.Error())
 		return
@@ -443,8 +457,8 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.Store.DB.Exec("UPDATE account_transfers SET status='forgotten',undo_state=JSON_SET(COALESCE(undo_state,'{}'),'$.closed',TRUE) WHERE from_node=? AND upload_id IS NOT NULL AND status IN ('moved','forgotten')", node.id); err != nil {
 		log.Printf("old copies on server %s: %v", node.name, err)
 	}
-	if err := s.replacePlannedDNS(before, address); err != nil {
-		log.Printf("planned DNS server %s, now %s: %v", before, address, err)
+	if err := s.replacePlannedDNS(before, public); err != nil {
+		log.Printf("planned DNS server %s, now %s: %v", before, public, err)
 	}
 	_ = s.Store.Audit(0, "node:"+node.name, "node.join", "node", fmt.Sprint(node.id), map[string]any{"name": node.name, "hostname": hostname, "ip": address, "fingerprint": fingerprint})
 	// The addresses the node lets in on its agent port: the one this request arrived on and

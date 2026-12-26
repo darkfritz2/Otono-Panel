@@ -68,6 +68,22 @@ func TestBackupQueueOrderLive(t *testing.T) {
 	otherAccount := exec("INSERT INTO jobs(type,status,payload) VALUES ('account.suspend','queued',JSON_OBJECT('accountId',?))", two)
 
 	w := &Worker{Store: st}
+	// The server a job runs on: noted when it starts, by any id that leads to one.
+	other := exec("INSERT INTO nodes(name,role,endpoint,status,is_local) VALUES ('zz-other','edge','tls://198.51.100.9:7443','online',0)")
+	here := exec("INSERT INTO jobs(type,status,payload) VALUES ('web.stack','completed','{\"nodeId\":0}')")
+	named := exec("INSERT INTO jobs(type,status,payload) VALUES ('node.php','completed',JSON_OBJECT('nodeId',?))", other)
+	exec("UPDATE accounts SET node_id=? WHERE id=?", other, two)
+	for id, want := range map[int64]string{create: "local", otherAccount: "other", retention: "none", here: "local", named: "other"} {
+		w.noteServer(id)
+		var got string
+		if err := st.DB.QueryRow("SELECT COALESCE((SELECT IF(n.is_local=1,'local','other') FROM nodes n WHERE n.id=j.node_id),'none') FROM jobs j WHERE j.id=?", id).Scan(&got); err != nil || got != want {
+			t.Errorf("job %d is noted on %q, want %q (%v)", id, got, want, err)
+		}
+	}
+	exec("UPDATE accounts SET node_id=(SELECT id FROM nodes WHERE is_local=1) WHERE id=?", two)
+	exec("DELETE FROM jobs WHERE id IN (?,?)", here, named)
+	exec("DELETE FROM nodes WHERE id=?", other)
+
 	next := func() int64 {
 		t.Helper()
 		query, err := w.nextJobQuery()
