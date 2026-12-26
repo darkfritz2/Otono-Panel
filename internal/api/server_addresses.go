@@ -115,11 +115,12 @@ func (s *Server) addServerAddresses(w http.ResponseWriter, r *http.Request) {
 // addressElsewhere refuses an address that belongs to another server of the panel: with it on two
 // machines, neither can be reached any more.
 func (s *Server) addressElsewhere(c chosenServer, ip string) *actionError {
+	// With join_reach the endpoint is a router's address, which may be this server's public one too.
 	use := ""
 	if !c.local && ip == s.serverIP() {
 		use = "it is the main address of the panel's own server"
 	}
-	err := s.eachPair("SELECT name,address FROM nodes WHERE id<>? UNION ALL SELECT name,endpoint FROM nodes WHERE id<>?", func(name, where string) {
+	err := s.eachPair("SELECT name,address FROM nodes WHERE id<>? UNION ALL SELECT name,endpoint FROM nodes WHERE id<>? AND join_reach=''", func(name, where string) {
 		if where == ip || endpointIP(where) == ip {
 			use = "it is the address of the server " + name
 		}

@@ -44,10 +44,13 @@ var lookupDNS = func(host string) ([]string, error) {
 	return ips, nil
 }
 
+// carrierNAT is the range providers use behind their own NAT (RFC 6598).
+var carrierNAT = netip.MustParsePrefix("100.64.0.0/10")
+
 // PublicAddress is a server's address as DNS may name it, or "" for an internal or unknown one.
 func PublicAddress(address string) string {
 	addr, err := netip.ParseAddr(address)
-	if err != nil || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() {
+	if err != nil || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || carrierNAT.Contains(addr.Unmap()) {
 		return ""
 	}
 	return addr.String()

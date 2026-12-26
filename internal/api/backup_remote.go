@@ -5,9 +5,11 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,8 +56,17 @@ func (s *Server) remoteBackups(w http.ResponseWriter, r *http.Request) {
 	}
 	payload["action"] = "list"
 	extendWriteDeadline(w, 13*time.Minute) // the first NFS destination installs nfs-utils
-	result, ok := s.serverCall(w, "backup.destination", payload)
-	if !ok {
+	var result map[string]any
+	if payload["type"] == "local" { // each server has uploaded into its own folder of that name
+		answers, err := s.askJoined("backup.destination", payload)
+		if err == nil {
+			result, err = mergeRemoteLists(answers)
+		}
+		if err != nil {
+			writeError(w, 502, "agent_error", err.Error())
+			return
+		}
+	} else if result, ok = s.serverCall(w, "backup.destination", payload); !ok {
 		return
 	}
 	known := map[string]any{}
@@ -83,6 +94,58 @@ func (s *Server) remoteBackups(w http.ResponseWriter, r *http.Request) {
 	}
 	result["known"], result["panelAccounts"] = known, total
 	writeJSON(w, 200, result)
+}
+
+// mergeRemoteLists makes one list of what the servers have in their local folders; the first answer is
+// of the panel's own server. A share mounted on several servers is listed once. An error when no server
+// could read the folder; otherwise the servers that could not are named in "problems".
+func mergeRemoteLists(answers []askedServer) (map[string]any, error) {
+	accounts, panel, problems := []map[string]any{}, any([]any{}), []string{}
+	seen, here := map[string]bool{}, map[string]any{}
+	numbers := map[string]float64{}
+	read := 0
+	for i, a := range answers {
+		if a.err != nil {
+			problems = append(problems, a.name+": "+a.err.Error())
+			continue
+		}
+		read++
+		for _, n := range []string{"cut", "encrypted", "other"} {
+			v, _ := a.result[n].(float64)
+			numbers[n] += v
+		}
+		if i == 0 && a.result["panel"] != nil { // the panel is restored from its own server's folder only
+			panel = a.result["panel"]
+		}
+		list, _ := a.result["accounts"].([]any)
+		for _, raw := range list {
+			item, _ := raw.(map[string]any)
+			name, _ := item["name"].(string)
+			user, _ := item["username"].(string)
+			if i == 0 {
+				here[user] = item["userExists"]
+			}
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			// Asked is whether the user is on the panel's server: null when that one has no backup of it to
+			// say so.
+			item["userExists"] = here[user]
+			item["server"] = a.name
+			accounts = append(accounts, item)
+		}
+	}
+	if read == 0 {
+		if len(answers) == 1 {
+			return nil, answers[0].err
+		}
+		return nil, errors.New(strings.Join(problems, "; "))
+	}
+	slices.SortStableFunc(accounts, func(a, b map[string]any) int {
+		return strings.Compare(fmt.Sprint(b["stamp"]), fmt.Sprint(a["stamp"]))
+	})
+	return map[string]any{"panel": panel, "accounts": accounts, "cut": numbers["cut"], "encrypted": numbers["encrypted"], "other": numbers["other"], "problems": problems}, nil
 }
 
 // restoreRemoteAccounts: POST /api/backup-destinations/{id}/restore-accounts {names, nodeId}. One job per

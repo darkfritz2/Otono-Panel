@@ -5,12 +5,14 @@ package api
 import (
 	"database/sql"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/worker"
@@ -179,12 +181,9 @@ func (s *Server) saveDatabaseServer(w http.ResponseWriter, r *http.Request, id i
 			return
 		}
 	}
-	endpoint, err := s.localEndpoint()
-	if err != nil {
-		writeError(w, 500, "internal_error", err.Error())
-		return
-	}
-	tested, err := s.Agent.Call(endpoint, "dbserver.test", map[string]any{"server": map[string]any{"id": id, "name": body.Name, "host": body.Host, "port": body.Port, "user": body.User, "password": body.Password, "tls": body.TLS, "ca": body.CA}})
+	// The panel's own server must reach it. Another one that does not is only named in the answer: it may
+	// be offline now.
+	tested, err := s.testFromServers(w, map[string]any{"id": id, "name": body.Name, "host": body.Host, "port": body.Port, "user": body.User, "password": body.Password, "tls": body.TLS, "ca": body.CA})
 	if err != nil {
 		writeError(w, 400, "connection_failed", err.Error())
 		return
@@ -294,6 +293,51 @@ func (s *Server) restoreDatabaseServers(before [][]any) error {
 	return err
 }
 
+// testFromServers has every server for accounts sign in to a database server: each has its own address
+// there. The answer is the panel's own server's, with all of them in "servers"; the error too.
+func (s *Server) testFromServers(w http.ResponseWriter, server map[string]any) (map[string]any, error) {
+	extendWriteDeadline(w, 3*time.Minute)
+	answers, err := s.askJoined("dbserver.test", map[string]any{"server": server})
+	if err != nil {
+		return nil, err
+	}
+	return databaseTestResult(answers)
+}
+
+func databaseTestResult(answers []askedServer) (map[string]any, error) {
+	if len(answers) == 0 {
+		return nil, errors.New("the servers could not be read")
+	}
+	servers := []map[string]any{}
+	for _, a := range answers {
+		row := map[string]any{"name": a.name}
+		if a.err != nil {
+			row["error"] = a.err.Error()
+		}
+		for _, key := range []string{"version", "clientHost", "encrypted", "warning"} {
+			if value, ok := a.result[key]; ok && a.err == nil {
+				row[key] = value
+			}
+		}
+		servers = append(servers, row)
+	}
+	if answers[0].err != nil { // askJoined puts the panel's own server first
+		if len(answers) == 1 {
+			return nil, answers[0].err
+		}
+		problems := []string{}
+		for _, a := range answers {
+			if a.err != nil {
+				problems = append(problems, a.name+": "+a.err.Error())
+			}
+		}
+		return nil, errors.New(strings.Join(problems, "; "))
+	}
+	result := maps.Clone(answers[0].result)
+	result["servers"] = servers
+	return result, nil
+}
+
 // testDatabaseServer: POST /api/server/database-servers/{id}/test.
 func (s *Server) testDatabaseServer(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
@@ -309,12 +353,11 @@ func (s *Server) testDatabaseServer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "not_found", "Database server not found")
 		return
 	}
-	endpoint, err2 := s.localEndpoint()
-	if err := errors.Join(err, err2); err != nil {
+	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	result, err := s.Agent.Call(endpoint, "dbserver.test", map[string]any{"server": server})
+	result, err := s.testFromServers(w, server)
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return

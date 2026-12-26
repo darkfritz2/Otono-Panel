@@ -271,4 +271,47 @@ func TestTransferLostLive(t *testing.T) {
 		_ = st.DB.QueryRow("SELECT COALESCE(error,'') FROM jobs WHERE type='account.terminate'").Scan(&note)
 		t.Errorf("an account on a lost server cannot be deleted: %s", note)
 	}
+
+	// Restore from destination, a local folder: the server that has the archive is found, whichever it is.
+	var archiveNode int64 = -1
+	w.RestoreNew = func(_ int64, _ string, from, _, _ int64, _ map[string]any) (int64, error) {
+		archiveNode = from
+		return 7, nil
+	}
+	fetch := func() (status, message string) {
+		t.Helper()
+		id := exec("INSERT INTO migrations(kind,username,status,archive_path) VALUES ('restore','zzunknown','queued','cpmove-zzunknown-20261220T024100Z.tar')")
+		jobID := exec("INSERT INTO jobs(type,status,payload) VALUES ('backup.fetch','queued',JSON_OBJECT('migrationId',?,'destinationId',?,'restoreAs',1))", id, place)
+		if err := w.processOne(); err != nil {
+			t.Fatal(err)
+		}
+		for try := 0; count("SELECT COUNT(*) FROM jobs WHERE id=? AND status IN ('queued','running')", jobID) != 0; try++ {
+			if try > 500 {
+				t.Fatal("the fetch does not end")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if err := st.DB.QueryRow("SELECT status,message FROM migrations WHERE id=?", id).Scan(&status, &message); err != nil {
+			t.Fatal(err)
+		}
+		return status, message
+	}
+	exec("UPDATE jobs SET status='completed' WHERE status='queued'")
+	asked := took("dead", "backup.destination", "")
+	set("panel backup.destination", true)
+	set("fresh backup.destination", true)
+	if status, message := fetch(); status != "completed" || archiveNode != older {
+		t.Errorf("an archive on another server: %s, %s, restored from server %d, want %d", status, message, archiveNode, older)
+	}
+	set("older backup.destination", true)
+	if status, message := fetch(); status != "failed" || !strings.Contains(message, "zz-fresh: gone") || !strings.Contains(message, "zz-older: gone") {
+		t.Errorf("an archive on no server: %s, %s", status, message)
+	}
+	exec("UPDATE backup_destinations SET type='nfs' WHERE id=?", place) // the same from everywhere: one server is asked
+	if status, message := fetch(); status != "failed" || message != "gone" {
+		t.Errorf("a share that cannot be read: %s, %s", status, message)
+	}
+	if took("dead", "backup.destination", "") != asked {
+		t.Error("a server that is offline was asked")
+	}
 }

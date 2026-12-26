@@ -127,7 +127,13 @@ else
   ( umask 077; openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/server.key" )
   NAME="$(hostname -f 2>/dev/null || hostname)"
   openssl req -new -key "$WORK/server.key" -subj "/CN=otono-agent" -out "$WORK/server.csr"
-  jq -n --rawfile csr "$WORK/server.csr" --arg hostname "$NAME" '{csr: $csr, hostname: $hostname}' > "$WORK/request.json"
+  # The address in its own network, for a server that shares its public one with another; and the
+  # certificate of an earlier join, which tells this machine from another one behind the same router.
+  OWN="$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([^ ]*\).*/\1/p' || true)"
+  left="$mine" # also from a set that is not complete
+  [[ -n "$left" || ! -s "$TLS/server.crt" ]] || left="sha256:$(openssl x509 -noout -fingerprint -sha256 -in "$TLS/server.crt" 2>/dev/null | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f' || true)"
+  jq -n --rawfile csr "$WORK/server.csr" --arg hostname "$NAME" --arg address "$OWN" --arg certificate "$left" \
+    '{csr: $csr, hostname: $hostname, address: $address, certificate: $certificate}' > "$WORK/request.json"
   panel -m 60 -H 'Content-Type: application/json' -d @"$WORK/request.json" -o "$WORK/answer.json" "$PANEL/join/csr" || {
     why="$(jq -r '.error.message // empty' "$WORK/answer.json" 2>/dev/null || true)"
     stop "the panel did not issue a certificate" "${why:-In the panel, press New command on the card of this server and use that command.}"
@@ -180,6 +186,6 @@ for _ in $(seq 1 30); do
   fi
   problem="$(jq -r '.problem // empty' "$WORK/status.json")"
 done
-stop "the panel cannot reach this server on port 7443" "A firewall between the two servers (the provider's, a security group) must let the panel reach TCP port 7443 here. Then press Test on the Servers page. ${problem}"
+stop "the panel cannot reach this server on port 7443" "A firewall between the two servers (the provider's, a security group) must let the panel reach TCP port 7443 here; a router in front of this server must forward a port to it (Add server, Behind a router). Then press Test on the Servers page. ${problem}"
 }
 main "$@"

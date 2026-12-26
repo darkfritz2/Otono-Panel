@@ -220,8 +220,11 @@ export async function nodes(content, ui) {
       'Add server',
       'What is the new server for?',
       `<div class="field"><label><input type="radio" name="role" value="hosting" checked> Accounts</label><p class="small muted">Websites, mail, databases and FTP. Its name server holds the DNS zones of its accounts.</p></div>
-       <div class="field"><label><input type="radio" name="role" value="dns"> DNS only</label><p class="small muted">Only a name server. It copies the zones of all accounts from the other servers and answers for them, and new domains get these servers as ns1, ns2 and so on. The panel opens port 53 on all its servers for this. Two DNS servers are usual: add them one after the other.</p></div>`,
-      (values) => joinDialog(ui, { role: values.role }),
+       <div class="field"><label><input type="radio" name="role" value="dns"> DNS only</label><p class="small muted">Only a name server. It copies the zones of all accounts from the other servers and answers for them, and new domains get these servers as ns1, ns2 and so on. The panel opens port 53 on all its servers for this. Two DNS servers are usual: add them one after the other.</p></div>
+       <details><summary>Behind a router (NAT)</summary><p class="small muted">Only when the panel cannot reach the new server directly, or when it shares its public address with another server. Forward a port of the router to TCP port 7443 of the new server, and enter the address and that port here.</p>
+       <div class="field"><label for="join-reach">Address and port</label><input id="join-reach" name="reach" placeholder="203.0.113.5:7444" autocomplete="off"></div>
+       <p class="small muted">Visitors reach only one server at an address: a second one needs a public address of its own, entered with Public address on its card.</p></details>`,
+      (values) => joinDialog(ui, { role: values.role, reach: values.reach }),
       'Get the command',
     );
   content.querySelectorAll('[data-rename]').forEach((b) => {

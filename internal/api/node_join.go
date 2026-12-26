@@ -29,6 +29,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -76,10 +77,27 @@ func certPin(pair *tls.Certificate) (string, error) {
 	return "sha256//" + base64.StdEncoding.EncodeToString(sum[:]), nil
 }
 
-// nodeJoinCommand: POST /api/nodes/join-command {id, role, address}. Makes the command for a new
+// parseReach reads where the panel reaches a server behind a router: an address, or address:port. The
+// port is one the router forwards to the server's port 7443.
+func parseReach(text string) (netip.AddrPort, error) {
+	text = strings.TrimSpace(text)
+	reach, err := netip.ParseAddrPort(text)
+	if err != nil {
+		ip, err2 := netip.ParseAddr(strings.Trim(text, "[]"))
+		reach, err = netip.AddrPortFrom(ip, 7443), err2
+	}
+	ip := reach.Addr().Unmap()
+	if err != nil || reach.Port() == 0 || ip.Zone() != "" || !ip.IsGlobalUnicast() {
+		return reach, errors.New("Enter the address and port that lead to the new server, for example 203.0.113.5:7444")
+	}
+	return netip.AddrPortFrom(ip, reach.Port()), nil
+}
+
+// nodeJoinCommand: POST /api/nodes/join-command {id, role, address, reach}. Makes the command for a new
 // server (no id) or a new one for a server that has no accounts yet (a join that stopped half way, a
 // server that was installed again). role "dns" is a server that only answers DNS; address is the one
-// the installer was told of, so that its entry takes the place of the planned one.
+// the installer was told of, so that its entry takes the place of the planned one. reach is for a server
+// behind a router (parseReach); with id, the one from before stays when none is given.
 func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
@@ -92,6 +110,7 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID            int64 `json:"id"`
 		Role, Address string
+		Reach         string
 		// Password: the server is gone and the same machine was installed again, empty. Its accounts are
 		// then restored from their uploaded backups (Backups, Restore from destination).
 		Password string
@@ -107,6 +126,25 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 	if body.Address != "" && !slices.Contains(waiting, body.Address) {
 		writeError(w, 400, "validation_failed", "This address is not one of the servers that are still to be added")
 		return
+	}
+	reach := ""
+	if strings.TrimSpace(body.Reach) != "" {
+		at, err := parseReach(body.Reach)
+		if err != nil {
+			writeError(w, 400, "validation_failed", err.Error())
+			return
+		}
+		reach = at.String()
+		var other string
+		err = s.Store.DB.QueryRow("SELECT name FROM nodes WHERE (endpoint=? OR join_reach=?) AND id<>? LIMIT 1", "tls://"+reach, reach, body.ID).Scan(&other)
+		if err == nil {
+			writeError(w, 409, "conflict", reach+" leads to the server "+other+" already. For the same machine, press New command on its card; for another one, forward another port")
+			return
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
 	}
 	host := r.Host
 	if !joinPanelHostRE.MatchString(host) {
@@ -159,8 +197,8 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 			if err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes WHERE key_name=?", nodeName).Scan(&keys); err == nil && keys > 0 {
 				continue
 			}
-			res, err := s.Store.DB.Exec(`INSERT INTO nodes(name,hostname,role,address,new_accounts,endpoint,fingerprint,hmac_key,status,is_local,join_token_hash,join_expires_at,join_step)
-				VALUES (?,'',?,?,?,?,'','','joining',0,?,DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 HOUR),'Waiting for the command to run on the new server')`, nodeName, body.Role, body.Address, body.Role != store.DNSRole, "joining://"+nodeName, hash)
+			res, err := s.Store.DB.Exec(`INSERT INTO nodes(name,hostname,role,address,new_accounts,endpoint,fingerprint,hmac_key,status,is_local,join_reach,join_token_hash,join_expires_at,join_step)
+				VALUES (?,'',?,?,?,?,'','','joining',0,?,?,DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 HOUR),'Waiting for the command to run on the new server')`, nodeName, body.Role, body.Address, body.Role != store.DNSRole, "joining://"+nodeName, reach, hash)
 			if err == nil {
 				body.ID, _ = res.LastInsertId()
 				// Its entry takes the place of the planned one. A DNS server stays on its list: new zones name it.
@@ -187,10 +225,10 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 		}
 		// It stays offline, not joining: it is still asked, so that the old installation can come back,
 		// and it can still be replaced or removed.
-		res, err := s.Store.DB.Exec(`UPDATE nodes SET join_token_hash=?, join_expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 HOUR), joined_at=NULL, status=IF(?,'offline','joining'),
+		res, err := s.Store.DB.Exec(`UPDATE nodes SET join_token_hash=?, join_expires_at=DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 HOUR), joined_at=NULL, status=IF(?,'offline','joining'), join_reach=IF(?='',join_reach,?),
 			join_step='Waiting for the command to run on the new server'
 			WHERE id=? AND is_local=0 AND (? OR NOT EXISTS (SELECT 1 FROM accounts a WHERE a.node_id=nodes.id)
-			AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.node_id=nodes.id))`, hash, body.Password != "", body.ID, body.Password != "")
+			AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.node_id=nodes.id))`, hash, body.Password != "", reach, reach, body.ID, body.Password != "")
 		if err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
@@ -315,16 +353,21 @@ func (s *Server) joinProgress(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// joinCSR: POST /join/csr {csr, hostname}. Signs the server's certificate request, once. The
-// certificate is for the address the request came from and the host name the server gives:
-// that address is where otonod will reach the node.
+// sharedAddress is what to do when two servers come from one address.
+const sharedAddress = " If this is another machine behind the same router: forward a port of the router to port 7443 of this machine, press Add server and enter the router's address with that port under Behind a router"
+
+// joinCSR: POST /join/csr {csr, hostname, address, certificate}. Signs the server's certificate request,
+// once. The certificate is for the address the request came from and the host name the server gives:
+// that address is where otonod will reach the node, unless the administrator gave another one
+// (join_reach). address is the one the server has in its own network, certificate the fingerprint of the
+// one on its disk from an earlier join.
 func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	node, ok := s.joiningNode(w, r)
 	if !ok {
 		return
 	}
 	var body struct {
-		CSR, Hostname string
+		CSR, Hostname, Address, Certificate string
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body) != nil || body.CSR == "" {
 		writeError(w, 400, "validation_failed", "A certificate request is needed")
@@ -337,22 +380,57 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	}
 	address := ip.String()
 	nodeEndpoint := "tls://" + net.JoinHostPort(address, "7443")
+	var reach string
+	if err := s.Store.DB.QueryRow("SELECT join_reach FROM nodes WHERE id=?", node.id).Scan(&reach); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if reach != "" {
+		at, err := parseReach(reach)
+		if err != nil {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
+		address, nodeEndpoint = at.Addr().String(), "tls://"+at.String()
+		ip = net.ParseIP(address)
+	}
 	// The address visitors use is another one behind NAT. What an administrator set for this machine stays
 	// when it joins again, also from another internal address.
 	public := address
 	var known string
-	if err := s.Store.DB.QueryRow("SELECT address FROM nodes WHERE endpoint=? OR (id=? AND ?) ORDER BY endpoint=? DESC LIMIT 1", nodeEndpoint, node.id, !publicIP(ip), nodeEndpoint).Scan(&known); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	shared := false
+	if err := s.Store.DB.QueryRow("SELECT address FROM nodes WHERE endpoint=? OR (id=? AND ?) ORDER BY endpoint=? DESC LIMIT 1", nodeEndpoint, node.id, reach != "" || !publicIP(ip), nodeEndpoint).Scan(&known); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	if worker.PublicAddress(known) != "" {
 		public = known
+	} else {
+		// The router's address is the public one of a single server. A further one behind it goes by its
+		// own address until the administrator sets a public one on its card.
+		// An entry without a host name never joined: a planned address is no server yet.
+		var other string
+		err := s.Store.DB.QueryRow("SELECT name FROM nodes WHERE address=? AND id<>? AND endpoint<>? AND hostname<>'' LIMIT 1", address, node.id, nodeEndpoint).Scan(&other)
+		if errors.Is(err, sql.ErrNoRows) && address == s.serverIP() {
+			other, err = "of the panel", nil
+		}
+		if err == nil {
+			own := net.ParseIP(body.Address)
+			if own == nil || !own.IsGlobalUnicast() || publicIP(own) {
+				writeError(w, 409, "conflict", fmt.Sprintf("%s is the address of the server %s already, and this server has no internal address to go by", address, other))
+				return
+			}
+			public, shared = own.String(), true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			writeError(w, 500, "internal_error", err.Error())
+			return
+		}
 	}
 	hostname := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(body.Hostname), "."))
 	dns := []any{}
 	// The name is the server's own word: it is kept only when DNS says it is this address,
 	// or links to the server (phpMyAdmin) could be sent to a host of somebody's choosing.
-	if len(hostname) <= 253 && joinNodeHostRE.MatchString(hostname) && net.ParseIP(hostname) == nil && hostname != "localhost" && (resolvesTo(hostname, address) || resolvesTo(hostname, public)) {
+	if len(hostname) <= 253 && joinNodeHostRE.MatchString(hostname) && net.ParseIP(hostname) == nil && hostname != "localhost" && (!shared && resolvesTo(hostname, address) || resolvesTo(hostname, public)) {
 		dns = append(dns, hostname)
 	} else {
 		hostname = public
@@ -389,15 +467,23 @@ func (s *Server) joinCSR(w http.ResponseWriter, r *http.Request) {
 	// One row per machine: otonod finds a node's key by its endpoint. A machine that was
 	// installed again takes the place of its old row; one that holds accounts is not replaced.
 	var oldID int64
-	var oldName, oldKey string
+	var oldName, oldKey, oldPins string
 	var oldAccounts, oldBackups int
-	err = s.Store.DB.QueryRow(`SELECT id,name,`+store.NodeKeyName+`,(SELECT COUNT(*) FROM accounts a WHERE a.node_id=nodes.id),(SELECT COUNT(*) FROM backups b WHERE b.node_id=nodes.id)
-		FROM nodes WHERE endpoint=? AND id<>?`, nodeEndpoint, node.id).Scan(&oldID, &oldName, &oldKey, &oldAccounts, &oldBackups)
+	err = s.Store.DB.QueryRow(`SELECT id,name,`+store.NodeKeyName+`,COALESCE(cert_fingerprint,''),(SELECT COUNT(*) FROM accounts a WHERE a.node_id=nodes.id),(SELECT COUNT(*) FROM backups b WHERE b.node_id=nodes.id)
+		FROM nodes WHERE endpoint=? AND id<>?`, nodeEndpoint, node.id).Scan(&oldID, &oldName, &oldKey, &oldPins, &oldAccounts, &oldBackups)
 	if err == nil {
 		// Its backups count too: their rows find their files through the server's entry.
 		if oldAccounts+oldBackups > 0 {
-			fail(409, "conflict", fmt.Sprintf("This machine (%s) is the server %s in the panel already, and it holds %d accounts and %d backups. Nothing was changed", address, oldName, oldAccounts, oldBackups))
+			fail(409, "conflict", fmt.Sprintf("This machine (%s) is the server %s in the panel already, and it holds %d accounts and %d backups. Nothing was changed."+sharedAddress, address, oldName, oldAccounts, oldBackups))
 			return
+		}
+		// Installed again, or another machine behind the same router? The old one still answers, and this
+		// one does not have its certificate: another machine, whose entry must stay.
+		if !certPinRE.MatchString(body.Certificate) || !slices.Contains(strings.Split(oldPins, ","), body.Certificate) {
+			if _, err := s.Agent.Call(nodeEndpoint, "node.ping", map[string]any{}); err == nil {
+				fail(409, "conflict", fmt.Sprintf("The server %s answers at %s already. Nothing was changed.%s", oldName, address, sharedAddress))
+				return
+			}
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		fail(500, "internal_error", err.Error())

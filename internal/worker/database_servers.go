@@ -144,9 +144,12 @@ func SyncDatabaseServers(st *store.Store, ag agent.Client) (map[string]string, e
 		if err := takeOldCopies(st, old, result["old"]); err != nil {
 			return nil, err
 		}
-		if errs, _ := result["errors"].(map[string]any); n.local {
-			for id, text := range errs {
+		errs, _ := result["errors"].(map[string]any)
+		for id, text := range errs {
+			if n.local {
 				problems[id] = fmt.Sprint(text)
+			} else {
+				log.Printf("database server %s: node %d cannot use it: %v", id, n.id, text)
 			}
 		}
 	}
