@@ -1,4 +1,4 @@
-# Otono Panel v3 (formerly NimbusPanel)
+# Otono Panel
 
 A clean Go control-plane rewrite with **MariaDB as the only panel datastore** and an
 embedded SPA. No SQLite.
@@ -81,7 +81,7 @@ administrator turns it on; it is not bundled.
 On a fresh AlmaLinux 10 server, as root:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/darkfritz2/otonopanel/main/deploy/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/darkfritz2/Otono-Panel/main/deploy/get.sh | bash
 ```
 
 It installs the newest signed release. From a copy of this source, `sudo deploy/install.sh` builds the

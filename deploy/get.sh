@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs Otono Panel from its newest release on GitHub, on a fresh AlmaLinux 10 server, as root:
 #
-#   curl -fsSL https://raw.githubusercontent.com/darkfritz2/otonopanel/main/deploy/get.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/darkfritz2/Otono-Panel/main/deploy/get.sh | bash
 #
 # Options of install.sh go after "-s --":  ... | bash -s -- --all --hostname=panel.example.com
 # It fetches the source of that release and starts its install.sh, which checks the signature of the
@@ -10,7 +10,7 @@ set -euo pipefail
 
 # In a function, so that a download that breaks off half way runs nothing.
 main() {
-  local repo="https://github.com/${OTONO_REPO:-darkfritz2/otonopanel}" latest version dir
+  local repo="https://github.com/${OTONO_REPO:-darkfritz2/Otono-Panel}" latest version dir
   die() { printf '[otono] error: %s\n' "$*" >&2; exit 1; }
   [[ $EUID -eq 0 ]] || die "run it as root: ... | sudo bash"
   command -v tar >/dev/null && command -v gzip >/dev/null || dnf -y -q install tar gzip </dev/null
