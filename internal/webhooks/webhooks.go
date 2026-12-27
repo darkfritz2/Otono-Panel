@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -136,7 +137,8 @@ func deliver(db *sql.DB, id int64, event, payload, url, secret string, previous 
 // truncate cuts an error text to 500 bytes.
 func truncate(text string) string {
 	if len(text) > 500 {
-		return text[:500]
+		// Not half a character: MariaDB would refuse the row, and the delivery would be sent again for good.
+		return strings.ToValidUTF8(text[:500], "")
 	}
 	return text
 }

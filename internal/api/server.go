@@ -872,7 +872,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		// CSF's frame is sandboxed, so no cookie reaches it: the key in its address signs it in.
 		if strings.HasPrefix(r.URL.Path, csfFramePrefix) {
 			sess := s.csfFrameSession(r)
-			if sess == nil || sess.User.Role != "admin" || !s.adminAddressOK(clientIP(r)) {
+			if sess == nil || sess.User.Role != "admin" || !s.adminAddressOK(clientIP(r)) || s.onUserPort(r) {
 				writeError(w, http.StatusForbidden, "forbidden", "Open CSF from the panel's CSF page")
 				return
 			}

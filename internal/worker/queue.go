@@ -17,7 +17,7 @@ import (
 )
 
 // longJobTypesSQL are the job types that take a long-job slot (background).
-const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','wordpress.push','wordpress.lscache','lscache.purge','catalog.install','container.deploy','container.install','panel.setup','server.hosting','node.webmail','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import','backup.create','backup.fetch','backup.restore','backup.upload','mail.home.move','panel.backup.upload','account.transfer','account.transfer.undo','account.transfer.clean','database.move'`
+const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','wordpress.push','wordpress.lscache','lscache.purge','catalog.install','container.deploy','container.install','panel.setup','server.hosting','node.webmail','node.php','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import','backup.create','backup.fetch','backup.restore','backup.upload','mail.home.move','panel.backup.upload','account.transfer','account.transfer.undo','account.transfer.clean','database.move'`
 
 // importBlocksSQL are the jobs of an account that wait for its running mailbox import. The import
 // can take an hour, and the customer picks the server it reads from, so the account's other jobs

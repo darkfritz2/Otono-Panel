@@ -320,7 +320,7 @@ func (s *Server) installNodeWebmail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, map[string]any{"jobId": job})
 }
 
-// plannedAccounts are the servers for accounts named in the wizard or the installer that have no entry yet.
+// waitingAccounts are the servers for accounts named in the wizard or the installer that have no entry yet.
 func (s *Server) waitingAccounts() []string {
 	raw, _ := s.Store.Setting(store.PlannedAccountsKey, nil).([]any)
 	out := []string{}

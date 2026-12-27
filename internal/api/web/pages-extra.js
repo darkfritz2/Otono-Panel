@@ -402,7 +402,7 @@ const webServersCard = (ui, fleet) => {
       s.job === 'queued' || s.job === 'running'
         ? '<strong>switching…</strong>'
         : s.job === 'failed'
-          ? `<span style="color:var(--danger)">Last switch failed: ${esc(s.error.split(' | ')[0])}</span>`
+          ? `<span style="color:var(--danger)">Last switch failed: ${esc((s.error || '').split(' | ')[0])}</span>`
           : differs
             ? 'Differs from the choice for all servers'
             : '';

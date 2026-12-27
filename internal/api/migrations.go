@@ -401,6 +401,8 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 	// existing: the account has its panel records already (worker restoreArchive).
 	payload, _ := json.Marshal(map[string]any{"migrationId": id, "accountId": body.AccountID, "existing": true})
 	_, _ = s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)", payload)
+	// It overwrites the home and the databases of a live account.
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.restore", "account", security.Itoa(body.AccountID), map[string]any{"domain": domain, "migrationId": id})
 	writeJSON(w, 202, map[string]any{"id": id, "accountId": body.AccountID, "status": "queued"})
 }
 

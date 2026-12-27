@@ -340,7 +340,7 @@ func (s *Server) containerAction(w http.ResponseWriter, r *http.Request) {
 	if body.Action != "stop" && !s.containersOn(w, accountID) {
 		return
 	}
-	if t.accountStatus != "active" {
+	if t.accountStatus != "active" && body.Action != "stop" { // stopping is always allowed
 		writeError(w, 409, "conflict", "The account is not active")
 		return
 	}

@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -115,7 +116,11 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request) {
 		// then restored from their uploaded backups (Backups, Restore from destination).
 		Password string
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body)
+	// No body at all is a new server; a broken one must not be read as that.
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
+		return
+	}
 	if body.Role != store.DNSRole {
 		body.Role = "edge"
 	}

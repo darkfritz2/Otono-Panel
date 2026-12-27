@@ -325,12 +325,10 @@ func (s *Server) takeBackServer(id, by int64) error {
 	if err := s.syncDNSCluster(); err != nil {
 		log.Printf("DNS copies after server %d was taken back: %v", id, err)
 	}
-	for zone := range zones {
-		if _, err := s.Store.DB.Exec("INSERT INTO jobs(type,status,payload) VALUES ('dns.apply','queued',JSON_OBJECT('zoneId',?))", zone); err != nil {
-			return err
-		}
-	}
-	return nil
+	// Every zone that waits there, not only this run's: a try that stopped half way had moved some.
+	_, err = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'dns.apply','queued',JSON_OBJECT('zoneId',z.id)
+		FROM dns_zones z JOIN accounts a ON a.id=z.account_id WHERE a.node_id=? AND z.node_id=? AND z.status='pending'`, id, id)
+	return err
 }
 
 // republishReverseZones sends the reverse zones to the server that serves them now.

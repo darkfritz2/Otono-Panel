@@ -918,6 +918,17 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if n.Fingerprint == "" {
 		n.Fingerprint = fingerprint
 	}
+	if n.Hostname != hostname {
+		// Sign-on links to webmail and apps on that server are built from this name.
+		if sessionFrom(r) == nil {
+			writeError(w, 403, "forbidden", "Sign in to the panel for this")
+			return
+		}
+		if net.ParseIP(n.Hostname) == nil && (len(n.Hostname) > 253 || !joinNodeHostRE.MatchString(n.Hostname)) {
+			writeError(w, 400, "validation_failed", "hostname must be a host name or an IP address")
+			return
+		}
+	}
 	if n.Endpoint != endpoint || n.Fingerprint != fingerprint {
 		if sessionFrom(r) == nil {
 			writeError(w, 403, "forbidden", "Sign in to the panel for this")
@@ -1070,6 +1081,14 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 	}
 	if lost {
 		if !s.confirmPassword(w, r, currentUser(r), body.Password) {
+			return
+		}
+		// Before its backups and old copies are forgotten: the removal below refuses during a move,
+		// and the server would then stay without them.
+		var moving int
+		_ = s.Store.DB.QueryRow("SELECT COUNT(*) FROM account_transfers WHERE ? IN (from_node,to_node) AND status IN ('running','undoing')", id).Scan(&moving)
+		if moving > 0 {
+			writeError(w, 409, "conflict", "The account is moving to another server: wait until that has finished")
 			return
 		}
 		var err error

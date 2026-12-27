@@ -95,7 +95,7 @@ const serverPages = {
   queries: /^\/api\/databases\/queries\b/,
   mailqueue: /^\/api\/mail\/queue\b/,
   mailtracking: /^\/api\/mail\/tracking\b/,
-  mailfilter: /^\/api\/(mailfilter|mail\/mailscanner)\b/,
+  mailfilter: /^\/api\/(mailfilter|mail\/mailscanner|mail\/queue)\b/,
   ipaddresses: /^\/api\/server\/addresses\b/,
   containers: /^\/api\/server\/containers\b/,
 };
@@ -438,12 +438,16 @@ function modalClose() {
   modalEl.innerHTML = '';
 }
 
+// modalShownOnce: the dialog shows something that cannot be shown again (a recovery key, one-time codes),
+// so only its own button closes it, not a stray click or Escape.
+const modalShownOnce = () => !!modalEl.querySelector('[data-shown-once]');
+
 // A click on the backdrop, outside the dialog, closes it. The press must start there too: selecting
 // text in a field and letting go over the backdrop is not a click on it.
 let modalPressed = null;
 modalEl.addEventListener('mousedown', (event) => (modalPressed = event.target));
 modalEl.addEventListener('click', (event) => {
-  if (event.target === modalEl && modalPressed === modalEl) modalClose();
+  if (event.target === modalEl && modalPressed === modalEl && !modalShownOnce()) modalClose();
 });
 // Every dialog, however it was built: named for screen readers, focus moved in and given back, and
 // closed with Escape.
@@ -465,7 +469,7 @@ new MutationObserver(() => {
 }).observe(modalEl, { attributes: true, attributeFilter: ['hidden'], childList: true });
 addEventListener('keydown', (event) => {
   // Not from a text box with content: Escape there would throw away what was typed.
-  if (event.key !== 'Escape' || modalEl.hidden || event.defaultPrevented) return;
+  if (event.key !== 'Escape' || modalEl.hidden || event.defaultPrevented || modalShownOnce()) return;
   // CodeMirror keeps its text itself, so an editor always counts as filled.
   if (event.target.closest?.('.CodeMirror') || (event.target.matches?.('textarea') && event.target.value)) return;
   modalClose();
@@ -1793,8 +1797,9 @@ const extraUI = () => ({
 // renderSoon: draw the page again after a background step on the server, unless the user has gone
 // to another page by then (a redraw there would empty a form they are typing in).
 function renderSoon(ms) {
-  const route = state.route;
-  setTimeout(() => state.route === route && renderPage(), ms);
+  // With the query: /containers?edit= is a form on the same route as the list.
+  const page = location.pathname + location.search;
+  setTimeout(() => location.pathname + location.search === page && renderPage(), ms);
 }
 
 // renderRoute: choose the function that draws a route. A page in pages-extra.js wins when the route
@@ -4277,7 +4282,7 @@ async function renderTwoFactor(content) {
           openModal(
             'Recovery codes',
             'Store these one-time codes now.',
-            `<div class="mono" style="white-space:pre-wrap">${r.recoveryCodes.join('\n')}</div>`,
+            `<div class="mono" data-shown-once style="white-space:pre-wrap">${esc(r.recoveryCodes.join('\n'))}</div>`,
             async () => {},
           );
           renderPage();
@@ -5773,7 +5778,7 @@ async function renderBackups(content, view = 'config') {
               openModal(
                 'Your recovery key',
                 'Write it down or print it, and keep it away from this server. It is shown only now. Without it nobody can open the encrypted panel backups, and a lost server cannot be rebuilt from them.',
-                `<p class="mono" style="font-size:1.15em;user-select:all;word-break:break-all">${esc(r.key)}</p><label class="small"><input type="checkbox" required> I have stored the recovery key</label>`,
+                `<p class="mono" data-shown-once style="font-size:1.15em;user-select:all;word-break:break-all">${esc(r.key)}</p><label class="small"><input type="checkbox" required> I have stored the recovery key</label>`,
                 async () => {},
                 'Done',
               );

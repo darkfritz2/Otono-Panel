@@ -170,8 +170,11 @@ func composeNames(value, service string) bool {
 		if i > 0 {
 			before = rest[i-1]
 		}
-		hostEnd := strings.HasPrefix(after, ":") && len(after) > 1 && after[1] >= '0' && after[1] <= '9'
-		if (before == 0 || strings.IndexByte("/@, =", before) >= 0) && (hostEnd || after == "" && before == 0 || strings.HasPrefix(after, "/") && before != 0) {
+		starts := before == 0 || strings.IndexByte("/@, =", before) >= 0
+		beforePort := strings.HasPrefix(after, ":") && len(after) > 1 && after[1] >= '0' && after[1] <= '9'
+		alone := after == "" && before == 0
+		beforePath := strings.HasPrefix(after, "/") && before != 0
+		if starts && (beforePort || alone || beforePath) {
 			return true
 		}
 		rest = rest[i+1:]
@@ -461,7 +464,8 @@ func (c composeReader) serviceVolumes(service string, n *yamlNode, app *ComposeA
 					return nil, composeRefuse("the volume", key, v.items[i].line)
 				}
 			}
-			if named := kind == "volume"; !named && kind != "bind" || named == strings.HasPrefix(source, ".") {
+			folder := strings.HasPrefix(source, ".")
+			if supported := kind == "volume" && !folder || kind == "bind" && folder; !supported {
 				return nil, yamlError(v.line, "type volume with a name, or type bind with a ./folder, is supported")
 			}
 		} else {

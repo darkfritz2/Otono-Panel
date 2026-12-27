@@ -41,12 +41,19 @@ func (n *yamlNode) get(key string) *yamlNode {
 	return nil
 }
 
+// maxYAMLKeys is far above what a compose file needs in one block (services, variables, labels).
+const maxYAMLKeys = 500
+
 func (n *yamlNode) add(key string, value *yamlNode, line int) error {
 	if key == "<<" {
 		return yamlError(line, "merge keys (<<) are not supported")
 	}
 	if n.get(key) != nil {
 		return yamlError(line, "%s is there twice", key)
+	}
+	// get reads every key: without a limit a file of thousands of keys costs seconds of processor.
+	if len(n.keys) >= maxYAMLKeys {
+		return yamlError(line, "more than %d entries in one block", maxYAMLKeys)
 	}
 	n.keys, n.items = append(n.keys, key), append(n.items, value)
 	return nil
