@@ -21,11 +21,11 @@ jobs:
     steps:
       - run: dnf -y -q install git-core findutils tar gzip openssl gnupg2 hostname rsync sudo cpio policycoreutils acl
       - run: mkdir -m 700 /var/lib/otono-agent # as systemd makes it for the agent
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Release gate

@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}', BRANCH: '${{ github.ref_name }}' }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: |
           v="${BRANCH#release-files-}"
           printf '%s\n\n```\n%s\n```\n' "$(jq -r .notes latest.json)" \
