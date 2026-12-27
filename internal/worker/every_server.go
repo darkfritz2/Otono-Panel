@@ -52,9 +52,10 @@ func otherServers(st *store.Store, where string, args ...any) ([]settingsNode, e
 	return settingsNodes(st, "is_local=0 AND ("+where+")", args...)
 }
 
-// settingsNodes are the servers for accounts, the panel's own included.
+// settingsNodes are the servers for accounts, the panel's own included. A server replaced as lost is
+// not one of them, also when it answers again: it gets nothing until it is taken back.
 func settingsNodes(st *store.Store, where string, args ...any) ([]settingsNode, error) {
-	rows, err := st.DB.Query("SELECT id,name,endpoint,web_stack,php_runtimes,is_local FROM nodes WHERE role<>'dns' AND ("+where+") ORDER BY id", args...)
+	rows, err := st.DB.Query("SELECT id,name,endpoint,web_stack,php_runtimes,is_local FROM nodes WHERE role<>'dns' AND replaced_by IS NULL AND ("+where+") ORDER BY id", args...)
 	if err != nil {
 		return nil, err
 	}

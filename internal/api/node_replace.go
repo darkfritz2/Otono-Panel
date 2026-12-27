@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"otonopanel/v3/internal/security"
@@ -297,6 +298,8 @@ func (s *Server) leaveServer(id, target int64) error {
 // takeBackServer undoes leaveServer for a server that answers again after all: the zones of the accounts
 // that are still on it go back to it. DNSSEC stays off: the administrator signs the zones again.
 func (s *Server) takeBackServer(id, by int64) error {
+	returnedZonesMu.Lock()
+	defer returnedZonesMu.Unlock()
 	var endpoint string
 	if err := s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=?", by).Scan(&endpoint); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -326,9 +329,46 @@ func (s *Server) takeBackServer(id, by int64) error {
 		log.Printf("DNS copies after server %d was taken back: %v", id, err)
 	}
 	// Every zone that waits there, not only this run's: a try that stopped half way had moved some.
-	_, err = s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'dns.apply','queued',JSON_OBJECT('zoneId',z.id)
-		FROM dns_zones z JOIN accounts a ON a.id=z.account_id WHERE a.node_id=? AND z.node_id=? AND z.status='pending'`, id, id)
-	return err
+	if _, err := s.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) SELECT 'dns.apply','queued',JSON_OBJECT('zoneId',z.id)
+		FROM dns_zones z JOIN accounts a ON a.id=z.account_id WHERE a.node_id=? AND z.node_id=? AND z.status='pending'`, id, id); err != nil {
+		return err
+	}
+	// It is a server like the others again: what it missed while it was held back (nodeOnline).
+	var own string
+	if err := s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=?", id).Scan(&own); err != nil {
+		return err
+	}
+	s.readNodeStack(id, own) // which settings it takes depends on its web server and PHP versions
+	s.nodeDNS(own)
+	go worker.ReplaySettings(s.Store, s.Agent, id)
+	return nil
+}
+
+// returnedZonesMu: taking a server back writes its zones again, and must not run into the removal
+// of those same zones that started when it came back.
+var returnedZonesMu sync.Mutex
+
+// withdrawMovedZones runs when a server that was replaced as lost answers again. The zones of the
+// accounts that stayed on it were given to another server (leaveServer), but its own name server still
+// has their files: two servers would answer for one domain, and a record changed since would differ.
+// Its copies go; taking the server back writes them again from the panel's records.
+func (s *Server) withdrawMovedZones(id int64, endpoint string) {
+	returnedZonesMu.Lock()
+	defer returnedZonesMu.Unlock()
+	var domains []string
+	err := s.eachPair("SELECT z.id,z.domain FROM dns_zones z JOIN accounts a ON a.id=z.account_id WHERE a.node_id=? AND z.node_id<>?", func(_, domain string) {
+		domains = append(domains, domain)
+	}, id, id)
+	if err != nil {
+		log.Printf("zones of the returned server %d: %v", id, err)
+		return
+	}
+	for _, domain := range domains {
+		if _, err := s.Agent.Call(endpoint, "dns.remove", map[string]any{"domain": domain}); err != nil {
+			// shortcut: tried again only when the server next comes back online; a round of its own when that is seen.
+			log.Printf("zone %s on the returned server %d stays: %v", domain, id, err)
+		}
+	}
 }
 
 // republishReverseZones sends the reverse zones to the server that serves them now.

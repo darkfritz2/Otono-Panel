@@ -4,8 +4,10 @@ import (
 	"crypto/tls"
 	"strings"
 	"testing"
+	"time"
 
 	"otonopanel/v3/internal/security"
+	"otonopanel/v3/internal/worker"
 )
 
 // TestReplaceNodeLive: a server that is gone is replaced by another one, only by an administrator who
@@ -121,9 +123,44 @@ func TestReplaceNodeLive(t *testing.T) {
 	bareZone := l.exec("INSERT INTO dns_zones(account_id,node_id,domain,primary_ns,admin_email,serial) VALUES (?,?,'zzback.test','ns1.zz.test','a@zz.test',5)", bare, second)
 	on := map[string]any{"enabled": true}
 	admin.want(409, "PUT", path+"/new-accounts", on) // still silent
-	l.exec("UPDATE nodes SET status='online' WHERE id=?", lost)
+	// It answers again: online, but held back. No settings, PHP or webmail are sent, the pages for all
+	// servers leave it out, and its own copy of a zone that another server answers now goes.
 	dead.broken = false
+	dead.took("", "")
+	l.s.nodeOnline(lost, dead.endpoint)
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND status='online'", lost) != 1 {
+		t.Error("the server that answers again is not shown as online")
+	}
+	list, err := l.s.joinedServers("role<>'dns'")
+	if err != nil || len(list) == 0 {
+		t.Fatalf("the servers for the pages: %v (%v)", list, err)
+	}
+	for _, server := range list {
+		if server.name == "zz-dead" {
+			t.Error("the pages for all servers ask the replaced one")
+		}
+	}
+	l.exec("INSERT INTO node_settings(name,op,payload) VALUES ('zz-kept','ftp.settings','{\"passivePorts\":\"zzmark\"}')")
+	time.Sleep(time.Second) // the replay nodeOnline would have started on the old code
+	worker.ReplaySettings(l.s.Store, l.s.Agent, lost)
+	if dead.took("ftp.settings", "zzmark") != 0 {
+		t.Error("a replaced server that answers again was sent the kept settings")
+	}
+	l.s.withdrawMovedZones(lost, dead.endpoint)
+	if dead.took("dns.remove", "zzback.test") < 1 {
+		t.Error("the returned server keeps its copy of a zone another server answers")
+	}
 	admin.want(200, "PUT", path+"/new-accounts", on)
+	sent := 0
+	for tries := 0; tries < 50 && sent == 0; tries++ { // the replay runs beside the answer
+		time.Sleep(100 * time.Millisecond)
+		worker.ReplaySettings(l.s.Store, l.s.Agent, lost)
+		sent = dead.took("ftp.settings", "zzmark")
+	}
+	if sent == 0 {
+		t.Error("the server that was taken back did not get the kept settings")
+	}
+	l.exec("DELETE FROM node_settings WHERE name='zz-kept'")
 	if l.count("SELECT COUNT(*) FROM dns_zones z JOIN nodes n ON n.id=z.node_id WHERE z.id=? AND n.id=? AND n.replaced_by IS NULL AND n.new_accounts=1", bareZone, lost) != 1 || target.took("dns.remove", "zzback.test") != 1 {
 		t.Error("the server that came back did not get its zone back")
 	}

@@ -105,7 +105,8 @@ type askedServer struct {
 
 // joinedServers lists the servers that have joined; where is SQL text, constants only.
 func (s *Server) joinedServers(where string) ([]askedServer, error) {
-	rows, err := s.Store.DB.Query("SELECT id,name,endpoint FROM nodes WHERE status<>'joining' AND " + where + " ORDER BY is_local DESC,id")
+	// Not one that was replaced as lost: when it answers again it is held back until it is taken back.
+	rows, err := s.Store.DB.Query("SELECT id,name,endpoint FROM nodes WHERE status<>'joining' AND replaced_by IS NULL AND (" + where + ") ORDER BY is_local DESC,id")
 	if err != nil {
 		return nil, err
 	}

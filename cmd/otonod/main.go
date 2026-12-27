@@ -184,6 +184,11 @@ func main() {
 		} else if n > 0 {
 			log.Printf("keys and settings of the servers: %d encrypted", n)
 		}
+		if done, err := sealOIDCSecret(db.DB); err != nil {
+			log.Printf("client secret of the external sign-in: %v", err)
+		} else if done {
+			log.Printf("client secret of the external sign-in: encrypted")
+		}
 		if err := db.ConvertACMEAuthority(); err != nil {
 			log.Printf("ACME certificate authority: %v", err)
 		}
@@ -278,11 +283,21 @@ func main() {
 	shutdown(gateSrv)
 }
 
+// nodeSecretColumns are the columns sealed with security.SealNodeKey. A value saved while the key file
+// was missing is in clear, and sealNodeSecrets encrypts it once the key is there: a new column that
+// holds such a secret goes into this list.
+var nodeSecretColumns = []struct{ table, id, column string }{
+	{"nodes", "id", "agent_client_key"},
+	{"node_settings", "name", "payload"},
+	{"node_setting_servers", "id", "payload"},
+	{"backup_keys", "id", "backup_key"}, // opens a lost server's uploaded backups
+}
+
 // sealNodeSecrets encrypts what was stored for other servers before the key existed: the panel's
-// client keys and the kept settings.
+// client keys, the kept settings and the backup keys.
 func sealNodeSecrets(db *sql.DB) (int, error) {
 	done := 0
-	for _, t := range []struct{ table, id, column string }{{"nodes", "id", "agent_client_key"}, {"node_settings", "name", "payload"}, {"node_setting_servers", "id", "payload"}} {
+	for _, t := range nodeSecretColumns {
 		rows, err := db.Query("SELECT " + t.id + "," + t.column + " FROM " + t.table + " WHERE " + t.column + "<>'' AND " + t.column + " NOT LIKE 'enc:v1:%'")
 		if err != nil {
 			return done, err
@@ -316,6 +331,29 @@ func sealNodeSecrets(db *sql.DB) (int, error) {
 		}
 	}
 	return done, nil
+}
+
+// sealOIDCSecret encrypts the client secret of the external sign-in when it was saved without the key.
+func sealOIDCSecret(db *sql.DB) (bool, error) {
+	var secret string
+	err := db.QueryRow("SELECT client_secret FROM oidc_settings WHERE id=1 AND client_secret<>'' AND client_secret NOT LIKE 'enc:v1:%'").Scan(&secret)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	sealed, err := security.SealTOTP(0, secret) // 0, as the settings page seals it (api/oidc.go)
+	if err != nil || sealed == secret {
+		return false, errors.New("the client secret could not be encrypted")
+	}
+	// Only the value as read: one saved meanwhile was sealed when it was stored.
+	res, err := db.Exec("UPDATE oidc_settings SET client_secret=? WHERE id=1 AND client_secret=?", sealed, secret)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // sealTOTPSecrets encrypts the user_totp secrets still stored in plain text.

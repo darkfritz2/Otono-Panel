@@ -30,6 +30,8 @@ func TestSealNodeSecretsLive(t *testing.T) {
 		"INSERT INTO nodes(name,hostname,role,endpoint,status,agent_client_key) VALUES ('zz-k','k.example','all','tls://k.example:7443','online','PLAIN KEY')",
 		"INSERT INTO node_settings(name,op,payload) VALUES ('zz-s','mail.smtpchecks','{\"rbls\":[\"PLAIN\"]}')",
 		"INSERT INTO node_setting_servers(node_id,name,op,payload) SELECT id,'zz-s','mail.relay','{\"password\":\"PLAIN\"}' FROM nodes WHERE name='zz-k'",
+		"INSERT INTO backup_keys(node_id,backup_key) SELECT id,'PLAIN BACKUP KEY' FROM nodes WHERE name='zz-k'",
+		"INSERT INTO oidc_settings(id,enabled,issuer,client_id,client_secret,label) VALUES (1,0,'https://id.example','zz','PLAIN SECRET','') ON DUPLICATE KEY UPDATE client_secret='PLAIN SECRET'",
 	} {
 		if _, err := st.DB.Exec(query); err != nil {
 			t.Fatal(err)
@@ -42,11 +44,30 @@ func TestSealNodeSecretsLive(t *testing.T) {
 	if err := security.LoadTOTPKey(file); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := sealNodeSecrets(st.DB); n != 3 || err != nil {
+	if n, err := sealNodeSecrets(st.DB); n != 4 || err != nil {
 		t.Fatalf("%d encrypted, %v", n, err)
 	}
 	if n, err := sealNodeSecrets(st.DB); n != 0 || err != nil {
 		t.Errorf("again: %d encrypted, %v", n, err)
+	}
+	if done, err := sealOIDCSecret(st.DB); !done || err != nil {
+		t.Fatalf("sign-in secret: %v, %v", done, err)
+	}
+	if done, err := sealOIDCSecret(st.DB); done || err != nil {
+		t.Errorf("sign-in secret again: %v, %v", done, err)
+	}
+	var backupKey, secret string
+	if err := st.DB.QueryRow("SELECT (SELECT backup_key FROM backup_keys ORDER BY id DESC LIMIT 1),client_secret FROM oidc_settings WHERE id=1").Scan(&backupKey, &secret); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(backupKey+secret, "PLAIN") {
+		t.Error("backup key or sign-in secret still in clear")
+	}
+	if plain, err := security.OpenNodeKey(backupKey); plain != "PLAIN BACKUP KEY" || err != nil {
+		t.Errorf("backup key opened: %q, %v", plain, err)
+	}
+	if plain, err := security.OpenTOTP(0, secret); plain != "PLAIN SECRET" || err != nil {
+		t.Errorf("sign-in secret opened: %q, %v", plain, err)
 	}
 	var key, payload string
 	if err := st.DB.QueryRow("SELECT agent_client_key,(SELECT CONCAT(s.payload,o.payload) FROM node_settings s JOIN node_setting_servers o USING(name) WHERE name='zz-s') FROM nodes WHERE name='zz-k'").Scan(&key, &payload); err != nil {

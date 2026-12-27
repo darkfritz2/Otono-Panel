@@ -647,11 +647,18 @@ func (s *Server) nodeOnline(id int64, endpoint string) {
 	// join_step is emptied by the first answer: a server that could not be reached at first and
 	// went to offline is still new.
 	var before, joinStep, role string
-	_ = s.Store.DB.QueryRow("SELECT status,join_step,role FROM nodes WHERE id=?", id).Scan(&before, &joinStep, &role)
+	var replaced bool
+	_ = s.Store.DB.QueryRow("SELECT status,join_step,role,replaced_by IS NOT NULL FROM nodes WHERE id=?", id).Scan(&before, &joinStep, &role, &replaced)
 	res, err := s.Store.DB.Exec("UPDATE nodes SET status='online', join_step='' WHERE id=? AND status NOT IN ('online','joining') OR id=? AND status='joining' AND joined_at IS NOT NULL", id, id)
 	_, _ = s.Store.DB.Exec("UPDATE nodes SET last_seen_at=UTC_TIMESTAMP(3) WHERE id=? AND status='online'", id)
 	if err == nil {
 		if back, _ := res.RowsAffected(); back > 0 {
+			if replaced {
+				// Replaced as lost, and it answers again: it gets no settings, PHP or DNS peers until the
+				// administrator takes it back (takeBackServer) or removes it.
+				go s.withdrawMovedZones(id, endpoint)
+				return
+			}
 			if role == store.DNSRole { // no web server, PHP or mail to set up
 				s.nodeDNS(endpoint)
 				return
@@ -737,16 +744,19 @@ func (s *Server) checkNodes(misses map[int64]int) {
 	// A command nobody ran: the placeholder row goes a day after its hour ended. A server
 	// that got its certificate has a host name and stays.
 	_, _ = s.Store.DB.Exec("DELETE FROM nodes WHERE status='joining' AND hostname='' AND is_local=0 AND join_expires_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 1 DAY)")
-	rows, err := s.Store.DB.Query("SELECT id,endpoint FROM nodes WHERE is_local=0 AND status<>'joining'")
+	rows, err := s.Store.DB.Query("SELECT id,endpoint,replaced_by IS NOT NULL FROM nodes WHERE is_local=0 AND status<>'joining'")
 	if err != nil {
 		return
 	}
 	endpoints := map[int64]string{}
+	heldBack := map[int64]bool{} // replaced as lost: asked whether it answers, given nothing (nodeOnline)
 	for rows.Next() {
 		var id int64
 		var endpoint string
-		if rows.Scan(&id, &endpoint) == nil {
+		var replaced bool
+		if rows.Scan(&id, &endpoint, &replaced) == nil {
 			endpoints[id] = endpoint
+			heldBack[id] = replaced
 		}
 	}
 	rows.Close()
@@ -768,10 +778,10 @@ func (s *Server) checkNodes(misses map[int64]int) {
 		go func() {
 			defer wait.Done()
 			_, err := s.Agent.Call(endpoint, "node.ping", map[string]any{})
-			if err == nil {
+			if err == nil && !heldBack[id] {
 				s.nodeVersion(id, endpoint)
 				go s.sendMailPanel(id, endpoint) // it reloads the web server: the check does not wait
-			} else {
+			} else if err != nil {
 				mailPanelSent.Delete(id) // it may come back newly installed
 			}
 			mu.Lock()
