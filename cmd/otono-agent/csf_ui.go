@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -42,6 +43,9 @@ var (
 )
 
 // csfUI: {query, body, remoteAddr}. query and body are URL-encoded form data.
+// csfKeepWaiting: a check of port 25 after a page of CSF waits for csfMu.
+var csfKeepWaiting atomic.Bool
+
 func csfUI(payload map[string]any) (map[string]any, error) {
 	if !fileExists(csfUIModule) {
 		return nil, errors.New("CSF is not installed")
@@ -72,7 +76,17 @@ func csfUI(payload map[string]any) (map[string]any, error) {
 	// On a timeout only perl is stopped, not what it started: killing csf while it loads the rules
 	// would leave the firewall half loaded.
 	_, err := runCmdFor(cmd, csfUITimeout)
-	go csfKeepSMTP() // the page can save csf.conf without port 25
+	// The page can save csf.conf without port 25. One check waits at most: a log view asks every
+	// few seconds, and each check waits for csfMu, which an install holds for minutes.
+	if csfKeepWaiting.CompareAndSwap(false, true) {
+		go func() {
+			// Free again before the check reads csf.conf: a save that lands during it gets its own.
+			csfMu.Lock()
+			csfKeepWaiting.Store(false)
+			csfMu.Unlock()
+			csfKeepSMTP()
+		}()
+	}
 	page := out.String()
 	if err != nil && !strings.Contains(page, "\n\n") && !strings.Contains(page, "\r\n\r\n") {
 		return nil, fmt.Errorf("CSF's page failed: %v: %s", err, truncate(errOut.String(), 2000))

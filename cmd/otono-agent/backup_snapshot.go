@@ -312,8 +312,8 @@ func backupSnapshot(payload map[string]any) (map[string]any, error) {
 		result["warning"] = "some files were not readable by the account and are not in the backup: " + unreadable
 	}
 	if encrypt, _ := payload["encrypt"].(bool); encrypt && ref != nil {
-		// The restic repository is encrypted already; the off-site archive, when there is
-		// one, is encrypted as with rsync.
+		// The restic repository stays on this server and has no password (backup_restic.go); only the
+		// off-site archive, when there is one, is encrypted, as with rsync.
 		if archivePath != "" {
 			encrypted, encryptedSize, err := encryptFile(clockOf(payload), archivePath, username)
 			if err != nil {

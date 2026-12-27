@@ -475,7 +475,7 @@ func undoRename(path string) error {
 	return os.Remove(path)
 }
 
-// undoRenames runs when the agent starts, before a customer can use either name again.
+// undoRenames runs when the agent starts, beside its listener: a new rename waits for it (renameMu).
 func undoRenames() {
 	renameMu.Lock()
 	defer renameMu.Unlock()
@@ -590,6 +590,9 @@ func databaseRename(payload map[string]any) (map[string]any, error) {
 	tables, err := dbTables(s, name)
 	if err != nil {
 		return fail(err)
+	}
+	if !dbCollationRE.MatchString(schemas[0][1]) || !dbCollationRE.MatchString(schemas[0][2]) {
+		return fail(errors.New("the character set of the database could not be read"))
 	}
 	if _, err := s.script("", fmt.Sprintf("CREATE DATABASE %s CHARACTER SET %s COLLATE %s;", sqlIdent(newName), schemas[0][1], schemas[0][2])); err != nil {
 		return fail(err)

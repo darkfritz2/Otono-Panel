@@ -113,8 +113,11 @@ func changeQuota(username, home string, diskMB, inodes int) (string, error) {
 	path := quotaLiftPath(username)
 	if fileExists(path) { // of a running restore, or of one whose limits could not be set again
 		raw, _ := json.Marshal(quotaLimits{home, diskMB, inodes})
-		if err := writeFileAtomic(path, raw, 0600); err != nil || quotaLifted[username] {
+		if err := writeFileAtomic(path, raw, 0600); err != nil {
 			return "", err
+		}
+		if quotaLifted[username] { // the restore sets them when it ends
+			return "", nil
 		}
 	}
 	out, err := applyDiskQuota(username, home, diskMB, inodes)

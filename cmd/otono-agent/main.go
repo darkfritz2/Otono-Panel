@@ -397,7 +397,7 @@ func serveSocket() {
 	}
 }
 
-// handleFilter serves the mail filter listeners: 127.0.0.1:10024 (the uid of each client is
+// filterSlots limits the mail filter listeners: 127.0.0.1:10024 (the uid of each client is
 // checked on accept) and a 0666 socket inside Postfix's 0700 private directory. They answer
 // mail.filter and nothing else. The shim sends up to 25 MiB of mail as one JSON line; base64
 // or escaping can double it. At most 32 messages are filtered at once.

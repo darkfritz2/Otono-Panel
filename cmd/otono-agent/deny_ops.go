@@ -29,8 +29,12 @@ func opDenied(path, op string) error {
 	}
 	// The folder too: whoever can write it can replace or remove the list.
 	if err == nil {
-		dir, dirErr := os.Lstat(filepath.Dir(path))
-		if st, ok := dir.Sys().(*syscall.Stat_t); dirErr != nil || !dir.IsDir() || !ok || int(st.Uid) != os.Geteuid() || dir.Mode().Perm()&0022 != 0 {
+		rootOnly := false
+		if dir, dirErr := os.Lstat(filepath.Dir(path)); dirErr == nil {
+			st, ok := dir.Sys().(*syscall.Stat_t)
+			rootOnly = dir.IsDir() && ok && int(st.Uid) == os.Geteuid() && dir.Mode().Perm()&0022 == 0
+		}
+		if !rootOnly {
 			err = fmt.Errorf("its folder must be one only root can write")
 		}
 	}

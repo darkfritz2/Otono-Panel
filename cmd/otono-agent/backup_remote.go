@@ -191,7 +191,7 @@ func dropCutFetches() {
 	for _, dir := range stagings {
 		_ = os.RemoveAll(dir)
 	}
-	for _, pattern := range []string{migrationDirs[1] + "/." + remoteFetchedPrefix + "*.part*", panelRestoreDir + "/.otono-panel-*.part*", panelRestoreDir + "/.recovery-key"} {
+	for _, pattern := range []string{migrationDirs[1] + "/." + remoteFetchedPrefix + "*.part*", panelRestoreDir + "/.otono-panel-*.part*", panelRestoreDir + "/.recovery-key", panelRestoreDir + "/.recovery-key.otono-tmp", migrationDirs[1] + "/.backup-key-*"} {
 		left, _ := filepath.Glob(pattern)
 		for _, path := range left {
 			_ = os.Remove(path)
@@ -299,7 +299,7 @@ func remoteFetch(clock *copyClock, dir remoteDir, files []remoteFile, f remoteFi
 	if err := os.Chmod(part, 0600); err != nil {
 		return "", err
 	}
-	return final, os.Rename(part, final)
+	return final, renameSynced(part, final)
 }
 
 // remoteBeside fetches the .hmac file of f, the MAC or the signature, to its place beside part.

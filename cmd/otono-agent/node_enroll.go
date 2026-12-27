@@ -48,7 +48,7 @@ func nodeEnroll(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	serverCert, serverKeyPEM, serverCertPEM, serverFP, serverExpiry, err := makeLeaf(caCert, caKey, "otono-agent-"+name, []string{hostname, "localhost"}, []string{"127.0.0.1"}, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+	_, serverKeyPEM, serverCertPEM, serverFP, serverExpiry, err := makeLeaf(caCert, caKey, "otono-agent-"+name, []string{hostname, "localhost"}, []string{"127.0.0.1"}, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +56,6 @@ func nodeEnroll(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = serverCert
 	files := map[string][]byte{
 		"ca.crt": caPEM, "ca.key": pemBlock("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(caKey)),
 		"server.crt": serverCertPEM, "server.key": serverKeyPEM,
@@ -266,7 +265,7 @@ func signLeaf(ca *x509.Certificate, caKey *rsa.PrivateKey, pub any, cn string, d
 		ExtKeyUsage: usage, DNSNames: dns,
 	}
 	for _, raw := range ips {
-		if ip := parseIP(raw); ip != nil {
+		if ip := net.ParseIP(raw); ip != nil {
 			template.IPAddresses = append(template.IPAddresses, ip)
 		}
 	}
@@ -276,11 +275,6 @@ func signLeaf(ca *x509.Certificate, caKey *rsa.PrivateKey, pub any, cn string, d
 	}
 	fp := sha256.Sum256(der)
 	return pemBlock("CERTIFICATE", der), "sha256:" + hex.EncodeToString(fp[:]), template.NotAfter, nil
-}
-
-func parseIP(raw string) net.IP {
-	// Keep this local to avoid changing the agent's networking imports.
-	return net.ParseIP(raw)
 }
 
 // pemBlock PEM-encodes DER bytes.

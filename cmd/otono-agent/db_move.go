@@ -5,8 +5,11 @@
 // go back; from then on the target is, and what is left only goes forward. A journal, written before
 // each change, tells a restarted agent which of the two it is.
 //
-// Nothing written during the copy is lost, because nothing can be written: the source's users have
-// read rights only from before the copy until the move ends or is taken back.
+// Nothing the customer writes during the copy is lost, because the customer cannot write: the
+// database's users have read rights only from before the copy until the move ends or is taken back.
+// shortcut: a login with rights on every database (the server's administrator, phpMyAdmin opened by
+// one) can still write, and the check after the copy counts rows only; compare checksums per table
+// when administrators work on customers' databases during moves.
 
 package main
 
@@ -133,7 +136,11 @@ type dbOp struct {
 }
 
 func newDBOp(op string, payload map[string]any) dbOp {
-	o := dbOp{strings.HasSuffix(op, ".restore"), str(payload, "username"), slices.Clone(stringList(payload["databases"]))}
+	o := dbOp{
+		restore:  strings.HasSuffix(op, ".restore"), // backup.restore, migration.restore, ...
+		username: str(payload, "username"),
+		names:    slices.Clone(stringList(payload["databases"])),
+	}
 	for _, key := range []string{"name", "newName", "database", "db"} {
 		o.names = append(o.names, str(payload, key))
 	}
@@ -1150,6 +1157,7 @@ func databaseMove(payload map[string]any) (map[string]any, error) {
 	p.st.Sites, p.files, p.searchCut, p.st.Frozen = before.st.Sites, before.files, before.searchCut, true
 	st := &p.st
 	if err := st.save(); err != nil {
+		_ = os.Remove(dbMovePath(name)) // or the guard refuses this database's operations for good
 		return nil, err
 	}
 	note, err := p.run(payload)

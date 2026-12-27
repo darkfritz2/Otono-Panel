@@ -760,10 +760,9 @@ func firewallOpen(spec string, open bool) error {
 		if err != nil {
 			return err
 		}
-		conf := string(raw)
+		lists := map[string]string{}
 		for _, key := range []string{strings.ToUpper(proto) + "_IN", strings.ToUpper(proto) + "6_IN"} {
-			re := csfListRE(key)
-			m := re.FindStringSubmatch(conf)
+			m := csfListRE(key).FindStringSubmatch(string(raw))
 			if m == nil {
 				return fmt.Errorf("csf.conf has no %s line", key)
 			}
@@ -778,16 +777,9 @@ func firewallOpen(spec string, open bool) error {
 			} else {
 				delete(set, port)
 			}
-			line := key + ` = "` + csfJoin(set) + `"`
-			conf = re.ReplaceAllStringFunc(conf, func(string) string { return line })
+			lists[key] = csfJoin(set)
 		}
-		if err := writeKeepingOwner(csfConf, []byte(conf)); err != nil {
-			return err
-		}
-		if out, err := runFor(2*time.Minute, csfBin, "-r"); err != nil {
-			return fmt.Errorf("csf -r: %s", lastLines(out, 2))
-		}
-		return nil
+		return csfApplyLists(raw, lists)
 	}
 	flag := "--add-port="
 	if !open {
@@ -873,6 +865,12 @@ func csfAddTCP(raw []byte, ports ...string) error {
 		}
 		lists[key] = csfAddPorts(m[2], ports...)
 	}
+	return csfApplyLists(raw, lists)
+}
+
+// csfApplyLists writes new port lists and loads them. When CSF refuses them, csf.conf goes back to
+// raw, its content before: after a failed load CSF runs without any rule.
+func csfApplyLists(raw []byte, lists map[string]string) error {
 	err := csfSetValues(lists)
 	written, _ := os.ReadFile(csfConf)
 	if err == nil {

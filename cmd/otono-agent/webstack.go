@@ -1376,8 +1376,8 @@ func snapshotWebConfigs() (string, error) {
 	// The sites' PHP-FPM pools too: a switch to OpenLiteSpeed removes them (removeSitePools),
 	// and a rollback without them leaves every FPM site answering 503.
 	paths := append([]string{}, webSnapshotPaths...)
-	// The accounts' own PHP-FPM masters: their pools and units (fpm_account.go).
-	// with the sites' own masters (per-site extensions) and their php.d links.
+	// The accounts' own PHP-FPM masters with their pools, the sites' own masters (per-site
+	// extensions) and their php.d links (fpm_account.go).
 	paths = append(paths, strings.TrimPrefix(accountFPMRoot, "/"))
 	// The php.d of OpenLiteSpeed sites with their own extension choices (php_stack.go).
 	paths = append(paths, strings.TrimPrefix(olsScanBase, "/"))

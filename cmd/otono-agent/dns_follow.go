@@ -148,7 +148,9 @@ func dnsClusterFollow(payload map[string]any) (map[string]any, error) {
 		options += followRates(string(oldOptions), string(oldConf)+string(full))
 	}
 	included := strings.Contains(string(oldConf), followOptions) && strings.Contains(string(oldConf), followZones)
-	if included && string(oldOptions) == options && string(oldZones) == zones || !included && len(sources) == 0 {
+	unchanged := included && string(oldOptions) == options && string(oldZones) == zones
+	neverFollowed := !included && len(sources) == 0
+	if unchanged || neverFollowed {
 		return result, nil
 	}
 	conf, err := followIncludes(string(oldConf))

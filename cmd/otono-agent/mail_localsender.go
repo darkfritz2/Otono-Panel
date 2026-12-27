@@ -68,7 +68,9 @@ func socketUser(table string, ip net.IP, port int, server net.IP, to int) (uid i
 		}
 		// ESTABLISHED, or FIN_WAIT1/2 of a program that sent everything and shut only its sending side.
 		// Once it closed the socket the kernel shows user 0, which must not pass for root.
-		if half := f[3] == "04" || f[3] == "05"; f[3] != "01" && (!half || f[7] == "0") {
+		established := f[3] == "01"
+		halfClosed := (f[3] == "04" || f[3] == "05") && f[7] != "0"
+		if !established && !halfClosed {
 			continue
 		}
 		local, localPort := procAddress(f[1])

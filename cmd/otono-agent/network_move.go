@@ -682,6 +682,8 @@ func networkMoveConfirm() (map[string]any, error) {
 // ipRemoveRecover runs at agent start: a removal nobody confirmed and whose timer is gone (a
 // reboot) is taken back.
 func ipRemoveRecover() {
+	networkMoveMu.Lock() // a confirm may arrive right after the start
+	defer networkMoveMu.Unlock()
 	if fileExists(ipRemoveState) && !unitActive(ipRemoveUnit+".timer") {
 		_ = ipRemoveRestore()
 	}

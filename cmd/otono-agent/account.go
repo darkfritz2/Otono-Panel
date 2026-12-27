@@ -301,14 +301,8 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 			log.Printf("suspend %s: %v", username, err)
 		}
 	}
-	running := []string{} // the apps a suspend stops
 	if active {
 		openHome(home)
-	} else {
-		running = stopContainers(username)
-		_ = os.Chmod(home, 0)
-	}
-	if active {
 		_ = exec.Command("usermod", "-U", username).Run()
 		// The apps the suspend stopped, not those the customer had stopped before it.
 		stopped := filepath.Join(suspendedAppsDir, username)
@@ -328,6 +322,8 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 			_, _ = runFor(60*time.Second, "systemctl", "enable", "--now", redisUnit(username))
 		}
 	} else {
+		running := stopContainers(username) // the apps this suspend stops
+		_ = os.Chmod(home, 0)
 		_ = exec.Command("usermod", "-L", username).Run()
 		// What already runs as the user would go on, and could open the home again: its apps
 		// and every process end here, as for a move or a terminate.
@@ -344,7 +340,8 @@ func accountState(payload map[string]any, active bool) (map[string]any, error) {
 		}
 		// A second suspend of a suspended account must not forget the first one's list.
 		if _, err := os.Stat(filepath.Join(suspendedAppsDir, username)); err != nil && os.MkdirAll(suspendedAppsDir, 0700) == nil {
-			_ = os.WriteFile(filepath.Join(suspendedAppsDir, username), []byte(strings.Join(running, "\n")), 0600)
+			// Whole or not at all: an empty list would leave every app stopped after the unsuspend.
+			_ = writeFileAtomic(filepath.Join(suspendedAppsDir, username), []byte(strings.Join(running, "\n")), 0600)
 		}
 		if _, uid, err := panelUser(username); err == nil {
 			_ = exec.Command("pkill", "-KILL", "-u", strconv.Itoa(uid)).Run()

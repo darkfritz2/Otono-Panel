@@ -61,7 +61,7 @@ func newDirectSource(payload map[string]any) (*directSource, error) {
 		if err := os.WriteFile(part, []byte(script), 0700); err != nil {
 			return nil, err
 		}
-		if err := os.Rename(part, directAskpass); err != nil {
+		if err := renameSynced(part, directAskpass); err != nil {
 			return nil, err
 		}
 	}

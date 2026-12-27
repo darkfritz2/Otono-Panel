@@ -184,7 +184,7 @@ func clamScan(username, home string, spec malwareSpec) (r clamResult) {
 		defer os.Remove(path)
 		args = append(args, "--file-list="+path)
 	} else {
-		args = append(args, "--recursive", "--exclude-dir=^"+regexp.QuoteMeta(home)+"/(mail|Maildir|\\.otono-quarantine)$", home)
+		args = append(args, "--recursive", "--exclude-dir=^"+regexp.QuoteMeta(home)+"/(mail|Maildir|\\.otono-quarantine|\\.local/share/containers)$", home)
 	}
 	limitMB, runs := clamScanMaxMB, [][]string{args}
 	if mb < clamScanMinMB { // too little for all signatures at once: one half after the other

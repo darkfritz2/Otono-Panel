@@ -163,6 +163,10 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	if !usernameRE.MatchString(username) || homeErr != nil {
 		return nil, errors.New("invalid account")
 	}
+	// It becomes part of paths: the archive's userdata file, the maildir of the account's own mail.
+	if !domainRE.MatchString(domain) {
+		return nil, errors.New("invalid domain")
+	}
 	if err := panelUserHome(username, home); err != nil {
 		return nil, err
 	}

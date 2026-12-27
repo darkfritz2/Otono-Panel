@@ -377,11 +377,11 @@ func (t offsite) write(payload map[string]any, snapshot, username, home string, 
 		if err := writeBackupMAC(part, key); err != nil {
 			return nil, err
 		}
-		if err := os.Rename(backupMACPath(part), backupMACPath(final)); err != nil {
+		if err := renameSynced(backupMACPath(part), backupMACPath(final)); err != nil {
 			return nil, err
 		}
 	}
-	if err := os.Rename(part, final); err != nil {
+	if err := renameSynced(part, final); err != nil {
 		_ = os.Remove(backupMACPath(final))
 		return nil, err
 	}
