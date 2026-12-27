@@ -292,7 +292,7 @@ export async function metrics(content, ui) {
       latest.events
         .map(
           (e) =>
-            `<tr><td>${esc(e.node)}</td><td>${badge(e.severity)}</td><td class="small">${esc(e.message)}</td><td class="small">${when(e.createdAt)}</td><td class="small">${open.includes(e) ? '<strong>open</strong>' : when(e.resolvedAt)}</td></tr>`,
+            `<tr><td>${esc(e.node)}</td><td>${badge(e.severity)}</td><td class="small" data-i18n>${esc(e.message)}</td><td class="small">${when(e.createdAt)}</td><td class="small" data-i18n>${open.includes(e) ? '<strong>open</strong>' : when(e.resolvedAt)}</td></tr>`,
         )
         .join('') || '<tr><td colspan="5" class="muted">No events.</td></tr>'
     }</tbody></table></div></div>

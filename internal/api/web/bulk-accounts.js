@@ -167,9 +167,9 @@ async function preview(ui, label, body) {
   const ready = plan.filter((r) => r.result === 'ready');
   const skipped = plan.filter((r) => r.result !== 'ready');
   ui.openModal(
-    `${label}: please check`,
+    label,
     ready.length
-      ? `${plural(ready.length)} will change${skipped.length ? `, ${skipped.length} will be skipped` : ''}.`
+      ? `Please check. Accounts that will change: ${ready.length}, skipped: ${skipped.length}.`
       : 'No account can be changed.',
     (body.reason ? `<p class="small">Reason: ${ui.esc(body.reason)}</p>` : '') +
       (body.preventUnsuspend ? '<p class="small">Unsuspend will be prevented.</p>' : '') +
@@ -179,7 +179,7 @@ async function preview(ui, label, body) {
       report(ui, label, [...items, ...skipped], body.ids);
       ui.renderPage();
     },
-    ready.length ? `${label} (${ready.length})` : label,
+    label,
   );
   document.querySelector('#modal-form button[type=submit]').disabled = !ready.length;
 }
@@ -187,8 +187,8 @@ async function preview(ui, label, body) {
 function report(ui, label, results, ids) {
   const changed = results.filter((r) => r.result !== 'skipped').length;
   ui.openModal(
-    `${label}: result`,
-    `${plural(changed)} done or queued, ${results.length - changed} skipped. Queued changes run one after another.`,
+    label,
+    `Accounts done or queued: ${changed}, skipped: ${results.length - changed}. Queued changes run one after another.`,
     table(ui, results, ids),
     async () => {},
     'Close',
@@ -203,8 +203,8 @@ function table(ui, results, ids) {
   return `<div class="table-wrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>Account</th><th>Now</th><th>New</th><th>Result</th></tr></thead><tbody>${sorted
     .map((r) =>
       r.result === 'skipped'
-        ? `<tr><td><strong>${esc(r.domain || `Account ${r.id}`)}</strong></td><td>${esc(r.from)}</td><td class="muted">no change</td><td class="small">${ui.badge('skipped')} ${esc(r.message)}</td></tr>`
-        : `<tr><td><strong>${esc(r.domain)}</strong></td><td>${esc(r.from)}</td><td>${esc(r.to)}</td><td>${ui.badge(r.result)}${r.message ? ` <span class="small">Warning: ${esc(r.message)}</span>` : ''}</td></tr>`,
+        ? `<tr><td><strong>${esc(r.domain || `Account ${r.id}`)}</strong></td><td>${esc(r.from)}</td><td class="muted" data-i18n>no change</td><td class="small" data-i18n>${ui.badge('skipped')} ${esc(r.message)}</td></tr>`
+        : `<tr><td><strong>${esc(r.domain)}</strong></td><td>${esc(r.from)}</td><td>${esc(r.to)}</td><td>${ui.badge(r.result)}${r.message ? ` <span class="small" data-i18n>Warning: ${esc(r.message)}</span>` : ''}</td></tr>`,
     )
     .join('')}</tbody></table></div>`;
 }

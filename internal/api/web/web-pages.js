@@ -206,7 +206,7 @@ function report(r, ui) {
     `<div class="table-wrap" style="max-height:50vh;overflow:auto"><table><thead><tr><th>Picture</th><th>Result</th></tr></thead><tbody>${r.results
       .map(
         (x) =>
-          `<tr><td>${esc(x.name)}</td><td class="small">${x.output ? `${esc(x.output)}, ${esc(x.width)} × ${esc(x.height)}, ${esc(size(x.before))} → ${esc(size(x.after))}${x.reason ? `; ${esc(x.reason)}` : ''}` : `Skipped: ${esc(x.reason)}`}</td></tr>`,
+          `<tr><td>${esc(x.name)}</td><td class="small" data-i18n>${x.output ? `${esc(x.output)}, ${esc(x.width)} × ${esc(x.height)}, ${esc(size(x.before))} → ${esc(size(x.after))}${x.reason ? `; <span data-i18n>${esc(x.reason)}</span>` : ''}` : `Skipped: ${esc(x.reason)}`}</td></tr>`,
       )
       .join('')}</tbody></table></div>`,
     async () => {},

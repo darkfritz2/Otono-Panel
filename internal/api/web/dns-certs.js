@@ -152,7 +152,7 @@ export async function dnsTemplate(content, ui) {
       p.items
         .map(
           (z) =>
-            `<details ${p.items.length < 4 ? 'open' : ''}><summary><strong>${ui.esc(z.domain)}</strong>: ${ui.esc(plural(z.add.length, 'record'))} to add</summary>${z.add.length ? recordTable(ui, z.add) : ''}${(z.skipped || []).map((t) => `<p class="small muted">Left out: ${ui.esc(t)}</p>`).join('')}</details>`,
+            `<details ${p.items.length < 4 ? 'open' : ''}><summary><strong>${ui.esc(z.domain)}</strong> <span>${ui.esc(plural(z.add.length, 'record'))} to add</span></summary>${z.add.length ? recordTable(ui, z.add) : ''}${(z.skipped || []).map((t) => `<p class="small muted">Left out: ${ui.esc(t)}</p>`).join('')}</details>`,
         )
         .join('') +
       failedNote(ui, p.failed) +
@@ -236,7 +236,7 @@ export async function dnsTTL(content, ui) {
       result.innerHTML = `<p>Nothing to change: these records have this TTL already.</p>${failedNote(ui, p.failed)}`;
       return;
     }
-    result.innerHTML = `<p><strong>${ui.esc(plural(p.records, 'record'))}</strong> in ${ui.esc(plural(p.zonesChanged, 'zone'))} will get a TTL of ${ui.esc(span(ttl))}.</p>${wait}${failedNote(ui, p.failed)}<button class="btn primary" id="ttl-apply">Change the TTL</button>`;
+    result.innerHTML = `<p>${ui.esc(plural(p.records, 'record'))} in ${ui.esc(plural(p.zonesChanged, 'zone'))} will get a TTL of ${ui.esc(span(ttl))}.</p>${wait}${failedNote(ui, p.failed)}<button class="btn primary" id="ttl-apply">Change the TTL</button>`;
     onClick(ui, 'ttl-apply', async () => {
       const done = await ui.api('/api/dns/ttl', send('POST', { ...body, confirm: true }));
       result.innerHTML = `<p>${ui.esc(plural(done.records, 'record'))} changed in ${ui.esc(plural(done.zonesChanged, 'zone'))}; the name server is loading them.</p>${wait}${failedNote(ui, done.failed)}`;
@@ -410,7 +410,7 @@ function authorityCard(content, ui, authorities) {
       authorities
         .map(
           (a) =>
-            `<tr><td><strong>${ui.esc(a.name)}</strong></td><td class="mono small">${ui.esc(a.directory)}</td><td class="small">${[a.default ? 'AutoSSL' : '', a.certificates ? ui.esc(plural(a.certificates, 'domain')) : ''].filter(Boolean).join(', ') || '—'}</td><td><button class="btn sm" data-ca-edit="${ui.esc(a.id)}">Edit</button> <button class="btn sm danger" data-ca-delete="${ui.esc(a.id)}">Delete</button></td></tr>`,
+            `<tr><td><strong>${ui.esc(a.name)}</strong></td><td class="mono small">${ui.esc(a.directory)}</td><td class="small" data-i18n>${[a.default ? 'AutoSSL' : '', a.certificates ? ui.esc(plural(a.certificates, 'domain')) : ''].filter(Boolean).join(', ') || '—'}</td><td><button class="btn sm" data-ca-edit="${ui.esc(a.id)}">Edit</button> <button class="btn sm danger" data-ca-delete="${ui.esc(a.id)}">Delete</button></td></tr>`,
         )
         .join('') || '<tr><td colspan="4" class="muted">Only Let’s Encrypt.</td></tr>'
     }</tbody></table></div></div>`,

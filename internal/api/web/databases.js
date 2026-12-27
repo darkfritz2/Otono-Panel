@@ -28,7 +28,7 @@ export async function databaseServers(content, ui) {
       "Customer databases can be on other MariaDB servers. The panel's own database always stays on this one.",
       '<button class="btn primary" id="dbs-add">Add server</button>',
     ) +
-    `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Address</th><th>Administrator</th><th>Connection</th><th>Databases</th><th></th><th></th></tr></thead><tbody><tr><td><strong>This server</strong></td><td class="mono small">localhost</td><td></td><td></td><td></td><td>${own ? '<span class="badge">new databases</span>' : ''}</td><td>${own ? '' : '<button class="btn sm" data-dbs-default="0">Use for new databases</button>'}</td></tr>${rows}</tbody></table></div>
+    `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Address</th><th>Administrator</th><th>Connection</th><th>Databases</th><th></th><th></th></tr></thead><tbody><tr><td><strong data-i18n>This server</strong></td><td class="mono small">localhost</td><td></td><td></td><td></td><td>${own ? '<span class="badge">new databases</span>' : ''}</td><td>${own ? '' : '<button class="btn sm" data-dbs-default="0">Use for new databases</button>'}</td></tr>${rows}</tbody></table></div>
     <p class="small muted">Databases that exist stay where they are until you move them below. These work on this server only: the Remote MySQL switch and the database part of the Monitor. The version below is the one of the server chosen above.</p>` +
     card('Move a database', '<div id="dbm-form"></div><div id="dbm-lists"></div>') +
     card('MariaDB version', '<div id="mdb-version"><p class="small muted">Reading the package list…</p></div>');
@@ -54,8 +54,8 @@ export async function databaseServers(content, ui) {
       `<div class="table-wrap"><table><thead><tr><th>Server</th><th>Connection</th><th>Seen there as</th></tr></thead><tbody>${r.servers
         .map((s) =>
           s.error
-            ? `<tr><td>${esc(s.name)}</td><td colspan="2"><span class="badge danger">no connection</span> <span class="small">${esc(s.error)}</span></td></tr>`
-            : `<tr><td>${esc(s.name)}</td><td>${s.encrypted ? '<span class="badge ok">encrypted</span>' : '<span class="badge danger">not encrypted</span>'}${s.warning ? `<div class="small">${esc(s.warning)}</div>` : ''}</td><td class="mono small">${esc(s.clientHost)}</td></tr>`,
+            ? `<tr><td>${esc(s.name)}</td><td colspan="2"><span class="badge danger">no connection</span> <span class="small" data-i18n>${esc(s.error)}</span></td></tr>`
+            : `<tr><td>${esc(s.name)}</td><td>${s.encrypted ? '<span class="badge ok">encrypted</span>' : '<span class="badge danger">not encrypted</span>'}${s.warning ? `<div class="small" data-i18n>${esc(s.warning)}</div>` : ''}</td><td class="mono small">${esc(s.clientHost)}</td></tr>`,
         )
         .join('')}</tbody></table></div>`,
       async () => {},
@@ -238,7 +238,7 @@ function moveLists(lists, ui, d, serverName) {
       ? `<h3>Moves of the last 7 days</h3><div class="table-wrap"><table><thead><tr><th>Database</th><th></th><th>Status</th><th>Started</th></tr></thead><tbody>${d.jobs
           .map(
             (j) =>
-              `<tr><td class="mono small">${esc(j.name)}</td><td class="small">${j.clean ? 'delete the old copy on' : 'to'} ${esc(serverName(j.serverId))}</td><td><span class="badge ${state[j.status] || 'warn'}">${esc(j.status)}</span>${j.message ? `<details ${j.status === 'failed' ? 'open' : ''}><summary class="small">Details</summary><p class="small">${text(j.message)}</p></details>` : ''}</td><td class="small">${esc(new Date(j.createdAt).toLocaleString())}</td></tr>`,
+              `<tr><td class="mono small">${esc(j.name)}</td><td class="small" data-i18n>${j.clean ? `delete the old copy on ${esc(serverName(j.serverId))}` : `move to ${esc(serverName(j.serverId))}`}</td><td><span class="badge ${state[j.status] || 'warn'}">${esc(j.status)}</span>${j.message ? `<details ${j.status === 'failed' ? 'open' : ''}><summary class="small">Details</summary><p class="small" data-i18n>${text(j.message)}</p></details>` : ''}</td><td class="small">${esc(new Date(j.createdAt).toLocaleString())}</td></tr>`,
           )
           .join('')}</tbody></table></div>`
       : '') +

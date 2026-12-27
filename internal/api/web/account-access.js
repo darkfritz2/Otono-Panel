@@ -140,8 +140,8 @@ export async function users(content, ui) {
         .map(
           (u) =>
             `<tr><td><strong>${esc(u.name || u.username)}</strong><div class="mono small muted">${esc(u.username)}</div><div class="small muted">${esc(u.email)}</div></td>
-            <td>${areaNames(esc, data.areas, u.areas)}</td><td>${u.twoFactor ? 'on' : 'off'}</td><td class="small">${esc(when(u.lastLoginAt))}</td>
-            <td>${ui.badge(u.active ? 'active' : 'disabled')}${u.linkOpen ? '<div class="small muted">Password link not used yet</div>' : ''}</td>
+            <td>${areaNames(esc, data.areas, u.areas)}</td><td data-i18n>${u.twoFactor ? 'on' : 'off'}</td><td class="small">${esc(when(u.lastLoginAt))}</td>
+            <td>${ui.badge(u.active ? 'active' : 'disabled')}${u.linkOpen ? '<div class="small muted" data-i18n>Password link not used yet</div>' : ''}</td>
             <td class="row-actions"><button class="btn sm" data-edit="${esc(u.id)}">Change</button> ${u.active ? `<button class="btn sm" data-link="${esc(u.id)}">Password link</button> ` : ''}<button class="btn sm" data-switch="${esc(u.id)}">${u.active ? 'Disable' : 'Enable'}</button> <button class="btn sm danger" data-delete="${esc(u.id)}">Delete</button></td></tr>`,
         )
         .join('') || '<tr><td colspan="6" class="muted">Nobody yet. Only you can sign in to this account.</td></tr>'
@@ -250,7 +250,7 @@ export async function apiTokens(content, ui) {
       data.items
         .map(
           (t) =>
-            `<tr><td><strong>${esc(t.name)}</strong></td><td>${areaNames(esc, data.areas, t.areas)}</td><td>${t.readOnly ? 'read only' : 'read and change'}</td><td class="mono small">${esc(t.ipAllowlist || 'any')}</td>
+            `<tr><td><strong>${esc(t.name)}</strong></td><td>${areaNames(esc, data.areas, t.areas)}</td><td data-i18n>${t.readOnly ? 'read only' : 'read and change'}</td><td class="mono small">${esc(t.ipAllowlist || 'any')}</td>
             <td class="small">${esc(when(t.lastUsedAt))}</td><td class="small">${esc(when(t.expiresAt))}${t.expired ? ` ${ui.badge('expired')}` : ''}</td><td><button class="btn sm danger" data-revoke="${esc(t.id)}">Revoke</button></td></tr>`,
         )
         .join('') || '<tr><td colspan="7" class="muted">No tokens.</td></tr>'
@@ -328,7 +328,7 @@ export async function identities(content, ui) {
           (i) =>
             `<tr><td><strong>${esc(i.name || 'no name given')}</strong></td><td class="mono small">${esc(i.issuer)}</td><td class="small">${esc(when(i.createdAt))}</td><td class="small">${esc(when(i.lastLoginAt))}</td><td><button class="btn sm danger" data-unlink="${esc(i.id)}">Remove</button></td></tr>`,
         )
-        .join('') || '<tr><td colspan="5" class="muted">No linked login.</td></tr>'
+        .join('') || '<tr><td colspan="5" class="muted" data-i18n>No linked login.</td></tr>'
     }</tbody></table></div>
     <p class="small muted">Whoever can use a linked login can open the panel as you. Your password keeps working, and the panel still asks for your two-factor code when you have set it up.</p>`;
   const add = document.getElementById('add-identity');

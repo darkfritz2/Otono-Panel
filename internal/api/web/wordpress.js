@@ -125,7 +125,7 @@ async function listPage(content, ctx) {
   const row = (s) => {
     const open = s.status === 'active';
     return `<tr data-wp-row="${esc(s.id)}"><td><strong data-wp="address">${link(esc, s.url)}</strong><div class="mono small muted">${esc(s.path)}</div>${s.lastError ? `<div class="small">${pill('warn', 'Last task')} ${esc(s.lastError)}</div>` : ''}</td>
-      <td data-wp="version" class="small">${open ? '<span class="muted">Waiting…</span>' : ui.badge(s.status)}</td><td data-wp="updates"></td><td data-wp="plugins"></td><td data-wp="debug"></td>
+      <td data-wp="version" class="small">${open ? '<span class="muted" data-i18n>Waiting…</span>' : ui.badge(s.status)}</td><td data-wp="updates"></td><td data-wp="plugins"></td><td data-wp="debug"></td>
       <td>${buttons([
         open && button(esc, 'Log in', { 'wp-login': s.id }),
         open && button(esc, 'Manage', { 'wp-open': s.id }, 'primary'),
@@ -567,7 +567,7 @@ function securityCard({ esc }, info, configWritable) {
       ['', 'Finding', ''],
       checks.map(
         ([ok, text, fix]) =>
-          `<tr><td>${ok ? pill('ok', 'good') : pill('warn', 'check')}</td><td>${esc(text)}</td><td>${!ok && fix ? button(esc, 'Fix', { 'wp-fix': fix }) : ''}</td></tr>`,
+          `<tr><td>${ok ? pill('ok', 'good') : pill('warn', 'check')}</td><td data-i18n>${esc(text)}</td><td>${!ok && fix ? button(esc, 'Fix', { 'wp-fix': fix }) : ''}</td></tr>`,
       ),
       '',
     ),
@@ -628,7 +628,7 @@ function pluginsCard({ esc }, info) {
       );
       if (!p.active) actions.push(button(esc, 'Delete', { 'wp-do': 'plugin-delete', ...data }, 'danger'));
     }
-    return `<tr><td><strong>${esc(p.name)}</strong>${notes.map((t) => `<div class="small muted">${esc(t)}</div>`).join('')}</td><td>${versionCell(esc, p)}</td><td>${p.active ? pill('ok', 'on') : 'off'}</td><td>${p.manageable ? buttons(actions) : UNMANAGED}</td></tr>`;
+    return `<tr><td><strong>${esc(p.name)}</strong>${notes.map((t) => `<div class="small muted">${esc(t)}</div>`).join('')}</td><td>${versionCell(esc, p)}</td><td data-i18n>${p.active ? pill('ok', 'on') : 'off'}</td><td>${p.manageable ? buttons(actions) : UNMANAGED}</td></tr>`;
   });
   return card(
     `Plugins (${esc(info.plugins.length)})`,
@@ -645,7 +645,7 @@ function themesCard({ esc }, info) {
       actions.push(button(esc, 'Use', { 'wp-do': 'theme-on', ...data }));
       if (!t.parent) actions.push(button(esc, 'Delete', { 'wp-do': 'theme-delete', ...data }, 'danger'));
     }
-    return `<tr><td><strong>${esc(t.name)}</strong>${t.parent ? '<div class="small muted">The theme in use is built on this one</div>' : ''}</td><td>${versionCell(esc, t)}</td><td>${t.active ? pill('ok', 'in use') : ''}</td><td>${t.manageable ? buttons(actions) : UNMANAGED}</td></tr>`;
+    return `<tr><td><strong>${esc(t.name)}</strong>${t.parent ? '<div class="small muted" data-i18n>The theme in use is built on this one</div>' : ''}</td><td>${versionCell(esc, t)}</td><td>${t.active ? pill('ok', 'in use') : ''}</td><td>${t.manageable ? buttons(actions) : UNMANAGED}</td></tr>`;
   });
   return card(
     `Themes (${esc(info.themes.length)})`,

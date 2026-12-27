@@ -184,7 +184,7 @@ async function csvImport(el, ui, ctx) {
         ['Line', 'Address', boxes ? 'Size' : 'Goes to', boxes ? 'Password' : '', 'Result'],
         r.items,
         (x) =>
-          `<tr><td>${x.line}</td><td class="mono small">${esc(x.address)}</td><td class="small">${boxes ? (x.quotaMb ? `${x.quotaMb} MB` : 'no limit') : esc(x.destination || '')}</td><td class="small">${boxes && !x.error ? (x.generated ? 'made by the panel' : 'from the file') : ''}</td><td class="small">${result(x)}</td></tr>`,
+          `<tr><td>${x.line}</td><td class="mono small">${esc(x.address)}</td><td class="small">${boxes ? (x.quotaMb ? `${x.quotaMb} MB` : 'no limit') : esc(x.destination || '')}</td><td class="small" data-i18n>${boxes && !x.error ? (x.generated ? 'made by the panel' : 'from the file') : ''}</td><td class="small">${result(x)}</td></tr>`,
         'No lines.',
       )}</div>
       ${!done && r.good ? `<p><button class="btn primary" id="csv-create">Create ${r.good}</button></p>` : ''}${done && r.items.some((x) => x.password) ? '<p><button class="btn primary" id="csv-passwords">Save the passwords</button></p>' : ''}`;
@@ -230,7 +230,7 @@ async function archive(el, ui, ctx, again) {
         const state = !a
           ? '<span class="muted">off</span>'
           : `${esc(kinds(a) || 'none, old copies stay until they expire')}${a.status === 'active' ? '' : ` ${ui.badge(a.status)}`}${a.problem ? `<div class="small"><span class="badge warn">Problem</span> ${esc(a.problem)}</div>` : ''}`;
-        return `<tr><td class="mono small">${esc(d.domain)}</td><td class="small">${state}</td><td class="small">${a ? `${a.days} days` : ''}</td><td class="small">${a ? (a.quotaMb ? `${a.quotaMb} MB` : 'no limit') : ''}</td><td style="white-space:nowrap"><button class="btn sm" data-ar-set="${d.id}">${a ? 'Change' : 'Turn on'}</button>${a && a.status === 'active' ? ` <button class="btn sm primary" data-ar-open="${a.mailboxId}">Open</button>` : ''}${a ? ` <button class="btn sm danger" data-ar-del="${a.mailboxId}" data-email="${esc(a.email)}">Delete</button>` : ''}</td></tr>`;
+        return `<tr><td class="mono small">${esc(d.domain)}</td><td class="small">${state}</td><td class="small">${a ? `${a.days} days` : ''}</td><td class="small" data-i18n>${a ? (a.quotaMb ? `${a.quotaMb} MB` : 'no limit') : ''}</td><td style="white-space:nowrap"><button class="btn sm" data-ar-set="${d.id}">${a ? 'Change' : 'Turn on'}</button>${a && a.status === 'active' ? ` <button class="btn sm primary" data-ar-open="${a.mailboxId}">Open</button>` : ''}${a ? ` <button class="btn sm danger" data-ar-del="${a.mailboxId}" data-email="${esc(a.email)}">Delete</button>` : ''}</td></tr>`;
       },
       'No mail domains.',
     )}`,
@@ -341,7 +341,7 @@ async function countryFilter(el, ui, again) {
       ['Country', 'Its mail is', ''],
       [...chosen].sort((a, b) => name(a[0]).localeCompare(name(b[0]))),
       ([code, act]) =>
-        `<tr><td>${esc(name(code))} (${esc(code)})</td><td>${act === 'refuse' ? 'refused' : 'filed in Junk'}</td><td><button class="btn sm danger" data-cf-del="${esc(code)}">Remove</button></td></tr>`,
+        `<tr><td>${esc(name(code))} (${esc(code)})</td><td data-i18n>${act === 'refuse' ? 'refused' : 'filed in Junk'}</td><td><button class="btn sm danger" data-cf-del="${esc(code)}">Remove</button></td></tr>`,
       'No country chosen: mail is accepted from everywhere.',
     );
     el.querySelectorAll('[data-cf-del]').forEach((b) => {
@@ -411,7 +411,7 @@ async function repair(el, ui, ctx) {
             r.label && `${r.label} security label`,
           ].filter(Boolean);
           const trouble = r.error || r.index;
-          return `<tr><td class="mono small">${esc(r.email)}</td><td>${r.checked || 0}</td><td class="small">${esc(fixed.join(', ') || (r.error ? '' : 'nothing was wrong'))}${r.skipped ? `<div class="muted">${r.skipped} left alone</div>` : ''}${trouble ? `<div><span class="badge warn">Problem</span> ${esc(trouble)}</div>` : ''}</td><td>${(r.items || []).length ? `<details><summary class="small">Details</summary><pre class="mono small" style="max-height:240px;overflow:auto">${esc(r.items.join('\n'))}</pre></details>` : ''}</td></tr>`;
+          return `<tr><td class="mono small">${esc(r.email)}</td><td>${r.checked || 0}</td><td class="small" data-i18n>${esc(fixed.join(', ') || (r.error ? '' : 'nothing was wrong'))}${r.skipped ? `<div class="muted" data-i18n>${r.skipped} left alone</div>` : ''}${trouble ? `<div><span class="badge warn">Problem</span> ${esc(trouble)}</div>` : ''}</td><td>${(r.items || []).length ? `<details><summary class="small">Details</summary><pre class="mono small" style="max-height:240px;overflow:auto">${esc(r.items.join('\n'))}</pre></details>` : ''}</td></tr>`;
         },
         '',
       );
@@ -492,7 +492,7 @@ async function calendars(el, ui, ctx) {
             ['Name', 'With', 'May', ''],
             d.given,
             (s, i) =>
-              `<tr><td>${title(s) ? esc(title(s)) : '<span class="muted">deleted calendar</span>'}</td><td class="mono small">${esc(s.with)}</td><td class="small">${s.write ? 'read and change' : 'read only'}</td><td><button class="btn sm danger" data-ca-del="${i}">Stop sharing</button></td></tr>`,
+              `<tr><td>${title(s) ? esc(title(s)) : '<span class="muted" data-i18n>deleted calendar</span>'}</td><td class="mono small">${esc(s.with)}</td><td class="small" data-i18n>${s.write ? 'read and change' : 'read only'}</td><td><button class="btn sm danger" data-ca-del="${i}">Stop sharing</button></td></tr>`,
             '',
           )}`
         : '') +
@@ -502,7 +502,7 @@ async function calendars(el, ui, ctx) {
             ['Name', 'May'],
             d.received,
             (s) =>
-              `<tr><td>${esc(s.title)}</td><td class="small">${s.write ? 'read and change' : 'read only'}</td></tr>`,
+              `<tr><td>${esc(s.title)}</td><td class="small" data-i18n>${s.write ? 'read and change' : 'read only'}</td></tr>`,
             '',
           )}`
         : '');

@@ -67,7 +67,7 @@ export async function queries(content, ui) {
             (t, i) =>
               `<tr><td class="mono small" style="white-space:nowrap">${esc(t.id)}<div class="muted">${esc(where(t))}</div></td><td class="mono small">${esc(t.user)}</td>${admin ? `<td class="small">${esc(t.domain || '')}</td>` : ''}<td class="mono small">${esc(t.database)}</td><td class="mono small" style="white-space:nowrap">${esc(t.client)}</td><td class="small">${esc(t.command)}${t.state ? `<div class="muted">${esc(t.state)}</div>` : ''}</td><td>${esc(time(t.seconds))}</td><td class="small">${esc(size(t.memory))}, ${esc(Number(t.rows).toLocaleString())}</td><td class="mono small" style="min-width:260px;max-width:460px;overflow-wrap:anywhere">${esc(t.query)}${t.cut ? `… ${button(t, i, 'text', 'Show all')}` : ''}</td><td>${
                 t.system
-                  ? '<span class="small muted">system</span>'
+                  ? '<span class="small muted" data-i18n>system</span>'
                   : `${t.active ? button(t, i, 'query', 'Stop query') : ''} ${button(t, i, 'connection', 'Close connection', 'danger')}`
               }</td></tr>`,
           )

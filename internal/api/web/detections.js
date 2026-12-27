@@ -78,7 +78,7 @@ export async function detections(content, ui) {
           const button = i
             ? ''
             : `<button class="btn sm" data-run="${esc(c)}" ${busy ? 'disabled' : ''}>Run now</button>`;
-          return `<tr><td>${i ? '' : esc(checkLabels[c])}</td><td>${esc(r.node || '')}</td><td>${esc(last)}</td><td class="small" style="color:var(--danger)">${esc(r.error || '')}</td><td>${button}</td></tr>`;
+          return `<tr><td>${i ? '' : esc(checkLabels[c])}</td><td>${esc(r.node || '')}</td><td>${esc(last)}</td><td class="small" style="color:var(--danger)" data-i18n>${esc(r.error || '')}</td><td>${button}</td></tr>`;
         })
         .join('');
     })
@@ -109,7 +109,7 @@ export async function detections(content, ui) {
     d.findings
       .map(
         (f) =>
-          `<tr><td>${sev(f.severity)}</td><td><a href="#" data-info="${esc(String(f.id))}">${esc(f.title)}</a><div class="small muted">${esc(f.kind)} · ${esc(f.rule)} · seen ${esc(String(f.seenCount))}×</div></td><td>${esc(f.account || '-')}${f.domain ? `<div class="small muted">${esc(f.domain)}</div>` : ''}</td><td class="small">${esc(when(f.lastSeen))}</td><td>${esc(f.status)}${f.note ? `<div class="small muted">${esc(f.note)}</div>` : ''}</td><td style="white-space:nowrap">${actionsOf(f)} ${statusButtons(f)}</td></tr>`,
+          `<tr><td>${sev(f.severity)}</td><td><a href="#" data-info="${esc(String(f.id))}">${esc(f.title)}</a><div class="small muted" data-i18n>${esc(f.kind)} · ${esc(f.rule)} · seen ${esc(String(f.seenCount))}×</div></td><td>${esc(f.account || '-')}${f.domain ? `<div class="small muted">${esc(f.domain)}</div>` : ''}</td><td class="small">${esc(when(f.lastSeen))}</td><td data-i18n>${esc(f.status)}${f.note ? `<div class="small muted" data-no-i18n>${esc(f.note)}</div>` : ''}</td><td style="white-space:nowrap">${actionsOf(f)} ${statusButtons(f)}</td></tr>`,
       )
       .join('') || '<tr><td colspan="6" class="muted">No findings.</td></tr>';
 
@@ -186,7 +186,7 @@ export async function detections(content, ui) {
   });
   const act = async (id, action, ip = '') => {
     await ui.api(`/api/security/detections/${id}/action`, { method: 'POST', body: JSON.stringify({ action, ip }) });
-    ui.toast(`${actionLabels[action]}: done`);
+    ui.toast('Done');
     ui.renderPage();
   };
   content.querySelectorAll('[data-act]').forEach((b) => {
@@ -236,7 +236,7 @@ export async function detections(content, ui) {
         const events = r.events
           .map(
             (ev) =>
-              `<tr><td class="small">${esc(when(ev.createdAt))}</td><td>${esc(ev.action)}${ev.ok ? '' : ' (failed)'}${ev.undoneAt ? ' (undone)' : ''}</td><td>${esc(ev.actor)}</td><td class="mono small" style="word-break:break-all">${esc(val(ev.result))}</td></tr>`,
+              `<tr><td class="small">${esc(when(ev.createdAt))}</td><td data-i18n>${esc(ev.action)}${ev.ok ? '' : ' (failed)'}${ev.undoneAt ? ' (undone)' : ''}</td><td>${esc(ev.actor)}</td><td class="mono small" style="word-break:break-all">${esc(val(ev.result))}</td></tr>`,
           )
           .join('');
         const code =
@@ -245,7 +245,7 @@ export async function detections(content, ui) {
         ui.openModal(
           f.title,
           `${f.kind} · ${f.rule} · first seen ${when(f.firstSeen)} · last seen ${when(f.lastSeen)}`,
-          `<div class="table-wrap"><table><tbody>${details || '<tr><td class="muted">No details.</td></tr>'}</tbody></table></div>${code}<h3 style="margin-top:12px">History</h3><div class="table-wrap"><table><tbody>${events || '<tr><td class="muted">Nothing done yet.</td></tr>'}</tbody></table></div>`,
+          `<div class="table-wrap"><table><tbody>${details || '<tr><td class="muted" data-i18n>No details.</td></tr>'}</tbody></table></div>${code}<h3 style="margin-top:12px">History</h3><div class="table-wrap"><table><tbody>${events || '<tr><td class="muted" data-i18n>Nothing done yet.</td></tr>'}</tbody></table></div>`,
           async () => {},
           'Close',
         );

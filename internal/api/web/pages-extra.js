@@ -221,7 +221,7 @@ async function webhooks(content, ui) {
       data.items,
       ['URL', 'Events', 'Status', 'Deliveries', ''],
       (w) =>
-        `<tr><td class="mono small">${esc(w.url)}<div class="muted">${esc(w.description)}</div></td><td class="small">${esc((w.events || []).join(', ') || 'all')}${w.failClosed ? '<div class="muted">fails closed</div>' : ''}</td><td>${w.enabled ? ui.badge('active') : ui.badge('disabled')}</td><td class="small">${w.failed} failed · ${w.pending} pending</td><td style="white-space:nowrap"><button class="btn sm" data-wh-test="${w.id}">Test</button> <button class="btn sm" data-wh-log="${w.id}">Log</button> <button class="btn sm" data-wh-toggle="${w.id}">${w.enabled ? 'Disable' : 'Enable'}</button> <button class="btn sm" data-wh-secret="${w.id}">New secret</button> <button class="btn sm danger" data-wh-del="${w.id}">Delete</button></td></tr>`,
+        `<tr><td class="mono small">${esc(w.url)}<div class="muted">${esc(w.description)}</div></td><td class="small" data-i18n>${esc((w.events || []).join(', ') || 'all')}${w.failClosed ? '<div class="muted" data-i18n>fails closed</div>' : ''}</td><td>${w.enabled ? ui.badge('active') : ui.badge('disabled')}</td><td class="small" data-i18n>${w.failed} failed · ${w.pending} pending</td><td style="white-space:nowrap"><button class="btn sm" data-wh-test="${w.id}">Test</button> <button class="btn sm" data-wh-log="${w.id}">Log</button> <button class="btn sm" data-wh-toggle="${w.id}">${w.enabled ? 'Disable' : 'Enable'}</button> <button class="btn sm" data-wh-secret="${w.id}">New secret</button> <button class="btn sm danger" data-wh-del="${w.id}">Delete</button></td></tr>`,
       'No webhooks.',
     ),
   );
@@ -300,7 +300,7 @@ async function webhooks(content, ui) {
         r.items,
         ['Event', 'Status', 'Tries', 'Code', 'When'],
         (d) =>
-          `<tr><td>${esc(d.event)}</td><td>${esc(d.status)}<div class="small muted">${esc(d.error)}</div></td><td>${d.attempts}</td><td>${d.responseCode || ''}</td><td class="small">${when(d.createdAt)}</td></tr>`,
+          `<tr><td>${esc(d.event)}</td><td data-i18n>${esc(d.status)}<div class="small muted" data-i18n>${esc(d.error)}</div></td><td>${d.attempts}</td><td>${d.responseCode || ''}</td><td class="small">${when(d.createdAt)}</td></tr>`,
         'No deliveries.',
       ),
       async () => {},
@@ -345,7 +345,7 @@ async function osUpdatesCard(box, ui) {
     (d.running
       ? '<p class="small"><strong>Running…</strong> Services restart on their own; the page refreshes.</p>'
       : `<p class="small">${packages.length} update(s), ${security} for security. ${d.rebootNeeded ? '<strong>A reboot is needed</strong> to finish earlier updates.' : 'No reboot needed.'}</p>`) +
-    (d.error ? `<p class="small">${esc(d.error)}</p>` : '') +
+    (d.error ? `<p class="small" data-i18n>${esc(d.error)}</p>` : '') +
     (d.rebootScheduled ? '<p class="small"><strong>The server restarts within a minute.</strong></p>' : '') +
     (packages.length
       ? `<details><summary class="small">Packages</summary><div class="table-wrap" style="max-height:320px;overflow:auto"><table><thead><tr><th>Package</th><th>New version</th><th>Repository</th><th></th></tr></thead><tbody>${packages.map((p) => `<tr><td class="mono small">${esc(p.name)}</td><td class="mono small">${esc(p.version)}</td><td class="small">${esc(p.repo)}</td><td>${p.security ? '<span class="badge warn">security</span>' : ''}</td></tr>`).join('')}</tbody></table></div></details>`
@@ -519,7 +519,7 @@ async function serverConfigPage(content, ui, section) {
     const rows = items
       .map(
         (d) =>
-          `<tr><td class="small">${esc(d.kind)}</td><td class="mono small">${esc(d.name)}</td><td class="small">${esc(d.problem)}</td><td class="small">${esc(d.node)}</td><td>${['site', 'dns zone', 'mail domain'].includes(d.kind) && String(d.problem).startsWith('in the panel') ? `<button class="btn sm" data-drift-kind="${esc(d.kind)}" data-drift-name="${esc(d.name)}">Write again</button>` : ''}</td></tr>`,
+          `<tr><td class="small" data-i18n>${esc(d.kind)}</td><td class="mono small">${esc(d.name)}</td><td class="small" data-i18n>${esc(d.problem)}</td><td class="small">${esc(d.node)}</td><td>${['site', 'dns zone', 'mail domain'].includes(d.kind) && String(d.problem).startsWith('in the panel') ? `<button class="btn sm" data-drift-kind="${esc(d.kind)}" data-drift-name="${esc(d.name)}">Write again</button>` : ''}</td></tr>`,
       )
       .join('');
     const when = rep.checked ? new Date(rep.checked).toLocaleString() : 'never';
@@ -565,7 +565,7 @@ async function serverConfigPage(content, ui, section) {
         : x.milter
           ? `<span class="small">on, but ${x.running ? 'Postfix cannot reach it' : 'not running'}</span>`
           : '<span class="small muted">off</span>';
-      return `<tr><td><strong>${name}</strong><div class="small muted">${note}</div></td><td>${state}${x.installed ? '' : '<div class="small muted">not installed</div>'}</td><td><button class="btn sm${x.milter ? ' danger' : ' primary'}" data-scan="${key}|${x.milter ? 'off' : 'on'}" ${task.busy ? 'disabled' : ''}>${x.milter ? 'Turn off' : 'Turn on'}</button></td></tr>`;
+      return `<tr><td><strong>${name}</strong><div class="small muted">${note}</div></td><td>${state}${x.installed ? '' : '<div class="small muted" data-i18n>not installed</div>'}</td><td><button class="btn sm${x.milter ? ' danger' : ' primary'}" data-scan="${key}|${x.milter ? 'off' : 'on'}" ${task.busy ? 'disabled' : ''}>${x.milter ? 'Turn off' : 'Turn on'}</button></td></tr>`;
     };
     content.innerHTML += card(
       'Spam and virus checks during delivery',
@@ -616,7 +616,7 @@ async function serverConfigPage(content, ui, section) {
     const day = (t) => (t ? esc(String(t).slice(0, 10)) : '?');
     const mainLine = !m.path
       ? '<strong style="color:var(--danger)">none: mail has no TLS</strong>'
-      : `<span class="mono">${esc((m.names || []).join(', ') || m.path)}</span>, valid until ${day(m.notAfter)}${m.automatic ? ' (picked automatically)' : ''}${m.selfSigned ? ' · <strong>self-signed</strong>: mail apps warn' : ''}${m.coversHostname === false ? ` · <strong>does not cover ${esc(mtls.hostname)}</strong>` : ''}`;
+      : `<span class="mono">${esc((m.names || []).join(', ') || m.path)}</span> · valid until ${day(m.notAfter)}${m.automatic ? ' · picked automatically' : ''}${m.selfSigned ? ' · <strong>self-signed</strong>: mail apps warn' : ''}${m.coversHostname === false ? ` · <strong>does not cover ${esc(mtls.hostname)}</strong>` : ''}`;
     content.innerHTML += card(
       'Mail TLS',
       `<p class="small muted">Picked by name from the panel's SSL certificates: a valid certificate for the mail hostname (${esc(mtls.hostname)}) becomes the main one, and each mail domain with its own certificate (for example.com or mail.example.com) gets it when a mail app asks for that name. Checked hourly and after each certificate is issued. Certificates issued here (AutoSSL or Issue) also cover mail.&lt;domain&gt; when that name points at this server.</p>
@@ -637,8 +637,8 @@ async function serverConfigPage(content, ui, section) {
           : `<strong style="color:var(--danger)">${mscan.running ? 'not holding incoming mail' : 'not running: incoming mail waits in the hold queue'}</strong>`
         : '<span class="muted">off</span>';
     const body = `<p class="small muted">MailScanner (upstream ${esc(mscan.pinned)}, GPL) takes incoming mail from Postfix's hold queue and scans it with SpamAssassin and, when ClamAV runs, for viruses (infected attachments are removed). It replaces the scanner milters above. What happens to spam and viruses is decided under Mail filtering: its log, quarantine, policies, lists and spam learning work on MailScanner's results, so turn Mail filtering on too. BoxTrapper, mailing lists and the diagnostic inbox keep working. The first start installs it with the Perl modules it needs. If MailScanner stops, incoming mail waits in the hold queue (nothing is lost, but nothing is delivered, mail alerts included) until it runs again or is turned off here.</p>
-      <p class="small">State: ${state}${mscan.installed ? ` · installed ${esc(mscan.version || '')}` : ' · not installed'} · held now: ${mscan.held}${mscan.held ? ` (oldest ${Math.round(mscan.oldestHeldSeconds / 60)} min)` : ''}${mscan.clamd ? '' : ' · ClamAV not running: no virus scan'}</p>
-      ${t.busy ? `<p class="small"><strong>Working:</strong> ${esc(t.step || '')}. Reload to follow.</p>` : ''}${t.error ? `<p class="small" style="color:var(--danger)">Last change failed: ${esc(t.error)}</p>` : ''}
+      <p class="small">State: ${state}${mscan.installed ? ` · installed ${esc(mscan.version || '')}` : ' · not installed'} · held now: ${mscan.held}${mscan.held ? ` · the oldest for ${Math.round(mscan.oldestHeldSeconds / 60)} min` : ''}${mscan.clamd ? '' : ' · ClamAV not running: no virus scan'}</p>
+      ${t.busy ? `<p class="small"><strong>Working:</strong> <span>${esc(t.step || '')}</span> <span>Reload to follow.</span></p>` : ''}${t.error ? `<p class="small" style="color:var(--danger)">Last change failed: ${esc(t.error)}</p>` : ''}
       <div class="grid cols-2"><div class="field"><label>Organisation name (in headers)</label><input id="ms-org" value="${esc(st.orgName)}"></div><div class="field"><label>Virus scan</label><label class="small"><input type="checkbox" id="ms-av" ${st.virusScanning ? 'checked' : ''}> with ClamAV when it runs</label></div></div>
       ${t.lint ? `<details><summary class="small">Last configuration check</summary>${pre(ui, t.lint)}</details>` : ''}`;
     const dis = t.busy ? 'disabled' : '';
@@ -661,7 +661,7 @@ async function serverConfigPage(content, ui, section) {
       const name = lsws.product === 'openlitespeed' ? 'OpenLiteSpeed' : 'LiteSpeed Enterprise';
       let h = `<p class="small"><strong>${esc(name)} ${esc(lsws.productVersion || '')}</strong> ${ui.badge(lsws.productRunning ? 'running' : 'stopped')}</p><div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm" id="ls-restart" ${lsws.productRunning ? '' : 'disabled'}>Restart ${esc(name)}</button><button class="btn sm" id="ls-php-restart" ${lsws.productRunning ? '' : 'disabled'}>Restart PHP processes</button></div><p class="small muted">Restart is graceful: open connections finish first. Restarting PHP processes makes every site load changed PHP settings and extensions.</p>`;
       if (lsa && lsa.installed) {
-        h += `<h4>WebAdmin console</h4><p class="small muted">${lsa.enabled ? '<strong>On</strong>' : 'Off'}. Settings the panel manages (sites, listeners, PHP handlers) are rewritten by the panel, so change those in the panel. The console listens on this server only; the panel opens it through a gate on port ${esc(lsa.gatePort || '')}, for administrators signed in here. It asks for its own login (user <span class="mono">admin</span>). The gate uses a self-signed certificate, so the browser warns the first time.</p>${lsa.loopback ? '' : '<p class="small" style="color:var(--danger)">The console is not limited to this server (admin listener is not 127.0.0.1:7080).</p>'}${lsa.gate ? '' : '<p class="small muted">The gate is turned off (OTONO_LSADMIN_ADDR=off).</p>'}`;
+        h += `<h4>WebAdmin console</h4><p class="small muted">${lsa.enabled ? '<strong>On</strong>' : 'Off'}<br>Settings the panel manages (sites, listeners, PHP handlers) are rewritten by the panel, so change those in the panel. The console listens on this server only; the panel opens it through a gate on port ${esc(lsa.gatePort || '')}, for administrators signed in here. It asks for its own login (user <span class="mono">admin</span>). The gate uses a self-signed certificate, so the browser warns the first time.</p>${lsa.loopback ? '' : '<p class="small" style="color:var(--danger)">The console is not limited to this server (admin listener is not 127.0.0.1:7080).</p>'}${lsa.gate ? '' : '<p class="small muted">The gate is turned off (OTONO_LSADMIN_ADDR=off).</p>'}`;
         h += `<div class="row" style="gap:8px;flex-wrap:wrap">${lsa.enabled ? '<button class="btn sm danger" id="lsa-toggle" data-on="0">Turn off</button>' : '<button class="btn sm primary" id="lsa-toggle" data-on="1">Turn on</button>'}${lsa.enabled ? `<button class="btn sm" id="lsa-pw">Set WebAdmin password</button><button class="btn sm primary" id="lsa-open" ${lsa.gate && lsa.running ? '' : 'disabled'}>Open WebAdmin</button>` : ''}</div>`;
       }
       return h;
@@ -730,7 +730,7 @@ async function serverConfigPage(content, ui, section) {
       else if (lsws && o.stack === 'openlitespeed' && lsws.installed)
         notes.push('Switching removes LiteSpeed Enterprise; its files and licence key are kept on the server');
       const extra = controls(o, cur);
-      return `<tr><td><strong>${esc(o.label)}</strong>${o.unavailable.length ? `<div class="small muted">Not available: ${esc(o.unavailable.join(', '))}</div>` : ''}<div class="small muted">${esc(notes.join(' · '))}</div>${extra ? `<div style="margin-top:10px">${extra}</div>` : ''}</td><td style="vertical-align:top">${cur ? ui.badge('active') : ''}</td><td style="vertical-align:top">${cur ? '' : `<button class="btn sm primary" data-stack="${esc(o.stack)}" ${busy || blocked ? 'disabled' : ''}>Switch</button>`}</td></tr>`;
+      return `<tr><td><strong>${esc(o.label)}</strong>${o.unavailable.length ? `<div class="small muted" data-i18n>Not available: ${esc(o.unavailable.join(', '))}</div>` : ''}<div class="small muted" data-i18n>${esc(notes.join(' · '))}</div>${extra ? `<div style="margin-top:10px">${extra}</div>` : ''}</td><td style="vertical-align:top">${cur ? ui.badge('active') : ''}</td><td style="vertical-align:top">${cur ? '' : `<button class="btn sm primary" data-stack="${esc(o.stack)}" ${busy || blocked ? 'disabled' : ''}>Switch</button>`}</td></tr>`;
     };
     if (many && ngx) content.innerHTML += card('NGINX on every server that runs it', ngxSettings());
     content.innerHTML += card(
@@ -763,7 +763,7 @@ async function serverConfigPage(content, ui, section) {
         shown,
         ['Service', 'State', 'Restarts', 'Watched'],
         (x) =>
-          `<tr><td class="mono">${esc(x.service)}</td><td>${ui.badge(x.state || 'unknown')}</td><td class="small">${x.attempts ? `${x.attempts}${x.gaveUp ? ' (gave up)' : ''}${x.lastError ? `<div class="muted">${esc(x.lastError)}</div>` : ''}` : ''}</td><td><input type="checkbox" data-wd="${esc(x.service)}" ${x.monitored ? 'checked' : ''}></td></tr>`,
+          `<tr><td class="mono">${esc(x.service)}</td><td>${ui.badge(x.state || 'unknown')}</td><td class="small" data-i18n>${x.attempts ? `${x.attempts}${x.gaveUp ? ' (gave up)' : ''}${x.lastError ? `<div class="muted">${esc(x.lastError)}</div>` : ''}` : ''}</td><td><input type="checkbox" data-wd="${esc(x.service)}" ${x.monitored ? 'checked' : ''}></td></tr>`,
         'No enabled services.',
       )}`,
     );
@@ -876,7 +876,7 @@ async function serverConfigPage(content, ui, section) {
       );
       return;
     }
-    if (!confirm(`Switch the web server for every site on this server? ${warning}`)) return;
+    if (!confirm(`Switch the web server for every site on this server?\n\n${warning}`)) return;
     el.disabled = true;
     try {
       await start([]);
@@ -1297,7 +1297,7 @@ async function reverseDNS(content, ui) {
   );
   content.innerHTML += card(
     'Addresses',
-    `${(ptr.problems || []).map((p) => `<p class="small">${esc(p)}</p>`).join('')}${rows(ui, ptr.items || [], ['Server', 'Hostname', 'IP', 'PTR', 'Status'], (p) => `<tr><td>${esc(p.server)}</td><td class="mono">${esc(p.hostname)}</td><td class="mono">${esc(p.ip)}</td><td class="mono">${esc((p.ptr || []).join(', '))}</td><td>${p.confirmed ? ui.badge('active') : `<span class="small">${esc(p.problem)}</span><div class="small muted">${esc(p.advice)}</div>`}</td></tr>`, 'No public addresses.')}`,
+    `${(ptr.problems || []).map((p) => `<p class="small">${esc(p)}</p>`).join('')}${rows(ui, ptr.items || [], ['Server', 'Hostname', 'IP', 'PTR', 'Status'], (p) => `<tr><td>${esc(p.server)}</td><td class="mono">${esc(p.hostname)}</td><td class="mono">${esc(p.ip)}</td><td class="mono">${esc((p.ptr || []).join(', '))}</td><td>${p.confirmed ? ui.badge('active') : `<span class="small" data-i18n>${esc(p.problem)}</span><div class="small muted" data-i18n>${esc(p.advice)}</div>`}</td></tr>`, 'No public addresses.')}`,
   );
   // Hosting a reverse zone only helps when the provider delegated the block's reverse zone to
   // this server's name servers, which is rare: kept, but out of the way.
@@ -1646,7 +1646,7 @@ async function webDisk(content, ui) {
     'WebDAV logins to mount a folder of the account as a network drive.',
     '<button class="btn primary" id="wd-add">Add login</button>',
   );
-  content.innerHTML += `<div class="card">${scope.picker}<p class="small">Connect to: ${(data.urls || []).map((u) => `<span class="mono">${esc(u)}</span>`).join(', ') || '<span class="muted">no site yet</span>'}</p>${rows(ui, data.items, ['Login', 'Folder', 'Access', 'Created', ''], (d) => `<tr><td>${esc(d.login)}</td><td class="mono">${esc(d.directory)}</td><td>${d.readOnly ? 'read only' : 'read and write'}</td><td class="small">${when(d.createdAt)}</td><td style="white-space:nowrap"><button class="btn sm" data-wd-ro="${d.id}">${d.readOnly ? 'Allow writes' : 'Make read only'}</button> <button class="btn sm" data-wd-pw="${d.id}">Password</button> <button class="btn sm danger" data-wd-del="${d.id}">Delete</button></td></tr>`, 'No Web Disk logins.')}</div>`;
+  content.innerHTML += `<div class="card">${scope.picker}<p class="small">Connect to: ${(data.urls || []).map((u) => `<span class="mono">${esc(u)}</span>`).join(', ') || '<span class="muted">no site yet</span>'}</p>${rows(ui, data.items, ['Login', 'Folder', 'Access', 'Created', ''], (d) => `<tr><td>${esc(d.login)}</td><td class="mono">${esc(d.directory)}</td><td data-i18n>${d.readOnly ? 'read only' : 'read and write'}</td><td class="small">${when(d.createdAt)}</td><td style="white-space:nowrap"><button class="btn sm" data-wd-ro="${d.id}">${d.readOnly ? 'Allow writes' : 'Make read only'}</button> <button class="btn sm" data-wd-pw="${d.id}">Password</button> <button class="btn sm danger" data-wd-del="${d.id}">Delete</button></td></tr>`, 'No Web Disk logins.')}</div>`;
   scope.bind?.();
   on('wd-add', () =>
     ui.openModal(
@@ -1819,7 +1819,7 @@ async function emailTools(content, ui) {
           keys.items || [],
           ['Key', 'Created', 'Expires', ''],
           (k) =>
-            `<tr><td><span class="mono small">${esc(k.fingerprint)}</span><div class="small">${esc((k.uids || []).join(', '))}${k.secret ? ' · has private key' : ''}</div></td><td class="small">${k.created ? new Date(Number(k.created) * 1000).toLocaleDateString() : ''}</td><td class="small">${k.expires ? new Date(Number(k.expires) * 1000).toLocaleDateString() : 'never'}</td><td style="white-space:nowrap"><button class="btn sm" data-gpg-exp="${esc(k.fingerprint)}">Export</button> <button class="btn sm danger" data-gpg-del="${esc(k.fingerprint)}">Delete</button></td></tr>`,
+            `<tr><td><span class="mono small">${esc(k.fingerprint)}</span><div class="small">${esc((k.uids || []).join(', '))}${k.secret ? ' · has private key' : ''}</div></td><td class="small">${k.created ? new Date(Number(k.created) * 1000).toLocaleDateString() : ''}</td><td class="small" data-i18n>${k.expires ? new Date(Number(k.expires) * 1000).toLocaleDateString() : 'never'}</td><td style="white-space:nowrap"><button class="btn sm" data-gpg-exp="${esc(k.fingerprint)}">Export</button> <button class="btn sm danger" data-gpg-del="${esc(k.fingerprint)}">Delete</button></td></tr>`,
           'No keys.',
         ),
     '<button class="btn sm" id="gpg-imp">Import</button> <button class="btn sm primary" id="gpg-gen">Generate</button>',
@@ -1891,7 +1891,7 @@ async function emailTools(content, ui) {
         by.set(x.ip, s);
       }
     const list = [...by.values()].sort((a, b) => b.count - a.count).slice(0, 200);
-    out.innerHTML = `<p class="small">${r.enabled ? `Reports to <span class="mono">${esc(r.address)}</span> are received. ${(r.reports || []).length} kept.` : 'Reports are not received for this domain.'} <button class="btn sm" id="dm-set">${r.enabled ? 'Turn off' : 'Turn on'}</button></p>
+    out.innerHTML = `<p class="small">${r.enabled ? `Address that receives the reports: <span class="mono">${esc(r.address)}</span> · ${(r.reports || []).length} kept` : 'Reports are not received for this domain.'} <button class="btn sm" id="dm-set">${r.enabled ? 'Turn off' : 'Turn on'}</button></p>
       ${r.enabled && !r.zoneHere ? `<p class="small">The DNS of this domain is elsewhere. Publish this TXT record as <span class="mono">_dmarc.${esc(r.domain)}</span>: <code>${esc(r.record)}</code></p>` : ''}
       ${r.enabled || list.length ? rows(ui, list, ['Sending IP', 'Messages', 'Passed', 'Stopped', 'Reported by'], (x) => `<tr><td class="mono small">${esc(x.ip)}</td><td>${x.count.toLocaleString()}</td><td>${x.pass.toLocaleString()}</td><td>${x.stopped.toLocaleString()}</td><td class="small">${esc([...x.from].join(', '))}</td></tr>`, 'No reports yet. Providers send them about once a day.') : ''}`;
     on('dm-set', () => dmarc({ enabled: !r.enabled }));
@@ -2020,9 +2020,9 @@ async function siteSettings(content, ui) {
   const err = (r) => `<p class="small muted">${esc(r.error)}</p>`;
   const listText = (l, key) => (l || []).map((m) => `${m.ext} ${m[key]}`).join('\n');
   const custom = new Set((errs.codes || []).map(Number));
-  content.innerHTML += `<div class="grid cols-2">${card('MIME types and handlers', mime.error ? err(mime) : `<p class="small muted">One per line: <span class="mono">.ext value</span>.${mime.engine === 'apache' ? ` Handlers: ${esc((mime.allowedHandlers || []).join(', '))}.` : ''}</p><div class="field"><label>MIME types</label><textarea id="mt-types" rows="4">${esc(listText(mime.mimeTypes, 'type'))}</textarea></div>${mime.engine === 'apache' ? `<div class="field"><label>Handlers</label><textarea id="mt-handlers" rows="3">${esc(listText(mime.handlers, 'handler'))}</textarea></div>` : ''}`, mime.error ? '' : '<button class="btn sm primary" id="mt-save">Save</button>')}
+  content.innerHTML += `<div class="grid cols-2">${card('MIME types and handlers', mime.error ? err(mime) : `<p class="small muted">One per line: <span class="mono">.ext value</span>.${mime.engine === 'apache' ? `<br>Handlers: ${esc((mime.allowedHandlers || []).join(', '))}` : ''}</p><div class="field"><label>MIME types</label><textarea id="mt-types" rows="4">${esc(listText(mime.mimeTypes, 'type'))}</textarea></div>${mime.engine === 'apache' ? `<div class="field"><label>Handlers</label><textarea id="mt-handlers" rows="3">${esc(listText(mime.handlers, 'handler'))}</textarea></div>` : ''}`, mime.error ? '' : '<button class="btn sm primary" id="mt-save">Save</button>')}
     ${card('Compression', comp.error ? err(comp) : `<div class="field"><label>Compress responses</label><select id="cp-mode"><option value="on" ${comp.mode === 'on' ? 'selected' : ''}>on</option><option value="off" ${comp.mode !== 'on' ? 'selected' : ''}>off</option></select></div><div class="field"><label>MIME types (one per line, empty = defaults)</label><textarea id="cp-types" rows="4">${esc((comp.types || []).join('\n'))}</textarea></div>`, comp.error ? '' : '<button class="btn sm primary" id="cp-save">Save</button>')}</div>`;
-  content.innerHTML += `<div class="grid cols-2">${card('Error pages', errs.error ? err(errs) : `${errs.note ? `<p class="small muted">${esc(errs.note)}</p>` : ''}${rows(ui, ERROR_CODES, ['Code', 'Page', ''], (c) => `<tr><td>${c}</td><td>${custom.has(c) ? 'custom' : '<span class="muted">server default</span>'}</td><td><button class="btn sm" data-ep="${c}">Edit</button></td></tr>`, '')}`)}
+  content.innerHTML += `<div class="grid cols-2">${card('Error pages', errs.error ? err(errs) : `${errs.note ? `<p class="small muted">${esc(errs.note)}</p>` : ''}${rows(ui, ERROR_CODES, ['Code', 'Page', ''], (c) => `<tr><td>${c}</td><td data-i18n>${custom.has(c) ? 'custom' : '<span class="muted" data-i18n>server default</span>'}</td><td><button class="btn sm" data-ep="${c}">Edit</button></td></tr>`, '')}`)}
     ${!logs ? '' : card('Raw access logs', logs.error ? err(logs) : rows(ui, logs.items || [], ['File', 'Size', ''], (f) => `<tr><td class="mono small">${esc(f.name)}</td><td>${Number(f.size || 0).toLocaleString()}</td><td><a class="btn sm" href="${s}/raw-logs/download?file=${encodeURIComponent(f.name)}${scope.qa}">Download</a></td></tr>`, 'No logs yet.'))}</div>`;
   content.innerHTML += card(
     'Starter page',
@@ -2416,7 +2416,7 @@ async function mailFilter(content, ui) {
               by[g],
               ['Result', 'Check', 'Found', 'What to do'],
               (c) =>
-                `<tr><td>${badge(c.status)}</td><td class="small">${esc(c.name)}</td><td class="small mono" style="word-break:break-all">${esc(c.evidence || '')}</td><td class="small">${esc(c.fix || '')}</td></tr>`,
+                `<tr><td>${badge(c.status)}</td><td class="small">${esc(c.name)}</td><td class="small mono" style="word-break:break-all">${esc(c.evidence || '')}</td><td class="small" data-i18n>${esc(c.fix || '')}</td></tr>`,
               '',
             ),
         )
@@ -2464,7 +2464,7 @@ async function mailFilter(content, ui) {
                 by[g],
                 ['Result', 'Check', 'Found', 'What to do'],
                 (c) =>
-                  `<tr><td>${badge(c.status)}</td><td class="small">${esc(c.name)}</td><td class="small mono" style="word-break:break-all">${esc(c.evidence || '')}</td><td class="small">${esc(c.fix || '')}</td></tr>`,
+                  `<tr><td>${badge(c.status)}</td><td class="small">${esc(c.name)}</td><td class="small mono" style="word-break:break-all">${esc(c.evidence || '')}</td><td class="small" data-i18n>${esc(c.fix || '')}</td></tr>`,
                 '',
               ),
           )
@@ -2546,7 +2546,7 @@ async function mailFilter(content, ui) {
             mons.items,
             ['Monitor', 'Targets', 'Every', 'Last run', 'State', ''],
             (m) =>
-              `<tr><td class="small"><strong>${esc(m.name)}</strong>${m.paused ? ' <span class="badge">paused</span>' : ''}</td><td class="small">${esc(m.targets.join(', '))}</td><td class="small">${m.hours} h</td><td class="small">${m.lastRun && !m.lastRun.startsWith('0001') ? esc(when(m.lastRun)) : 'never'}${m.running ? ' <span class="muted">(running)</span>' : ''}</td><td class="small">${(m.alerting || []).length ? `<span class="badge danger">worse</span> ${esc(m.alerting.map((k) => k.split('|').join(' ')).join('; '))}` : (m.worse || []).length ? `<span class="badge warn">worse once</span>` : '<span class="badge ok">as accepted</span>'}</td><td style="white-space:nowrap"><button class="btn sm" data-mf-monrun="${esc(m.id)}">Run now</button> <button class="btn sm" data-mf-monhist="${esc(m.id)}">History</button> <button class="btn sm" data-mf-monacc="${esc(m.id)}">Accept</button> <button class="btn sm" data-mf-monedit="${esc(m.id)}">Edit</button> <button class="btn sm danger" data-mf-mondel="${esc(m.id)}">Delete</button></td></tr>`,
+              `<tr><td class="small"><strong>${esc(m.name)}</strong>${m.paused ? ' <span class="badge">paused</span>' : ''}</td><td class="small">${esc(m.targets.join(', '))}</td><td class="small">${m.hours} h</td><td class="small" data-i18n>${m.lastRun && !m.lastRun.startsWith('0001') ? esc(when(m.lastRun)) : 'never'}${m.running ? ' <span class="muted">(running)</span>' : ''}</td><td class="small">${(m.alerting || []).length ? `<span class="badge danger">worse</span> ${esc(m.alerting.map((k) => k.split('|').join(' ')).join('; '))}` : (m.worse || []).length ? `<span class="badge warn">worse once</span>` : '<span class="badge ok">as accepted</span>'}</td><td style="white-space:nowrap"><button class="btn sm" data-mf-monrun="${esc(m.id)}">Run now</button> <button class="btn sm" data-mf-monhist="${esc(m.id)}">History</button> <button class="btn sm" data-mf-monacc="${esc(m.id)}">Accept</button> <button class="btn sm" data-mf-monedit="${esc(m.id)}">Edit</button> <button class="btn sm danger" data-mf-mondel="${esc(m.id)}">Delete</button></td></tr>`,
             'No monitors.',
           ) +
           `<form id="mf-mon" style="margin-top:12px"><input type="hidden" id="mf-mon-id"><div class="grid cols-2"><div class="field"><label>Name</label><input id="mf-mon-name" required></div><div class="field"><label>Every (hours)</label><input id="mf-mon-hours" type="number" min="1" max="24" value="6"></div></div><div class="field"><label>Addresses or domains (one per line)</label><textarea id="mf-mon-targets" rows="3" class="mono" style="width:100%"></textarea></div><label class="small"><input type="checkbox" id="mf-mon-paused"> Paused</label> <button class="btn primary">Save monitor</button></form><div id="mf-mon-out"></div>`,
@@ -2799,7 +2799,7 @@ async function mailFilter(content, ui) {
           r.items,
           ['Taken', 'Reason', 'Size', ''],
           (x) =>
-            `<tr><td class="small">${esc(when(x.time))}</td><td class="small">${esc(x.reason)}</td><td class="small">${Number(x.size)} bytes</td><td style="white-space:nowrap"><button class="btn sm" data-mf-sncmp="${esc(x.id)}">Compare</button> <a class="btn sm" href="${esc(ui.serverPath(`/api/mailfilter/snapshots/${encodeURIComponent(x.id)}/export`))}" download>Download</a> <button class="btn sm danger" data-mf-sndel="${esc(x.id)}">Delete</button></td></tr>`,
+            `<tr><td class="small">${esc(when(x.time))}</td><td class="small" data-i18n>${esc(x.reason)}</td><td class="small" data-i18n>${Number(x.size)} bytes</td><td style="white-space:nowrap"><button class="btn sm" data-mf-sncmp="${esc(x.id)}">Compare</button> <a class="btn sm" href="${esc(ui.serverPath(`/api/mailfilter/snapshots/${encodeURIComponent(x.id)}/export`))}" download>Download</a> <button class="btn sm danger" data-mf-sndel="${esc(x.id)}">Delete</button></td></tr>`,
           'No snapshots yet.',
         ) + '<div id="mf-sn-out"></div>',
       );
@@ -2889,7 +2889,7 @@ async function mailFilter(content, ui) {
           r.history,
           ['Saved over', 'Size', ''],
           (h) =>
-            `<tr><td class="small">${esc(when(h.time))}</td><td class="small">${Number(h.size)} bytes</td><td style="white-space:nowrap"><button class="btn sm" data-mf-saview="${esc(h.id)}">View</button> <button class="btn sm" data-mf-sarestore="${esc(h.id)}">Restore</button></td></tr>`,
+            `<tr><td class="small">${esc(when(h.time))}</td><td class="small" data-i18n>${Number(h.size)} bytes</td><td style="white-space:nowrap"><button class="btn sm" data-mf-saview="${esc(h.id)}">View</button> <button class="btn sm" data-mf-sarestore="${esc(h.id)}">Restore</button></td></tr>`,
           'No earlier versions.',
         ) + '<div id="mf-sa-ver"></div>',
       );
@@ -2948,7 +2948,7 @@ async function mailFilter(content, ui) {
         checks,
         ['State', 'Check', 'What to do'],
         (c) =>
-          `<tr><td><span class="badge ${icon[c.status]}">${esc(label[c.status] || c.status)}</span></td><td><strong class="small">${esc(c.title)}</strong>${c.detail ? `<div class="small muted">${esc(c.detail)}</div>` : ''}</td><td class="small">${esc(c.fix || '')}${c.fixable ? ` <button class="btn sm" data-mf-fix="${esc(c.id)}">Repair</button>` : ''}</td></tr>`,
+          `<tr><td><span class="badge ${icon[c.status]}">${esc(label[c.status] || c.status)}</span></td><td><strong class="small" data-i18n>${esc(c.title)}</strong>${c.detail ? `<div class="small muted" data-i18n>${esc(c.detail)}</div>` : ''}</td><td class="small" data-i18n>${esc(c.fix || '')}${c.fixable ? ` <button class="btn sm" data-mf-fix="${esc(c.id)}">Repair</button>` : ''}</td></tr>`,
         '',
       );
     const problems = doc.checks.filter((c) => c.status === 'fail' || c.status === 'warn').length;
@@ -3033,7 +3033,7 @@ async function mailFilter(content, ui) {
       const out = document.getElementById('mf-simout');
       out.innerHTML = '<p class="small muted">Testing…</p>';
       const r = await ui.api('/api/mailfilter/simulate', { method: 'POST', ...j(req) });
-      out.innerHTML = `<div class="table-wrap" style="margin-top:12px"><table><tbody><tr><th>Verdict</th><td>${mfBadge(ui, r.verdict)}</td></tr><tr><th>Would</th><td>${esc(mfActionLabel(r.action))}</td></tr><tr><th>Why</th><td class="small">${esc(r.reason || '–')}</td></tr><tr><th>SpamAssassin</th><td class="small">${esc(r.spam || '–')}</td></tr><tr><th>Antivirus</th><td class="small">${esc(r.antivirus || '–')}</td></tr></tbody></table></div>`;
+      out.innerHTML = `<div class="table-wrap" style="margin-top:12px"><table><tbody><tr><th>Verdict</th><td>${mfBadge(ui, r.verdict)}</td></tr><tr><th>Would</th><td>${esc(mfActionLabel(r.action))}</td></tr><tr><th>Why</th><td class="small" data-i18n>${esc(r.reason || '–')}</td></tr><tr><th>SpamAssassin</th><td class="small">${esc(r.spam || '–')}</td></tr><tr><th>Antivirus</th><td class="small">${esc(r.antivirus || '–')}</td></tr></tbody></table></div>`;
     };
     return;
   }
@@ -3196,7 +3196,7 @@ async function mailFilter(content, ui) {
             data.items,
             ['', 'Time', 'From', 'To', 'Subject', 'Score', 'Why', ''],
             (m) =>
-              `<tr><td><input type="checkbox" data-mf-sel="${esc(m.id)}" aria-label="Select"></td><td class="small">${esc(when(m.time))}</td><td class="small">${esc(m.from || m.sender || '<>')}</td><td class="small">${esc(m.recipient)}</td><td class="small">${esc(m.subject)}</td><td class="mono">${mfScore(m)}</td><td class="small muted">${esc(m.reason || m.verdict)}</td><td style="white-space:nowrap"><button class="btn sm" data-mf-view="${esc(m.id)}">View</button> <button class="btn sm" data-mf-ham="${esc(m.id)}" title="Learn as not spam and deliver">Not spam</button> <button class="btn sm" data-mf-release="${esc(m.id)}" title="Deliver without learning">Release</button> <button class="btn sm" data-mf-spam="${esc(m.id)}" title="Learn as spam, keep held">Spam</button> <button class="btn sm danger" data-mf-delete="${esc(m.id)}">Delete</button></td></tr>`,
+              `<tr><td><input type="checkbox" data-mf-sel="${esc(m.id)}" aria-label="Select"></td><td class="small">${esc(when(m.time))}</td><td class="small">${esc(m.from || m.sender || '<>')}</td><td class="small">${esc(m.recipient)}</td><td class="small">${esc(m.subject)}</td><td class="mono">${mfScore(m)}</td><td class="small muted" data-i18n>${esc(m.reason || m.verdict)}</td><td style="white-space:nowrap"><button class="btn sm" data-mf-view="${esc(m.id)}">View</button> <button class="btn sm" data-mf-ham="${esc(m.id)}" title="Learn as not spam and deliver">Not spam</button> <button class="btn sm" data-mf-release="${esc(m.id)}" title="Deliver without learning">Release</button> <button class="btn sm" data-mf-spam="${esc(m.id)}" title="Learn as spam, keep held">Spam</button> <button class="btn sm danger" data-mf-delete="${esc(m.id)}">Delete</button></td></tr>`,
             'Nothing is held.',
           ) +
           pager(data.total) +
@@ -3254,7 +3254,7 @@ async function mailFilter(content, ui) {
               failed = e.message;
             }
           }
-          ui.toast(`${done} of ${ids.length} done${failed ? `; last error: ${failed}` : ''}`);
+          ui.toast(`${done} of ${ids.length} done`, failed && `Last error: ${failed}`);
           ui.renderPage();
         }),
     );
@@ -3284,7 +3284,7 @@ async function mailFilter(content, ui) {
           (d) => {
             const e = d.effective;
             const own = Object.keys(d.policy || {}).length;
-            return `<tr><td>${esc(d.domain)}${own ? '' : ' <span class="small muted">default</span>'}</td><td>${yn(e.spamScan)}</td><td class="small">${esc(e.low)} → ${esc(mfActionLabel(e.lowAction))}</td><td class="small">${esc(e.high)} → ${esc(mfActionLabel(e.highAction))}</td><td>${yn(e.digest)}</td><td class="small">${(d.policy?.allow || []).length} allowed, ${(d.policy?.block || []).length} blocked, ${(d.policy?.rules || []).length} rules</td><td style="white-space:nowrap"><button class="btn sm" data-mf-edit="${esc(d.domain)}">Edit</button>${own ? ` <button class="btn sm" data-mf-reset="${esc(d.domain)}">Use default</button>` : ''}</td></tr>`;
+            return `<tr><td>${esc(d.domain)}${own ? '' : ' <span class="small muted" data-i18n>default</span>'}</td><td>${yn(e.spamScan)}</td><td class="small">${esc(e.low)} → ${esc(mfActionLabel(e.lowAction))}</td><td class="small">${esc(e.high)} → ${esc(mfActionLabel(e.highAction))}</td><td>${yn(e.digest)}</td><td class="small" data-i18n>${(d.policy?.allow || []).length} allowed, ${(d.policy?.block || []).length} blocked, ${(d.policy?.rules || []).length} rules</td><td style="white-space:nowrap"><button class="btn sm" data-mf-edit="${esc(d.domain)}">Edit</button>${own ? ` <button class="btn sm" data-mf-reset="${esc(d.domain)}">Use default</button>` : ''}</td></tr>`;
           },
           'No mail domains.',
         ),
@@ -3531,7 +3531,7 @@ async function isolationSettings(body, ui, accounts, defaults) {
   body.innerHTML += card(
     'Account limits',
     `<input id="iso-q" placeholder="Search accounts" style="max-width:240px">
-      <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Account</th><th>Package</th>${fields.map(([, l, t]) => `<th title="${esc(t)}">${esc(l)}</th>`).join('')}<th></th></tr></thead><tbody><tr data-iso-row="default"><td><strong>Default</strong><div class="small muted">All accounts without a value of their own</div></td><td class="small muted">Any</td>${inputs('Default', defaults, () => 'Package')}<td><button class="btn sm primary" data-iso-save="default" disabled>Save</button></td></tr>${accounts
+      <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Account</th><th>Package</th>${fields.map(([, l, t]) => `<th title="${esc(t)}">${esc(l)}</th>`).join('')}<th></th></tr></thead><tbody><tr data-iso-row="default"><td><strong data-i18n>Default</strong><div class="small muted" data-i18n>All accounts without a value of their own</div></td><td class="small muted" data-i18n>Any</td>${inputs('Default', defaults, () => 'Package')}<td><button class="btn sm primary" data-iso-save="default" disabled>Save</button></td></tr>${accounts
         .map(
           (a) =>
             `<tr data-iso-row="${a.id}" data-search="${esc(`${a.username} ${a.domain} ${a.package}`.toLowerCase())}"><td>${esc(a.username)}<div class="small muted">${esc(a.domain)}</div></td><td class="small">${esc(a.package)}</td>${inputs(a.username, a.limits, (k) => lim(inherited(a, k)))}<td><button class="btn sm primary" data-iso-save="${a.id}" disabled>Save</button></td></tr>`,

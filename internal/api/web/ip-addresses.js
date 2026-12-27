@@ -60,7 +60,7 @@ function addressCard(esc, items) {
         ['Address', 'Network card', 'Used by', 'For new accounts', ''],
         items.map(
           (a) =>
-            `<tr><td class="mono">${esc(a.address)}</td><td>${esc(a.interface) || '<span class="muted">Not on this server</span>'}${a.interface && !a.saved ? `<div><span class="badge warn">Gone after a reboot</span> <button class="btn sm" data-ip-keep="${esc(a.address)}">Keep it</button></div>` : ''}</td><td class="small">${users(a)}</td><td>${a.main ? '<span class="badge ok">Main address</span>' : a.reserved ? `<span class="badge warn">Reserved</span><div class="small muted">${esc(a.note)}</div>` : '<span class="badge">Available</span>'}</td><td>${a.main ? '' : `<button class="btn sm" data-ip-reserve="${esc(a.address)}">${a.reserved ? 'Change note' : 'Reserve'}</button> ${a.reserved ? `<button class="btn sm" data-ip-release="${esc(a.address)}">End reservation</button>` : ''} ${a.interface && !a.dynamic ? `<button class="btn sm danger" data-ip-remove="${esc(a.address)}">Remove</button>` : ''}`}</td></tr>`,
+            `<tr><td class="mono">${esc(a.address)}</td><td>${esc(a.interface) || '<span class="muted" data-i18n>Not on this server</span>'}${a.interface && !a.saved ? `<div><span class="badge warn">Gone after a reboot</span> <button class="btn sm" data-ip-keep="${esc(a.address)}">Keep it</button></div>` : ''}</td><td class="small">${users(a)}</td><td>${a.main ? '<span class="badge ok">Main address</span>' : a.reserved ? `<span class="badge warn">Reserved</span><div class="small muted">${esc(a.note)}</div>` : '<span class="badge">Available</span>'}</td><td>${a.main ? '' : `<button class="btn sm" data-ip-reserve="${esc(a.address)}">${a.reserved ? 'Change note' : 'Reserve'}</button> ${a.reserved ? `<button class="btn sm" data-ip-release="${esc(a.address)}">End reservation</button>` : ''} ${a.interface && !a.dynamic ? `<button class="btn sm danger" data-ip-remove="${esc(a.address)}">Remove</button>` : ''}`}</td></tr>`,
         ),
         'No address found.',
       ) + '<button class="btn sm" data-ip-reserve="" style="margin-top:8px">Reserve another address</button>',
@@ -226,7 +226,7 @@ function moveCards(esc, state, move) {
 
   let status = '';
   if (running)
-    status = `<div class="card" role="status" style="margin-top:14px"><strong>Running: ${esc(stepName[move.step] || move.step)}</strong>, ${Number(move.progress)}%. The page shows the result when it ends.</div>`;
+    status = `<div class="card" role="status" style="margin-top:14px"><strong>Running: ${esc(stepName[move.step] || move.step)}</strong> · ${Number(move.progress)}%<br>The page shows the result when it ends.</div>`;
   else if (move.status === 'failed')
     status = `<div class="card" role="alert" style="margin-top:14px"><strong>The step "${esc(stepName[move.step] || move.step)}" stopped.</strong><div class="small" style="white-space:pre-line">${esc(move.message)}</div></div>`;
   else if (move.message)
@@ -241,7 +241,7 @@ function moveCards(esc, state, move) {
   const pairRow = (p) => {
     const c = on(p.to);
     const where = !c
-      ? '<span class="badge warn">Not on this server yet</span>'
+      ? '<span class="badge warn" data-i18n>Not on this server yet</span>'
       : `<span class="badge ok">On ${esc(c.interface)}</span>${c.saved ? '' : ' <span class="badge warn">Lost at a reboot</span>'}`;
     return `<tr><td class="mono">${esc(p.from)}<div class="small muted">${on(p.from) ? `On ${esc(on(p.from).interface)}` : 'Not on a network card'}${network.sources.includes(p.from) ? ', outgoing connections leave from it' : ''}</div></td><td class="mono">${esc(p.to)}</td><td>${where}</td></tr>`;
   };
@@ -288,7 +288,7 @@ function preview(esc, plan) {
   // A setting is kept as JSON text: an address there has quotes.
   const value = (c, v) => esc(c.kind === 'setting' ? v.replace(/^"|"$/g, '') : v);
   const line = (c) =>
-    `<tr><td class="small">${esc(c.label)}</td><td class="mono small" style="word-break:break-all">${value(c, c.old)}</td><td class="mono small" style="word-break:break-all">${value(c, c.new)}</td></tr>`;
+    `<tr><td class="small" data-i18n>${esc(c.label)}</td><td class="mono small" style="word-break:break-all">${value(c, c.old)}</td><td class="mono small" style="word-break:break-all">${value(c, c.new)}</td></tr>`;
   const group = (title, changes) =>
     `<details class="small"><summary>${title}: ${changes.length}</summary>${table(['Where', 'Now', 'After'], changes.map(line), '')}</details>`;
   const records = plan.changes.filter((c) => c.kind === 'record');
@@ -323,7 +323,7 @@ function manualList(esc, move, plan, network, manual) {
     );
   if (plan.ranges.length)
     items.push(
-      `<strong>SPF records with a network</strong> that holds an old address. They are left alone, check that they also cover the new one: ${plan.ranges.map((r) => `${esc(r.zone)} (${esc(r.old)})`).join(', ')}.`,
+      `SPF records with a network that holds an old address. They are left alone, check that they also cover the new one: ${plan.ranges.map((r) => `${esc(r.zone)} (${esc(r.old)})`).join(', ')}.`,
     );
   if (network.mentions.length)
     items.push(
@@ -378,7 +378,7 @@ function bindMove(content, ui, state, move) {
         try {
           r = await send({ action });
         } catch (e) {
-          if (e.code !== 'not_on_server' || !confirm(`${e.message}. Go on anyway?`)) throw e;
+          if (e.code !== 'not_on_server' || !confirm(`${e.message}.\n\nGo on anyway?`)) throw e;
           r = await send({ action, notOnServer: true });
         }
         ui.toast((r.notes || []).join('. ') || (r.jobId ? 'Started' : 'Done'));

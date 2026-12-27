@@ -231,7 +231,7 @@ async function hits(box, ui) {
         ['Rule', ...(together ? ['Server'] : []), 'Where', 'Reason', 'By', 'Since', ''],
         data.off.map(
           (o, i) =>
-            `<tr><td class="small"><a class="mono" href="/waf?tab=rules&q=${esc(o.rule)}">${esc(o.rule)}</a> ${esc(o.message || '')}</td>${together ? `<td class="small">${esc(o.server)}</td>` : ''}<td class="small">${o.site ? esc(o.site) : '<strong>Whole server</strong>'}</td><td class="small" style="overflow-wrap:anywhere">${esc(o.reason)}</td><td class="small">${esc(o.by)}</td><td class="small">${esc(when(o.at))}</td><td><button class="btn sm" data-waf-on="${i}" aria-label="Switch on rule ${esc(o.rule)}">Switch on</button></td></tr>`,
+            `<tr><td class="small"><a class="mono" href="/waf?tab=rules&q=${esc(o.rule)}">${esc(o.rule)}</a> ${esc(o.message || '')}</td>${together ? `<td class="small">${esc(o.server)}</td>` : ''}<td class="small">${o.site ? esc(o.site) : '<strong data-i18n>Whole server</strong>'}</td><td class="small" style="overflow-wrap:anywhere" data-i18n>${esc(o.reason)}</td><td class="small">${esc(o.by)}</td><td class="small">${esc(when(o.at))}</td><td><button class="btn sm" data-waf-on="${i}" aria-label="Switch on rule ${esc(o.rule)}">Switch on</button></td></tr>`,
         ),
         'Every rule is on.',
       ),

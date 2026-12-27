@@ -83,7 +83,7 @@ function listPage(body, ctx, accounts) {
     const idle = c.status !== 'queued';
     return `<tr><td><strong>${esc(c.name)}</strong><div class="mono small muted">${esc(c.image)}</div>${c.lastError ? `<div class="small"><span class="badge danger">Problem</span> ${esc(c.lastError)}</div>` : ''}</td>
       <td>${ui.badge(c.status)}</td>
-      <td class="small">${c.domain ? `<a href="http://${esc(c.domain)}/" target="_blank" rel="noopener noreferrer">${esc(c.domain)}</a>` : '<span class="muted">No domain</span>'}${c.linkAppId ? `<div class="muted">connected to ${esc(appName(c.linkAppId))}</div>` : ''}<div class="muted">connected apps reach it on <span class="mono">127.0.0.1:${esc(c.port)}</span></div></td>
+      <td class="small">${c.domain ? `<a href="http://${esc(c.domain)}/" target="_blank" rel="noopener noreferrer">${esc(c.domain)}</a>` : '<span class="muted" data-i18n>No domain</span>'}${c.linkAppId ? `<div class="muted" data-i18n>connected to ${esc(appName(c.linkAppId))}</div>` : ''}<div class="muted">connected apps reach it on <span class="mono">127.0.0.1:${esc(c.port)}</span></div></td>
       <td class="small">${esc(c.memoryMb)} MB, ${esc(c.cpuPct)}% CPU</td>
       <td><div ${wrap}>${[
         idle && c.status !== 'active' && button(c, 'start', 'Start', 'primary'),
@@ -303,8 +303,8 @@ function planCard(ctx, plan) {
   const row = (a, i) =>
     `<tr><td>${i + 1}. <strong>${esc(a.name)}</strong><div class="mono small muted">${esc(a.image)}</div>${list(a.notes)}</td>
       <td class="small">${esc(a.containerPort)}</td><td class="small">${esc(a.memoryMb)} MB, ${esc(a.cpuPct)}% CPU</td>
-      <td class="small">${a.env.map((v) => `<div class="mono">${esc(v.name)}${v.secret ? ' <span class="badge">secret</span>' : ` = ${esc(v.value)}`}</div>`).join('') || '<span class="muted">None</span>'}</td>
-      <td class="small">${a.volumes.map((v) => `<div class="mono">containers/${esc(a.name)}/${esc(v.folder)} → ${esc(v.path)}</div>`).join('') || '<span class="muted">None</span>'}</td></tr>`;
+      <td class="small">${a.env.map((v) => `<div class="mono">${esc(v.name)}${v.secret ? ' <span class="badge">secret</span>' : ` = ${esc(v.value)}`}</div>`).join('') || '<span class="muted" data-i18n>None</span>'}</td>
+      <td class="small">${a.volumes.map((v) => `<div class="mono">containers/${esc(a.name)}/${esc(v.folder)} → ${esc(v.path)}</div>`).join('') || '<span class="muted" data-i18n>None</span>'}</td></tr>`;
   return card(
     'What the file becomes',
     list(plan.notes) +

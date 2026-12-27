@@ -25,6 +25,22 @@ const DONE = {
   requeue: 'Queued anew',
 };
 
+// The question before an action on every email found, or on the whole queue.
+const ASK = {
+  deliver: (n) => `Deliver all ${n} emails found?`,
+  delete: (n) => `Delete all ${n} emails found? They cannot be recovered.`,
+  hold: (n) => `Hold all ${n} emails found?`,
+  release: (n) => `Release all ${n} emails found?`,
+  requeue: (n) => `Requeue all ${n} emails found?`,
+};
+const ASK_EVERY = {
+  deliver: (n) => `Deliver EVERY email in the queue (${n})?`,
+  delete: (n) => `Delete EVERY email in the queue (${n})? They cannot be recovered.`,
+  hold: (n) => `Hold EVERY email in the queue (${n})?`,
+  release: (n) => `Release EVERY email in the queue (${n})?`,
+  requeue: (n) => `Requeue EVERY email in the queue (${n})?`,
+};
+
 const size = (n) =>
   n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const age = (arrival) => {
@@ -104,7 +120,7 @@ export async function mailQueue(content, ui) {
                 'queue',
                 k,
                 l,
-                `${failed ? '' : `${data.byQueue[k] || 0} emails; `}${k === 'hold' && data.scanner ? 'waiting for MailScanner' : note}`,
+                `${failed ? '' : `${data.byQueue[k] || 0} emails · `}${k === 'hold' && data.scanner ? 'waiting for MailScanner' : note}`,
               ),
             )
             .join('')}
@@ -161,7 +177,7 @@ export async function mailQueue(content, ui) {
         entries
           .map(
             (m, i) =>
-              `<tr><td><input type="checkbox" data-mq-pick="${i}" aria-label="Select ${esc(m.id)}"></td><td><button class="btn sm mono" data-mq-view="${esc(m.id)}">${esc(m.id)}</button></td><td class="small">${esc((QUEUES[m.queue] || [m.queue])[0])}</td><td class="small" title="${esc(new Date(m.arrival).toLocaleString())}" style="white-space:nowrap">${esc(age(m.arrival))}</td><td class="small" style="white-space:nowrap">${esc(size(Number(m.size)))}</td><td class="small" style="overflow-wrap:anywhere">${esc(m.sender)}</td><td class="small" style="overflow-wrap:anywhere">${m.recipients.slice(0, 5).map(esc).join('<br>')}${m.recipients.length > 5 ? `<br><span class="muted">and ${m.recipients.length - 5} more</span>` : ''}</td>${f.subjects ? `<td class="small" style="overflow-wrap:anywhere">${esc(m.subject || '')}</td>` : ''}<td class="small muted" style="overflow-wrap:anywhere">${esc(m.reason)}</td></tr>`,
+              `<tr><td><input type="checkbox" data-mq-pick="${i}" aria-label="Select ${esc(m.id)}"></td><td><button class="btn sm mono" data-mq-view="${esc(m.id)}">${esc(m.id)}</button></td><td class="small">${esc((QUEUES[m.queue] || [m.queue])[0])}</td><td class="small" title="${esc(new Date(m.arrival).toLocaleString())}" style="white-space:nowrap">${esc(age(m.arrival))}</td><td class="small" style="white-space:nowrap">${esc(size(Number(m.size)))}</td><td class="small" style="overflow-wrap:anywhere">${esc(m.sender)}</td><td class="small" style="overflow-wrap:anywhere">${m.recipients.slice(0, 5).map(esc).join('<br>')}${m.recipients.length > 5 ? `<br><span class="muted" data-i18n>and ${m.recipients.length - 5} more</span>` : ''}</td>${f.subjects ? `<td class="small" style="overflow-wrap:anywhere">${esc(m.subject || '')}</td>` : ''}<td class="small muted" style="overflow-wrap:anywhere">${esc(m.reason)}</td></tr>`,
           )
           .join('') ||
         `<tr><td colspan="9" class="muted">${failed ? 'Not listed.' : total ? 'No queued email matches.' : 'The queue is empty.'}</td></tr>`
@@ -186,14 +202,12 @@ export async function mailQueue(content, ui) {
   const act = (button, body) =>
     run(button, async () => {
       const r = await post(ui, body);
-      ui.toast(`${DONE[body.op]}: ${r.count} email(s)`);
+      ui.toast(`${DONE[body.op]} · ${r.count} email(s)`);
       ui.renderPage();
     });
   const bulk = (button, op) => {
     if (!data.count) return ui.toast('No email matches');
-    const what = everything ? `EVERY email in the queue (${data.count})` : `all ${data.count} emails found`;
-    if (!confirm(`${op[0].toUpperCase()}${op.slice(1)} ${what}?${op === 'delete' ? ' They cannot be recovered.' : ''}`))
-      return;
+    if (!confirm((everything ? ASK_EVERY : ASK)[op](data.count))) return;
     act(button, { action: 'bulk', op, ...filter, all: everything && op === 'delete' });
   };
   const picked = () => [...content.querySelectorAll('[data-mq-pick]:checked')].map((c) => entries[c.dataset.mqPick]);

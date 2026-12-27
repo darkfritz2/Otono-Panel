@@ -114,7 +114,7 @@ function overview({ esc, data, body }) {
       ['Severity', 'Area', 'Problem', 'Detail'],
       data.issues,
       (i) =>
-        `<tr><td><span class="badge ${sevClass[i.severity] || ''}">${esc(i.severity)}</span></td><td>${esc(i.area)}</td><td><strong>${esc(i.title)}</strong></td><td class="small muted">${esc(i.detail)}</td></tr>`,
+        `<tr><td><span class="badge ${sevClass[i.severity] || ''}">${esc(i.severity)}</span></td><td>${esc(i.area)}</td><td><strong data-i18n>${esc(i.title)}</strong></td><td class="small muted" data-i18n>${esc(i.detail)}</td></tr>`,
       Object.keys(data.updated || {}).length ? 'Nothing found.' : 'No check has run yet: click Check now.',
     ),
   );
@@ -154,7 +154,7 @@ async function tracer({ ui, esc, body, params }) {
       ['Site', 'Mode', 'Requests', 'Errors', 'Slow', 'Ends', ''],
       list.traces,
       (t) =>
-        `<tr><td><a href="/monitor?tab=tracer&site=${esc(t.siteId)}" data-tr-open="${esc(t.siteId)}">${esc(t.domain)}</a></td><td>${esc(t.mode === 'deep' ? 'deep' : 'light')}</td><td>${esc(num(t.requests))}</td><td>${esc(num(t.errors))}</td><td>${esc(num(t.slow))}</td><td class="small">${esc(when(t.until))}</td><td><button class="btn sm" data-tr-stop="${esc(t.siteId)}">Stop</button></td></tr>`,
+        `<tr><td><a href="/monitor?tab=tracer&site=${esc(t.siteId)}" data-tr-open="${esc(t.siteId)}">${esc(t.domain)}</a></td><td data-i18n>${esc(t.mode === 'deep' ? 'deep' : 'light')}</td><td>${esc(num(t.requests))}</td><td>${esc(num(t.errors))}</td><td>${esc(num(t.slow))}</td><td class="small">${esc(when(t.until))}</td><td><button class="btn sm" data-tr-stop="${esc(t.siteId)}">Stop</button></td></tr>`,
       'No site is traced.',
     ),
   );
@@ -211,10 +211,11 @@ async function tracer({ ui, esc, body, params }) {
     b.onclick = async () => {
       const lsphp = b.dataset.handler === 'lsphp';
       const how = b.dataset.source
-        ? ' This build has no package: the panel installs its development files, downloads Excimer from PECL (checked against a pinned checksum) and builds it. That takes a few minutes.'
+        ? '\n\nThis build has no package: the panel installs its development files, downloads Excimer from PECL (checked against a pinned checksum) and builds it. That takes a few minutes.'
         : '';
       const restart = lsphp ? 'LiteSpeed restarts gracefully.' : 'Its PHP-FPM services restart.';
-      if (!confirm(`Install Excimer for ${lsphp ? 'lsphp' : 'PHP'} ${b.dataset.trInstall}?${how} ${restart}`)) return;
+      if (!confirm(`Install Excimer for ${lsphp ? 'lsphp' : 'PHP'} ${b.dataset.trInstall}?${how}\n\n${restart}`))
+        return;
       b.disabled = true;
       b.textContent = 'Installing…';
       try {
@@ -282,7 +283,7 @@ async function traceSite(ui, esc, siteId, el, params) {
       d.samples,
       (s) =>
         s.source === 'slowlog'
-          ? `<tr><td class="small">${esc(when(s.at))}</td><td class="mono small">${esc(s.uri)} <span class="badge">slow log</span></td><td></td><td>over ${esc(ms(s.ms))}</td><td></td><td></td><td><button class="btn sm" data-sample="${esc(s.id)}">Open</button></td></tr>`
+          ? `<tr><td class="small">${esc(when(s.at))}</td><td class="mono small">${esc(s.uri)} <span class="badge">slow log</span></td><td></td><td data-i18n>over ${esc(ms(s.ms))}</td><td></td><td></td><td><button class="btn sm" data-sample="${esc(s.id)}">Open</button></td></tr>`
           : `<tr><td class="small">${esc(when(s.at))}</td><td class="mono small">${esc(s.method)} ${esc(s.uri)}</td><td>${esc(s.status)}</td><td>${esc(ms(s.ms))}</td><td>${esc(ms(s.cpuMs))}</td><td>${esc(size(s.memKb * 1024))}</td><td><button class="btn sm" data-sample="${esc(s.id)}">Open</button></td></tr>`,
       'None yet. Deep mode profiles requests slower than the threshold; on PHP-FPM the slow log shows where they were stuck.',
     ),
@@ -398,13 +399,13 @@ function database({ ui, esc, data, body }) {
         tune.settled
           ? `Based on ${esc(Math.floor(Number(tune.uptime) / 86400))} days since MariaDB started.`
           : `MariaDB started ${esc(Math.floor(Number(tune.uptime) / 3600))} hours ago: advice from the counters waits for a day of traffic; size advice is shown now.`
-      } Apply a change on the <a href="/mariadb">MariaDB tuning</a> page or in my.cnf, then watch this list.</p>` +
+      }<br>Apply a change in my.cnf or on this page, then watch the list: <a href="/mariadb">MariaDB tuning</a></p>` +
         table(
           esc,
           ['', 'Setting', 'Now', 'Suggested', 'Why'],
           tune.advice || [],
           (a) =>
-            `<tr><td><span class="badge ${a.severity === 'warning' ? 'warn' : ''}">${esc(a.severity)}</span></td><td><code>${esc(a.setting)}</code></td><td>${esc(a.current)}</td><td>${esc(a.suggest)}</td><td class="small">${esc(a.why)}</td></tr>`,
+            `<tr><td><span class="badge ${a.severity === 'warning' ? 'warn' : ''}">${esc(a.severity)}</span></td><td><code>${esc(a.setting)}</code></td><td>${esc(a.current)}</td><td>${esc(a.suggest)}</td><td class="small" data-i18n>${esc(a.why)}</td></tr>`,
           'No advice: the settings fit the data and the traffic.',
         ),
     );
@@ -588,7 +589,7 @@ function cron({ esc, data, body }) {
         ['Account', 'Line', 'Schedule', 'Command', 'Why'],
         issues,
         (c) =>
-          `<tr><td>${esc(c.user)}</td><td>${esc(c.line)}</td><td class="mono small">${esc(c.schedule)}</td><td class="mono small">${esc(c.command)}</td><td class="small">${esc(c.text)}</td></tr>`,
+          `<tr><td>${esc(c.user)}</td><td>${esc(c.line)}</td><td class="mono small">${esc(c.schedule)}</td><td class="mono small">${esc(c.command)}</td><td class="small" data-i18n>${esc(c.text)}</td></tr>`,
         'Nothing found.',
       ),
     );
@@ -701,7 +702,7 @@ function approvals({ ui, esc, data, body }) {
       ['Proposed', 'Action', 'Status', ''],
       data.approvals,
       (a) =>
-        `<tr><td class="small">${esc(when(a.created))}</td><td>${esc(a.title)}</td><td><span class="badge ${a.status === 'done' ? 'ok' : a.status === 'failed' ? 'danger' : a.status === 'pending' ? 'warn' : ''}">${esc(a.status)}</span>${a.result && a.result !== 'done' ? `<div class="small muted">${esc(a.result)}</div>` : ''}</td><td>${a.status === 'pending' ? `<button class="btn sm primary" data-approve="${esc(a.id)}">Approve</button> <button class="btn sm" data-reject="${esc(a.id)}">Reject</button>` : ''}</td></tr>`,
+        `<tr><td class="small">${esc(when(a.created))}</td><td data-i18n>${esc(a.title)}</td><td><span class="badge ${a.status === 'done' ? 'ok' : a.status === 'failed' ? 'danger' : a.status === 'pending' ? 'warn' : ''}">${esc(a.status)}</span>${a.result && a.result !== 'done' ? `<div class="small muted" data-i18n>${esc(a.result)}</div>` : ''}</td><td>${a.status === 'pending' ? `<button class="btn sm primary" data-approve="${esc(a.id)}">Approve</button> <button class="btn sm" data-reject="${esc(a.id)}">Reject</button>` : ''}</td></tr>`,
       'Nothing proposed.',
     ),
   );

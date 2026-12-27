@@ -73,7 +73,7 @@ export async function service(body, ui) {
     }
   };
   const ask = {
-    enable: `${ms.installed ? 'Start' : 'Install and start'} MailScanner? ${ms.installed ? '' : 'Its package and the Perl modules it needs are downloaded first. '}All incoming mail then goes through it, and Mail filtering is on for you and for every account.`,
+    enable: `${ms.installed ? 'Start' : 'Install and start'} MailScanner?${ms.installed ? '' : '\n\nIts package and the Perl modules it needs are downloaded first.'}\n\nAll incoming mail then goes through it, and Mail filtering is on for you and for every account.`,
     disable:
       'Stop MailScanner? Waiting mail is finished or released, and the scanners that were on before come back. Mail filtering goes off with it, for you and for every account; mail in quarantine cannot be opened until it is on again, and is still deleted after its number of days.',
     restart: 'Restart MailScanner? Mail waits for a few seconds.',

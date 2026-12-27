@@ -149,7 +149,7 @@ export async function nodes(content, ui) {
       : `<div class="small" style="margin-top:6px">${esc(where)}${n.address && n.address !== where ? ' · ' + esc(n.address) : ''}</div><div class="small muted">${dnsOnly ? 'DNS only' : `${Number(n.accounts)} accounts`}${n.version ? ` · agent ${esc(n.version)}${n.version !== data.panelVersion ? ` (the panel runs ${esc(data.panelVersion)}; the server updates itself within the hour)` : ''}` : ''}</div>${n.replacedBy ? `<div class="small">Replaced by ${esc(n.replacedBy)}${n.accounts ? '' : ': it can be removed'}</div>` : ''}${n.certExpiresAt ? `<div class="small muted">Certificate between the panel and this server: until ${esc(new Date(n.certExpiresAt).toLocaleDateString())}, renewed by itself</div>` : ''}${n.joinStep ? `<div class="small" style="margin-top:6px">${esc(n.joinStep)}</div>` : ''}${
           n.isLocal || dnsOnly || hasPublicName(n.hostname || '')
             ? ''
-            : `<div class="small" style="margin-top:6px"><strong>No host name yet:</strong> mail programs cannot send through this server. Point a name such as server2.example.com at ${esc(n.address || 'its address')}, run <code>hostnamectl set-hostname server2.example.com</code> on the server, then press Mail certificate.</div>`
+            : `<div class="small" style="margin-top:6px"><strong>No host name yet:</strong> mail programs cannot send through this server. Point a name such as server2.example.com at its address, run this on the server, then press Mail certificate:<br><code>hostnamectl set-hostname server2.example.com</code></div>`
         }`;
     // The Mail Server page asks for the first other server's certificate then, not for the panel's.
     const buttons = n.isLocal
@@ -197,7 +197,7 @@ export async function nodes(content, ui) {
         ? `<div class="table-wrap"><table><thead><tr><th>Server</th><th>Setting</th><th>State</th><th></th></tr></thead><tbody>${rest
             .map(
               (s) =>
-                `<tr><td>${esc(s.server)}</td><td>${esc(s.label)}${s.own ? ' <span class="badge">own value</span>' : ''}</td><td class="small">${state(s)}</td><td>${s.own ? `<button class="btn sm" data-common="${Number(s.nodeId)}" data-setting="${esc(s.name)}" data-label="${esc(s.label)}">Use the common setting</button>` : ''}</td></tr>`,
+                `<tr><td>${esc(s.server)}</td><td data-i18n>${esc(s.label)}${s.own ? ' <span class="badge">own value</span>' : ''}</td><td class="small">${state(s)}</td><td>${s.own ? `<button class="btn sm" data-common="${Number(s.nodeId)}" data-setting="${esc(s.name)}" data-label="${esc(s.label)}">Use the common setting</button>` : ''}</td></tr>`,
             )
             .join('')}</tbody></table></div>`
         : '<p class="small">Every server follows the common settings and has taken them.</p>'

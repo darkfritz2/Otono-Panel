@@ -163,6 +163,7 @@ docs/MAIL.md          Postfix/Dovecot stack and virtual mail layout
 docs/MAIL_FEATURES.md forwarders, Sieve, SpamAssassin, greylisting, archiving
 docs/FTP.md           Pure-FTPd virtual users, jail and settings
 docs/DNS.md           BIND zones, DNSSEC, dynamic DNS, raw editor
+docs/TRANSLATIONS.md  interface languages: the files, the lookup, what stays English
 docs/SSL.md           AutoSSL, ACME, manual import and certificate storage
 docs/BRUTE_FORCE.md        auth brute force, counters, CIDR/country policy
 docs/GEOIP.md         DB-IP country database, overrides and policy lookup

@@ -15,7 +15,7 @@
 // addresses, log lines.
 
 import { askCode, lacksFiles, linkedLogins, navAllowed, signInMessages } from './account-access.js';
-import { setLanguage } from './i18n.js';
+import { browserLanguage, setLanguage, translate } from './i18n.js';
 
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
@@ -46,7 +46,10 @@ const fmt = (v) => Number(v || 0).toLocaleString();
 function toast(message, warning = '') {
   if (warning) Object.assign(toast, { _warning: warning, _until: Date.now() + 10000 });
   const kept = Date.now() < (toast._until || 0) ? toast._warning : '';
-  toastEl.textContent = [message, kept].filter(Boolean).join('. ');
+  toastEl.textContent = [message, kept]
+    .filter(Boolean)
+    .map((text) => translate(String(text)))
+    .join('. ');
   toastEl.hidden = false;
   clearTimeout(toast._t);
   toast._t = setTimeout(
@@ -905,6 +908,12 @@ function openPanel(data) {
   history.replaceState(null, '', '/dashboard');
   renderShell();
 }
+
+// signInLanguage: before the panel knows the user, its pages speak the browser's language.
+const signInLanguage = async () => {
+  const code = await browserLanguage();
+  if (!state.user) await setLanguage(code);
+};
 
 function renderLogin(message = '') {
   modalClose(); // a dialog of the page before would stay on top
@@ -2131,7 +2140,7 @@ async function renderAccounts(content) {
               let msg = `Cache ${r.enabled ? 'enabled' : 'disabled'} for ${r.sites} site(s)`;
               if (form.purge.checked) {
                 const p = await api(`/api/accounts/${a.id}/cache/purge`, { method: 'POST' });
-                msg += `, cleared ${p.cleared}`;
+                msg += ` · cleared for ${p.cleared} site(s)`;
               }
               modalClose();
               toast(msg);
@@ -2205,7 +2214,7 @@ async function outgoingMailModal(a, q = '') {
     if (confirmText && !confirm(confirmText)) return;
     try {
       const r = await api(url, { method: 'POST', body: JSON.stringify(body) });
-      if (r.sent !== undefined) toast(`${r.sent} sent${r.failed ? `, ${r.failed} failed (still kept)` : ''}`);
+      if (r.sent !== undefined) toast(`${r.sent} sent${r.failed ? ` · ${r.failed} failed (still kept)` : ''}`);
       else if (r.discarded !== undefined) toast(`${r.discarded} message(s) deleted`);
       else toast('Saved');
       outgoingMailModal(a, body.action === 'release' || body.action === 'discard' ? '' : q);
@@ -2232,10 +2241,13 @@ async function outgoingMailModal(a, q = '') {
   const withPicked = (action, text) => () => {
     const ids = picked();
     if (!ids.length) return toast('Select messages first');
-    act({ action, ids }, text && text.replace('%n', ids.length));
+    act({ action, ids }, text?.(ids.length));
   };
   on('oh-send-sel', withPicked('send'));
-  on('oh-del-sel', withPicked('delete', 'Delete the %n selected message(s)? This cannot be undone.'));
+  on(
+    'oh-del-sel',
+    withPicked('delete', (n) => `Delete the ${n} selected message(s)? This cannot be undone.`),
+  );
   on('oh-send-q', () => act({ action: 'send', q }, `Send all ${matching} kept message(s) matching "${q}"?`));
   on('oh-del-q', () =>
     act({ action: 'delete', q }, `Delete all ${matching} kept message(s) matching "${q}"? This cannot be undone.`),
@@ -2675,7 +2687,7 @@ async function renderResellers(content) {
     'Delegated account ownership, limits, nameservers and IP pools.',
     `<button class="btn primary" id="add-reseller">New reseller</button>`,
   );
-  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Company</th><th>Login</th><th>Accounts</th><th>Disk limit</th><th>Nameservers</th><th>IPs</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((r) => `<tr><td><strong>${esc(r.company || r.username)}</strong></td><td>${esc(r.username)}<div class="small muted">${esc(r.email)}</div></td><td>${r.accountCount} / ${r.maxAccounts || '∞'}</td><td>${fmt(r.diskUsedMb)} / ${r.maxDiskMb ? fmt(r.maxDiskMb) : '∞'} MB</td><td class="small">${esc(r.nameserver1 || '—')}<br>${esc(r.nameserver2 || '—')}</td><td class="mono small">${r.ips.map(esc).join('<br>') || '<span class="muted">none</span>'}</td><td>${badge(r.status)}</td><td><button class="btn sm" data-add-ip="${r.id}">Add IP</button> <button class="btn sm" data-edit-reseller="${r.id}">Edit</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No resellers.</td></tr>'}</tbody></table></div>`;
+  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Company</th><th>Login</th><th>Accounts</th><th>Disk limit</th><th>Nameservers</th><th>IPs</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((r) => `<tr><td><strong>${esc(r.company || r.username)}</strong></td><td>${esc(r.username)}<div class="small muted">${esc(r.email)}</div></td><td>${r.accountCount} / ${r.maxAccounts || '∞'}</td><td>${fmt(r.diskUsedMb)} / ${r.maxDiskMb ? fmt(r.maxDiskMb) : '∞'} MB</td><td class="small">${esc(r.nameserver1 || '—')}<br>${esc(r.nameserver2 || '—')}</td><td class="mono small">${r.ips.map(esc).join('<br>') || '<span class="muted" data-i18n>none</span>'}</td><td>${badge(r.status)}</td><td><button class="btn sm" data-add-ip="${r.id}">Add IP</button> <button class="btn sm" data-edit-reseller="${r.id}">Edit</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No resellers.</td></tr>'}</tbody></table></div>`;
   document.getElementById('add-reseller').onclick = () =>
     openModal(
       'New reseller',
@@ -3234,7 +3246,7 @@ async function renderFiles(content) {
         last = `${f.name}: ${error.message}`;
       }
     }
-    toast(failed ? `${list.length - failed} done, ${failed} failed (${last})` : done);
+    toast(failed ? `${list.length - failed} done, ${failed} failed. ${last}` : done);
     renderPage();
   }
   function downloadItems(list) {
@@ -3437,10 +3449,11 @@ async function renderFiles(content) {
       }),
     chmod: chmodItems,
     delete: async (list) => {
-      const names = list.slice(0, 10).map((f) => f.name);
-      if (list.length > 10) names.push(`and ${list.length - 10} more`);
-      if (!confirm(`Delete ${list.length === 1 ? 'this item' : `these ${list.length} items`}?\n\n${names.join('\n')}`))
-        return;
+      // The dash: a file called "Backups" is a name, not a text of the panel to translate.
+      const names = list.slice(0, 10).map((f) => `- ${f.name}`);
+      const more = list.length > 10 ? `\n\nand ${list.length - 10} more` : '';
+      const question = list.length === 1 ? 'Delete this item?' : `Delete these ${list.length} items?`;
+      if (!confirm(`${question}\n\n${names.join('\n')}${more}`)) return;
       await each(list, (f) => post('delete', { path: f.path }), `Deleted ${list.length}`);
     },
     images: (list) => imageUI.imageTools(list, post, extraUI()),
@@ -3662,7 +3675,7 @@ async function renderPHP(content) {
         shown
           .map((x) => {
             const state = !installed.has(x.phpVersion)
-              ? '<span class="badge danger">not installed</span>'
+              ? '<span class="badge danger" data-i18n>not installed</span>'
               : older(x.phpVersion)
                 ? '<span class="badge warn">older</span>'
                 : '';
@@ -3793,7 +3806,7 @@ async function renderPHPStack(content) {
   const runtimeRows = installed
     .map(
       (r) =>
-        `<tr><td>PHP ${esc(r.version)}</td><td>${esc(phpHandlerLabel(r.handler))}</td><td class="mono small">${esc(r.binary)}</td><td>${r.system ? '<span class="small muted">system</span>' : `<button class="btn sm danger" data-stack="remove" data-v="${esc(r.version)}" data-h="${esc(r.handler)}">Remove</button>`}</td></tr>`,
+        `<tr><td>PHP ${esc(r.version)}</td><td>${esc(phpHandlerLabel(r.handler))}</td><td class="mono small">${esc(r.binary)}</td><td>${r.system ? '<span class="small muted" data-i18n>system</span>' : `<button class="btn sm danger" data-stack="remove" data-v="${esc(r.version)}" data-h="${esc(r.handler)}">Remove</button>`}</td></tr>`,
     )
     .join('');
   // A dropdown, not one button per version: the Remi/LiteSpeed lists can be long.
@@ -3801,7 +3814,7 @@ async function renderPHPStack(content) {
     const vs = ((st.available || {})[h] || []).filter((v) => !has(v, h));
     return vs.length
       ? `<select id="stack-pick-${esc(h)}">${vs.map((v) => `<option value="${esc(v)}">PHP ${esc(v)}</option>`).join('')}</select> <button class="btn sm" data-stack="install" data-pick="${esc(h)}" data-h="${esc(h)}">Install</button>`
-      : '<span class="small muted">none</span>';
+      : '<span class="small muted" data-i18n>none</span>';
   };
   content.innerHTML =
     head(
@@ -3847,12 +3860,12 @@ async function renderPHPStack(content) {
         const { stack, h } = b.dataset;
         const v = b.dataset.pick ? document.getElementById(`stack-pick-${b.dataset.pick}`).value : b.dataset.v;
         const what = {
-          'enable-remi': 'Enable the Remi repository',
-          'enable-litespeed': 'Enable the LiteSpeed repository',
-          install: `Install PHP ${v} (${h})`,
-          remove: `Remove PHP ${v} (${h})`,
+          'enable-remi': 'Enable the Remi repository?',
+          'enable-litespeed': 'Enable the LiteSpeed repository?',
+          install: `Install PHP ${v} (${h})?`,
+          remove: `Remove PHP ${v} (${h})?`,
         }[stack];
-        if (!confirm(`${what}? This changes server packages and can take a few minutes.`)) return;
+        if (!confirm(`${what}\n\nThis changes server packages and can take a few minutes.`)) return;
         b.disabled = true;
         b.textContent = 'Working…';
         const stop = followLog();
@@ -3861,7 +3874,7 @@ async function renderPHPStack(content) {
             method: 'POST',
             body: JSON.stringify({ action: stack, version: v || '', handler: h || '', confirm: true }),
           });
-          toast(`${what}: done`);
+          toast('Done');
         } catch (e) {
           toast(e.message);
         }
@@ -3884,7 +3897,7 @@ function chooseMigrationAccounts(login, accounts, packages, nodes) {
         accounts
           .map(
             (a) =>
-              `<tr data-mig="${esc(`${a.user} ${a.domain}`.toLowerCase())}"><td><input type="checkbox" class="mig-pick" value="${esc(a.user)}" aria-label="${esc(a.user)}" ${a.exists || a.suspended ? 'disabled' : ''}></td><td>${esc(a.user)}</td><td>${esc(a.domain)}${a.exists ? '<div class="small muted">name or domain in use here</div>' : a.suspended ? '<div class="small muted">suspended there</div>' : ''}</td><td class="small">${esc(a.diskUsed)}</td><td class="small">${esc(a.plan)}</td></tr>`,
+              `<tr data-mig="${esc(`${a.user} ${a.domain}`.toLowerCase())}"><td><input type="checkbox" class="mig-pick" value="${esc(a.user)}" aria-label="${esc(a.user)}" ${a.exists || a.suspended ? 'disabled' : ''}></td><td>${esc(a.user)}</td><td>${esc(a.domain)}${a.exists ? '<div class="small muted" data-i18n>name or domain in use here</div>' : a.suspended ? '<div class="small muted" data-i18n>suspended there</div>' : ''}</td><td class="small">${esc(a.diskUsed)}</td><td class="small">${esc(a.plan)}</td></tr>`,
           )
           .join('') || '<tr><td colspan="5" class="muted">No accounts.</td></tr>'
       }</tbody></table></div>` +
@@ -3931,7 +3944,7 @@ const migrationRows = (items) =>
   items
     .map(
       (j) =>
-        `<tr><td>${esc(j.kind)}</td><td class="small">${esc(j.sourceHost || '—')} ${esc(j.sourceAccount || '')}</td><td>${esc(j.domain || j.username)}</td><td class="small">${esc(j.server || '—')}</td><td>${badge(j.status === 'tight' ? 'space is tight' : j.status)}</td><td>${j.progress}%</td><td class="small">${esc(j.message)}${j.status === 'tight' ? `<br /><button class="btn" data-restore="${Number(j.id)}" data-how="pieces">Restore in pieces</button> <button class="btn" data-restore="${Number(j.id)}" data-how="exact">Check exactly</button>` : ''}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td></tr>`,
+        `<tr><td>${esc(j.kind)}</td><td class="small">${esc(j.sourceHost || '—')} ${esc(j.sourceAccount || '')}</td><td>${esc(j.domain || j.username)}</td><td class="small">${esc(j.server || '—')}</td><td>${badge(j.status === 'tight' ? 'space is tight' : j.status)}</td><td>${j.progress}%</td><td class="small" data-i18n>${esc(j.message)}${j.status === 'tight' ? `<br /><button class="btn" data-restore="${Number(j.id)}" data-how="pieces">Restore in pieces</button> <button class="btn" data-restore="${Number(j.id)}" data-how="exact">Check exactly</button>` : ''}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td></tr>`,
     )
     .join('') || '<tr><td colspan="8" class="muted">No migrations.</td></tr>';
 
@@ -4177,7 +4190,7 @@ async function renderFirewall(content) {
     const jails = (f2b.jails || [])
       .map(
         (j) =>
-          `<tr><td>${esc(j.name)}</td><td>${fmt(j.failed)}</td><td>${fmt(j.banned)}</td><td>${(j.ips || []).map((ip) => `<span class="mono small">${esc(ip)}</span> <button class="btn sm" data-unban="${esc(ip)}">Unban</button>`).join('<br>') || '<span class="muted small">none</span>'}</td></tr>`,
+          `<tr><td>${esc(j.name)}</td><td>${fmt(j.failed)}</td><td>${fmt(j.banned)}</td><td>${(j.ips || []).map((ip) => `<span class="mono small">${esc(ip)}</span> <button class="btn sm" data-unban="${esc(ip)}">Unban</button>`).join('<br>') || '<span class="muted small" data-i18n>none</span>'}</td></tr>`,
       )
       .join('');
     const notes = `${f2b.busy ? '<p class="small"><strong>Turning on (installing if needed).</strong> Reload this page to see when it ends.</p>' : ''}${f2b.error ? `<p class="small" style="color:var(--danger)">Last turn-on failed: ${esc(f2b.error)}</p>` : ''}${(f2b.missing || []).length ? `<p class="small" style="color:var(--danger)">Not watching: ${esc(f2b.missing.join(', '))} (jail did not load; see journalctl -u fail2ban).</p>` : ''}`;
@@ -4846,7 +4859,7 @@ async function renderMail(content) {
     `<button class="btn primary" id="add-mailbox">Add mailbox</button>`,
   );
   content.innerHTML += `<div class="grid cols-2"><div class="card"><h2>Mail domains</h2>${domains.items.map((d) => `<div class="small" style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span class="mono">${esc(d.domain)}</span><span>${badge(d.status)} <span class="muted">${d.mailboxes} boxes</span></span></div>`).join('') || '<p class="muted small">No mail domains.</p>'}</div>
-    <div class="card"><h2>Mailboxes</h2><div class="table-wrap"><table><thead><tr><th>Email</th><th>Domain</th><th>Quota</th><th>Status</th><th></th></tr></thead><tbody>${boxes.items.map((b) => `<tr><td class="mono small">${esc(b.email)}</td><td>${esc(b.domain)}</td><td>${b.quotaMb ? b.quotaMb + ' MB' : 'unlimited'}</td><td>${badge(b.status)}</td><td>${b.status === 'active' ? `<button class="btn sm primary" data-webmail-mailbox="${b.id}">Webmail</button> ` : ''}<button class="btn sm" data-quota-mailbox="${b.id}">Quota</button> <button class="btn sm" data-pw-mailbox="${b.id}" data-email="${esc(b.email)}">Password</button> <button class="btn sm danger" data-del-mailbox="${b.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No mailboxes.</td></tr>'}</tbody></table></div></div></div>
+    <div class="card"><h2>Mailboxes</h2><div class="table-wrap"><table><thead><tr><th>Email</th><th>Domain</th><th>Quota</th><th>Status</th><th></th></tr></thead><tbody>${boxes.items.map((b) => `<tr><td class="mono small">${esc(b.email)}</td><td>${esc(b.domain)}</td><td data-i18n>${b.quotaMb ? b.quotaMb + ' MB' : 'unlimited'}</td><td>${badge(b.status)}</td><td>${b.status === 'active' ? `<button class="btn sm primary" data-webmail-mailbox="${b.id}">Webmail</button> ` : ''}<button class="btn sm" data-quota-mailbox="${b.id}">Quota</button> <button class="btn sm" data-pw-mailbox="${b.id}" data-email="${esc(b.email)}">Password</button> <button class="btn sm danger" data-del-mailbox="${b.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No mailboxes.</td></tr>'}</tbody></table></div></div></div>
     <div class="grid cols-2" style="margin-top:14px"><div class="card"><div style="display:flex;justify-content:space-between"><h2>Forwarders</h2><button class="btn sm" id="add-forwarder">Add</button></div>${forwarders.items.map((f) => `<div class="small" style="display:flex;justify-content:space-between;border-bottom:1px solid var(--line);padding:5px 0"><span class="mono">${esc(f.source)} → ${esc(f.destination)}${f.status !== 'active' ? ` <span class="muted">(${esc(f.status)})</span>` : ''}</span><button class="btn sm danger" data-del-forwarder="${f.id}">Delete</button></div>`).join('') || '<p class="muted small">No forwarders.</p>'}</div>
     <div class="card"><div style="display:flex;justify-content:space-between"><h2>Autoresponders</h2><button class="btn sm" id="add-autoresponder">Add</button></div>${autores.items.map((a) => `<div class="small" style="border-bottom:1px solid var(--line);padding:5px 0"><span class="mono">${esc(a.email)}</span> <span class="muted">${esc(a.subject)}</span> ${badge(a.status)}</div>`).join('') || '<p class="muted small">No autoresponders.</p>'}</div></div>
     <div class="grid cols-2" style="margin-top:14px"><div class="card"><div style="display:flex;justify-content:space-between"><h2>Sieve filters</h2><button class="btn sm" id="add-filter">Add</button></div>${filters.items.map((f) => `<div class="small" style="display:flex;justify-content:space-between;border-bottom:1px solid var(--line);padding:5px 0"><span class="mono">${esc(f.email)}: ${esc(f.field)} ${esc(f.operator)} ${esc(f.value)} → ${esc(f.action)} ${esc(f.actionValue)}</span><button class="btn sm danger" data-del-filter="${f.id}">Delete</button></div>`).join('') || '<p class="muted small">No filters.</p>'}</div>
@@ -5678,11 +5691,11 @@ async function renderBackups(content, view = 'config') {
         <div style="display:flex;gap:6px;margin-top:6px"><input id="bk-exclude-q" placeholder="Search accounts" style="max-width:200px"><select id="bk-exclude">${excludable.map((a) => `<option value="${a.id}">${esc(a.username)}${a.domain ? ` (${esc(a.domain)})` : ''}</option>`).join('')}</select><button class="btn sm" id="bk-exclude-go">Leave out</button></div></div>
       <div class="small muted" style="margin-top:10px">last run: ${settings.lastRun && settings.lastRun !== '0001-01-01T00:00:00Z' ? new Date(settings.lastRun).toLocaleString() : 'never'}<br>${esc(settings.lastResult || '')}</div>
       <button class="btn primary" id="save-backup-settings" style="margin-top:10px">Save schedule</button></div>`;
-    content.innerHTML += `<div class="card" style="margin-bottom:14px"><div style="display:flex;justify-content:space-between;align-items:center"><h2>Destinations</h2><button class="btn" id="add-destination">Add destination</button></div><div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Enabled</th><th>Last test</th><th></th></tr></thead><tbody>${destinations.items.map((d) => `<tr><td>${esc(d.name)}</td><td>${esc(d.type)}</td><td>${d.enabled ? 'yes' : 'no'}</td><td class="small">${esc(d.lastResult || '—')}</td><td><button class="btn sm" data-test-destination="${d.id}">Test</button> <button class="btn sm" data-switch-destination="${d.id}" data-on="${d.enabled ? 1 : 0}">${d.enabled ? 'Turn off' : 'Turn on'}</button> <button class="btn sm danger" data-del-destination="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No destinations.</td></tr>'}</tbody></table></div></div>`;
+    content.innerHTML += `<div class="card" style="margin-bottom:14px"><div style="display:flex;justify-content:space-between;align-items:center"><h2>Destinations</h2><button class="btn" id="add-destination">Add destination</button></div><div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Enabled</th><th>Last test</th><th></th></tr></thead><tbody>${destinations.items.map((d) => `<tr><td>${esc(d.name)}</td><td>${esc(d.type)}</td><td data-i18n>${d.enabled ? 'yes' : 'no'}</td><td class="small">${esc(d.lastResult || '—')}</td><td><button class="btn sm" data-test-destination="${d.id}">Test</button> <button class="btn sm" data-switch-destination="${d.id}" data-on="${d.enabled ? 1 : 0}">${d.enabled ? 'Turn off' : 'Turn on'}</button> <button class="btn sm danger" data-del-destination="${d.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No destinations.</td></tr>'}</tbody></table></div></div>`;
     content.innerHTML += `<p class="small muted">${data.items.length} stored backup(s). <a href="/restore">Restore or download them</a>.</p>`;
   }
   if (view === 'restore')
-    content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Account</th><th>Kind</th><th>Status</th><th>Size</th><th>Offsite</th><th>Storage</th><th>Path</th><th>Checksum</th><th>Created</th><th></th></tr></thead><tbody>${data.items.map((b) => `<tr><td>${esc(b.account)}${b.accountId ? '' : `<div class="small muted">${esc(b.username)} · terminated</div>`}</td><td>${esc(b.kind || 'full')}</td><td>${badge(b.status)}${b.pinned ? ' <span class="badge">pinned</span>' : ''}</td><td>${b.sizeMb} MB</td><td>${b.uploads || 0}</td><td class="mono small">${b.encryptedPath ? '🔒 encrypted' : b.archiveFormat || 'plaintext'}</td><td class="mono small">${b.archiveFormat === 'offsite' ? 'at the destination only' : esc(b.archivePath || b.path)}</td><td class="mono small">${esc(b.checksum)}</td><td class="small">${new Date(b.createdAt).toLocaleString()}</td><td>${b.status === 'completed' ? `${b.archiveFormat === 'offsite' ? '<span class="small muted">Did not fit on the server: use Restore from destination.</span> ' : `<a class="btn sm" href="/api/backups/${b.id}/download">Download</a> <button class="btn sm" data-backup-wizard="${b.id}">Wizard</button> ${b.accountId ? `<button class="btn sm" data-restore="${b.id}">Restore</button> ` : `<button class="btn sm" data-restore-account="${b.id}">Restore account</button> `}<button class="btn sm" data-archive="${b.id}">Archive</button> `}<button class="btn sm" data-pin="${b.id}" data-on="${b.pinned ? 1 : 0}" title="A pinned backup is never removed by retention">${b.pinned ? 'Unpin' : 'Pin'}</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No backups.</td></tr>'}</tbody></table></div>`;
+    content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Account</th><th>Kind</th><th>Status</th><th>Size</th><th>Offsite</th><th>Storage</th><th>Path</th><th>Checksum</th><th>Created</th><th></th></tr></thead><tbody>${data.items.map((b) => `<tr><td>${esc(b.account)}${b.accountId ? '' : `<div class="small muted">${esc(b.username)} · terminated</div>`}</td><td>${esc(b.kind || 'full')}</td><td>${badge(b.status)}${b.pinned ? ' <span class="badge">pinned</span>' : ''}</td><td>${b.sizeMb} MB</td><td>${b.uploads || 0}</td><td class="mono small">${b.encryptedPath ? '🔒 encrypted' : b.archiveFormat || 'plaintext'}</td><td class="mono small">${b.archiveFormat === 'offsite' ? 'at the destination only' : esc(b.archivePath || b.path)}</td><td class="mono small">${esc(b.checksum)}</td><td class="small">${new Date(b.createdAt).toLocaleString()}</td><td>${b.status === 'completed' ? `${b.archiveFormat === 'offsite' ? '<span class="small muted" data-i18n>Did not fit on the server: use Restore from destination.</span> ' : `<a class="btn sm" href="/api/backups/${b.id}/download">Download</a> <button class="btn sm" data-backup-wizard="${b.id}">Wizard</button> ${b.accountId ? `<button class="btn sm" data-restore="${b.id}">Restore</button> ` : `<button class="btn sm" data-restore-account="${b.id}">Restore account</button> `}<button class="btn sm" data-archive="${b.id}">Archive</button> `}<button class="btn sm" data-pin="${b.id}" data-on="${b.pinned ? 1 : 0}" title="A pinned backup is never removed by retention">${b.pinned ? 'Unpin' : 'Pin'}</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No backups.</td></tr>'}</tbody></table></div>`;
   if (view === 'restore')
     document.getElementById('upload-backup').onclick = () =>
       openModal(
@@ -5992,7 +6005,7 @@ async function renderJobs(content) {
   const several = data.servers > 1;
   content.innerHTML =
     head('Jobs', 'Queued and completed control-plane jobs.') +
-    `<div class="table-wrap"><table><thead><tr><th>Type</th>${several ? '<th>Server</th>' : ''}<th>Status</th><th>Error</th><th>Created</th><th></th></tr></thead><tbody>${data.items.map((j) => `<tr><td><strong>${esc(j.type)}</strong></td>${several ? `<td class="small">${esc(j.server || '–')}</td>` : ''}<td>${badge(j.status)}</td><td class="small muted">${esc(j.error)}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td><td>${j.status === 'failed' ? `<button class="btn sm" data-retry-job="${esc(j.id)}">Retry</button>` : ''}${j.status === 'queued' ? `<button class="btn sm" data-cancel-job="${esc(j.id)}">Cancel</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No jobs.</td></tr>'}</tbody></table></div>`;
+    `<div class="table-wrap"><table><thead><tr><th>Type</th>${several ? '<th>Server</th>' : ''}<th>Status</th><th>Error</th><th>Created</th><th></th></tr></thead><tbody>${data.items.map((j) => `<tr><td><strong>${esc(j.type)}</strong></td>${several ? `<td class="small">${esc(j.server || '–')}</td>` : ''}<td>${badge(j.status)}</td><td class="small muted" data-i18n>${esc(j.error)}</td><td class="small">${new Date(j.createdAt).toLocaleString()}</td><td>${j.status === 'failed' ? `<button class="btn sm" data-retry-job="${esc(j.id)}">Retry</button>` : ''}${j.status === 'queued' ? `<button class="btn sm" data-cancel-job="${esc(j.id)}">Cancel</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No jobs.</td></tr>'}</tbody></table></div>`;
   content.querySelectorAll('[data-retry-job]').forEach((button) =>
     button.addEventListener('click', async () => {
       try {
@@ -6085,7 +6098,7 @@ async function renderAccountPage(route, content) {
       data.items
         .map(
           (b) =>
-            `<tr><td class="small">${esc(new Date(b.createdAt).toLocaleString())}</td><td>${Number(b.sizeMb) < 1 ? esc(Math.max(1, Math.round(Number(b.sizeMb) * 1024))) + ' KB' : esc(Number(b.sizeMb).toFixed(1)) + ' MB'}</td><td>${badge(b.status)}${b.error ? `<div class="small muted">${esc(b.error)}</div>` : ''}</td><td>${where(b)}</td><td>${actions(b)}</td></tr>`,
+            `<tr><td class="small">${esc(new Date(b.createdAt).toLocaleString())}</td><td>${Number(b.sizeMb) < 1 ? esc(Math.max(1, Math.round(Number(b.sizeMb) * 1024))) + ' KB' : esc(Number(b.sizeMb).toFixed(1)) + ' MB'}</td><td>${badge(b.status)}${b.error ? `<div class="small muted" data-i18n>${esc(b.error)}</div>` : ''}</td><td>${where(b)}</td><td>${actions(b)}</td></tr>`,
         )
         .join('') || '<tr><td colspan="5" class="muted">No backups.</td></tr>'
     }</tbody></table></div>`;
@@ -6177,7 +6190,7 @@ async function renderLayout(content) {
     'Unprivileged control plane + privileged agent; MariaDB inventory + node-local flat files.',
   );
   content.innerHTML += `<div class="card"><h2>Separation</h2><p class="small">${esc(data.separation)}</p><p class="mono small">${esc(data.root)}</p></div>
-    <div class="table-wrap" style="margin-top:14px"><table><thead><tr><th>Directory</th><th>Path</th><th>Exists</th><th>Mode</th></tr></thead><tbody>${data.directories.map((d) => `<tr><td>${esc(d.name)}</td><td class="mono small">${esc(d.path)}</td><td>${d.exists ? 'yes' : 'no'}</td><td>${esc(d.mode || '')}</td></tr>`).join('')}</tbody></table></div>
+    <div class="table-wrap" style="margin-top:14px"><table><thead><tr><th>Directory</th><th>Path</th><th>Exists</th><th>Mode</th></tr></thead><tbody>${data.directories.map((d) => `<tr><td>${esc(d.name)}</td><td class="mono small">${esc(d.path)}</td><td data-i18n>${d.exists ? 'yes' : 'no'}</td><td>${esc(d.mode || '')}</td></tr>`).join('')}</tbody></table></div>
     <div class="card" style="margin-top:14px"><h2>Account layout sample</h2><p class="muted small">${data.accounts.length} account directories. Files for ${esc(data.accounts[0] || 'none')}:</p><div class="grid cols-3">${data.sampleFiles.map((f) => `<div class="mono small">${esc(f.name)} <span class="muted">${esc(f.mode)}</span></div>`).join('') || '<span class="muted small">No account configuration files yet.</span>'}</div></div>`;
 }
 
@@ -6189,7 +6202,7 @@ async function renderTokens(content) {
     'Scoped bearer tokens. Shown once at creation; stored only as SHA-256 hashes.',
     `<button class="btn primary" id="add-token">Create token</button>`,
   );
-  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Scopes</th><th>IP allowlist</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((t) => `<tr><td><strong>${esc(t.name)}</strong>${t.account ? `<div class="small muted">of account ${esc(t.account)}</div>` : ''}</td><td>${esc(t.scopes)}</td><td class="mono small">${esc(t.ipAllowlist || 'any')}</td><td class="small">${new Date(t.createdAt).toLocaleDateString()}</td><td class="small">${t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : 'never'}</td><td class="small">${t.expiresAt ? new Date(t.expiresAt).toLocaleDateString() : 'never'}</td><td>${t.revokedAt ? badge('revoked') : badge('active')}</td><td><button class="btn sm danger" data-revoke="${t.id}">Revoke</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No tokens.</td></tr>'}</tbody></table></div>`;
+  content.innerHTML += `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Scopes</th><th>IP allowlist</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>${data.items.map((t) => `<tr><td><strong>${esc(t.name)}</strong>${t.account ? `<div class="small muted">of account ${esc(t.account)}</div>` : ''}</td><td>${esc(t.scopes)}</td><td class="mono small">${esc(t.ipAllowlist || 'any')}</td><td class="small">${new Date(t.createdAt).toLocaleDateString()}</td><td class="small" data-i18n>${t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : 'never'}</td><td class="small" data-i18n>${t.expiresAt ? new Date(t.expiresAt).toLocaleDateString() : 'never'}</td><td>${t.revokedAt ? badge('revoked') : badge('active')}</td><td><button class="btn sm danger" data-revoke="${t.id}">Revoke</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No tokens.</td></tr>'}</tbody></table></div>`;
   document.getElementById('add-token').onclick = () =>
     openModal(
       'Create API token',
@@ -6324,7 +6337,7 @@ async function renderServerAdmin(content, section = 'all') {
         ? `<div class="card" style="margin-top:14px"><h2>Name servers of this panel</h2><p class="small muted">Each one answers for every domain. A change is saved on the server of the account, and the others copy it by themselves within seconds. Nothing is set up here.</p><div class="table-wrap"><table><thead><tr><th>Server</th><th>Address</th><th>Holds</th><th>Status</th></tr></thead><tbody>${clusters.own
             .map(
               (n) =>
-                `<tr><td><strong>${esc(n.name)}</strong></td><td class="mono small">${esc(n.address || '')}</td><td class="small">${n.dnsOnly ? 'Copies of all zones, for DNS only' : 'The zones of its accounts, and copies of the others'}</td><td>${badge(n.online ? 'online' : 'offline')}</td></tr>`,
+                `<tr><td><strong>${esc(n.name)}</strong></td><td class="mono small">${esc(n.address || '')}</td><td class="small" data-i18n>${n.dnsOnly ? 'Copies of all zones, for DNS only' : 'The zones of its accounts, and copies of the others'}</td><td>${badge(n.online ? 'online' : 'offline')}</td></tr>`,
             )
             .join('')}</tbody></table></div></div>`
         : ''
@@ -6340,7 +6353,7 @@ async function renderServerAdmin(content, section = 'all') {
       )
       .join('')}</div>`;
   if (want('bandwidth'))
-    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Use and limits</h2><p class="small muted">Counted every 6 hours. Bandwidth is the web traffic in the site logs; FTP and mail are not in it.</p><div class="table-wrap"><table><thead><tr><th>Account</th><th>Disk MB</th><th>Bandwidth MB</th><th>Limit MB</th><th>Usage</th><th></th></tr></thead><tbody>${(bandwidth.items || []).map((b) => `<tr><td>${esc(b.domain)}<div class="small muted">${b.countedAt ? esc(new Date(b.countedAt).toLocaleString()) : 'Not counted yet'}</div></td><td>${fmt(b.diskMb)} / ${b.diskLimitMb ? fmt(b.diskLimitMb) : '∞'}</td><td>${fmt(b.usedMb)}</td><td>${b.limitMb ? fmt(b.limitMb) : '∞'}${b.overrideMb ? ' (override)' : ''}</td><td>${b.percent}%</td><td><button class="btn sm" data-bw-limit="${b.id}" data-bw-value="${b.overrideMb || b.limitMb}">Set limit</button></td></tr>`).join('')}</tbody></table></div><button class="btn sm" id="recount-usage" style="margin-top:8px">Count now</button></div>`;
+    content.innerHTML += `<div class="card" style="margin-top:14px"><h2>Use and limits</h2><p class="small muted">Counted every 6 hours. Bandwidth is the web traffic in the site logs; FTP and mail are not in it.</p><div class="table-wrap"><table><thead><tr><th>Account</th><th>Disk MB</th><th>Bandwidth MB</th><th>Limit MB</th><th>Usage</th><th></th></tr></thead><tbody>${(bandwidth.items || []).map((b) => `<tr><td>${esc(b.domain)}<div class="small muted" data-i18n>${b.countedAt ? esc(new Date(b.countedAt).toLocaleString()) : 'Not counted yet'}</div></td><td>${fmt(b.diskMb)} / ${b.diskLimitMb ? fmt(b.diskLimitMb) : '∞'}</td><td>${fmt(b.usedMb)}</td><td data-i18n>${b.limitMb ? fmt(b.limitMb) : '∞'}${b.overrideMb ? ' (override)' : ''}</td><td>${b.percent}%</td><td><button class="btn sm" data-bw-limit="${b.id}" data-bw-value="${b.overrideMb || b.limitMb}">Set limit</button></td></tr>`).join('')}</tbody></table></div><button class="btn sm" id="recount-usage" style="margin-top:8px">Count now</button></div>`;
   document.querySelectorAll('[data-service-restart]').forEach(
     (b) =>
       (b.onclick = async () => {
@@ -6917,7 +6930,7 @@ function cronRow(l) {
   const m = l.line.trim().match(/^(@\w+|[\d*/,-]+(?:\s+[\w*/,-]+){4})\s+(.+)$/);
   const schedule = m ? m[1].replace(/\s+/g, ' ') : '';
   const words = cronWords(schedule);
-  return `<tr>${m ? `<td>${words ? `${esc(words)}<div class="mono small muted">${esc(schedule)}</div>` : `<span class="mono small">${esc(schedule)}</span>`}</td><td class="mono small">${esc(m[2])}</td>` : `<td class="small muted">Not a job</td><td class="mono small">${esc(l.line)}</td>`}<td><button class="btn sm danger" data-del-cron="${l.index}">Delete</button></td></tr>`;
+  return `<tr>${m ? `<td>${words ? `${esc(words)}<div class="mono small muted">${esc(schedule)}</div>` : `<span class="mono small">${esc(schedule)}</span>`}</td><td class="mono small">${esc(m[2])}</td>` : `<td class="small muted" data-i18n>Not a job</td><td class="mono small">${esc(l.line)}</td>`}<td><button class="btn sm danger" data-del-cron="${l.index}">Delete</button></td></tr>`;
 }
 
 async function renderCron(content) {
@@ -7210,7 +7223,7 @@ async function renderGeoIP(content) {
       field('ip', 'IP address', '8.8.8.8'),
       async (v) => {
         const r = await api(`/api/geoip/lookup?ip=${encodeURIComponent(v.ip)}`);
-        toast(`${r.ip}: ${r.country || 'unknown'} / ${r.policy} (${r.source || 'none'})`);
+        toast(`${r.ip} · ${r.country || 'unknown'} · ${r.policy} · ${r.source || 'none'}`);
       },
     );
   document.getElementById('add-override').onclick = () =>
@@ -7329,7 +7342,7 @@ async function renderSettings(content) {
   };
   const row = (
     t,
-  ) => `<tr data-find="${esc((t.label + ' ' + (t.help || '') + ' ' + t.key).toLowerCase())}"><td style="width:55%"><strong>${esc(t.label)}</strong>${t.help ? `<div class="small muted">${esc(t.help)}</div>` : ''}${tab === 'All' ? `<div class="small muted">${esc(t.tab)}</div>` : ''}</td>
+  ) => `<tr data-find="${esc((t.label + ' ' + (t.help || '') + ' ' + t.key).toLowerCase())}"><td style="width:55%"><strong data-i18n>${esc(t.label)}</strong>${t.help ? `<div class="small muted" data-i18n>${esc(t.help)}</div>` : ''}${tab === 'All' ? `<div class="small muted">${esc(t.tab)}</div>` : ''}</td>
     <td>${control(t)}</td><td class="small">${t.kind === 'link' ? '' : isDefault(t) ? '<span class="badge">default</span>' : `<span class="badge warn">changed</span> <span class="muted">default: ${esc(shownDefault(t))}</span>`}</td></tr>`;
   content.innerHTML =
     head(
@@ -7338,7 +7351,7 @@ async function renderSettings(content) {
     ) +
     `<div class="tabs" role="tablist">${['All', ...tabs].map((x) => `<button class="tab" role="tab" aria-selected="${x === tab}" data-tweak-tab="${esc(x)}">${esc(x)}</button>`).join('')}</div>
     <div class="card"><input id="tweak-find" type="search" placeholder="Find a setting…" style="width:100%;max-width:360px;margin-bottom:10px" aria-label="Find a setting">
-    <div class="table-wrap"><table><tbody>${shown.map(row).join('') || '<tr><td class="muted">No setting matches.</td></tr>'}</tbody></table></div>
+    <div class="table-wrap"><table><tbody>${shown.map(row).join('') || '<tr><td class="muted" data-i18n>No setting matches.</td></tr>'}</tbody></table></div>
     <div style="margin-top:12px"><button class="btn primary" id="save-tweaks">Save</button></div></div>`;
   content.querySelectorAll('[data-tweak-tab]').forEach(
     (b) =>
@@ -7518,12 +7531,14 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
   const reset = location.hash.match(/^#\/reset\/([A-Za-z0-9_-]{20,128})$/);
   if (reset) {
     applyDesign();
+    signInLanguage();
     return renderReset(reset[1]);
   }
   // Back from the sign-in provider (#/signin/<result>).
   const external = location.hash.match(/^#\/signin\/([a-z]{2,12})$/)?.[1];
   if (external) history.replaceState(null, '', '/');
   if (external === 'code') applyDesign();
+  if (external === 'code') signInLanguage();
   if (external === 'code') return askCode({ app, api, esc, brand: brandMark(), done: openPanel, login: renderLogin });
   // Old #/route links and bookmarks open the same page under its clean address.
   if (location.hash.startsWith('#/')) history.replaceState(null, '', '/' + location.hash.slice(2));
@@ -7538,6 +7553,7 @@ if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
     if (signInMessages[external]) toast(signInMessages[external]);
   } catch {
     renderLogin(signInMessages[external]);
+    signInLanguage();
   }
 })();
 
@@ -7942,7 +7958,7 @@ async function renderAdvisor(content) {
     `<button class="btn" id="advisor-rerun">Run again</button>`,
   );
   content.innerHTML += checks.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Severity</th><th>Finding</th><th>How to fix</th></tr></thead><tbody>${checks.map((c) => `<tr><td>${severityBadge(c.severity)}</td><td><strong>${esc(c.title)}</strong><div class="small muted">${esc(c.detail)}</div></td><td class="small">${esc(c.fix)}</td></tr>`).join('')}</tbody></table></div>`
+    ? `<div class="table-wrap"><table><thead><tr><th>Severity</th><th>Finding</th><th>How to fix</th></tr></thead><tbody>${checks.map((c) => `<tr><td>${severityBadge(c.severity)}</td><td><strong data-i18n>${esc(c.title)}</strong><div class="small muted" data-i18n>${esc(c.detail)}</div></td><td class="small">${esc(c.fix)}</td></tr>`).join('')}</tbody></table></div>`
     : '<div class="card"><p>No problems found.</p></div>';
   document.getElementById('advisor-rerun').onclick = () => renderPage();
 }
@@ -8048,7 +8064,7 @@ async function renderCRS(content) {
         )
           .map(
             (v) =>
-              `<tr><td>${esc(v.name)}</td><td>${esc(v.label)}</td><td class="small">${v.problem ? esc(v.problem) : `${badge(v.status.installed ? (v.status.enabled ? 'active' : 'disabled') : 'not installed')} ${esc(v.status.version || '')}`}</td></tr>`,
+              `<tr><td>${esc(v.name)}</td><td data-i18n>${esc(v.label)}</td><td class="small" data-i18n>${v.problem ? esc(v.problem) : `${badge(v.status.installed ? (v.status.enabled ? 'active' : 'disabled') : 'not installed')} ${esc(v.status.version || '')}`}</td></tr>`,
           )
           .join('')}</tbody></table></div>`
       : '';
@@ -8087,11 +8103,11 @@ async function renderCRS(content) {
       const action = b.dataset.crs;
       const extra =
         action === 'previous'
-          ? ' Automatic updates are switched off.'
+          ? '\n\nAutomatic updates are switched off.'
           : action === 'install' || action === 'enable'
-            ? ' ModSecurity then blocks attacks on the sites of every account that has no choice of its own.'
+            ? '\n\nModSecurity then blocks attacks on the sites of every account that has no choice of its own.'
             : '';
-      if (action !== 'check' && !confirm(`${b.textContent}? The web server is reloaded.${extra}`)) return;
+      if (action !== 'check' && !confirm(`${b.textContent}?\n\nThe web server is reloaded.${extra}`)) return;
       b.textContent = 'Working…';
       send({ action, confirm: true }, b, action === 'check' ? 'Checked' : 'Done');
     };
@@ -8337,7 +8353,7 @@ async function renderSoftware(content) {
           ? '<span class="small muted">required</span>'
           : `<button class="btn sm danger" data-sw="remove" data-pkg="${esc(name)}">Remove</button>`
         : `<button class="btn sm" data-sw="install" data-pkg="${esc(name)}">Install</button>`;
-      return `<tr data-name="${esc(name)}"><td class="mono">${esc(name)}</td><td>${on ? badge('active') : '<span class="muted small">not installed</span>'}</td><td>${action}</td></tr>`;
+      return `<tr data-name="${esc(name)}"><td class="mono">${esc(name)}</td><td>${on ? badge('active') : '<span class="muted small" data-i18n>not installed</span>'}</td><td>${action}</td></tr>`;
     })
     .join('');
   content.innerHTML =

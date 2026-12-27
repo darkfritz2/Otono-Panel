@@ -73,7 +73,7 @@ export async function lscache(content, ui) {
     return `<tr><td><input type="checkbox" data-pick="${id}" aria-label="Choose ${esc(s.domain)}" ${picked.has(id) ? 'checked' : ''}></td>
       <td><strong>${esc(s.domain)}</strong>${isAccount ? '' : `<div class="small muted">${esc(s.account)}</div>`}</td>
       <td>${cache || pill(s.enabled ? 'ok' : '', s.enabled ? 'on' : 'off')}</td><td class="small">${esc(sizeText(s.size))}</td>
-      ${data.wordpress ? `<td>${s.wordpress.map((app) => `<div data-app="${Number(app.id)}" style="margin-bottom:6px">${pluginCell(app)}</div>`).join('') || '<span class="small muted">No WordPress</span>'}</td>` : ''}
+      ${data.wordpress ? `<td>${s.wordpress.map((app) => `<div data-app="${Number(app.id)}" style="margin-bottom:6px">${pluginCell(app)}</div>`).join('') || '<span class="small muted" data-i18n>No WordPress</span>'}</td>` : ''}
       <td><div ${row}>${s.app ? '' : `<button type="button" class="btn sm" data-cache="${id}">Turn cache ${s.enabled ? 'off' : 'on'}</button>`}<button type="button" class="btn sm" data-purge="${id}">Empty cache</button></div></td></tr>`;
   };
   const draw = () => {
