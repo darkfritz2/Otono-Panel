@@ -463,31 +463,30 @@ async function serverConfigPage(content, ui, section) {
   const own = !mail && !ui.state.server;
   const none = Promise.resolve(null);
   const get = (path, want) => (want ? ui.api(path).catch(() => null) : none);
-  const [time, upd, skel, postfix, addr, drift] = await Promise.all([
-    get('/api/server/time', own),
-    get('/api/server/updates', own),
-    get('/api/server/skeleton', own),
-    get('/api/server/config/postfix', mail),
-    get('/api/server/address', own),
-    get('/api/server/drift', own),
-  ]);
-  const logret = await get('/api/server/log-retention', !mail);
-  const scanners = await get('/api/mail/scanners', mail);
-  const mscan = await get('/api/mail/mailscanner', mail);
-  const smtp = await get('/api/mail/smtp-checks', mail);
-  const relay = await get('/api/mail/relay', mail);
-  const mtls = await get('/api/mail/tls', mail);
-  const stack = await get('/api/server/webstack', !mail);
-  // The web server of every server at once, when there is another one.
-  const fleet = await get('/api/server/webstacks', !mail);
+  // Asked together, because each one waits for the server. What depends on an answer follows below.
+  const [time, upd, skel, addr, drift, logret, stack, fleet, watch, postfix, scanners, mscan, smtp, relay, mtls] =
+    await Promise.all([
+      get('/api/server/time', own),
+      get('/api/server/updates', own),
+      get('/api/server/skeleton', own),
+      get('/api/server/address', own),
+      get('/api/server/drift', own),
+      get('/api/server/log-retention', !mail),
+      get('/api/server/webstack', !mail),
+      get('/api/server/webstacks', !mail), // the web server of every server at once, when there is another one
+      get('/api/server/watchdog', !mail),
+      get('/api/server/config/postfix', mail),
+      get('/api/mail/scanners', mail),
+      get('/api/mail/mailscanner', mail),
+      get('/api/mail/smtp-checks', mail),
+      get('/api/mail/relay', mail),
+      get('/api/mail/tls', mail),
+    ]);
   const many = own && fleet?.servers?.some((s) => !s.isLocal);
-  const ngx =
-    stack && (many ? fleet.servers.some((s) => s.stack === 'nginx_apache') : stack.stack === 'nginx_apache')
-      ? await ui.api('/api/server/nginx').catch(() => null)
-      : null;
-  const lsws = stack ? await ui.api('/api/server/litespeed').catch(() => null) : null;
-  const lsa = own && lsws && lsws.product ? await ui.api('/api/server/lsadmin').catch(() => null) : null;
-  const watch = await get('/api/server/watchdog', !mail);
+  const nginx =
+    stack && (many ? fleet.servers.some((s) => s.stack === 'nginx_apache') : stack.stack === 'nginx_apache');
+  const [ngx, lsws] = await Promise.all([get('/api/server/nginx', nginx), get('/api/server/litespeed', stack)]);
+  const lsa = await get('/api/server/lsadmin', own && lsws?.product);
   content.innerHTML = mail
     ? ui.head(
         'Mail server settings',
@@ -2293,42 +2292,47 @@ async function mailFilter(content, ui) {
   };
   const f = (state.mfFilter ||= { q: '', days: 1, verdict: '', status: '' });
 
-  if (['service', 'lists', 'config'].includes(tab)) return (await import('./mailscanner.js'))[tab](body, ui, cfg);
+  const ctx = { esc, state, admin, cfg, content, body, page, pager, bindPager, f };
 
-  // Tab: statistics
-  if (tab === 'stats') {
-    const days = state.mfStatsDays || 7;
-    const d = await ui.api(`/api/mailfilter/stats?days=${days}`);
-    const t = d.totals;
-    const total = t.clean + t.spam + t.high + t.blocked;
-    // Categorical slots 1-4 (validated for colour-blind separation); identity also from legend, tooltips and the table.
-    const segs = [
-      ['clean', 'Clean'],
-      ['spam', 'Low score'],
-      ['high', 'High score'],
-      ['blocked', 'Blocked, rule or attachment'],
-    ];
-    const max = Math.max(1, ...d.series.map((s) => s.clean + s.spam + s.high + s.blocked));
-    const tip = (s) =>
-      `${s.date}: ${segs.map(([k, l]) => `${l} ${s[k]}`).join(', ')}; quarantined ${s.quarantined}, deleted ${s.deleted}, junk ${s.junk}${admin ? `, relayed out ${s.relayed}` : ''}`;
-    const bar = (s) =>
-      `<div class="mf-col" title="${esc(tip(s))}">${segs
-        .filter(([k]) => s[k])
-        .map(
-          ([k]) => `<div class="mf-seg mf-${k}" style="height:${Math.max(2, Math.round((s[k] / max) * 150))}px"></div>`,
-        )
-        .join('')}</div>`;
-    const tile = (label, value, sub) =>
-      `<div class="card"><div class="stat-label">${esc(label)}</div><div class="stat">${esc(value)}</div>${sub ? `<div class="small muted">${esc(sub)}</div>` : ''}</div>`;
-    const pct = (n) => (total ? `${Math.round((n / total) * 100)}% of mail` : '');
-    const top = (title, list, link) =>
-      card(
-        title,
-        (list || []).length
-          ? `<table><tbody>${list.map((x) => `<tr><td class="small">${link ? `<a href="#" data-mf-sender="${esc(x.name)}">${esc(x.name)}</a>` : `<span class="mono">${esc(x.name)}</span>`}</td><td class="mono" style="text-align:right">${esc(x.count)}</td></tr>`).join('')}</tbody></table>`
-          : '<p class="small muted">None in this period.</p>',
-      );
-    body.innerHTML = `<style>.mf-chart{display:flex;align-items:flex-end;gap:2px;height:160px;border-bottom:1px solid var(--line);padding-top:8px}.mf-col{flex:1;display:flex;flex-direction:column-reverse;gap:2px;min-width:3px;cursor:default}.mf-col>.mf-seg:last-child{border-radius:3px 3px 0 0}.mf-clean{background:#257de0}.mf-spam{background:#f47230}.mf-high{background:#00b894}.mf-blocked{background:#f2a600}html[data-theme=dark] .mf-clean{background:#338ced}html[data-theme=dark] .mf-spam{background:#e76624}html[data-theme=dark] .mf-high{background:#00a888}html[data-theme=dark] .mf-blocked{background:#d28e05}.mf-key{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 12px;vertical-align:-1px}</style>
+  if (['service', 'lists', 'config'].includes(tab)) return (await import('./mailscanner.js'))[tab](body, ui, cfg);
+  return MF_TABS[tab](ui, ctx);
+}
+
+// Tab: statistics
+async function mfStats(ui, ctx) {
+  const { esc, state, admin, content, body, f } = ctx;
+  const days = state.mfStatsDays || 7;
+  const d = await ui.api(`/api/mailfilter/stats?days=${days}`);
+  const t = d.totals;
+  const total = t.clean + t.spam + t.high + t.blocked;
+  // Categorical slots 1-4 (validated for colour-blind separation); identity also from legend, tooltips and the table.
+  const segs = [
+    ['clean', 'Clean'],
+    ['spam', 'Low score'],
+    ['high', 'High score'],
+    ['blocked', 'Blocked, rule or attachment'],
+  ];
+  const max = Math.max(1, ...d.series.map((s) => s.clean + s.spam + s.high + s.blocked));
+  const tip = (s) =>
+    `${s.date}: ${segs.map(([k, l]) => `${l} ${s[k]}`).join(', ')}; quarantined ${s.quarantined}, deleted ${s.deleted}, junk ${s.junk}${admin ? `, relayed out ${s.relayed}` : ''}`;
+  const bar = (s) =>
+    `<div class="mf-col" title="${esc(tip(s))}">${segs
+      .filter(([k]) => s[k])
+      .map(
+        ([k]) => `<div class="mf-seg mf-${k}" style="height:${Math.max(2, Math.round((s[k] / max) * 150))}px"></div>`,
+      )
+      .join('')}</div>`;
+  const tile = (label, value, sub) =>
+    `<div class="card"><div class="stat-label">${esc(label)}</div><div class="stat">${esc(value)}</div>${sub ? `<div class="small muted">${esc(sub)}</div>` : ''}</div>`;
+  const pct = (n) => (total ? `${Math.round((n / total) * 100)}% of mail` : '');
+  const top = (title, list, link) =>
+    card(
+      title,
+      (list || []).length
+        ? `<table><tbody>${list.map((x) => `<tr><td class="small">${link ? `<a href="#" data-mf-sender="${esc(x.name)}">${esc(x.name)}</a>` : `<span class="mono">${esc(x.name)}</span>`}</td><td class="mono" style="text-align:right">${esc(x.count)}</td></tr>`).join('')}</tbody></table>`
+        : '<p class="small muted">None in this period.</p>',
+    );
+  body.innerHTML = `<style>.mf-chart{display:flex;align-items:flex-end;gap:2px;height:160px;border-bottom:1px solid var(--line);padding-top:8px}.mf-col{flex:1;display:flex;flex-direction:column-reverse;gap:2px;min-width:3px;cursor:default}.mf-col>.mf-seg:last-child{border-radius:3px 3px 0 0}.mf-clean{background:#257de0}.mf-spam{background:#f47230}.mf-high{background:#00b894}.mf-blocked{background:#f2a600}html[data-theme=dark] .mf-clean{background:#338ced}html[data-theme=dark] .mf-spam{background:#e76624}html[data-theme=dark] .mf-high{background:#00a888}html[data-theme=dark] .mf-blocked{background:#d28e05}.mf-key{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 12px;vertical-align:-1px}</style>
       <div class="card" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap"><div class="field"><label>Period</label><select id="mf-sdays">${[7, 30, 90].map((n) => `<option value="${n}" ${n === days ? 'selected' : ''}>Last ${n} days</option>`).join('')}</select></div><button class="btn" id="mf-srefresh">Refresh</button><span class="small muted">Updated ${esc(when(d.generated))}; refreshes every 30 seconds while this tab is open.${d.days < days ? ` The log keeps ${esc(d.days)} days.` : ''}</span></div>
       ${
         total || t.relayed
@@ -2344,69 +2348,118 @@ async function mailFilter(content, ui) {
               `<p class="small muted">Statistics start once mail is filtered; there is nothing in this period.</p>`,
             )
       }`;
-    document.getElementById('mf-sdays').onchange = (e) => {
-      state.mfStatsDays = Number(e.target.value);
-      ui.renderPage();
-    };
-    on('mf-srefresh', () => ui.renderPage());
-    each(content, 'mf-sender', (name) => {
-      Object.assign(f, { q: '@' + name, days: Math.min(days, 30), verdict: '', status: '' });
-      state.mfTab = 'messages';
-      state.mfOffset = 0;
-      ui.renderPage();
-    });
-    content.querySelectorAll('[data-mf-sender]').forEach((a) => a.addEventListener('click', (e) => e.preventDefault()));
-    const hash = location.pathname + location.search;
-    // Refresh every 30 seconds while this tab stays open. A hidden browser tab waits instead of
-    // fetching; another page or tab ends it.
-    const tick = () => {
-      if (state.mfTab !== 'stats' || location.pathname + location.search !== hash) return;
-      if (document.hidden) state.mfTimer = setTimeout(tick, 30000);
-      else ui.renderPage();
-    };
-    state.mfTimer = setTimeout(tick, 30000);
-    return;
-  }
+  document.getElementById('mf-sdays').onchange = (e) => {
+    state.mfStatsDays = Number(e.target.value);
+    ui.renderPage();
+  };
+  on('mf-srefresh', () => ui.renderPage());
+  each(content, 'mf-sender', (name) => {
+    Object.assign(f, { q: '@' + name, days: Math.min(days, 30), verdict: '', status: '' });
+    state.mfTab = 'messages';
+    state.mfOffset = 0;
+    ui.renderPage();
+  });
+  content.querySelectorAll('[data-mf-sender]').forEach((a) => a.addEventListener('click', (e) => e.preventDefault()));
+  const hash = location.pathname + location.search;
+  // Refresh every 30 seconds while this tab stays open. A hidden browser tab waits instead of
+  // fetching; another page or tab ends it.
+  const tick = () => {
+    if (state.mfTab !== 'stats' || location.pathname + location.search !== hash) return;
+    if (document.hidden) state.mfTimer = setTimeout(tick, 30000);
+    else ui.renderPage();
+  };
+  state.mfTimer = setTimeout(tick, 30000);
+  return;
+}
 
-  // Tab: delivery and DNS
-  if (tab === 'delivery') {
-    const st = {
-      pass: ['ok', 'pass'],
-      ok: ['ok', 'ok'],
-      warn: ['warn', 'warning'],
-      fail: ['danger', 'fail'],
-      unknown: ['', 'unknown'],
-      na: ['', 'n/a'],
-    };
-    const badge = (s) => `<span class="badge ${(st[s] || ['', s])[0]}">${esc((st[s] || ['', s])[1])}</span>`;
-    const groups = [
-      ['dns', 'DNS'],
-      ['spf', 'SPF'],
-      ['dkim', 'DKIM'],
-      ['dmarc', 'DMARC and BIMI'],
-      ['reputation', 'Blocklists'],
-      ['mx', 'MX and reverse DNS'],
-      ['smtp', 'Mail servers (SMTP)'],
-      ['tls', 'TLS'],
-      ['mta-sts', 'MTA-STS and TLS-RPT'],
-      ['dane', 'DANE'],
-      ['server', 'This server'],
-      ['auth', 'Authentication'],
-      ['align', 'Alignment'],
-      ['headers', 'Headers'],
-      ['route', 'Route'],
-      ['content', 'Content'],
-      ['links', 'Links'],
-      ['attachments', 'Attachments'],
-      ['bounce', 'Bounce'],
-      ['domain', 'Domain'],
-      ['presence', 'Public presence'],
-      ['network', 'Network'],
-    ];
-    const checksHTML = (list) => {
-      const by = {};
-      for (const c of list || []) (by[c.group] ||= []).push(c);
-      return groups
+// Tab: delivery and DNS
+async function mfDelivery(ui, ctx) {
+  const { esc, state, admin, content, body } = ctx;
+  const st = {
+    pass: ['ok', 'pass'],
+    ok: ['ok', 'ok'],
+    warn: ['warn', 'warning'],
+    fail: ['danger', 'fail'],
+    unknown: ['', 'unknown'],
+    na: ['', 'n/a'],
+  };
+  const badge = (s) => `<span class="badge ${(st[s] || ['', s])[0]}">${esc((st[s] || ['', s])[1])}</span>`;
+  const groups = [
+    ['dns', 'DNS'],
+    ['spf', 'SPF'],
+    ['dkim', 'DKIM'],
+    ['dmarc', 'DMARC and BIMI'],
+    ['reputation', 'Blocklists'],
+    ['mx', 'MX and reverse DNS'],
+    ['smtp', 'Mail servers (SMTP)'],
+    ['tls', 'TLS'],
+    ['mta-sts', 'MTA-STS and TLS-RPT'],
+    ['dane', 'DANE'],
+    ['server', 'This server'],
+    ['auth', 'Authentication'],
+    ['align', 'Alignment'],
+    ['headers', 'Headers'],
+    ['route', 'Route'],
+    ['content', 'Content'],
+    ['links', 'Links'],
+    ['attachments', 'Attachments'],
+    ['bounce', 'Bounce'],
+    ['domain', 'Domain'],
+    ['presence', 'Public presence'],
+    ['network', 'Network'],
+  ];
+  const checksHTML = (list) => {
+    const by = {};
+    for (const c of list || []) (by[c.group] ||= []).push(c);
+    return groups
+      .filter(([g]) => by[g])
+      .map(
+        ([g, l]) =>
+          `<h3 class="small" style="margin:14px 0 4px">${esc(l)}</h3>` +
+          rows(
+            ui,
+            by[g],
+            ['Result', 'Check', 'Found', 'What to do'],
+            (c) =>
+              `<tr><td>${badge(c.status)}</td><td class="small">${esc(c.name)}</td><td class="small mono" style="word-break:break-all">${esc(c.evidence || '')}</td><td class="small" data-i18n>${esc(c.fix || '')}</td></tr>`,
+            '',
+          ),
+      )
+      .join('');
+  };
+  const reportHTML = (rep) => {
+    const fx = rep.facts || {};
+    return (
+      `<p class="small" style="margin-top:12px">${rep.kind === 'bounce' ? '<strong>Bounce</strong>' : '<strong>Message</strong>'} · From ${esc(fx.from || '–')} · Subject ${esc(fx.subject || '–')}${fx.ip ? ` · sent from ${esc(fx.ip)}` : ''}${fx.spamScore !== undefined ? ` · SpamAssassin ${esc(Number(fx.spamScore).toFixed(1))}` : ''} &nbsp; ${Object.entries(
+        rep.summary || {},
+      )
+        .map(([k, n]) => `${badge(k)} ${esc(n)}`)
+        .join(' &nbsp; ')}</p>` + checksHTML(rep.checks)
+    );
+  };
+  const dt = state.mfDelivery || {};
+  body.innerHTML =
+    card(
+      'Delivery test',
+      `<p class="small muted">Checks what other mail servers check: DNS, SPF, DKIM, DMARC, blocklists, the MX servers with their TLS certificates, MTA-STS and DANE${admin ? '' : ' for your own domains'}. It reads DNS and connects to the MX servers; nothing is sent. Results are kept for 10 minutes.</p>
+      <form id="mf-dt" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field" style="flex:1;min-width:220px"><label>Address or domain</label><input id="mf-dt-target" value="${esc(dt.target || '')}" placeholder="user@example.com" required></div>
+      ${admin ? `<div class="field"><label>Sending IP (optional)</label><input id="mf-dt-ip" value="${esc(dt.ip || '')}" placeholder="this server"></div>` : ''}<div class="field"><label>DKIM selector (optional)</label><input id="mf-dt-sel" value="${esc(dt.selector || '')}"></div>
+      <label class="small"><input type="checkbox" id="mf-dt-fresh"> Run again</label><button class="btn primary">Test</button></form><div id="mf-dt-out"></div>`,
+    ) +
+    card(
+      'DNS audit of your mail domains',
+      '<p class="small muted">SPF, DKIM (this server\'s key) and DMARC of every mail domain. Add missing records adds DKIM, and SPF or DMARC only where the domain has none, to zones this panel serves; an existing SPF or DMARC record is never changed.</p><label class="small"><input type="checkbox" id="mf-da-sub"> Show subdomains</label><div id="mf-da-out"><p class="small muted">Loading (the first check takes a while; results are kept for an hour)…</p></div>',
+      '<button class="btn sm" id="mf-da-fresh">Check again</button>',
+    );
+  const showReport = (r) => {
+    const by = {};
+    for (const c of r.checks || []) (by[c.group] ||= []).push(c);
+    const sum = Object.entries(r.summary || {})
+      .map(([k, n]) => `${badge(k)} ${n}`)
+      .join(' &nbsp; ');
+    document.getElementById('mf-dt-out').innerHTML =
+      `<p class="small" style="margin-top:12px"><strong>${esc(r.domain)}</strong>${r.ip ? ` · sending IP ${esc(r.ip)}` : ''} · ${esc(when(r.time))}${r.cached ? ' (from cache)' : ''} &nbsp; ${sum}</p>` +
+      groups
         .filter(([g]) => by[g])
         .map(
           ([g, l]) =>
@@ -2421,551 +2474,507 @@ async function mailFilter(content, ui) {
             ),
         )
         .join('');
-    };
-    const reportHTML = (rep) => {
-      const fx = rep.facts || {};
-      return (
-        `<p class="small" style="margin-top:12px">${rep.kind === 'bounce' ? '<strong>Bounce</strong>' : '<strong>Message</strong>'} · From ${esc(fx.from || '–')} · Subject ${esc(fx.subject || '–')}${fx.ip ? ` · sent from ${esc(fx.ip)}` : ''}${fx.spamScore !== undefined ? ` · SpamAssassin ${esc(Number(fx.spamScore).toFixed(1))}` : ''} &nbsp; ${Object.entries(
-          rep.summary || {},
-        )
-          .map(([k, n]) => `${badge(k)} ${esc(n)}`)
-          .join(' &nbsp; ')}</p>` + checksHTML(rep.checks)
-      );
-    };
-    const dt = state.mfDelivery || {};
-    body.innerHTML =
-      card(
-        'Delivery test',
-        `<p class="small muted">Checks what other mail servers check: DNS, SPF, DKIM, DMARC, blocklists, the MX servers with their TLS certificates, MTA-STS and DANE${admin ? '' : ' for your own domains'}. It reads DNS and connects to the MX servers; nothing is sent. Results are kept for 10 minutes.</p>
-      <form id="mf-dt" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field" style="flex:1;min-width:220px"><label>Address or domain</label><input id="mf-dt-target" value="${esc(dt.target || '')}" placeholder="user@example.com" required></div>
-      ${admin ? `<div class="field"><label>Sending IP (optional)</label><input id="mf-dt-ip" value="${esc(dt.ip || '')}" placeholder="this server"></div>` : ''}<div class="field"><label>DKIM selector (optional)</label><input id="mf-dt-sel" value="${esc(dt.selector || '')}"></div>
-      <label class="small"><input type="checkbox" id="mf-dt-fresh"> Run again</label><button class="btn primary">Test</button></form><div id="mf-dt-out"></div>`,
-      ) +
-      card(
-        'DNS audit of your mail domains',
-        '<p class="small muted">SPF, DKIM (this server\'s key) and DMARC of every mail domain. Add missing records adds DKIM, and SPF or DMARC only where the domain has none, to zones this panel serves; an existing SPF or DMARC record is never changed.</p><label class="small"><input type="checkbox" id="mf-da-sub"> Show subdomains</label><div id="mf-da-out"><p class="small muted">Loading (the first check takes a while; results are kept for an hour)…</p></div>',
-        '<button class="btn sm" id="mf-da-fresh">Check again</button>',
-      );
-    const showReport = (r) => {
-      const by = {};
-      for (const c of r.checks || []) (by[c.group] ||= []).push(c);
-      const sum = Object.entries(r.summary || {})
-        .map(([k, n]) => `${badge(k)} ${n}`)
-        .join(' &nbsp; ');
-      document.getElementById('mf-dt-out').innerHTML =
-        `<p class="small" style="margin-top:12px"><strong>${esc(r.domain)}</strong>${r.ip ? ` · sending IP ${esc(r.ip)}` : ''} · ${esc(when(r.time))}${r.cached ? ' (from cache)' : ''} &nbsp; ${sum}</p>` +
-        groups
-          .filter(([g]) => by[g])
-          .map(
-            ([g, l]) =>
-              `<h3 class="small" style="margin:14px 0 4px">${esc(l)}</h3>` +
-              rows(
-                ui,
-                by[g],
-                ['Result', 'Check', 'Found', 'What to do'],
-                (c) =>
-                  `<tr><td>${badge(c.status)}</td><td class="small">${esc(c.name)}</td><td class="small mono" style="word-break:break-all">${esc(c.evidence || '')}</td><td class="small" data-i18n>${esc(c.fix || '')}</td></tr>`,
-                '',
-              ),
-          )
-          .join('');
-    };
-    document.getElementById('mf-dt').onsubmit = async (e) => {
-      e.preventDefault();
-      Object.assign(dt, {
-        target: document.getElementById('mf-dt-target').value.trim(),
-        ip: admin ? document.getElementById('mf-dt-ip').value.trim() : '',
-        selector: document.getElementById('mf-dt-sel').value.trim(),
-      });
-      state.mfDelivery = dt;
-      const out = document.getElementById('mf-dt-out');
-      out.innerHTML = '<p class="small muted">Testing; this takes up to two minutes…</p>';
-      try {
-        showReport(
-          await ui.api(
-            `/api/mailfilter/delivery?${new URLSearchParams({ target: dt.target, ip: dt.ip || '', selector: dt.selector || '', fresh: document.getElementById('mf-dt-fresh').checked ? '1' : '' })}`,
-          ),
-        );
-      } catch (err) {
-        out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
-      }
-    };
-    const loadAudit = async (fresh) => {
-      const out = document.getElementById('mf-da-out');
-      if (fresh) out.innerHTML = '<p class="small muted">Checking every domain…</p>';
-      let r;
-      try {
-        r = await ui.api(`/api/mailfilter/dnsaudit${fresh ? '?fresh=1' : ''}`);
-      } catch (err) {
-        out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
-        return;
-      }
-      // The user left this tab while the audit ran.
-      if (!document.body.contains(out)) return;
-      const showSub = document.getElementById('mf-da-sub').checked;
-      const items = (r.items || []).filter((d) => showSub || !d.subdomain);
-      const cell = (x) => (x ? `${badge(x.status)}<div class="small muted">${esc(x.detail || '')}</div>` : '');
-      const where = (d) =>
-        d.zoneHere && d.nsHere ? 'here' : d.zoneHere ? 'zone here, name servers elsewhere' : 'elsewhere';
-      const bad = (d) => ['spf', 'dkim', 'dmarc'].some((k) => d[k] && d[k].status === 'fail');
-      out.innerHTML = rows(
-        ui,
-        items,
-        ['Domain', 'SPF', 'DKIM', 'DMARC', 'DNS', ''],
-        (d) =>
-          d.pending
-            ? `<tr><td>${esc(d.domain)}</td><td colspan="5" class="small muted">not checked yet: Check again continues</td></tr>`
-            : `<tr><td>${esc(d.domain)}${d.subdomain ? ' <span class="badge">sub</span>' : ''}</td><td>${cell(d.spf)}</td><td>${cell(d.dkim)}</td><td>${cell(d.dmarc)}</td><td class="small">${esc(where(d))}</td><td>${d.zoneHere && bad(d) ? `<button class="btn sm" data-mf-repair="${esc(d.domain)}">Add missing records</button>` : ''}${d.domain ? ` <button class="btn sm" data-mf-dtest="${esc(d.domain)}">Test</button>` : ''}</td></tr>`,
-        'No mail domains.',
-      );
-      each(content, 'mf-repair', async (dom) => {
-        if (!confirm(`Add the missing mail records to the DNS zone of ${dom}?`)) return;
-        await ui.api('/api/mailfilter/dnsaudit/repair', { method: 'POST', ...j({ domain: dom }) });
-        ui.toast('Queued: the records are added in a moment; check again after that');
-      });
-      each(content, 'mf-dtest', (dom) => {
-        document.getElementById('mf-dt-target').value = dom;
-        document.getElementById('mf-dt').requestSubmit();
-        document.getElementById('mf-dt').scrollIntoView({ behavior: 'smooth' });
-      });
-    };
-    document.getElementById('mf-da-sub').onchange = () => loadAudit(false);
-    on('mf-da-fresh', () => loadAudit(true));
-    loadAudit(false);
-    if (!admin) return;
-    const dom = await ui.api('/api/mailfilter/domains').catch(() => ({ items: [] }));
-    const domOpts = (dom.items || []).map((d) => `<option>${esc(d.domain)}</option>`).join('');
-    const mons = await ui.api('/api/mailfilter/monitors').catch(() => ({ items: [] }));
-    body.insertAdjacentHTML(
-      'beforeend',
-      card(
-        'Delivery monitors',
-        `<p class="small muted">Re-run the delivery test for up to 20 addresses or domains every 1 to 24 hours. A check that gets worse than the accepted state twice in a row raises a monitoring alert; results that could not be tested never do. Accept a run to make it the new normal.</p>` +
-          rows(
-            ui,
-            mons.items,
-            ['Monitor', 'Targets', 'Every', 'Last run', 'State', ''],
-            (m) =>
-              `<tr><td class="small"><strong>${esc(m.name)}</strong>${m.paused ? ' <span class="badge">paused</span>' : ''}</td><td class="small">${esc(m.targets.join(', '))}</td><td class="small">${m.hours} h</td><td class="small" data-i18n>${m.lastRun && !m.lastRun.startsWith('0001') ? esc(when(m.lastRun)) : 'never'}${m.running ? ' <span class="muted">(running)</span>' : ''}</td><td class="small">${(m.alerting || []).length ? `<span class="badge danger">worse</span> ${esc(m.alerting.map((k) => k.split('|').join(' ')).join('; '))}` : (m.worse || []).length ? `<span class="badge warn">worse once</span>` : '<span class="badge ok">as accepted</span>'}</td><td style="white-space:nowrap"><button class="btn sm" data-mf-monrun="${esc(m.id)}">Run now</button> <button class="btn sm" data-mf-monhist="${esc(m.id)}">History</button> <button class="btn sm" data-mf-monacc="${esc(m.id)}">Accept</button> <button class="btn sm" data-mf-monedit="${esc(m.id)}">Edit</button> <button class="btn sm danger" data-mf-mondel="${esc(m.id)}">Delete</button></td></tr>`,
-            'No monitors.',
-          ) +
-          `<form id="mf-mon" style="margin-top:12px"><input type="hidden" id="mf-mon-id"><div class="grid cols-2"><div class="field"><label>Name</label><input id="mf-mon-name" required></div><div class="field"><label>Every (hours)</label><input id="mf-mon-hours" type="number" min="1" max="24" value="6"></div></div><div class="field"><label>Addresses or domains (one per line)</label><textarea id="mf-mon-targets" rows="3" class="mono" style="width:100%"></textarea></div><label class="small"><input type="checkbox" id="mf-mon-paused"> Paused</label> <button class="btn primary">Save monitor</button></form><div id="mf-mon-out"></div>`,
-      ),
-    );
-    document.getElementById('mf-mon').onsubmit = async (e) => {
-      e.preventDefault();
-      const val = (id) => document.getElementById(id).value;
-      await ui.api('/api/mailfilter/monitors', {
-        method: 'POST',
-        ...j({
-          id: val('mf-mon-id'),
-          name: val('mf-mon-name').trim(),
-          hours: Number(val('mf-mon-hours')),
-          paused: document.getElementById('mf-mon-paused').checked,
-          targets: val('mf-mon-targets')
-            .split(/[\s,]+/)
-            .filter(Boolean),
-        }),
-      });
-      ui.toast('Monitor saved');
-      ui.renderPage();
-    };
-    each(content, 'mf-monedit', (id) => {
-      const m = mons.items.find((x) => x.id === id);
-      if (!m) return;
-      document.getElementById('mf-mon-id').value = m.id;
-      document.getElementById('mf-mon-name').value = m.name;
-      document.getElementById('mf-mon-hours').value = m.hours;
-      document.getElementById('mf-mon-targets').value = m.targets.join('\n');
-      document.getElementById('mf-mon-paused').checked = m.paused;
-      document.getElementById('mf-mon').scrollIntoView({ behavior: 'smooth' });
+  };
+  document.getElementById('mf-dt').onsubmit = async (e) => {
+    e.preventDefault();
+    Object.assign(dt, {
+      target: document.getElementById('mf-dt-target').value.trim(),
+      ip: admin ? document.getElementById('mf-dt-ip').value.trim() : '',
+      selector: document.getElementById('mf-dt-sel').value.trim(),
     });
-    each(content, 'mf-monrun', async (id) => {
-      await ui.api(`/api/mailfilter/monitors/${id}/run`, { method: 'POST', ...j({}) });
-      ui.toast('Started; it takes a few minutes');
-    });
-    each(content, 'mf-monacc', async (id) => {
-      if (!confirm('Accept the last run as the normal state? The alert ends.')) return;
-      await ui.api(`/api/mailfilter/monitors/${id}/accept`, { method: 'POST', ...j({}) });
-      ui.renderPage();
-    });
-    each(content, 'mf-mondel', async (id) => {
-      if (!confirm('Delete this monitor and its history?')) return;
-      await ui.api(`/api/mailfilter/monitors/${id}`, { method: 'DELETE' });
-      ui.renderPage();
-    });
-    each(content, 'mf-monhist', async (id) => {
-      const h = await ui.api(`/api/mailfilter/monitors/${id}/history`);
-      const runs = (h.runs || []).slice().reverse();
-      const sum = (r) =>
-        Object.entries(r.summary || {})
-          .map(([t, c]) => `${t}: ${c.pass || 0} pass, ${c.warn || 0} warn, ${c.fail || 0} fail`)
-          .join('; ');
-      const csv = ['time,target,pass,warn,fail,unknown,worse,better,errors']
-        .concat(
-          ...runs.map((r) =>
-            Object.entries(r.summary || { '': {} }).map(([t, c]) =>
-              [
-                r.time,
-                t,
-                c.pass || 0,
-                c.warn || 0,
-                c.fail || 0,
-                c.unknown || 0,
-                (r.worse || []).join(' ; '),
-                (r.better || []).join(' ; '),
-                Object.entries(r.errors || {})
-                  .map(([k, v]) => k + ': ' + v)
-                  .join(' ; '),
-              ]
-                .map((x) => `"${String(x).replace(/"/g, '""')}"`)
-                .join(','),
-            ),
-          ),
-        )
-        .join('\n');
-      document.getElementById('mf-mon-out').innerHTML =
-        `<h3 class="small" style="margin-top:14px">History <button class="btn sm" id="mf-mon-csv">Download CSV</button></h3>` +
-        rows(
-          ui,
-          runs,
-          ['Run', 'Results', 'Changes'],
-          (r) =>
-            `<tr><td class="small">${esc(when(r.time))}</td><td class="small">${esc(sum(r))}${
-              Object.keys(r.errors || {}).length
-                ? `<div class="muted">${esc(
-                    Object.entries(r.errors)
-                      .map(([k, v]) => k + ': ' + v)
-                      .join('; '),
-                  )}</div>`
-                : ''
-            }</td><td class="small">${(r.worse || []).map((x) => `<div>▼ ${esc(x.split('|').join(' '))}</div>`).join('')}${(r.better || []).map((x) => `<div>▲ ${esc(x.split('|').join(' '))}</div>`).join('')}</td></tr>`,
-          'No runs yet.',
-        );
-      on('mf-mon-csv', () => {
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-        a.download = `monitor-${id}.csv`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-      });
-    });
-    body.insertAdjacentHTML(
-      'beforeend',
-      card(
-        'Look up an address or an IP',
-        `<p class="small muted">Public sources only: for an address, the domain's registration (RDAP), its MX, Gravatar, keys.openpgp.org and GitHub; for an IP, reverse DNS, the network's owner and abuse contact (RDAP), blocklists and, if set, a location service. Turn lookups on in Server settings first; the value is sent to those services.</p>
-      <form id="mf-lk" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field" style="flex:1;min-width:240px"><label>Email address or IP</label><input id="mf-lk-q" required></div><button class="btn primary">Look up</button></form><div id="mf-lk-out"></div>`,
-      ),
-    );
-    document.getElementById('mf-lk').onsubmit = async (e) => {
-      e.preventDefault();
-      const q = document.getElementById('mf-lk-q').value.trim();
-      const out = document.getElementById('mf-lk-out');
-      out.innerHTML = '<p class="small muted">Looking up…</p>';
-      try {
-        const r = await ui.api('/api/mailfilter/lookup', {
-          method: 'POST',
-          ...j(q.includes('@') ? { email: q } : { ip: q }),
-        });
-        const loc =
-          r.facts && r.facts.location
-            ? `<p class="small">Location: ${esc(
-                Object.entries(r.facts.location)
-                  .map(([k, v]) => `${k} ${v}`)
-                  .join(', '),
-              )}</p>`
-            : '';
-        out.innerHTML =
-          loc + checksHTML(r.checks) + (r.cached ? '<p class="small muted">From the last hour\'s lookup.</p>' : '');
-      } catch (err) {
-        out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
-      }
-    };
-    body.insertAdjacentHTML(
-      'beforeend',
-      card(
-        'Analyse a message or a bounce',
-        `<p class="small muted">Upload a saved message (.eml, up to 700 KB): the receiver's results, SPF, DKIM, alignment, headers, the route with delays, links and attachments; for a bounce, what each refusal means and what to do. Nothing in the message is opened or fetched.</p>
-      <form id="mf-an" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field"><label>Message file</label><input type="file" id="mf-an-file" accept=".eml,message/rfc822,text/plain" required></div><div class="field"><label>Envelope sender (optional)</label><input id="mf-an-sender"></div><div class="field"><label>Sending IP (optional)</label><input id="mf-an-ip"></div><button class="btn primary">Analyse</button></form><div id="mf-an-out"></div>`,
-      ) +
-        card(
-          'Diagnostic inbox',
-          `<p class="small muted">A one-time address on a domain of this server. Send a message to it from the mailbox or service you want to check; it is analysed as it arrived here (TLS, login, SPF, DKIM, spam score) and deleted after an hour. The address takes one message and stops after 30 minutes.</p>
-      <form id="mf-di" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field"><label>Domain</label><select id="mf-di-dom">${domOpts}</select></div><button class="btn primary" ${domOpts ? '' : 'disabled'}>Make an address</button></form><div id="mf-di-out"></div>`,
-        ) +
-        card(
-          'Send a test message',
-          `<p class="small muted">Sends one short test message from an address of this server through Postfix, then follows it in the mail log for up to 150 seconds: delivered (with the remote server's answer and TLS), refused (with what it means) or deferred. Use the diagnostic inbox address above to check it here, or your own mailbox elsewhere. At most 10 an hour.</p>
-      <form id="mf-ts" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field"><label>From (an address of this server)</label><input id="mf-ts-from" required></div><div class="field" style="flex:1;min-width:220px"><label>To</label><input id="mf-ts-to" required></div><button class="btn primary">Send</button></form><div id="mf-ts-out"></div>`,
+    state.mfDelivery = dt;
+    const out = document.getElementById('mf-dt-out');
+    out.innerHTML = '<p class="small muted">Testing; this takes up to two minutes…</p>';
+    try {
+      showReport(
+        await ui.api(
+          `/api/mailfilter/delivery?${new URLSearchParams({ target: dt.target, ip: dt.ip || '', selector: dt.selector || '', fresh: document.getElementById('mf-dt-fresh').checked ? '1' : '' })}`,
         ),
+      );
+    } catch (err) {
+      out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
+    }
+  };
+  const loadAudit = async (fresh) => {
+    const out = document.getElementById('mf-da-out');
+    if (fresh) out.innerHTML = '<p class="small muted">Checking every domain…</p>';
+    let r;
+    try {
+      r = await ui.api(`/api/mailfilter/dnsaudit${fresh ? '?fresh=1' : ''}`);
+    } catch (err) {
+      out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
+      return;
+    }
+    // The user left this tab while the audit ran.
+    if (!document.body.contains(out)) return;
+    const showSub = document.getElementById('mf-da-sub').checked;
+    const items = (r.items || []).filter((d) => showSub || !d.subdomain);
+    const cell = (x) => (x ? `${badge(x.status)}<div class="small muted">${esc(x.detail || '')}</div>` : '');
+    const where = (d) =>
+      d.zoneHere && d.nsHere ? 'here' : d.zoneHere ? 'zone here, name servers elsewhere' : 'elsewhere';
+    const bad = (d) => ['spf', 'dkim', 'dmarc'].some((k) => d[k] && d[k].status === 'fail');
+    out.innerHTML = rows(
+      ui,
+      items,
+      ['Domain', 'SPF', 'DKIM', 'DMARC', 'DNS', ''],
+      (d) =>
+        d.pending
+          ? `<tr><td>${esc(d.domain)}</td><td colspan="5" class="small muted">not checked yet: Check again continues</td></tr>`
+          : `<tr><td>${esc(d.domain)}${d.subdomain ? ' <span class="badge">sub</span>' : ''}</td><td>${cell(d.spf)}</td><td>${cell(d.dkim)}</td><td>${cell(d.dmarc)}</td><td class="small">${esc(where(d))}</td><td>${d.zoneHere && bad(d) ? `<button class="btn sm" data-mf-repair="${esc(d.domain)}">Add missing records</button>` : ''}${d.domain ? ` <button class="btn sm" data-mf-dtest="${esc(d.domain)}">Test</button>` : ''}</td></tr>`,
+      'No mail domains.',
     );
-    document.getElementById('mf-an').onsubmit = async (e) => {
-      e.preventDefault();
-      const file = document.getElementById('mf-an-file').files[0];
-      const out = document.getElementById('mf-an-out');
-      if (!file) return;
-      if (file.size > 716800) {
-        ui.toast('The message file is over 700 KB');
-        return;
-      }
-      const buf = new Uint8Array(await file.arrayBuffer());
-      let bin = '';
-      for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 32768));
-      out.innerHTML = '<p class="small muted">Analysing…</p>';
-      try {
-        out.innerHTML = reportHTML(
-          await ui.api('/api/mailfilter/analyse', {
-            method: 'POST',
-            ...j({
-              messageB64: btoa(bin),
-              sender: document.getElementById('mf-an-sender').value.trim(),
-              ip: document.getElementById('mf-an-ip').value.trim(),
-            }),
-          }),
-        );
-      } catch (err) {
-        out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
-      }
-    };
-    const pollDiag = async (token) => {
-      const out = document.getElementById('mf-di-out');
-      if (!out || !document.body.contains(out)) return;
-      let r;
-      try {
-        r = await ui.api(`/api/mailfilter/diag/${encodeURIComponent(token)}`);
-      } catch (err) {
-        out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
-        return;
-      }
-      const head = `<p class="small" style="margin-top:12px">Send a message to <strong class="mono">${esc(r.address)}</strong> · until ${esc(when(r.expires))}</p>`;
-      if (r.state === 'received') {
-        out.innerHTML = head + `<p class="small">Arrived ${esc(when(r.at))}.</p>` + reportHTML(r.report);
-        return;
-      }
-      out.innerHTML =
-        head +
-        `<p class="small muted">${r.state === 'expired' ? 'Expired: nothing arrived.' : 'Waiting for the message (checked every 10 seconds)…'}</p>`;
-      if (r.state === 'waiting') state.mfDiagTimer = setTimeout(() => pollDiag(token), 10000);
-    };
-    document.getElementById('mf-di').onsubmit = async (e) => {
-      e.preventDefault();
-      clearTimeout(state.mfDiagTimer);
-      const r = await ui.api('/api/mailfilter/diag', {
-        method: 'POST',
-        ...j({ domain: document.getElementById('mf-di-dom').value }),
-      });
-      document.getElementById('mf-ts-to').value = r.address;
-      pollDiag(r.token);
-    };
-    const pollSend = async (tag, until) => {
-      const out = document.getElementById('mf-ts-out');
-      if (!out || !document.body.contains(out)) return;
-      const r = await ui.api(`/api/mailfilter/testsend/${encodeURIComponent(tag)}`);
-      const st = { delivered: 'ok', refused: 'danger', deferred: 'warn' }[r.state] || '';
-      out.innerHTML = `<p class="small" style="margin-top:12px"><span class="badge ${st}">${esc(r.state)}</span> after ${esc(r.elapsed)} s${r.relay ? ` · to ${esc(r.relay)}` : ''}${r.dsn ? ` · ${esc(r.dsn)}` : ''}</p>${r.meaning ? `<p class="small">${esc(r.meaning)}${r.fix ? ` — ${esc(r.fix)}` : ''}</p>` : ''}${r.tls ? `<p class="small muted">${esc(r.tls)}</p>` : ''}${(r.steps || []).length ? pre(ui, r.steps.join('\n')) : ''}`;
-      if (!['delivered', 'refused'].includes(r.state) && Date.now() < until)
-        state.mfSendTimer = setTimeout(() => pollSend(tag, until), 5000);
-    };
-    document.getElementById('mf-ts').onsubmit = async (e) => {
-      e.preventDefault();
-      const to = document.getElementById('mf-ts-to').value.trim();
-      if (!confirm(`Send a real test message to ${to}?`)) return;
-      clearTimeout(state.mfSendTimer);
-      const r = await ui.api('/api/mailfilter/testsend', {
-        method: 'POST',
-        ...j({ from: document.getElementById('mf-ts-from').value.trim(), to }),
-      });
-      document.getElementById('mf-ts-out').innerHTML = '<p class="small muted">Sent; following it in the mail log…</p>';
-      pollSend(r.tag, Date.now() + 150000);
-    };
-    return;
-  }
-
-  // Tab: configuration snapshots (administrators)
-  if (tab === 'snapshots') {
-    const r = await ui.api('/api/mailfilter/snapshots');
-    body.innerHTML =
-      card(
-        'Configuration snapshots',
-        `<p class="small muted">Copies of the hand-edited mail configuration: the filter settings, the panel's SpamAssassin rules, Postfix's main.cf and master.cf. One is taken before every change made here or in the Postfix settings; the last 30 are kept. Compare one with the server, download it, or put chosen files back (Postfix files are checked with <span class="mono">postfix check</span> first, rules with <span class="mono">spamassassin --lint</span>).</p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><button class="btn primary" id="mf-sn-take">Take a snapshot now</button><div class="field"><label>Or open a downloaded snapshot (.tar.gz)</label><input type="file" id="mf-sn-file" accept=".gz,.tgz,application/gzip"></div></div>`,
-        '',
-      ) +
-      card(
-        'Snapshots',
+    each(content, 'mf-repair', async (dom) => {
+      if (!confirm(`Add the missing mail records to the DNS zone of ${dom}?`)) return;
+      await ui.api('/api/mailfilter/dnsaudit/repair', { method: 'POST', ...j({ domain: dom }) });
+      ui.toast('Queued: the records are added in a moment; check again after that');
+    });
+    each(content, 'mf-dtest', (dom) => {
+      document.getElementById('mf-dt-target').value = dom;
+      document.getElementById('mf-dt').requestSubmit();
+      document.getElementById('mf-dt').scrollIntoView({ behavior: 'smooth' });
+    });
+  };
+  document.getElementById('mf-da-sub').onchange = () => loadAudit(false);
+  on('mf-da-fresh', () => loadAudit(true));
+  loadAudit(false);
+  if (!admin) return;
+  const dom = await ui.api('/api/mailfilter/domains').catch(() => ({ items: [] }));
+  const domOpts = (dom.items || []).map((d) => `<option>${esc(d.domain)}</option>`).join('');
+  const mons = await ui.api('/api/mailfilter/monitors').catch(() => ({ items: [] }));
+  body.insertAdjacentHTML(
+    'beforeend',
+    card(
+      'Delivery monitors',
+      `<p class="small muted">Re-run the delivery test for up to 20 addresses or domains every 1 to 24 hours. A check that gets worse than the accepted state twice in a row raises a monitoring alert; results that could not be tested never do. Accept a run to make it the new normal.</p>` +
         rows(
           ui,
-          r.items,
-          ['Taken', 'Reason', 'Size', ''],
-          (x) =>
-            `<tr><td class="small">${esc(when(x.time))}</td><td class="small" data-i18n>${esc(x.reason)}</td><td class="small" data-i18n>${Number(x.size)} bytes</td><td style="white-space:nowrap"><button class="btn sm" data-mf-sncmp="${esc(x.id)}">Compare</button> <a class="btn sm" href="${esc(ui.serverPath(`/api/mailfilter/snapshots/${encodeURIComponent(x.id)}/export`))}" download>Download</a> <button class="btn sm danger" data-mf-sndel="${esc(x.id)}">Delete</button></td></tr>`,
-          'No snapshots yet.',
-        ) + '<div id="mf-sn-out"></div>',
+          mons.items,
+          ['Monitor', 'Targets', 'Every', 'Last run', 'State', ''],
+          (m) =>
+            `<tr><td class="small"><strong>${esc(m.name)}</strong>${m.paused ? ' <span class="badge">paused</span>' : ''}</td><td class="small">${esc(m.targets.join(', '))}</td><td class="small">${m.hours} h</td><td class="small" data-i18n>${m.lastRun && !m.lastRun.startsWith('0001') ? esc(when(m.lastRun)) : 'never'}${m.running ? ' <span class="muted">(running)</span>' : ''}</td><td class="small">${(m.alerting || []).length ? `<span class="badge danger">worse</span> ${esc(m.alerting.map((k) => k.split('|').join(' ')).join('; '))}` : (m.worse || []).length ? `<span class="badge warn">worse once</span>` : '<span class="badge ok">as accepted</span>'}</td><td style="white-space:nowrap"><button class="btn sm" data-mf-monrun="${esc(m.id)}">Run now</button> <button class="btn sm" data-mf-monhist="${esc(m.id)}">History</button> <button class="btn sm" data-mf-monacc="${esc(m.id)}">Accept</button> <button class="btn sm" data-mf-monedit="${esc(m.id)}">Edit</button> <button class="btn sm danger" data-mf-mondel="${esc(m.id)}">Delete</button></td></tr>`,
+          'No monitors.',
+        ) +
+        `<form id="mf-mon" style="margin-top:12px"><input type="hidden" id="mf-mon-id"><div class="grid cols-2"><div class="field"><label>Name</label><input id="mf-mon-name" required></div><div class="field"><label>Every (hours)</label><input id="mf-mon-hours" type="number" min="1" max="24" value="6"></div></div><div class="field"><label>Addresses or domains (one per line)</label><textarea id="mf-mon-targets" rows="3" class="mono" style="width:100%"></textarea></div><label class="small"><input type="checkbox" id="mf-mon-paused"> Paused</label> <button class="btn primary">Save monitor</button></form><div id="mf-mon-out"></div>`,
+    ),
+  );
+  document.getElementById('mf-mon').onsubmit = async (e) => {
+    e.preventDefault();
+    const val = (id) => document.getElementById(id).value;
+    await ui.api('/api/mailfilter/monitors', {
+      method: 'POST',
+      ...j({
+        id: val('mf-mon-id'),
+        name: val('mf-mon-name').trim(),
+        hours: Number(val('mf-mon-hours')),
+        paused: document.getElementById('mf-mon-paused').checked,
+        targets: val('mf-mon-targets')
+          .split(/[\s,]+/)
+          .filter(Boolean),
+      }),
+    });
+    ui.toast('Monitor saved');
+    ui.renderPage();
+  };
+  each(content, 'mf-monedit', (id) => {
+    const m = mons.items.find((x) => x.id === id);
+    if (!m) return;
+    document.getElementById('mf-mon-id').value = m.id;
+    document.getElementById('mf-mon-name').value = m.name;
+    document.getElementById('mf-mon-hours').value = m.hours;
+    document.getElementById('mf-mon-targets').value = m.targets.join('\n');
+    document.getElementById('mf-mon-paused').checked = m.paused;
+    document.getElementById('mf-mon').scrollIntoView({ behavior: 'smooth' });
+  });
+  each(content, 'mf-monrun', async (id) => {
+    await ui.api(`/api/mailfilter/monitors/${id}/run`, { method: 'POST', ...j({}) });
+    ui.toast('Started; it takes a few minutes');
+  });
+  each(content, 'mf-monacc', async (id) => {
+    if (!confirm('Accept the last run as the normal state? The alert ends.')) return;
+    await ui.api(`/api/mailfilter/monitors/${id}/accept`, { method: 'POST', ...j({}) });
+    ui.renderPage();
+  });
+  each(content, 'mf-mondel', async (id) => {
+    if (!confirm('Delete this monitor and its history?')) return;
+    await ui.api(`/api/mailfilter/monitors/${id}`, { method: 'DELETE' });
+    ui.renderPage();
+  });
+  each(content, 'mf-monhist', async (id) => {
+    const h = await ui.api(`/api/mailfilter/monitors/${id}/history`);
+    const runs = (h.runs || []).slice().reverse();
+    const sum = (r) =>
+      Object.entries(r.summary || {})
+        .map(([t, c]) => `${t}: ${c.pass || 0} pass, ${c.warn || 0} warn, ${c.fail || 0} fail`)
+        .join('; ');
+    const csv = ['time,target,pass,warn,fail,unknown,worse,better,errors']
+      .concat(
+        ...runs.map((r) =>
+          Object.entries(r.summary || { '': {} }).map(([t, c]) =>
+            [
+              r.time,
+              t,
+              c.pass || 0,
+              c.warn || 0,
+              c.fail || 0,
+              c.unknown || 0,
+              (r.worse || []).join(' ; '),
+              (r.better || []).join(' ; '),
+              Object.entries(r.errors || {})
+                .map(([k, v]) => k + ': ' + v)
+                .join(' ; '),
+            ]
+              .map((x) => `"${String(x).replace(/"/g, '""')}"`)
+              .join(','),
+          ),
+        ),
+      )
+      .join('\n');
+    document.getElementById('mf-mon-out').innerHTML =
+      `<h3 class="small" style="margin-top:14px">History <button class="btn sm" id="mf-mon-csv">Download CSV</button></h3>` +
+      rows(
+        ui,
+        runs,
+        ['Run', 'Results', 'Changes'],
+        (r) =>
+          `<tr><td class="small">${esc(when(r.time))}</td><td class="small">${esc(sum(r))}${
+            Object.keys(r.errors || {}).length
+              ? `<div class="muted">${esc(
+                  Object.entries(r.errors)
+                    .map(([k, v]) => k + ': ' + v)
+                    .join('; '),
+                )}</div>`
+              : ''
+          }</td><td class="small">${(r.worse || []).map((x) => `<div>▼ ${esc(x.split('|').join(' '))}</div>`).join('')}${(r.better || []).map((x) => `<div>▲ ${esc(x.split('|').join(' '))}</div>`).join('')}</td></tr>`,
+        'No runs yet.',
       );
-    const show = async (src) => {
-      const out = document.getElementById('mf-sn-out');
-      out.innerHTML = '<p class="small muted">Comparing…</p>';
-      let c;
-      try {
-        c = await ui.api('/api/mailfilter/snapshots/compare', { method: 'POST', ...j(src) });
-      } catch (err) {
-        out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
-        return;
-      }
-      const can = (x) => x.status === 'changed' || x.status === 'new';
+    on('mf-mon-csv', () => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+      a.download = `monitor-${id}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
+  });
+  body.insertAdjacentHTML(
+    'beforeend',
+    card(
+      'Look up an address or an IP',
+      `<p class="small muted">Public sources only: for an address, the domain's registration (RDAP), its MX, Gravatar, keys.openpgp.org and GitHub; for an IP, reverse DNS, the network's owner and abuse contact (RDAP), blocklists and, if set, a location service. Turn lookups on in Server settings first; the value is sent to those services.</p>
+      <form id="mf-lk" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field" style="flex:1;min-width:240px"><label>Email address or IP</label><input id="mf-lk-q" required></div><button class="btn primary">Look up</button></form><div id="mf-lk-out"></div>`,
+    ),
+  );
+  document.getElementById('mf-lk').onsubmit = async (e) => {
+    e.preventDefault();
+    const q = document.getElementById('mf-lk-q').value.trim();
+    const out = document.getElementById('mf-lk-out');
+    out.innerHTML = '<p class="small muted">Looking up…</p>';
+    try {
+      const r = await ui.api('/api/mailfilter/lookup', {
+        method: 'POST',
+        ...j(q.includes('@') ? { email: q } : { ip: q }),
+      });
+      const loc =
+        r.facts && r.facts.location
+          ? `<p class="small">Location: ${esc(
+              Object.entries(r.facts.location)
+                .map(([k, v]) => `${k} ${v}`)
+                .join(', '),
+            )}</p>`
+          : '';
       out.innerHTML =
-        `<h3 class="small" style="margin-top:14px">${esc(c.snapshot)} compared with the server</h3>` +
-        c.items
-          .map(
-            (x) =>
-              `<div style="margin:8px 0"><label class="small"><input type="checkbox" data-sn-file="${esc(x.path)}" ${can(x) ? '' : 'disabled'}> <span class="mono">${esc(x.path)}</span> · ${esc(x.status)}</label>${x.diff ? pre(ui, x.diff) : ''}</div>`,
-          )
-          .join('') +
-        `<button class="btn primary" id="mf-sn-restore">Restore the ticked files</button> <span class="small muted" id="mf-sn-state"></span>`;
-      document.getElementById('mf-sn-restore').onclick = async (e) => {
-        const files = [...out.querySelectorAll('[data-sn-file]:checked')].map((i) => i.dataset.snFile);
-        if (!files.length) {
-          ui.toast('Tick the files to restore');
-          return;
-        }
-        if (!confirm(`Put back ${files.join(', ')}? A snapshot of the current files is taken first.`)) return;
-        e.target.disabled = true;
-        document.getElementById('mf-sn-state').textContent = 'Checking and restoring; this can take a few minutes…';
-        try {
-          const res = await ui.api('/api/mailfilter/snapshots/restore', { method: 'POST', ...j({ ...src, files }) });
-          ui.toast(res.error ? res.error : `Restored ${(res.restored || []).length} file(s)`);
-          ui.renderPage();
-        } catch (err) {
-          e.target.disabled = false;
-          document.getElementById('mf-sn-state').textContent = '';
-          out.insertAdjacentHTML(
-            'beforeend',
-            `<p class="small"><strong>Not restored.</strong></p>${pre(ui, err.message)}`,
-          );
-        }
-      };
-    };
-    on('mf-sn-take', async () => {
-      const res = await ui.api('/api/mailfilter/snapshots', { method: 'POST', ...j({}) });
-      ui.toast(`Snapshot ${res.id} taken`);
-      ui.renderPage();
+        loc + checksHTML(r.checks) + (r.cached ? '<p class="small muted">From the last hour\'s lookup.</p>' : '');
+    } catch (err) {
+      out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
+    }
+  };
+  body.insertAdjacentHTML(
+    'beforeend',
+    card(
+      'Analyse a message or a bounce',
+      `<p class="small muted">Upload a saved message (.eml, up to 700 KB): the receiver's results, SPF, DKIM, alignment, headers, the route with delays, links and attachments; for a bounce, what each refusal means and what to do. Nothing in the message is opened or fetched.</p>
+      <form id="mf-an" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field"><label>Message file</label><input type="file" id="mf-an-file" accept=".eml,message/rfc822,text/plain" required></div><div class="field"><label>Envelope sender (optional)</label><input id="mf-an-sender"></div><div class="field"><label>Sending IP (optional)</label><input id="mf-an-ip"></div><button class="btn primary">Analyse</button></form><div id="mf-an-out"></div>`,
+    ) +
+      card(
+        'Diagnostic inbox',
+        `<p class="small muted">A one-time address on a domain of this server. Send a message to it from the mailbox or service you want to check; it is analysed as it arrived here (TLS, login, SPF, DKIM, spam score) and deleted after an hour. The address takes one message and stops after 30 minutes.</p>
+      <form id="mf-di" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field"><label>Domain</label><select id="mf-di-dom">${domOpts}</select></div><button class="btn primary" ${domOpts ? '' : 'disabled'}>Make an address</button></form><div id="mf-di-out"></div>`,
+      ) +
+      card(
+        'Send a test message',
+        `<p class="small muted">Sends one short test message from an address of this server through Postfix, then follows it in the mail log for up to 150 seconds: delivered (with the remote server's answer and TLS), refused (with what it means) or deferred. Use the diagnostic inbox address above to check it here, or your own mailbox elsewhere. At most 10 an hour.</p>
+      <form id="mf-ts" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field"><label>From (an address of this server)</label><input id="mf-ts-from" required></div><div class="field" style="flex:1;min-width:220px"><label>To</label><input id="mf-ts-to" required></div><button class="btn primary">Send</button></form><div id="mf-ts-out"></div>`,
+      ),
+  );
+  document.getElementById('mf-an').onsubmit = async (e) => {
+    e.preventDefault();
+    const file = document.getElementById('mf-an-file').files[0];
+    const out = document.getElementById('mf-an-out');
+    if (!file) return;
+    if (file.size > 716800) {
+      ui.toast('The message file is over 700 KB');
+      return;
+    }
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 32768));
+    out.innerHTML = '<p class="small muted">Analysing…</p>';
+    try {
+      out.innerHTML = reportHTML(
+        await ui.api('/api/mailfilter/analyse', {
+          method: 'POST',
+          ...j({
+            messageB64: btoa(bin),
+            sender: document.getElementById('mf-an-sender').value.trim(),
+            ip: document.getElementById('mf-an-ip').value.trim(),
+          }),
+        }),
+      );
+    } catch (err) {
+      out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
+    }
+  };
+  const pollDiag = async (token) => {
+    const out = document.getElementById('mf-di-out');
+    if (!out || !document.body.contains(out)) return;
+    let r;
+    try {
+      r = await ui.api(`/api/mailfilter/diag/${encodeURIComponent(token)}`);
+    } catch (err) {
+      out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
+      return;
+    }
+    const head = `<p class="small" style="margin-top:12px">Send a message to <strong class="mono">${esc(r.address)}</strong> · until ${esc(when(r.expires))}</p>`;
+    if (r.state === 'received') {
+      out.innerHTML = head + `<p class="small">Arrived ${esc(when(r.at))}.</p>` + reportHTML(r.report);
+      return;
+    }
+    out.innerHTML =
+      head +
+      `<p class="small muted">${r.state === 'expired' ? 'Expired: nothing arrived.' : 'Waiting for the message (checked every 10 seconds)…'}</p>`;
+    if (r.state === 'waiting') state.mfDiagTimer = setTimeout(() => pollDiag(token), 10000);
+  };
+  document.getElementById('mf-di').onsubmit = async (e) => {
+    e.preventDefault();
+    clearTimeout(state.mfDiagTimer);
+    const r = await ui.api('/api/mailfilter/diag', {
+      method: 'POST',
+      ...j({ domain: document.getElementById('mf-di-dom').value }),
     });
-    document.getElementById('mf-sn-file').onchange = async (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      if (file.size > 716800) {
-        ui.toast('The snapshot is over 700 KB');
+    document.getElementById('mf-ts-to').value = r.address;
+    pollDiag(r.token);
+  };
+  const pollSend = async (tag, until) => {
+    const out = document.getElementById('mf-ts-out');
+    if (!out || !document.body.contains(out)) return;
+    const r = await ui.api(`/api/mailfilter/testsend/${encodeURIComponent(tag)}`);
+    const st = { delivered: 'ok', refused: 'danger', deferred: 'warn' }[r.state] || '';
+    out.innerHTML = `<p class="small" style="margin-top:12px"><span class="badge ${st}">${esc(r.state)}</span> after ${esc(r.elapsed)} s${r.relay ? ` · to ${esc(r.relay)}` : ''}${r.dsn ? ` · ${esc(r.dsn)}` : ''}</p>${r.meaning ? `<p class="small">${esc(r.meaning)}${r.fix ? ` — ${esc(r.fix)}` : ''}</p>` : ''}${r.tls ? `<p class="small muted">${esc(r.tls)}</p>` : ''}${(r.steps || []).length ? pre(ui, r.steps.join('\n')) : ''}`;
+    if (!['delivered', 'refused'].includes(r.state) && Date.now() < until)
+      state.mfSendTimer = setTimeout(() => pollSend(tag, until), 5000);
+  };
+  document.getElementById('mf-ts').onsubmit = async (e) => {
+    e.preventDefault();
+    const to = document.getElementById('mf-ts-to').value.trim();
+    if (!confirm(`Send a real test message to ${to}?`)) return;
+    clearTimeout(state.mfSendTimer);
+    const r = await ui.api('/api/mailfilter/testsend', {
+      method: 'POST',
+      ...j({ from: document.getElementById('mf-ts-from').value.trim(), to }),
+    });
+    document.getElementById('mf-ts-out').innerHTML = '<p class="small muted">Sent; following it in the mail log…</p>';
+    pollSend(r.tag, Date.now() + 150000);
+  };
+  return;
+}
+
+// Tab: configuration snapshots (administrators)
+async function mfSnapshots(ui, ctx) {
+  const { esc, content, body } = ctx;
+  const r = await ui.api('/api/mailfilter/snapshots');
+  body.innerHTML =
+    card(
+      'Configuration snapshots',
+      `<p class="small muted">Copies of the hand-edited mail configuration: the filter settings, the panel's SpamAssassin rules, Postfix's main.cf and master.cf. One is taken before every change made here or in the Postfix settings; the last 30 are kept. Compare one with the server, download it, or put chosen files back (Postfix files are checked with <span class="mono">postfix check</span> first, rules with <span class="mono">spamassassin --lint</span>).</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><button class="btn primary" id="mf-sn-take">Take a snapshot now</button><div class="field"><label>Or open a downloaded snapshot (.tar.gz)</label><input type="file" id="mf-sn-file" accept=".gz,.tgz,application/gzip"></div></div>`,
+      '',
+    ) +
+    card(
+      'Snapshots',
+      rows(
+        ui,
+        r.items,
+        ['Taken', 'Reason', 'Size', ''],
+        (x) =>
+          `<tr><td class="small">${esc(when(x.time))}</td><td class="small" data-i18n>${esc(x.reason)}</td><td class="small" data-i18n>${Number(x.size)} bytes</td><td style="white-space:nowrap"><button class="btn sm" data-mf-sncmp="${esc(x.id)}">Compare</button> <a class="btn sm" href="${esc(ui.serverPath(`/api/mailfilter/snapshots/${encodeURIComponent(x.id)}/export`))}" download>Download</a> <button class="btn sm danger" data-mf-sndel="${esc(x.id)}">Delete</button></td></tr>`,
+        'No snapshots yet.',
+      ) + '<div id="mf-sn-out"></div>',
+    );
+  const show = async (src) => {
+    const out = document.getElementById('mf-sn-out');
+    out.innerHTML = '<p class="small muted">Comparing…</p>';
+    let c;
+    try {
+      c = await ui.api('/api/mailfilter/snapshots/compare', { method: 'POST', ...j(src) });
+    } catch (err) {
+      out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
+      return;
+    }
+    const can = (x) => x.status === 'changed' || x.status === 'new';
+    out.innerHTML =
+      `<h3 class="small" style="margin-top:14px">${esc(c.snapshot)} compared with the server</h3>` +
+      c.items
+        .map(
+          (x) =>
+            `<div style="margin:8px 0"><label class="small"><input type="checkbox" data-sn-file="${esc(x.path)}" ${can(x) ? '' : 'disabled'}> <span class="mono">${esc(x.path)}</span> · ${esc(x.status)}</label>${x.diff ? pre(ui, x.diff) : ''}</div>`,
+        )
+        .join('') +
+      `<button class="btn primary" id="mf-sn-restore">Restore the ticked files</button> <span class="small muted" id="mf-sn-state"></span>`;
+    document.getElementById('mf-sn-restore').onclick = async (e) => {
+      const files = [...out.querySelectorAll('[data-sn-file]:checked')].map((i) => i.dataset.snFile);
+      if (!files.length) {
+        ui.toast('Tick the files to restore');
         return;
       }
-      const buf = new Uint8Array(await file.arrayBuffer());
-      let bin = '';
-      for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 32768));
-      show({ dataB64: btoa(bin) });
+      if (!confirm(`Put back ${files.join(', ')}? A snapshot of the current files is taken first.`)) return;
+      e.target.disabled = true;
+      document.getElementById('mf-sn-state').textContent = 'Checking and restoring; this can take a few minutes…';
+      try {
+        const res = await ui.api('/api/mailfilter/snapshots/restore', { method: 'POST', ...j({ ...src, files }) });
+        ui.toast(res.error ? res.error : `Restored ${(res.restored || []).length} file(s)`);
+        ui.renderPage();
+      } catch (err) {
+        e.target.disabled = false;
+        document.getElementById('mf-sn-state').textContent = '';
+        out.insertAdjacentHTML(
+          'beforeend',
+          `<p class="small"><strong>Not restored.</strong></p>${pre(ui, err.message)}`,
+        );
+      }
     };
-    each(content, 'mf-sncmp', (id) => show({ id }));
-    each(content, 'mf-sndel', async (id) => {
-      if (!confirm(`Delete snapshot ${id}?`)) return;
-      await ui.api(`/api/mailfilter/snapshots/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      ui.renderPage();
-    });
-    return;
-  }
-  // Tab: SpamAssassin rules (administrators)
-  if (tab === 'sarules') {
-    const r = await ui.api('/api/mailfilter/sarules');
-    body.innerHTML =
-      card(
-        'SpamAssassin rules',
-        `<p class="small muted">The panel's own rules file, <span class="mono">${esc(r.path)}</span>, read after the other site files: add rules, scores (<span class="mono">score RULE_NAME 3.0</span>), trusted networks and the like. Saving checks the whole configuration with <span class="mono">spamassassin --lint</span> first, then restarts spamd; if spamd does not start, the previous rules are put back. Plugins cannot be loaded here.</p>
+  };
+  on('mf-sn-take', async () => {
+    const res = await ui.api('/api/mailfilter/snapshots', { method: 'POST', ...j({}) });
+    ui.toast(`Snapshot ${res.id} taken`);
+    ui.renderPage();
+  });
+  document.getElementById('mf-sn-file').onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.size > 716800) {
+      ui.toast('The snapshot is over 700 KB');
+      return;
+    }
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 32768));
+    show({ dataB64: btoa(bin) });
+  };
+  each(content, 'mf-sncmp', (id) => show({ id }));
+  each(content, 'mf-sndel', async (id) => {
+    if (!confirm(`Delete snapshot ${id}?`)) return;
+    await ui.api(`/api/mailfilter/snapshots/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    ui.renderPage();
+  });
+  return;
+}
+
+// Tab: SpamAssassin rules (administrators)
+async function mfSARules(ui, ctx) {
+  const { esc, content, body } = ctx;
+  const r = await ui.api('/api/mailfilter/sarules');
+  body.innerHTML =
+    card(
+      'SpamAssassin rules',
+      `<p class="small muted">The panel's own rules file, <span class="mono">${esc(r.path)}</span>, read after the other site files: add rules, scores (<span class="mono">score RULE_NAME 3.0</span>), trusted networks and the like. Saving checks the whole configuration with <span class="mono">spamassassin --lint</span> first, then restarts spamd; if spamd does not start, the previous rules are put back. Plugins cannot be loaded here.</p>
       ${r.available ? '' : '<p class="small"><strong>SpamAssassin is not installed.</strong></p>'}
       <form id="mf-sa"><textarea id="mf-sa-text" class="mono" rows="18" style="width:100%" spellcheck="false">${esc(r.content)}</textarea>
       <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><button class="btn primary" ${r.available ? '' : 'disabled'}>Check and save</button><span class="small muted" id="mf-sa-state"></span></div></form><div id="mf-sa-out"></div>`,
-      ) +
-      card(
-        'Earlier versions',
-        rows(
-          ui,
-          r.history,
-          ['Saved over', 'Size', ''],
-          (h) =>
-            `<tr><td class="small">${esc(when(h.time))}</td><td class="small" data-i18n>${Number(h.size)} bytes</td><td style="white-space:nowrap"><button class="btn sm" data-mf-saview="${esc(h.id)}">View</button> <button class="btn sm" data-mf-sarestore="${esc(h.id)}">Restore</button></td></tr>`,
-          'No earlier versions.',
-        ) + '<div id="mf-sa-ver"></div>',
-      );
-    const busy = (on_) => {
-      content.querySelectorAll('#mf-sa button, [data-mf-sarestore]').forEach((b) => {
-        b.disabled = on_;
-      });
-      document.getElementById('mf-sa-state').textContent = on_
-        ? 'Checking and restarting spamd; this takes up to a few minutes…'
-        : '';
-    };
-    const run = async (req) => {
-      busy(true);
-      const out = document.getElementById('mf-sa-out');
-      out.innerHTML = '';
-      try {
-        const res = await ui.api('/api/mailfilter/sarules', req);
-        ui.toast(
-          res.changed === false
-            ? 'No change'
-            : res.restarted === false
-              ? 'Saved (spamd is not running)'
-              : 'Saved; spamd restarted',
-        );
-        busy(false);
-        ui.renderPage();
-      } catch (err) {
-        busy(false);
-        out.innerHTML = `<p class="small"><strong>Not saved.</strong></p>${pre(ui, err.message)}`;
-      }
-    };
-    document.getElementById('mf-sa').onsubmit = (e) => {
-      e.preventDefault();
-      run({ method: 'PUT', ...j({ content: document.getElementById('mf-sa-text').value }) });
-    };
-    each(content, 'mf-saview', async (id) => {
-      const v = await ui.api(`/api/mailfilter/sarules?version=${encodeURIComponent(id)}`);
-      document.getElementById('mf-sa-ver').innerHTML =
-        `<h3 class="small">Version saved over ${esc(when(new Date(Number(BigInt(id) / 1000000n)).toISOString()))}</h3>${pre(ui, v.content || '(empty)')}`;
-    });
-    each(content, 'mf-sarestore', (id) => {
-      if (confirm('Put this version back? It is checked first, and the current rules go to the list.'))
-        run({ method: 'POST', ...j({ version: id }) });
-    });
-    return;
-  }
-
-  // Tab: health and tests (administrators)
-  if (tab === 'health') {
-    const doc = await ui.api('/api/mailfilter/doctor');
-    const icon = { ok: 'ok', info: '', warn: 'warn', fail: 'danger' };
-    const label = { ok: 'OK', info: 'info', warn: 'warning', fail: 'problem' };
-    const doctor = (checks) =>
+    ) +
+    card(
+      'Earlier versions',
       rows(
         ui,
-        checks,
-        ['State', 'Check', 'What to do'],
-        (c) =>
-          `<tr><td><span class="badge ${icon[c.status]}">${esc(label[c.status] || c.status)}</span></td><td><strong class="small" data-i18n>${esc(c.title)}</strong>${c.detail ? `<div class="small muted" data-i18n>${esc(c.detail)}</div>` : ''}</td><td class="small" data-i18n>${esc(c.fix || '')}${c.fixable ? ` <button class="btn sm" data-mf-fix="${esc(c.id)}">Repair</button>` : ''}</td></tr>`,
-        '',
+        r.history,
+        ['Saved over', 'Size', ''],
+        (h) =>
+          `<tr><td class="small">${esc(when(h.time))}</td><td class="small" data-i18n>${Number(h.size)} bytes</td><td style="white-space:nowrap"><button class="btn sm" data-mf-saview="${esc(h.id)}">View</button> <button class="btn sm" data-mf-sarestore="${esc(h.id)}">Restore</button></td></tr>`,
+        'No earlier versions.',
+      ) + '<div id="mf-sa-ver"></div>',
+    );
+  const busy = (on_) => {
+    content.querySelectorAll('#mf-sa button, [data-mf-sarestore]').forEach((b) => {
+      b.disabled = on_;
+    });
+    document.getElementById('mf-sa-state').textContent = on_
+      ? 'Checking and restarting spamd; this takes up to a few minutes…'
+      : '';
+  };
+  const run = async (req) => {
+    busy(true);
+    const out = document.getElementById('mf-sa-out');
+    out.innerHTML = '';
+    try {
+      const res = await ui.api('/api/mailfilter/sarules', req);
+      ui.toast(
+        res.changed === false
+          ? 'No change'
+          : res.restarted === false
+            ? 'Saved (spamd is not running)'
+            : 'Saved; spamd restarted',
       );
-    const problems = doc.checks.filter((c) => c.status === 'fail' || c.status === 'warn').length;
-    body.innerHTML =
-      card(
-        'Health check',
-        `<p class="small muted">Every link of the filter chain: Postfix, the filter program, the agent, SpamAssassin, header checks, the Junk folder, disk, DNS blocklists and logging. Repair fixes only the panel's own wiring; services are named with the command to run.</p><p class="small">${problems ? `<span class="badge warn">${problems} to look at</span>` : '<span class="badge ok">all good</span>'}</p>${doctor(doc.checks)}`,
-        '<button class="btn sm" id="mf-recheck">Check again</button>',
-      ) +
-      card(
-        'Configuration test',
-        '<p class="small muted">Runs postfix check, postconf, doveconf and spamassassin --lint. Nothing is changed.</p><div id="mf-ctout"></div>',
-        '<button class="btn sm" id="mf-ctrun">Run test</button>',
-      ) +
-      card(
-        'Test a message',
-        `<p class="small muted">What the filter would do with a message for this recipient: SpamAssassin score, antivirus and the domain's policy, rules and attachments. Nothing is delivered, logged or held.</p>
+      busy(false);
+      ui.renderPage();
+    } catch (err) {
+      busy(false);
+      out.innerHTML = `<p class="small"><strong>Not saved.</strong></p>${pre(ui, err.message)}`;
+    }
+  };
+  document.getElementById('mf-sa').onsubmit = (e) => {
+    e.preventDefault();
+    run({ method: 'PUT', ...j({ content: document.getElementById('mf-sa-text').value }) });
+  };
+  each(content, 'mf-saview', async (id) => {
+    const v = await ui.api(`/api/mailfilter/sarules?version=${encodeURIComponent(id)}`);
+    document.getElementById('mf-sa-ver').innerHTML =
+      `<h3 class="small">Version saved over ${esc(when(new Date(Number(BigInt(id) / 1000000n)).toISOString()))}</h3>${pre(ui, v.content || '(empty)')}`;
+  });
+  each(content, 'mf-sarestore', (id) => {
+    if (confirm('Put this version back? It is checked first, and the current rules go to the list.'))
+      run({ method: 'POST', ...j({ version: id }) });
+  });
+  return;
+}
+
+// Tab: health and tests (administrators)
+async function mfHealth(ui, ctx) {
+  const { esc, content, body } = ctx;
+  const doc = await ui.api('/api/mailfilter/doctor');
+  const icon = { ok: 'ok', info: '', warn: 'warn', fail: 'danger' };
+  const label = { ok: 'OK', info: 'info', warn: 'warning', fail: 'problem' };
+  const doctor = (checks) =>
+    rows(
+      ui,
+      checks,
+      ['State', 'Check', 'What to do'],
+      (c) =>
+        `<tr><td><span class="badge ${icon[c.status]}">${esc(label[c.status] || c.status)}</span></td><td><strong class="small" data-i18n>${esc(c.title)}</strong>${c.detail ? `<div class="small muted" data-i18n>${esc(c.detail)}</div>` : ''}</td><td class="small" data-i18n>${esc(c.fix || '')}${c.fixable ? ` <button class="btn sm" data-mf-fix="${esc(c.id)}">Repair</button>` : ''}</td></tr>`,
+      '',
+    );
+  const problems = doc.checks.filter((c) => c.status === 'fail' || c.status === 'warn').length;
+  body.innerHTML =
+    card(
+      'Health check',
+      `<p class="small muted">Every link of the filter chain: Postfix, the filter program, the agent, SpamAssassin, header checks, the Junk folder, disk, DNS blocklists and logging. Repair fixes only the panel's own wiring; services are named with the command to run.</p><p class="small">${problems ? `<span class="badge warn">${problems} to look at</span>` : '<span class="badge ok">all good</span>'}</p>${doctor(doc.checks)}`,
+      '<button class="btn sm" id="mf-recheck">Check again</button>',
+    ) +
+    card(
+      'Configuration test',
+      '<p class="small muted">Runs postfix check, postconf, doveconf and spamassassin --lint. Nothing is changed.</p><div id="mf-ctout"></div>',
+      '<button class="btn sm" id="mf-ctrun">Run test</button>',
+    ) +
+    card(
+      'Test a message',
+      `<p class="small muted">What the filter would do with a message for this recipient: SpamAssassin score, antivirus and the domain's policy, rules and attachments. Nothing is delivered, logged or held.</p>
         <form id="mf-sim"><div class="grid cols-3">${ui.field('recipient', 'Recipient (an address on this server)', '', 'email')}${ui.field('sender', 'Envelope sender (optional)', '', 'text', false)}${ui.field(
           'sample',
           'Message',
@@ -2980,84 +2989,85 @@ async function mailFilter(content, ui) {
           ],
         )}</div>
         <div class="field"><label>Message file (.eml, up to 700 KB; used with "Upload a message")</label><input type="file" id="mf-eml" accept=".eml,message/rfc822,text/plain"></div><button class="btn primary">Test</button></form><div id="mf-simout"></div>`,
-      );
-    on('mf-recheck', () => ui.renderPage());
-    each(content, 'mf-fix', async (id) => {
-      if (!confirm('Repair this now? Postfix or Dovecot settings of the panel are rewritten and reloaded.')) return;
-      const btns = content.querySelectorAll('[data-mf-fix]');
+    );
+  on('mf-recheck', () => ui.renderPage());
+  each(content, 'mf-fix', async (id) => {
+    if (!confirm('Repair this now? Postfix or Dovecot settings of the panel are rewritten and reloaded.')) return;
+    const btns = content.querySelectorAll('[data-mf-fix]');
+    btns.forEach((b) => {
+      b.disabled = true;
+    });
+    try {
+      await ui.api('/api/mailfilter/doctor/fix', { method: 'POST', ...j({ id }) });
+      ui.toast('Repaired');
+    } finally {
       btns.forEach((b) => {
-        b.disabled = true;
+        b.disabled = false;
       });
-      try {
-        await ui.api('/api/mailfilter/doctor/fix', { method: 'POST', ...j({ id }) });
-        ui.toast('Repaired');
-      } finally {
-        btns.forEach((b) => {
-          b.disabled = false;
-        });
+    }
+    ui.renderPage();
+  });
+  on('mf-ctrun', async () => {
+    const out = document.getElementById('mf-ctout');
+    out.innerHTML = '<p class="small muted">Running (spamassassin --lint takes up to a minute)…</p>';
+    const r = await ui.api('/api/mailfilter/conftest');
+    out.innerHTML = r.results
+      .map(
+        (x) =>
+          `<p class="small" style="margin:10px 0 4px"><span class="badge ${x.ok ? 'ok' : 'danger'}">${x.ok ? 'OK' : 'problem'}</span> <strong>${esc(x.name)}</strong></p>${x.output ? pre(ui, x.output) : ''}`,
+      )
+      .join('');
+  });
+  document.getElementById('mf-sim').onsubmit = async (e) => {
+    e.preventDefault();
+    const v = Object.fromEntries(new FormData(e.target).entries());
+    const req = { recipient: v.recipient.trim(), sender: (v.sender || '').trim(), sample: v.sample };
+    if (!v.sample) {
+      const file = document.getElementById('mf-eml').files[0];
+      if (!file) {
+        ui.toast('Choose a message file');
+        return;
       }
-      ui.renderPage();
-    });
-    on('mf-ctrun', async () => {
-      const out = document.getElementById('mf-ctout');
-      out.innerHTML = '<p class="small muted">Running (spamassassin --lint takes up to a minute)…</p>';
-      const r = await ui.api('/api/mailfilter/conftest');
-      out.innerHTML = r.results
-        .map(
-          (x) =>
-            `<p class="small" style="margin:10px 0 4px"><span class="badge ${x.ok ? 'ok' : 'danger'}">${x.ok ? 'OK' : 'problem'}</span> <strong>${esc(x.name)}</strong></p>${x.output ? pre(ui, x.output) : ''}`,
-        )
-        .join('');
-    });
-    document.getElementById('mf-sim').onsubmit = async (e) => {
-      e.preventDefault();
-      const v = Object.fromEntries(new FormData(e.target).entries());
-      const req = { recipient: v.recipient.trim(), sender: (v.sender || '').trim(), sample: v.sample };
-      if (!v.sample) {
-        const file = document.getElementById('mf-eml').files[0];
-        if (!file) {
-          ui.toast('Choose a message file');
-          return;
-        }
-        if (file.size > 716800) {
-          ui.toast('The message file is over 700 KB');
-          return;
-        }
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        let bin = '';
-        // Bytes to a binary string for btoa, in chunks: one call with every byte as an argument can
-        // pass the argument limit of the engine.
-        for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
-        req.messageB64 = btoa(bin);
+      if (file.size > 716800) {
+        ui.toast('The message file is over 700 KB');
+        return;
       }
-      const out = document.getElementById('mf-simout');
-      out.innerHTML = '<p class="small muted">Testing…</p>';
-      const r = await ui.api('/api/mailfilter/simulate', { method: 'POST', ...j(req) });
-      out.innerHTML = `<div class="table-wrap" style="margin-top:12px"><table><tbody><tr><th>Verdict</th><td>${mfBadge(ui, r.verdict)}</td></tr><tr><th>Would</th><td>${esc(mfActionLabel(r.action))}</td></tr><tr><th>Why</th><td class="small" data-i18n>${esc(r.reason || '–')}</td></tr><tr><th>SpamAssassin</th><td class="small">${esc(r.spam || '–')}</td></tr><tr><th>Antivirus</th><td class="small">${esc(r.antivirus || '–')}</td></tr></tbody></table></div>`;
-    };
-    return;
-  }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let bin = '';
+      // Bytes to a binary string for btoa, in chunks: one call with every byte as an argument can
+      // pass the argument limit of the engine.
+      for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      req.messageB64 = btoa(bin);
+    }
+    const out = document.getElementById('mf-simout');
+    out.innerHTML = '<p class="small muted">Testing…</p>';
+    const r = await ui.api('/api/mailfilter/simulate', { method: 'POST', ...j(req) });
+    out.innerHTML = `<div class="table-wrap" style="margin-top:12px"><table><tbody><tr><th>Verdict</th><td>${mfBadge(ui, r.verdict)}</td></tr><tr><th>Would</th><td>${esc(mfActionLabel(r.action))}</td></tr><tr><th>Why</th><td class="small" data-i18n>${esc(r.reason || '–')}</td></tr><tr><th>SpamAssassin</th><td class="small">${esc(r.spam || '–')}</td></tr><tr><th>Antivirus</th><td class="small">${esc(r.antivirus || '–')}</td></tr></tbody></table></div>`;
+  };
+  return;
+}
 
-  // Tab: message log and archive
-  if (tab === 'messages') {
-    const qs = new URLSearchParams({
-      q: f.q,
-      days: f.days,
-      verdict: f.verdict,
-      status: f.status,
-      limit: page,
-      offset: state.mfOffset || 0,
-    });
-    const data = await ui.api(`/api/mailfilter/log?${qs}`);
-    const opt = (list, cur) =>
-      list
-        .map(([v, l]) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`)
-        .join('');
-    const counts = Object.entries(data.counts || {})
-      .map(([k, n]) => `${mfBadge(ui, k)} ${n}`)
-      .join(' &nbsp; ');
-    body.innerHTML =
-      `<div class="card"><form id="mf-find" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field" style="flex:1;min-width:200px"><label>Search sender, recipient, subject or IP</label><input id="mf-q" value="${esc(f.q)}"></div>
+// Tab: message log and archive
+async function mfMessages(ui, ctx) {
+  const { esc, state, content, body, page, pager, bindPager, f } = ctx;
+  const qs = new URLSearchParams({
+    q: f.q,
+    days: f.days,
+    verdict: f.verdict,
+    status: f.status,
+    limit: page,
+    offset: state.mfOffset || 0,
+  });
+  const data = await ui.api(`/api/mailfilter/log?${qs}`);
+  const opt = (list, cur) =>
+    list
+      .map(([v, l]) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`)
+      .join('');
+  const counts = Object.entries(data.counts || {})
+    .map(([k, n]) => `${mfBadge(ui, k)} ${n}`)
+    .join(' &nbsp; ');
+  body.innerHTML =
+    `<div class="card"><form id="mf-find" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field" style="flex:1;min-width:200px"><label>Search sender, recipient, subject or IP</label><input id="mf-q" value="${esc(f.q)}"></div>
       <div class="field"><label>Period</label><select id="mf-days">${opt(
         [
           [1, 'Today'],
@@ -3096,252 +3106,257 @@ async function mailFilter(content, ui) {
         f.status,
       )}</select></div>
       <button class="btn">Show</button></form><p class="small muted" style="margin:8px 0 0">${counts || 'No messages in this period.'}</p></div>` +
-      card(
-        'Messages',
-        rows(
-          ui,
-          data.items,
-          ['Time', 'From', 'To', 'Subject', 'Score', 'Verdict', 'Result', 'Client'],
-          (m) =>
-            `<tr><td class="small">${esc(when(m.time))}</td><td class="small">${esc(m.from || m.sender || '<>')}${m.from && m.sender && m.from !== m.sender ? `<div class="muted">${esc(m.sender)}</div>` : ''}</td><td class="small">${esc(m.recipient)}</td><td class="small">${esc(m.subject)}${m.reason ? `<div class="muted">${esc(m.reason)}</div>` : ''}</td><td class="mono">${mfScore(m)}</td><td>${mfBadge(ui, m.verdict)}</td><td>${mfBadge(ui, m.action)}</td><td class="mono small">${esc(m.clientIp || '')}${m.archive ? `<div><button class="btn sm" data-mf-arch="${esc(m.archive)}">Archived copy</button></div>` : ''}</td></tr>`,
-          'No messages.',
-        ) +
-          pager(data.total) +
-          '<div id="mf-view"></div>',
-      );
-    document.getElementById('mf-find').onsubmit = (e) => {
-      e.preventDefault();
-      Object.assign(f, {
-        q: document.getElementById('mf-q').value.trim(),
-        days: Number(document.getElementById('mf-days').value),
-        verdict: document.getElementById('mf-verdict').value,
-        status: document.getElementById('mf-status').value,
-      });
-      state.mfOffset = 0;
-      ui.renderPage();
-    };
-    bindPager();
-    const showArch = async (id) => {
-      const v = await ui.api(`/api/mailfilter/archive/${id}`);
-      const att = v.view.attachments || [];
-      document.getElementById('mf-view').innerHTML = card(
-        `Archived copy: ${esc(v.meta.subject || '(no subject)')}`,
-        `<p class="small muted">To ${esc(v.meta.recipient)}, ${esc(when(v.meta.time))}. Shown as plain text; links are written out in [brackets] and nothing is loaded.</p>${att.length ? `<p class="small"><strong>Attachments:</strong> ${att.map((a) => `${esc(a.name || '(no name)')} <span class="muted">${esc(a.type)}, ${Number(a.size)} bytes</span>`).join(' · ')}</p>` : ''}<h3 class="small">Text</h3>${pre(ui, v.view.text || '(no text part)')}<h3 class="small">Headers</h3>${pre(ui, v.view.headers)}`,
-        `<button class="btn sm" id="mf-arch-deliver">Deliver again</button>`,
-      );
-      on('mf-arch-deliver', async () => {
-        if (!confirm(`Deliver this message to ${v.meta.recipient} again?`)) return;
-        await ui.api(`/api/mailfilter/archive/${id}/deliver`, { method: 'POST', ...j({}) });
-        ui.toast('Delivered');
-      });
-      document.getElementById('mf-view').scrollIntoView({ behavior: 'smooth' });
-    };
-    each(content, 'mf-arch', showArch);
-    body.insertAdjacentHTML(
-      'beforeend',
-      card(
-        'Search the archive',
-        `<p class="small muted">Searches the archived copies (when archiving is on), newest first, in the message text and headers as well. Up to 200 results; a long period may stop early.</p>
+    card(
+      'Messages',
+      rows(
+        ui,
+        data.items,
+        ['Time', 'From', 'To', 'Subject', 'Score', 'Verdict', 'Result', 'Client'],
+        (m) =>
+          `<tr><td class="small">${esc(when(m.time))}</td><td class="small">${esc(m.from || m.sender || '<>')}${m.from && m.sender && m.from !== m.sender ? `<div class="muted">${esc(m.sender)}</div>` : ''}</td><td class="small">${esc(m.recipient)}</td><td class="small">${esc(m.subject)}${m.reason ? `<div class="muted">${esc(m.reason)}</div>` : ''}</td><td class="mono">${mfScore(m)}</td><td>${mfBadge(ui, m.verdict)}</td><td>${mfBadge(ui, m.action)}</td><td class="mono small">${esc(m.clientIp || '')}${m.archive ? `<div><button class="btn sm" data-mf-arch="${esc(m.archive)}">Archived copy</button></div>` : ''}</td></tr>`,
+        'No messages.',
+      ) +
+        pager(data.total) +
+        '<div id="mf-view"></div>',
+    );
+  document.getElementById('mf-find').onsubmit = (e) => {
+    e.preventDefault();
+    Object.assign(f, {
+      q: document.getElementById('mf-q').value.trim(),
+      days: Number(document.getElementById('mf-days').value),
+      verdict: document.getElementById('mf-verdict').value,
+      status: document.getElementById('mf-status').value,
+    });
+    state.mfOffset = 0;
+    ui.renderPage();
+  };
+  bindPager();
+  const showArch = async (id) => {
+    const v = await ui.api(`/api/mailfilter/archive/${id}`);
+    const att = v.view.attachments || [];
+    document.getElementById('mf-view').innerHTML = card(
+      `Archived copy: ${esc(v.meta.subject || '(no subject)')}`,
+      `<p class="small muted">To ${esc(v.meta.recipient)}, ${esc(when(v.meta.time))}. Shown as plain text; links are written out in [brackets] and nothing is loaded.</p>${att.length ? `<p class="small"><strong>Attachments:</strong> ${att.map((a) => `${esc(a.name || '(no name)')} <span class="muted">${esc(a.type)}, ${Number(a.size)} bytes</span>`).join(' · ')}</p>` : ''}<h3 class="small">Text</h3>${pre(ui, v.view.text || '(no text part)')}<h3 class="small">Headers</h3>${pre(ui, v.view.headers)}`,
+      `<button class="btn sm" id="mf-arch-deliver">Deliver again</button>`,
+    );
+    on('mf-arch-deliver', async () => {
+      if (!confirm(`Deliver this message to ${v.meta.recipient} again?`)) return;
+      await ui.api(`/api/mailfilter/archive/${id}/deliver`, { method: 'POST', ...j({}) });
+      ui.toast('Delivered');
+    });
+    document.getElementById('mf-view').scrollIntoView({ behavior: 'smooth' });
+  };
+  each(content, 'mf-arch', showArch);
+  body.insertAdjacentHTML(
+    'beforeend',
+    card(
+      'Search the archive',
+      `<p class="small muted">Searches the archived copies (when archiving is on), newest first, in the message text and headers as well. Up to 200 results; a long period may stop early.</p>
       <form id="mf-as" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><div class="field" style="flex:1;min-width:180px"><label>Text in the message</label><input id="mf-as-q"></div><div class="field"><label>From</label><input id="mf-as-from"></div><div class="field"><label>To</label><input id="mf-as-to"></div><div class="field"><label>Subject</label><input id="mf-as-subject"></div><div class="field"><label>Days back</label><input id="mf-as-days" type="number" min="1" max="31" value="7" style="width:80px"></div><button class="btn primary">Search</button></form><div id="mf-as-out"></div>`,
-      ),
-    );
-    document.getElementById('mf-as').onsubmit = async (e) => {
-      e.preventDefault();
-      const val = (id) => document.getElementById(id).value.trim();
-      const out = document.getElementById('mf-as-out');
-      out.innerHTML = '<p class="small muted">Searching…</p>';
-      let r;
-      try {
-        r = await ui.api(
-          `/api/mailfilter/archive/search?${new URLSearchParams({ q: val('mf-as-q'), from: val('mf-as-from'), to: val('mf-as-to'), subject: val('mf-as-subject'), days: val('mf-as-days') })}`,
-        );
-      } catch (err) {
-        out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
-        return;
-      }
-      const why = {
-        files: 'stopped after 20,000 messages',
-        time: 'stopped after 45 seconds',
-        size: 'stopped after reading 300 MB',
-        hits: 'showing the first 200',
-      }[r.stopped];
-      out.innerHTML =
-        `<p class="small muted" style="margin-top:10px">${r.items.length} found · ${r.scanned} messages looked at${why ? ` · ${esc(why)}: narrow the search` : ''}</p>` +
+    ),
+  );
+  document.getElementById('mf-as').onsubmit = async (e) => {
+    e.preventDefault();
+    const val = (id) => document.getElementById(id).value.trim();
+    const out = document.getElementById('mf-as-out');
+    out.innerHTML = '<p class="small muted">Searching…</p>';
+    let r;
+    try {
+      r = await ui.api(
+        `/api/mailfilter/archive/search?${new URLSearchParams({ q: val('mf-as-q'), from: val('mf-as-from'), to: val('mf-as-to'), subject: val('mf-as-subject'), days: val('mf-as-days') })}`,
+      );
+    } catch (err) {
+      out.innerHTML = `<p class="small">${esc(err.message)}</p>`;
+      return;
+    }
+    const why = {
+      files: 'stopped after 20,000 messages',
+      time: 'stopped after 45 seconds',
+      size: 'stopped after reading 300 MB',
+      hits: 'showing the first 200',
+    }[r.stopped];
+    out.innerHTML =
+      `<p class="small muted" style="margin-top:10px">${r.items.length} found · ${r.scanned} messages looked at${why ? ` · ${esc(why)}: narrow the search` : ''}</p>` +
+      rows(
+        ui,
+        r.items,
+        ['Time', 'From', 'To', 'Subject', 'Result', ''],
+        (m) =>
+          `<tr><td class="small">${esc(when(m.time))}</td><td class="small">${esc(m.from || m.sender || '<>')}</td><td class="small">${esc(m.recipient)}</td><td class="small">${esc(m.subject)}</td><td>${mfBadge(ui, m.action)}</td><td><button class="btn sm" data-mf-arch="${esc(m.archive)}">Open</button></td></tr>`,
+        'Nothing found.',
+      );
+    each(out, 'mf-arch', showArch);
+  };
+  return;
+}
+
+// Tab: quarantine
+async function mfQuarantine(ui, ctx) {
+  const { esc, state, content, body, page, pager, bindPager, f } = ctx;
+  const qs = new URLSearchParams({ q: f.q, limit: page, offset: state.mfOffset || 0 });
+  const data = await ui.api(`/api/mailfilter/quarantine?${qs}`);
+  body.innerHTML =
+    `<div class="card"><form id="mf-qfind" style="display:flex;gap:8px;align-items:end"><div class="field" style="flex:1"><label>Search sender, recipient or subject</label><input id="mf-qq" value="${esc(f.q)}"></div><button class="btn">Search</button></form><p class="small muted" style="margin:8px 0 0">Held messages are kept for the number of days the server keeps them, then deleted. Releasing delivers to the original recipient's inbox.</p></div>` +
+    card(
+      'Held messages',
+      (data.items.length
+        ? `<div style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><label class="small"><input type="checkbox" id="mf-qall"> All on this page</label><span class="small muted" id="mf-qn">0 selected</span><button class="btn sm" data-mf-bulk="release">Release</button><button class="btn sm" data-mf-bulk="ham" title="Learn as not spam and deliver">Not spam</button><button class="btn sm" data-mf-bulk="spam" title="Learn as spam, keep held">Spam</button><button class="btn sm danger" data-mf-bulk="delete">Delete</button></div>`
+        : '') +
         rows(
           ui,
-          r.items,
-          ['Time', 'From', 'To', 'Subject', 'Result', ''],
+          data.items,
+          ['', 'Time', 'From', 'To', 'Subject', 'Score', 'Why', ''],
           (m) =>
-            `<tr><td class="small">${esc(when(m.time))}</td><td class="small">${esc(m.from || m.sender || '<>')}</td><td class="small">${esc(m.recipient)}</td><td class="small">${esc(m.subject)}</td><td>${mfBadge(ui, m.action)}</td><td><button class="btn sm" data-mf-arch="${esc(m.archive)}">Open</button></td></tr>`,
-          'Nothing found.',
-        );
-      each(out, 'mf-arch', showArch);
+            `<tr><td><input type="checkbox" data-mf-sel="${esc(m.id)}" aria-label="Select"></td><td class="small">${esc(when(m.time))}</td><td class="small">${esc(m.from || m.sender || '<>')}</td><td class="small">${esc(m.recipient)}</td><td class="small">${esc(m.subject)}</td><td class="mono">${mfScore(m)}</td><td class="small muted" data-i18n>${esc(m.reason || m.verdict)}</td><td style="white-space:nowrap"><button class="btn sm" data-mf-view="${esc(m.id)}">View</button> <button class="btn sm" data-mf-ham="${esc(m.id)}" title="Learn as not spam and deliver">Not spam</button> <button class="btn sm" data-mf-release="${esc(m.id)}" title="Deliver without learning">Release</button> <button class="btn sm" data-mf-spam="${esc(m.id)}" title="Learn as spam, keep held">Spam</button> <button class="btn sm danger" data-mf-delete="${esc(m.id)}">Delete</button></td></tr>`,
+          'Nothing is held.',
+        ) +
+        pager(data.total) +
+        '<div id="mf-view"></div>',
+    );
+  document.getElementById('mf-qfind').onsubmit = (e) => {
+    e.preventDefault();
+    f.q = document.getElementById('mf-qq').value.trim();
+    state.mfOffset = 0;
+    ui.renderPage();
+  };
+  bindPager();
+  const act = async (id, action, msg) => {
+    await ui.api(`/api/mailfilter/quarantine/${id}/${action}`, { method: 'POST', ...j({}) });
+    ui.toast(msg);
+    ui.renderPage();
+  };
+  each(content, 'mf-release', (id) => act(id, 'release', 'Released'));
+  each(content, 'mf-ham', (id) => act(id, 'ham', 'Learned as not spam and released'));
+  each(content, 'mf-spam', (id) => act(id, 'spam', 'Learned as spam'));
+  each(content, 'mf-delete', (id) => {
+    if (confirm('Delete this held message? It cannot be recovered.')) act(id, 'delete', 'Deleted');
+  });
+  const sel = () => [...content.querySelectorAll('[data-mf-sel]:checked')].map((c) => c.dataset.mfSel);
+  const count = () => {
+    document.getElementById('mf-qn').textContent = `${sel().length} selected`;
+  };
+  content.querySelectorAll('[data-mf-sel]').forEach((c) => (c.onchange = count));
+  const all = document.getElementById('mf-qall');
+  if (all)
+    all.onchange = () => {
+      content.querySelectorAll('[data-mf-sel]').forEach((c) => {
+        c.checked = all.checked;
+      });
+      count();
     };
-    return;
-  }
-
-  // Tab: quarantine
-  if (tab === 'quarantine') {
-    const qs = new URLSearchParams({ q: f.q, limit: page, offset: state.mfOffset || 0 });
-    const data = await ui.api(`/api/mailfilter/quarantine?${qs}`);
-    body.innerHTML =
-      `<div class="card"><form id="mf-qfind" style="display:flex;gap:8px;align-items:end"><div class="field" style="flex:1"><label>Search sender, recipient or subject</label><input id="mf-qq" value="${esc(f.q)}"></div><button class="btn">Search</button></form><p class="small muted" style="margin:8px 0 0">Held messages are kept for the number of days the server keeps them, then deleted. Releasing delivers to the original recipient's inbox.</p></div>` +
-      card(
-        'Held messages',
-        (data.items.length
-          ? `<div style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><label class="small"><input type="checkbox" id="mf-qall"> All on this page</label><span class="small muted" id="mf-qn">0 selected</span><button class="btn sm" data-mf-bulk="release">Release</button><button class="btn sm" data-mf-bulk="ham" title="Learn as not spam and deliver">Not spam</button><button class="btn sm" data-mf-bulk="spam" title="Learn as spam, keep held">Spam</button><button class="btn sm danger" data-mf-bulk="delete">Delete</button></div>`
-          : '') +
-          rows(
-            ui,
-            data.items,
-            ['', 'Time', 'From', 'To', 'Subject', 'Score', 'Why', ''],
-            (m) =>
-              `<tr><td><input type="checkbox" data-mf-sel="${esc(m.id)}" aria-label="Select"></td><td class="small">${esc(when(m.time))}</td><td class="small">${esc(m.from || m.sender || '<>')}</td><td class="small">${esc(m.recipient)}</td><td class="small">${esc(m.subject)}</td><td class="mono">${mfScore(m)}</td><td class="small muted" data-i18n>${esc(m.reason || m.verdict)}</td><td style="white-space:nowrap"><button class="btn sm" data-mf-view="${esc(m.id)}">View</button> <button class="btn sm" data-mf-ham="${esc(m.id)}" title="Learn as not spam and deliver">Not spam</button> <button class="btn sm" data-mf-release="${esc(m.id)}" title="Deliver without learning">Release</button> <button class="btn sm" data-mf-spam="${esc(m.id)}" title="Learn as spam, keep held">Spam</button> <button class="btn sm danger" data-mf-delete="${esc(m.id)}">Delete</button></td></tr>`,
-            'Nothing is held.',
-          ) +
-          pager(data.total) +
-          '<div id="mf-view"></div>',
-      );
-    document.getElementById('mf-qfind').onsubmit = (e) => {
-      e.preventDefault();
-      f.q = document.getElementById('mf-qq').value.trim();
-      state.mfOffset = 0;
-      ui.renderPage();
-    };
-    bindPager();
-    const act = async (id, action, msg) => {
-      await ui.api(`/api/mailfilter/quarantine/${id}/${action}`, { method: 'POST', ...j({}) });
-      ui.toast(msg);
-      ui.renderPage();
-    };
-    each(content, 'mf-release', (id) => act(id, 'release', 'Released'));
-    each(content, 'mf-ham', (id) => act(id, 'ham', 'Learned as not spam and released'));
-    each(content, 'mf-spam', (id) => act(id, 'spam', 'Learned as spam'));
-    each(content, 'mf-delete', (id) => {
-      if (confirm('Delete this held message? It cannot be recovered.')) act(id, 'delete', 'Deleted');
-    });
-    const sel = () => [...content.querySelectorAll('[data-mf-sel]:checked')].map((c) => c.dataset.mfSel);
-    const count = () => {
-      document.getElementById('mf-qn').textContent = `${sel().length} selected`;
-    };
-    content.querySelectorAll('[data-mf-sel]').forEach((c) => (c.onchange = count));
-    const all = document.getElementById('mf-qall');
-    if (all)
-      all.onchange = () => {
-        content.querySelectorAll('[data-mf-sel]').forEach((c) => {
-          c.checked = all.checked;
+  // One message at a time (the agent handles them in turn), one render at the end.
+  content.querySelectorAll('[data-mf-bulk]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        const ids = sel(),
+          action = b.dataset.mfBulk;
+        if (!ids.length) return ui.toast('Select messages first');
+        if (action === 'delete' && !confirm(`Delete ${ids.length} held messages? They cannot be recovered.`)) return;
+        content.querySelectorAll('[data-mf-bulk]').forEach((x) => {
+          x.disabled = true;
         });
-        count();
-      };
-    // One message at a time (the agent handles them in turn), one render at the end.
-    content.querySelectorAll('[data-mf-bulk]').forEach(
-      (b) =>
-        (b.onclick = async () => {
-          const ids = sel(),
-            action = b.dataset.mfBulk;
-          if (!ids.length) return ui.toast('Select messages first');
-          if (action === 'delete' && !confirm(`Delete ${ids.length} held messages? They cannot be recovered.`)) return;
-          content.querySelectorAll('[data-mf-bulk]').forEach((x) => {
-            x.disabled = true;
-          });
-          let done = 0,
-            failed = '';
-          for (const id of ids) {
-            try {
-              await ui.api(`/api/mailfilter/quarantine/${id}/${action}`, { method: 'POST', ...j({}) });
-              done++;
-            } catch (e) {
-              failed = e.message;
-            }
+        let done = 0,
+          failed = '';
+        for (const id of ids) {
+          try {
+            await ui.api(`/api/mailfilter/quarantine/${id}/${action}`, { method: 'POST', ...j({}) });
+            done++;
+          } catch (e) {
+            failed = e.message;
           }
-          ui.toast(`${done} of ${ids.length} done`, failed && `Last error: ${failed}`);
-          ui.renderPage();
-        }),
+        }
+        ui.toast(`${done} of ${ids.length} done`, failed && `Last error: ${failed}`);
+        ui.renderPage();
+      }),
+  );
+  each(content, 'mf-view', async (id) => {
+    const v = await ui.api(`/api/mailfilter/quarantine/${id}`);
+    const att = v.view.attachments || [];
+    document.getElementById('mf-view').innerHTML = card(
+      `Message ${esc(v.meta.subject || '(no subject)')}`,
+      `<p class="small muted">Shown as plain text; links are written out in [brackets] and nothing is loaded.</p>${att.length ? `<p class="small"><strong>Attachments:</strong> ${att.map((a) => `${esc(a.name || '(no name)')} <span class="muted">${esc(a.type)}, ${Number(a.size)} bytes</span>`).join(' · ')}</p>` : ''}<h3 class="small">Text</h3>${pre(ui, v.view.text || '(no text part)')}<h3 class="small">Headers</h3>${pre(ui, v.view.headers)}`,
     );
-    each(content, 'mf-view', async (id) => {
-      const v = await ui.api(`/api/mailfilter/quarantine/${id}`);
-      const att = v.view.attachments || [];
-      document.getElementById('mf-view').innerHTML = card(
-        `Message ${esc(v.meta.subject || '(no subject)')}`,
-        `<p class="small muted">Shown as plain text; links are written out in [brackets] and nothing is loaded.</p>${att.length ? `<p class="small"><strong>Attachments:</strong> ${att.map((a) => `${esc(a.name || '(no name)')} <span class="muted">${esc(a.type)}, ${Number(a.size)} bytes</span>`).join(' · ')}</p>` : ''}<h3 class="small">Text</h3>${pre(ui, v.view.text || '(no text part)')}<h3 class="small">Headers</h3>${pre(ui, v.view.headers)}`,
-      );
-      document.getElementById('mf-view').scrollIntoView({ behavior: 'smooth' });
-    });
-    return;
-  }
+    document.getElementById('mf-view').scrollIntoView({ behavior: 'smooth' });
+  });
+  return;
+}
 
-  // Tab: spam settings per domain
-  if (tab === 'domains') {
-    const data = await ui.api('/api/mailfilter/domains');
-    const yn = (b) => (b ? 'on' : 'off');
-    body.innerHTML = card(
-      'Spam settings per domain',
-      `<p class="small muted">Scores come from SpamAssassin. A message at or above the low score gets the low action; at or above the high score, the high action. Empty fields use the server default${admin ? '' : ' set by your provider'}.</p>` +
-        rows(
-          ui,
-          data.items,
-          ['Domain', 'Scoring', 'Low', 'High', 'Digest', 'Lists', ''],
-          (d) => {
-            const e = d.effective;
-            const own = Object.keys(d.policy || {}).length;
-            return `<tr><td>${esc(d.domain)}${own ? '' : ' <span class="small muted" data-i18n>default</span>'}</td><td>${yn(e.spamScan)}</td><td class="small">${esc(e.low)} → ${esc(mfActionLabel(e.lowAction))}</td><td class="small">${esc(e.high)} → ${esc(mfActionLabel(e.highAction))}</td><td>${yn(e.digest)}</td><td class="small" data-i18n>${(d.policy?.allow || []).length} allowed, ${(d.policy?.block || []).length} blocked, ${(d.policy?.rules || []).length} rules</td><td style="white-space:nowrap"><button class="btn sm" data-mf-edit="${esc(d.domain)}">Edit</button>${own ? ` <button class="btn sm" data-mf-reset="${esc(d.domain)}">Use default</button>` : ''}</td></tr>`;
-          },
-          'No mail domains.',
-        ),
-    );
-    each(content, 'mf-edit', (dom) => {
-      const d = data.items.find((x) => x.domain === dom);
-      ui.openModal(
-        `Spam settings for ${dom}`,
-        'Empty fields use the server default.',
-        mfPolicyFields(ui, d.policy || {}, data.default, 'Default'),
-        async (v) => {
-          await ui.api(`/api/mailfilter/domains/${encodeURIComponent(dom)}`, { method: 'PUT', ...j(mfPolicy(v)) });
-          ui.toast('Saved');
-          ui.renderPage();
+// Tab: spam settings per domain
+async function mfDomains(ui, ctx) {
+  const { esc, admin, content, body } = ctx;
+  const data = await ui.api('/api/mailfilter/domains');
+  const yn = (b) => (b ? 'on' : 'off');
+  body.innerHTML = card(
+    'Spam settings per domain',
+    `<p class="small muted">Scores come from SpamAssassin. A message at or above the low score gets the low action; at or above the high score, the high action. Empty fields use the server default${admin ? '' : ' set by your provider'}.</p>` +
+      rows(
+        ui,
+        data.items,
+        ['Domain', 'Scoring', 'Low', 'High', 'Digest', 'Lists', ''],
+        (d) => {
+          const e = d.effective;
+          const own = Object.keys(d.policy || {}).length;
+          return `<tr><td>${esc(d.domain)}${own ? '' : ' <span class="small muted" data-i18n>default</span>'}</td><td>${yn(e.spamScan)}</td><td class="small">${esc(e.low)} → ${esc(mfActionLabel(e.lowAction))}</td><td class="small">${esc(e.high)} → ${esc(mfActionLabel(e.highAction))}</td><td>${yn(e.digest)}</td><td class="small" data-i18n>${(d.policy?.allow || []).length} allowed, ${(d.policy?.block || []).length} blocked, ${(d.policy?.rules || []).length} rules</td><td style="white-space:nowrap"><button class="btn sm" data-mf-edit="${esc(d.domain)}">Edit</button>${own ? ` <button class="btn sm" data-mf-reset="${esc(d.domain)}">Use default</button>` : ''}</td></tr>`;
         },
-      );
-    });
-    each(content, 'mf-reset', async (dom) => {
-      if (!confirm(`Use the server default for ${dom}? Its own settings and lists are removed.`)) return;
-      await ui.api(`/api/mailfilter/domains/${encodeURIComponent(dom)}`, { method: 'PUT', ...j({}) });
-      ui.toast('Saved');
-      ui.renderPage();
-    });
-    return;
-  }
-
-  // Tab: firewall bans (administrators)
-  if (tab === 'bans') {
-    const data = await ui.api('/api/mailfilter/bans');
-    const state_ = (b) =>
-      b.error
-        ? `<span class="badge danger">failed</span> <span class="small muted">${esc(b.error)}</span>`
-        : b.active
-          ? '<span class="badge warn">active</span>'
-          : '<span class="badge">ended</span>';
-    body.innerHTML = card(
-      'Firewall bans',
-      `<p class="small muted">Clients banned for sending spam (Server settings › Protection). Firewall: ${esc(data.backend)}. Bans lift by themselves.</p>` +
-        rows(
-          ui,
-          data.items,
-          ['Time', 'Client', 'Messages', 'Until', 'State', ''],
-          (b) =>
-            `<tr><td class="small">${esc(when(b.time))}</td><td class="mono">${esc(b.ip)}</td><td>${esc(b.hits)}</td><td class="small">${esc(when(b.until))}</td><td>${state_(b)}</td><td>${b.active ? `<button class="btn sm" data-mf-unban="${esc(b.ip)}">Unban</button>` : ''}</td></tr>`,
-          'No bans.',
-        ),
+        'No mail domains.',
+      ),
+  );
+  each(content, 'mf-edit', (dom) => {
+    const d = data.items.find((x) => x.domain === dom);
+    ui.openModal(
+      `Spam settings for ${dom}`,
+      'Empty fields use the server default.',
+      mfPolicyFields(ui, d.policy || {}, data.default, 'Default'),
+      async (v) => {
+        await ui.api(`/api/mailfilter/domains/${encodeURIComponent(dom)}`, { method: 'PUT', ...j(mfPolicy(v)) });
+        ui.toast('Saved');
+        ui.renderPage();
+      },
     );
-    each(content, 'mf-unban', async (ip) => {
-      if (!confirm(`Lift the ban on ${ip}?`)) return;
-      await ui.api('/api/mailfilter/bans/unban', { method: 'POST', ...j({ ip }) });
-      ui.toast('Ban lifted');
-      ui.renderPage();
-    });
-    return;
-  }
+  });
+  each(content, 'mf-reset', async (dom) => {
+    if (!confirm(`Use the server default for ${dom}? Its own settings and lists are removed.`)) return;
+    await ui.api(`/api/mailfilter/domains/${encodeURIComponent(dom)}`, { method: 'PUT', ...j({}) });
+    ui.toast('Saved');
+    ui.renderPage();
+  });
+  return;
+}
 
-  // Server settings (admin)
+// Tab: firewall bans (administrators)
+async function mfBans(ui, ctx) {
+  const { esc, content, body } = ctx;
+  const data = await ui.api('/api/mailfilter/bans');
+  const state_ = (b) =>
+    b.error
+      ? `<span class="badge danger">failed</span> <span class="small muted">${esc(b.error)}</span>`
+      : b.active
+        ? '<span class="badge warn">active</span>'
+        : '<span class="badge">ended</span>';
+  body.innerHTML = card(
+    'Firewall bans',
+    `<p class="small muted">Clients banned for sending spam (Server settings › Protection). Firewall: ${esc(data.backend)}. Bans lift by themselves.</p>` +
+      rows(
+        ui,
+        data.items,
+        ['Time', 'Client', 'Messages', 'Until', 'State', ''],
+        (b) =>
+          `<tr><td class="small">${esc(when(b.time))}</td><td class="mono">${esc(b.ip)}</td><td>${esc(b.hits)}</td><td class="small">${esc(when(b.until))}</td><td>${state_(b)}</td><td>${b.active ? `<button class="btn sm" data-mf-unban="${esc(b.ip)}">Unban</button>` : ''}</td></tr>`,
+        'No bans.',
+      ),
+  );
+  each(content, 'mf-unban', async (ip) => {
+    if (!confirm(`Lift the ban on ${ip}?`)) return;
+    await ui.api('/api/mailfilter/bans/unban', { method: 'POST', ...j({ ip }) });
+    ui.toast('Ban lifted');
+    ui.renderPage();
+  });
+  return;
+}
+
+// Server settings (admin)
+async function mfSettings(ui, ctx) {
+  const { cfg, body } = ctx;
   const c = cfg.config;
   const fixed = {
     spamScan: true,
@@ -3421,6 +3436,20 @@ async function mailFilter(content, ui) {
     ui.toast(`Digests sent: ${r.sent}`);
   });
 }
+
+// One function per tab of the mail filtering page. mailFilter draws the frame around them.
+const MF_TABS = {
+  stats: mfStats,
+  delivery: mfDelivery,
+  snapshots: mfSnapshots,
+  sarules: mfSARules,
+  health: mfHealth,
+  messages: mfMessages,
+  quarantine: mfQuarantine,
+  domains: mfDomains,
+  bans: mfBans,
+  settings: mfSettings,
+};
 
 // ---- Admin: isolation (live usage per account, limits and server-wide isolation) ----------
 let isolationTimer = 0;
