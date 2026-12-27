@@ -363,13 +363,37 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 	skipped = append(skipped, more...)
 	mailboxes, more := cpMailboxes(source, domains)
 	skipped = append(skipped, more...)
-	forwarders, catchall, more := cpForwarders(source, domains, home, mailboxes)
+	var accountBox map[string]any
+	if otonoAccount == "" {
+		accountBox, more = cpAccountMailbox(source, username, home, domain, domains, mailboxes)
+		skipped = append(skipped, more...)
+		if accountBox != nil {
+			mailboxes = append(mailboxes, accountBox)
+		}
+	}
+	forwarders, catchall, more := cpForwarders(source, domains, home, mailboxes, cpAccountName(source, username), str(accountBox, "email"))
 	skipped = append(skipped, more...)
 	if labelProblem != "" {
 		skipped = append(skipped, labelProblem)
 	}
 	phpMoved, phpProblems := cpMovePHPDirectives(username, home)
 	skipped = append(skipped, phpProblems...)
+	phpFolders := map[string][]string{} // domain: folders outside its document root its PHP needs
+	if otonoAccount == "" {
+		roots := map[string]string{domain: home + "/public_html"}
+		for _, site := range sites {
+			if str(site, "type") != "alias" {
+				roots[str(site, "domain")] = str(site, "documentRoot")
+			}
+		}
+		for name, root := range roots {
+			folders, more := cpPHPFolders(username, home, name, root)
+			skipped = append(skipped, more...)
+			if len(folders) > 0 {
+				phpFolders[name] = folders
+			}
+		}
+	}
 	var ftpLogins, autoresponders []map[string]any
 	oldFTPHome := ""
 	if otonoAccount == "" { // cPanel's logins, autoresponders and password: not in the panel's own backups
@@ -380,7 +404,7 @@ func migrationRestore(payload map[string]any) (map[string]any, error) {
 		skipped = append(skipped, cpNotImported()...)
 	}
 	return map[string]any{"username": username, "home": home, "domain": domain, "restored": true, "databases": databases, "databaseUsers": databaseUsers, "extraDatabaseUsers": extraDatabaseUsers, "skippedDatabases": skippedDatabases, "replacedDatabases": replacedDatabases, "databaseNote": databaseNote,
-		"sites": sites, "mainPhpVersion": mainPHP, "phpDirectivesMoved": phpMoved, "certificates": certificates, "mailboxes": mailboxes, "forwarders": forwarders, "ftpLogins": ftpLogins, "oldHome": oldFTPHome, "autoresponders": autoresponders, "catchall": catchall, "contactEmail": cpContactEmail(source, username), "dnsRecords": zoneRecords, "serverIP": cpServerIP(source, username), "skipped": skipped}, nil
+		"sites": sites, "mainPhpVersion": mainPHP, "phpDirectivesMoved": phpMoved, "phpFolders": phpFolders, "accountMailbox": str(accountBox, "email"), "certificates": certificates, "mailboxes": mailboxes, "forwarders": forwarders, "ftpLogins": ftpLogins, "oldHome": oldFTPHome, "autoresponders": autoresponders, "catchall": catchall, "contactEmail": cpContactEmail(source, username), "dnsRecords": zoneRecords, "serverIP": cpServerIP(source, username), "skipped": skipped}, nil
 }
 
 // archiveAccountFolder finds the one folder of an unpacked archive that holds the account.

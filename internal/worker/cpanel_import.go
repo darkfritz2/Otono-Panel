@@ -4,6 +4,9 @@ package worker
 
 import (
 	"cmp"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -50,6 +53,45 @@ func btoi(b bool) int {
 	return 0
 }
 
+// allowPHPFolders adds folders to a site's open_basedir (site_php_settings, api/php_site.go). A site that has
+// a choice of its own there keeps it.
+func (w *Worker) allowPHPFolders(accountID, siteID int64, domain string, folders []string) error {
+	features, err := w.Store.EffectiveFeatures(accountID)
+	if err != nil {
+		return err
+	}
+	if !features["php_selectors"] { // the setting is stored, but not applied (phpSelectorPayload)
+		return errors.New("the account has no PHP selector: turn the feature on and allow the folder in the site's PHP settings")
+	}
+	var raw string
+	if err := w.Store.DB.QueryRow("SELECT settings FROM site_php_settings WHERE site_id=?", siteID).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	settings := map[string]any{}
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+			return err
+		}
+	}
+	if had, _ := settings["open_basedir"].(string); had != "" {
+		allowed := strings.Split(had, ":")
+		if slices.ContainsFunc(folders, func(f string) bool { return !slices.Contains(allowed, f) }) {
+			return errors.New("the site has an open_basedir of its own: add the folder there")
+		}
+		return nil
+	}
+	settings["open_basedir"] = strings.Join(folders, ":")
+	text, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	if _, err = w.Store.DB.Exec("INSERT INTO site_php_settings(site_id,settings,extensions) VALUES (?,?,?) ON DUPLICATE KEY UPDATE settings=VALUES(settings)", siteID, text, store.PHPExtChoicesJSON(nil, nil)); err != nil {
+		return err
+	}
+	_ = w.Store.Audit(0, "system", "php.site_settings", "site", strconv.FormatInt(siteID, 10), map[string]any{"domain": domain, "open_basedir": folders})
+	return nil
+}
+
 func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain string, result map[string]any) []string {
 	notImported := []string{}
 	for _, item := range anyList(result["skipped"]) {
@@ -90,6 +132,27 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 				_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('site.apply','queued',?)`, fmt.Sprintf(`{"siteId":%d}`, mainSiteID))
 			}
 		}
+	}
+	// Folders outside a document root that a site's PHP needs (agent cpPHPFolders), stored before its site.apply.
+	phpFolders, _ := result["phpFolders"].(map[string]any)
+	foldersDone := map[string]bool{}
+	allowFolders := func(siteID int64, domain string) bool {
+		foldersDone[domain] = true
+		folders := []string{}
+		for _, folder := range anyList(phpFolders[domain]) {
+			folders = append(folders, fmt.Sprint(folder))
+		}
+		if len(folders) == 0 {
+			return false
+		}
+		err := w.allowPHPFolders(accountID, siteID, domain, folders)
+		if err != nil {
+			notImported = append(notImported, "access of "+domain+"'s PHP to "+strings.Join(folders, ", ")+" ("+err.Error()+")")
+		}
+		return err == nil
+	}
+	if mainSiteID != 0 && allowFolders(mainSiteID, mainDomain) {
+		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('site.apply','queued',?)`, fmt.Sprintf(`{"siteId":%d}`, mainSiteID))
 	}
 	// Aliases last: each needs its parent site, which may be one of the others.
 	list := anyList(result["sites"])
@@ -146,6 +209,7 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 		}
 		id, _ := res.LastInsertId()
 		domains = append(domains, domain)
+		allowFolders(id, domain)
 		if status == "suspended" {
 			continue
 		}
@@ -154,6 +218,13 @@ func (w *Worker) importCPanelParts(endpoint string, accountID int64, mainDomain 
 			notImported = append(notImported, "suspension of "+domain+" (the site was suspended and is active again: suspend it again if needed)")
 		}
 		_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('site.apply','queued',?)`, fmt.Sprintf(`{"siteId":%d}`, id))
+	}
+	// Sites the account had before a restore over it.
+	for domain := range phpFolders {
+		var id int64
+		if !foldersDone[domain] && w.Store.DB.QueryRow("SELECT id FROM sites WHERE account_id=? AND domain=?", accountID, domain).Scan(&id) == nil && allowFolders(id, domain) {
+			_, _ = w.Store.DB.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('site.apply','queued',?)`, fmt.Sprintf(`{"siteId":%d}`, id))
+		}
 	}
 	// Only domains this import gave the account (the main one and the sites inserted above):
 	// a certificate or catch-all in the archive for another account's domain is dropped.

@@ -438,6 +438,9 @@ func (w *Worker) migrationRestore(j *job, remote map[string]any) {
 		}
 		message += "; php_flag/php_value moved from .htaccess to .user.ini in: " + strings.Join(names, ", ")
 	}
+	if box, _ := result["accountMailbox"].(string); box != "" {
+		message += "; the cPanel account's own mail goes to " + box + " (a mailbox that was here keeps its password)"
+	}
 	if replaced := anyList(result["replacedDatabases"]); len(replaced) > 0 {
 		message += fmt.Sprintf("; %d databases replaced", len(replaced))
 	}

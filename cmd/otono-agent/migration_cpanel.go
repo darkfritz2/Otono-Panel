@@ -541,13 +541,16 @@ func cpMailboxes(source string, domains []string) (boxes []map[string]any, skipp
 // cpForwarders reads va/<domain>: "local@domain: destination, destination", as cPanel writes it (the
 // short "local: destination" is read too). Plain addresses are
 // imported, and a pipe to a script in the old home's bin/ becomes a pipe forwarder to the
-// same script under home (mail_pipe.go: pipes run from ~/bin only). Other pipes, files and
-// the default-account target are named. ":fail:" and ":blackhole:" lines are cPanel's way
+// same script under home (mail_pipe.go: pipes run from ~/bin only). Other pipes and files
+// are named. ":fail:" and ":blackhole:" lines are cPanel's way
 // of refusing an address, which the panel does anyway.
 //
 // On cPanel an address that is a mailbox too keeps its copy. Postfix sends the mail to the forwarder
 // only, so such an address (in mailboxes) becomes a destination of its own forwarder.
-func cpForwarders(source string, domains []string, home string, mailboxes []map[string]any) (forwarders []map[string]any, catchall map[string]string, skipped []string) {
+//
+// A destination that is just the old account's name is the account's own mailbox: accountBox, the address it
+// got here (cpAccountMailbox).
+func cpForwarders(source string, domains []string, home string, mailboxes []map[string]any, account, accountBox string) (forwarders []map[string]any, catchall map[string]string, skipped []string) {
 	catchall = map[string]string{}
 	isBox := map[string]bool{}
 	for _, box := range mailboxes {
@@ -587,6 +590,9 @@ func cpForwarders(source string, domains []string, home string, mailboxes []map[
 					continue
 				}
 				dest = strings.ToLower(dest)
+				if dest == account && accountBox != "" {
+					dest = accountBox
+				}
 				if dest == address { // its own mailbox, added below
 					continue
 				}

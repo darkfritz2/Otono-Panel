@@ -104,7 +104,7 @@ func TestCPanelParts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "va", "example.ro"), []byte(va), 0600); err != nil {
 		t.Fatal(err)
 	}
-	fwd, catchall, skippedFwd := cpForwarders(dir, []string{"example.ro"}, "/home/acct", nil)
+	fwd, catchall, skippedFwd := cpForwarders(dir, []string{"example.ro"}, "/home/acct", nil, "acct", "")
 	if len(fwd) != 1 || fwd[0]["source"] != "info@example.ro" || fwd[0]["destination"] != "a@b.ro" || len(catchall) != 0 || len(skippedFwd) < 2 {
 		t.Fatalf("forwarders %v %v %v", fwd, catchall, skippedFwd)
 	}
@@ -128,7 +128,7 @@ func TestCPanelFullForwarders(t *testing.T) {
 		t.Fatal(err)
 	}
 	boxes := []map[string]any{{"email": "box@example.ro"}, {"email": "self@example.ro"}, {"email": "boxpipe@example.ro"}}
-	fwd, catchall, skipped := cpForwarders(dir, []string{"example.ro"}, "/home/acct", boxes)
+	fwd, catchall, skipped := cpForwarders(dir, []string{"example.ro"}, "/home/acct", boxes, "acct", "")
 	got := []string{}
 	for _, f := range fwd {
 		got = append(got, str(f, "source")+" "+str(f, "destination"))
@@ -139,6 +139,24 @@ func TestCPanelFullForwarders(t *testing.T) {
 	}
 	if all := strings.Join(skipped, "\n"); len(skipped) != 5 || !strings.Contains(all, "boxpipe@example.ro to a pipe") || !strings.Contains(all, "x@other.ro@example.ro (invalid name)") || !strings.Contains(all, "many@example.ro (too many") {
 		t.Errorf("skipped %q", skipped)
+	}
+}
+
+// The old account's name as a destination is its own mailbox here.
+func TestCPanelForwarderToAccount(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "va"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "va", "example.ro"), []byte("info@example.ro: joe, a@b.ro\n*: joe\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fwd, catchall, skipped := cpForwarders(dir, []string{"example.ro"}, "/home/new", nil, "joe", "joe@example.ro")
+	if len(fwd) != 1 || str(fwd[0], "destination") != "joe@example.ro,a@b.ro" || catchall["example.ro"] != "joe@example.ro" || len(skipped) != 0 {
+		t.Errorf("%v %v %q", fwd, catchall, skipped)
+	}
+	if !cpNamesAccount(dir, "joe", []string{"example.ro"}) || cpNamesAccount(dir, "jo", []string{"example.ro"}) {
+		t.Error("cpNamesAccount")
 	}
 }
 
