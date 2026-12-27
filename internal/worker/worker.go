@@ -1,6 +1,7 @@
 // Package worker runs the job queue. The API inserts rows into the jobs table; the
-// worker takes them one at a time, asks the node agent to do the work, and records
-// the result. A few long customer jobs run beside the queue in background slots.
+// worker takes them in order, asks the node agent to do the work, and records the result.
+// Short jobs about one account run one at a time on each server, beside those of the other servers
+// (lanes, queue.go); a few long customer jobs run beside the queue in background slots.
 package worker
 
 import (
@@ -45,7 +46,7 @@ var updateHandedOff atomic.Bool
 // must get too; Start queues site.apply for every live site once per level.
 const webConfigLevel = "9" // 3: OpenLiteSpeed proxy secret; 4: web stack (Listen lines in 00-otono-stack.conf); 5: NGINX redirects and WordPress in a subfolder; 6: www. names; 7: ModSecurity on OpenLiteSpeed, apps through Apache behind NGINX; 8: FollowSymLinks in .htaccess; 9: ModSecurity on the front page of an app, idle lsphp workers
 
-// background runs fn off the job loop. processOne only picks a long job when a slot is
+// background runs fn off the job loop. nextJobQuery only picks a long job when a slot is
 // free (and only this loop takes slots), so the inline fallback is a safety net. A panic
 // in fn fails the job through finish.
 func (w *Worker) background(finish func(status, message string), fn func()) {
@@ -107,8 +108,9 @@ func (w *Worker) requeueInterrupted() {
 }
 
 // Start cleans up after a restart, queues the one-time catch-up jobs, and starts the
-// job loop. The loop takes one job every 2 seconds and polls account moves every 15.
-// Both run on one goroutine, so a slow job delays the jobs behind it.
+// job loop. The loop looks for jobs every 2 seconds and when a server is done with its short job, and polls
+// account moves every 15 seconds. A slow job delays the jobs of its server behind it, or every
+// job when it is one that runs alone (startNext).
 func (w *Worker) Start(ctx context.Context) {
 	w.requeueInterrupted()
 	// No other job survives a restart: report it instead of leaving it running, where it would
@@ -180,21 +182,47 @@ func (w *Worker) Start(ctx context.Context) {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		var lastMovePoll, lastHeldMail time.Time
+		lastMoveLook := time.Now()
+		running := newLanes()
+		start := func() {
+			for {
+				more, err := w.startNext(running)
+				if err != nil {
+					log.Printf("job worker: %v", err)
+				}
+				if !more {
+					return
+				}
+			}
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-running.freed:
+				start()
 			case <-ticker.C:
-				if err := w.processOne(); err != nil {
-					log.Printf("job worker: %v", err)
-				}
+				start()
 				if time.Since(lastMovePoll) >= 15*time.Second {
 					lastMovePoll = time.Now()
-					w.pollMoves()
+					var moves int
+					if err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM jobs WHERE type='account.move' AND status='running'").Scan(&moves); err != nil || moves > 0 {
+						// A move that ends changes the paths that a job of the account reads. One slow server must
+						// not hold the others up at every look, only when none could be had for a while.
+						if len(running.servers()) == 0 || time.Since(lastMoveLook) > 2*time.Minute {
+							running.jobs.Wait()
+							lastMoveLook = time.Now()
+							w.pollMoves()
+						}
+					} else {
+						lastMoveLook = time.Now()
+					}
+					running.turn.Lock() // these write to jobs as well
 					w.reapStuck()
 					w.queueDriftCheck()
 					w.pruneJobLogs()
 					w.pruneSiteLogs()
+					running.turn.Unlock()
 					if time.Since(lastHeldMail) >= time.Minute && w.copyReturned() {
 						lastHeldMail = time.Time{} // forwardHeldMail closes it, now
 					}

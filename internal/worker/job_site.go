@@ -44,7 +44,7 @@ func (w *Worker) jobSiteApply(j *job) {
 	end := func(j *job, endpoint string, err error) { ended[j] = true; w.endSiteApply(j, endpoint, err) }
 	defer func() {
 		if r := recover(); r != nil {
-			for _, other := range jobs[1:] { // processOne fails only j
+			for _, other := range jobs[1:] { // run fails only j
 				if !ended[other] {
 					other.fail("internal error")
 				}

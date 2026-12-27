@@ -8,13 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
+	"sync"
 	"time"
 
 	"otonopanel/v3/internal/agent"
 	"otonopanel/v3/internal/security"
 )
 
-// longJobTypesSQL are the job types that take a long-job slot (processOne).
+// longJobTypesSQL are the job types that take a long-job slot (background).
 const longJobTypesSQL = `'wordpress.install','wordpress.extension','wordpress.update','wordpress.staging','wordpress.push','wordpress.lscache','lscache.purge','catalog.install','container.deploy','container.install','panel.setup','server.hosting','node.webmail','software.module','mail.scanners','web.stack','migration.transfer','migration.restore','account.convert','mail.import','backup.create','backup.fetch','backup.restore','backup.upload','mail.home.move','panel.backup.upload','account.transfer','account.transfer.undo','account.transfer.clean','database.move'`
 
 // importBlocksSQL are the jobs of an account that wait for its running mailbox import. The import
@@ -53,6 +55,101 @@ func JobServerSQL(col string) string {
 		(SELECT node_id FROM migrations WHERE id=` + v("migrationId") + `))`
 }
 
+// laneJobTypesSQL are the short jobs that run beside those of other servers: each is about one account and
+// calls only that account's server. Every other type runs alone. A type that starts background
+// (longJobTypesSQL) must not be added.
+const laneJobTypesSQL = `'account.provision','mail.domain','mail.auth','mail.mailbox','mail.forwarder','dns.apply','site.apply','ssl.issue','ssl.install'`
+
+// laneSQL is the server whose lane a job runs in, or 0 for one that runs alone: another type, no server, or a
+// zone or site that is on another server than its account. q is the job's table name.
+func laneSQL(q string) string {
+	server, on := JobServerSQL(q+".payload"), func(table, key string) string {
+		return "(SELECT node_id FROM " + table + " WHERE id=JSON_VALUE(" + q + ".payload,'$." + key + "'))"
+	}
+	return `IF(` + q + `.type IN (` + laneJobTypesSQL + `),COALESCE((SELECT IF(COALESCE(` + on("dns_zones", "zoneId") + `,l.id)=l.id AND COALESCE(` + on("sites", "siteId") + `,l.id)=l.id,l.id,0)
+		FROM nodes l WHERE l.id=` + server + `),0),0)`
+}
+
+// lanes are the short jobs that run now: at most one on each server.
+type lanes struct {
+	// turn is held by a lane's job except while it waits for a server (agent.Client.Waiting). What the
+	// jobs do in the panel and its database so stays one at a time: two INSERT ... SELECT on jobs at once can
+	// deadlock, and the one that MariaDB ends would be lost.
+	turn  sync.Mutex
+	mu    sync.Mutex
+	busy  map[int64]bool
+	jobs  sync.WaitGroup
+	freed chan struct{} // a lane is free again: look at the queue at once
+}
+
+func newLanes() *lanes { return &lanes{busy: map[int64]bool{}, freed: make(chan struct{}, 1)} }
+
+func (l *lanes) servers() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ids := []string{}
+	for id := range l.busy {
+		ids = append(ids, fmt.Sprint(id))
+	}
+	return ids
+}
+
+// startNext starts the next job and reports whether another may start right away. A job of a server's lane runs
+// beside those of the other servers. Any other job waits until every lane is free, no job behind it
+// starts meanwhile, and it runs here, alone.
+func (w *Worker) startNext(l *lanes) (more bool, err error) {
+	l.turn.Lock()
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			l.turn.Unlock()
+		}
+	}()
+	busy := l.servers()
+	if len(busy) > 0 { // every server has its job: spare the database a look through the whole queue
+		var servers int
+		if err := w.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes WHERE role<>'dns'").Scan(&servers); err != nil || len(busy) >= servers {
+			return false, err
+		}
+	}
+	j, err := w.nextJob(busy...)
+	if err != nil || j == nil {
+		return false, err
+	}
+	var server int64
+	if err := w.Store.DB.QueryRow("SELECT "+laneSQL("q")+" FROM jobs q WHERE id=?", j.id).Scan(&server); err != nil {
+		return false, err
+	}
+	if server == 0 {
+		if len(busy) > 0 {
+			return false, nil
+		}
+		return false, w.run(j, nil)
+	}
+	l.mu.Lock()
+	l.busy[server] = true
+	l.mu.Unlock()
+	l.jobs.Add(1)
+	handedOver = true // the job has the turn at once: it is marked running before the next one is chosen
+	go func() {
+		defer l.jobs.Done()
+		err := w.run(j, l)
+		l.turn.Unlock()
+		if err != nil {
+			log.Printf("job worker: %v", err)
+			time.Sleep(2 * time.Second) // the database: the lane stays taken, or the same job starts again at once
+		}
+		l.mu.Lock()
+		delete(l.busy, server)
+		l.mu.Unlock()
+		select {
+		case l.freed <- struct{}{}:
+		default:
+		}
+	}()
+	return true, nil
+}
+
 // noteServer keeps the server a starting job runs on, for the Jobs page. The job runs without it too.
 func (w *Worker) noteServer(id int64) {
 	var node sql.NullInt64
@@ -65,8 +162,8 @@ func (w *Worker) noteServer(id int64) {
 	}
 }
 
-// nextJobQuery selects the oldest job that may start now.
-func (w *Worker) nextJobQuery() (string, error) {
+// nextJobQuery selects the oldest job that may start now, without those that wait for a busy lane.
+func (w *Worker) nextJobQuery(busy ...string) (string, error) {
 	// One account, one job at a time: a job waits while a background job of the same account
 	// runs (a terminate must not delete a home a WordPress install is writing to). Jobs of
 	// other accounts move on meanwhile. account.move runs for hours and is not counted.
@@ -109,6 +206,10 @@ func (w *Worker) nextJobQuery() (string, error) {
 		}
 		slotsBusy = slotsBusy || update > 0
 	}
+	if len(busy) > 0 {
+		// First, in an IF: the checks above compare a job with every older one, seconds for thousands of jobs that wait.
+		sameAccountRunning = `IF(` + laneSQL("q") + ` IN (` + strings.Join(busy, ",") + `),0,` + sameAccountRunning + `)`
+	}
 	query := `SELECT id,type,payload FROM jobs q WHERE status='queued' AND ` + sameAccountRunning + ` ORDER BY id LIMIT 1`
 	if slotsBusy {
 		// Every slot is busy (or kept for the update): long customer jobs wait, the rest of the queue keeps moving.
@@ -120,24 +221,27 @@ func (w *Worker) nextJobQuery() (string, error) {
 	return query, nil
 }
 
-// processOne takes the next job, marks it running, and runs its handler (jobHandlers).
-// A returned error means the queue itself failed (database trouble), not the job.
-func (w *Worker) processOne() error {
+// nextJob returns the job to start next, or nil. busy are the servers whose lanes are taken.
+func (w *Worker) nextJob(busy ...string) (*job, error) {
 	if updateHandedOff.Load() {
-		return nil
+		return nil, nil
 	}
-	query, err := w.nextJobQuery()
+	query, err := w.nextJobQuery(busy...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	j := &job{}
-	err = w.Store.DB.QueryRow(query).Scan(&j.id, &j.kind, &j.raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+	if err := w.Store.DB.QueryRow(query).Scan(&j.id, &j.kind, &j.raw); errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
-	if err != nil {
-		return err
-	}
+	return j, nil
+}
+
+// run marks a job running, and runs its handler (jobHandlers). l is set for a job of a server's lane.
+// A returned error means the queue itself failed (database trouble), not the job.
+func (w *Worker) run(j *job, l *lanes) error {
 	// Claim the job. The status check makes a second claim of the same row change nothing.
 	res, err := w.Store.DB.Exec(`UPDATE jobs SET status='running', started_at=UTC_TIMESTAMP(3), attempts=attempts+1 WHERE id=? AND status='queued'`, j.id)
 	if err != nil {
@@ -153,6 +257,9 @@ func (w *Worker) processOne() error {
 	// From here the agent calls of this job carry its id, and their progress lines land in
 	// its log (agent jobs.go).
 	w = &Worker{Store: w.Store, RestoreNew: w.RestoreNew, FeaturesChanged: w.FeaturesChanged, RestoreSettings: w.RestoreSettings, RestoreZone: w.RestoreZone, Agent: agent.Client{Job: j.id, Progress: j.log.agentLines, Active: func(_ string, idle time.Duration) { jobActive(j.id, idle) }}}
+	if l != nil {
+		w.Agent.Waiting = func() func() { l.turn.Unlock(); return l.turn.Lock }
+	}
 	j.worker = w
 	jobActive(j.id, 0)
 	// A panic in a handler fails this job instead of stopping otonod.

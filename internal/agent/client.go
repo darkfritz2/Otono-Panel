@@ -33,6 +33,9 @@ type Client struct {
 	// Patient lets a long operation run past LongOpIdle while its copies move data. Only for a job
 	// that runs beside the job loop: one that runs on it holds up every other job.
 	Patient bool
+	// Waiting, when set, runs before a call, and what it returns after it: a job that shares the panel with
+	// jobs of other servers lets them go on meanwhile (worker lanes).
+	Waiting func() (done func())
 }
 
 // Credentials are the per-node mTLS material stored in the nodes table.
@@ -233,6 +236,9 @@ func activeDeadline(started, active time.Time) time.Time {
 // call fails with a timeout while the agent may still be working.
 // Call repeats dialAgent's connection code.
 func (c Client) Call(endpoint, op string, payload map[string]any) (map[string]any, error) {
+	if c.Waiting != nil {
+		defer c.Waiting()()
+	}
 	if c.Job <= 0 || c.Progress == nil || op == "job.progress" {
 		return call(endpoint, op, payload, nil)
 	}
