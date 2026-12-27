@@ -87,7 +87,8 @@ func TestJobProgress(t *testing.T) {
 	}
 }
 
-// Installs OTONO_DNF_TEST, a package with a setuid or setgid file that is not installed yet. Run it
+// Installs OTONO_DNF_TEST, a package with a setuid file of root that is not installed yet ("at"; not
+// "screen", which any install leaves without its setgid bit). Run it
 // in the agent's sandbox: systemd-run --pipe --wait -p RestrictSUIDSGID=true --setenv=OTONO_DNF_TEST=...
 // and the test binary in /usr/local/bin, where systemd may start it.
 func TestDnfOutsideSandbox(t *testing.T) {

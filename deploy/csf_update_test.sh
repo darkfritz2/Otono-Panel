@@ -30,6 +30,7 @@ S
 chmod 755 /mnt/systemctl
 mount --bind /mnt/systemctl /usr/bin/systemctl
 echo csf > /etc/otono/firewall
+rm -f /etc/csf/csf.disable # firewalld may be the one in use here
 mkdir /mnt/release
 tar -xzf "$tgz" -C /mnt/release --no-same-owner
 cp "$bin" /mnt/agent.test
