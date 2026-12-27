@@ -78,11 +78,14 @@ administrator turns it on; it is not bundled.
 
 ## Install
 
-Run the installer as root:
+On a fresh AlmaLinux 10 server, as root:
 
 ```bash
-sudo deploy/install.sh
+curl -fsSL https://raw.githubusercontent.com/darkfritz2/otonopanel/main/deploy/get.sh | bash
 ```
+
+It installs the newest signed release. From a copy of this source, `sudo deploy/install.sh` builds the
+panel on the server instead.
 
 Then sign in with the address and password it prints: a setup wizard asks what this server is for,
 where DNS runs and how it is called, and installs the rest. `--all` or `--panel-only` with the other
