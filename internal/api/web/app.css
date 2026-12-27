@@ -731,7 +731,8 @@ html .content.server-strip select {
 .side-tabs > nav {
   flex: 0 0 190px;
 }
-.side-tabs > nav > select {
+.side-tabs > nav > select,
+.side-links {
   display: none;
 }
 .side-group {
@@ -779,6 +780,9 @@ html .content.server-strip select {
     display: block;
     flex: 0 1 280px;
     width: auto;
+  }
+  .side-links {
+    display: flex;
   }
   .side-group {
     display: none;

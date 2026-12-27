@@ -2284,13 +2284,19 @@ async function mailFilter(content, ui) {
     k.startsWith('/')
       ? `<a class="tab" href="${k}"><span>${esc(l)}</span> <span aria-hidden="true">↗</span></a>`
       : `<button class="tab" ${k === tab ? 'aria-current="page"' : ''} data-mf-tab="${k}">${esc(l)}</button>`;
-  // The comment keeps the arrow out of the text that is translated.
-  const option = ([k, l]) =>
-    `<option value="${k}" ${k === tab ? 'selected' : ''}>${esc(l)}${k.startsWith('/') ? '<!-- --> ↗' : ''}</option>`;
+  // The narrow window's list. The links stay out of it: arrow keys in a closed list choose at once,
+  // so stepping past a link would leave the page.
+  const link = ([k]) => k.startsWith('/');
+  const options = (list) =>
+    list
+      .filter((e) => !link(e))
+      .map(([k, l]) => `<option value="${k}" ${k === tab ? 'selected' : ''}>${esc(l)}</option>`)
+      .join('');
   const badge = `<p><span class="badge ${problem ? 'warn' : 'ok'}">${problem || 'filtering is on'}</span></p>`;
   content.innerHTML += admin
     ? `<div class="side-tabs"><nav aria-label="Mail filtering">
-        <select id="mf-pick" aria-label="Mail filtering">${groups.map(([title, list]) => (title ? `<optgroup label="${esc(title)}">${list.map(option).join('')}</optgroup>` : list.map(option).join(''))).join('')}</select>
+        <select id="mf-pick" aria-label="Mail filtering">${groups.map(([title, list]) => (title ? `<optgroup label="${esc(title)}">${options(list)}</optgroup>` : options(list))).join('')}</select>
+        <div class="side-links">${tabs.filter(link).map(entry).join('')}</div>
         ${groups.map(([title, list]) => `<div class="side-group" ${title ? `role="group" aria-label="${esc(title)}"` : ''}>${title ? `<div class="side-title" aria-hidden="true">${esc(title)}</div>` : ''}${list.map(entry).join('')}</div>`).join('')}
         ${badge}</nav><div id="mf-body"></div></div>`
     : `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab" role="tab" aria-selected="${k === tab}" data-mf-tab="${k}">${esc(l)}</button>`).join('')}</div><div id="mf-body"></div>`;
@@ -2298,9 +2304,8 @@ async function mailFilter(content, ui) {
   const pick = document.getElementById('mf-pick');
   if (pick) {
     pick.onchange = () => {
-      const k = pick.value;
-      state.mfPicked = !k.startsWith('/');
-      content.querySelector(k.startsWith('/') ? `.side-tabs a[href="${k}"]` : `[data-mf-tab="${k}"]`).click();
+      state.mfPicked = true;
+      content.querySelector(`[data-mf-tab="${pick.value}"]`).click();
     };
     if (state.mfPicked) pick.focus(); // the redraw took the focus away
     state.mfPicked = false;
