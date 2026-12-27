@@ -3,7 +3,7 @@
 // is drawn, so no page needs a lookup of its own, and a text without a translation stays English.
 // A text with values in it is one entry with a {name} for each: "Delete {name}?" (docs/TRANSLATIONS.md).
 
-const ATTRS = ['placeholder', 'title', 'aria-label'];
+const ATTRS = ['placeholder', 'title', 'aria-label', 'label'];
 // Names, files and other data are never translated, even when they read like a label.
 const DATA = 'code, pre, textarea, script, style, svg, .mono, .CodeMirror, .xterm, [data-no-i18n]';
 // A table cell holds data, except its buttons, links styled as buttons, status pills, the line of an

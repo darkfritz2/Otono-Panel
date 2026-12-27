@@ -2208,8 +2208,8 @@ function mfPolicyFields(ui, p, eff, inherit) {
 }
 
 // mailFilter: one page with tabs. The tabs go into content; the chosen one then fills #mf-body and
-// returns. Accounts see their own domains and a tab bar. Administrators get the side menu they know
-// from MailScanner's front ends; Service, Lists and Config are in mailscanner.js.
+// returns. Accounts see their own domains and a tab bar. Administrators get a side menu in
+// groups, a list on a narrow window; Service, the lists and MailScanner.conf are in mailscanner.js.
 //
 // Most strings on this page come from mail that strangers sent (senders, subjects, headers) or from
 // DNS answers. Each one is escaped, or shown as plain text through pre().
@@ -2218,33 +2218,55 @@ async function mailFilter(content, ui) {
   const admin = state.user.role === 'admin';
   const cfg = admin ? await ui.api('/api/mailfilter/config') : null;
   const off = admin && cfg.on === false; // MailScanner and Mail filtering are one switch
-  const tabs = [
-    ...(admin
-      ? [
-          ['stats', 'Dashboard'],
-          ['settings', 'Server settings'],
-          ['lists', 'Lists'],
-          ['messages', 'Messages'],
-          ['domains', 'Rules per domain'],
-          ['sarules', 'SpamAssassin rules'],
-          ['service', 'Service'],
-          ['health', 'Health and tests'],
-          ['/mailtracking', 'Logs'],
-          ['/mailqueue', 'Queues'],
-          ['quarantine', 'Quarantine'],
-          ['bans', 'Bans'],
-          ['delivery', 'Delivery and DNS'],
-          ['config', 'Config'],
-          ['snapshots', 'Snapshots'],
-        ]
-      : [
-          ['stats', 'Statistics'],
-          ['messages', 'Messages'],
-          ['quarantine', 'Quarantine'],
-          ['domains', 'Domain settings'],
-          ['delivery', 'Delivery and DNS'],
-        ]),
-  ].filter(([k]) => !off || ['service', 'config'].includes(k));
+  // The administrator's menu in groups. A key that starts with / is another page.
+  const groups = [
+    ['', [['stats', 'Dashboard']]],
+    [
+      'Mail',
+      [
+        ['messages', 'Messages'],
+        ['quarantine', 'Quarantine'],
+        ['/mailqueue', 'Mail queues'],
+        ['/mailtracking', 'Delivery tracking'],
+      ],
+    ],
+    [
+      'Rules',
+      [
+        ['settings', 'Server settings'],
+        ['domains', 'Rules per domain'],
+        ['lists', 'Allow and block lists'],
+        ['sarules', 'SpamAssassin rules'],
+        ['bans', 'Bans'],
+      ],
+    ],
+    [
+      'Checks',
+      [
+        ['health', 'Health and tests'],
+        ['delivery', 'Delivery and DNS'],
+      ],
+    ],
+    [
+      'System',
+      [
+        ['service', 'Service'],
+        ['config', 'MailScanner.conf'],
+        ['snapshots', 'Snapshots'],
+      ],
+    ],
+  ]
+    .map(([title, list]) => [title, list.filter(([k]) => !off || ['service', 'config'].includes(k))])
+    .filter(([, list]) => list.length);
+  const tabs = admin
+    ? groups.flatMap(([, list]) => list)
+    : [
+        ['stats', 'Statistics'],
+        ['messages', 'Messages'],
+        ['quarantine', 'Quarantine'],
+        ['domains', 'Domain settings'],
+        ['delivery', 'Delivery and DNS'],
+      ];
   if (!tabs.some(([k]) => k === state.mfTab)) state.mfTab = off ? 'service' : 'stats';
   const tab = state.mfTab;
   // Stop the statistics auto-refresh that the render before this one started.
@@ -2256,19 +2278,33 @@ async function mailFilter(content, ui) {
   if (admin && cfg.broken)
     content.innerHTML += `<div class="card" style="margin-bottom:12px"><strong>The mail filtering settings file is damaged.</strong> <span class="small muted">Filtering and clean-up are paused, and settings cannot be saved, until /etc/otono/mail/scan/config.json is fixed or removed.</span></div>`;
   else if (off)
-    content.innerHTML += `<div class="card" style="margin-bottom:12px"><strong>MailScanner and Mail filtering are off.</strong> <span class="small muted">They are one switch: start them under Service. Until then this page has only Service and Config, and accounts do not have it.</span></div>`;
+    content.innerHTML += `<div class="card" style="margin-bottom:12px"><strong>MailScanner and Mail filtering are off.</strong> <span class="small muted">They are one switch: start them under Service. Until then this page has only Service and MailScanner.conf, and accounts do not have it.</span></div>`;
   const problem = admin && (cfg.broken ? 'settings file damaged' : off ? 'filtering is off' : '');
+  const entry = ([k, l]) =>
+    k.startsWith('/')
+      ? `<a class="tab" href="${k}"><span>${esc(l)}</span> <span aria-hidden="true">↗</span></a>`
+      : `<button class="tab" ${k === tab ? 'aria-current="page"' : ''} data-mf-tab="${k}">${esc(l)}</button>`;
+  // The comment keeps the arrow out of the text that is translated.
+  const option = ([k, l]) =>
+    `<option value="${k}" ${k === tab ? 'selected' : ''}>${esc(l)}${k.startsWith('/') ? '<!-- --> ↗' : ''}</option>`;
+  const badge = `<p><span class="badge ${problem ? 'warn' : 'ok'}">${problem || 'filtering is on'}</span></p>`;
   content.innerHTML += admin
-    ? `<div class="side-tabs"><nav aria-label="Mail filtering">${tabs
-        .map(([k, l]) =>
-          k.startsWith('/')
-            ? `<a class="tab" href="${k}">${esc(l)}</a>`
-            : `<button class="tab" ${k === tab ? 'aria-current="page"' : ''} data-mf-tab="${k}">${esc(l)}</button>`,
-        )
-        .join(
-          '',
-        )}<p><span class="badge ${problem ? 'warn' : 'ok'}">${problem || 'filtering is on'}</span></p></nav><div id="mf-body"></div></div>`
+    ? `<div class="side-tabs"><nav aria-label="Mail filtering">
+        <select id="mf-pick" aria-label="Mail filtering">${groups.map(([title, list]) => (title ? `<optgroup label="${esc(title)}">${list.map(option).join('')}</optgroup>` : list.map(option).join(''))).join('')}</select>
+        ${groups.map(([title, list]) => `<div class="side-group" ${title ? `role="group" aria-label="${esc(title)}"` : ''}>${title ? `<div class="side-title" aria-hidden="true">${esc(title)}</div>` : ''}${list.map(entry).join('')}</div>`).join('')}
+        ${badge}</nav><div id="mf-body"></div></div>`
     : `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button class="tab" role="tab" aria-selected="${k === tab}" data-mf-tab="${k}">${esc(l)}</button>`).join('')}</div><div id="mf-body"></div>`;
+  // On a narrow window the list stands in for the menu: a choice clicks the menu's own entry.
+  const pick = document.getElementById('mf-pick');
+  if (pick) {
+    pick.onchange = () => {
+      const k = pick.value;
+      state.mfPicked = !k.startsWith('/');
+      content.querySelector(k.startsWith('/') ? `.side-tabs a[href="${k}"]` : `[data-mf-tab="${k}"]`).click();
+    };
+    if (state.mfPicked) pick.focus(); // the redraw took the focus away
+    state.mfPicked = false;
+  }
   each(content, 'mf-tab', (k) => {
     state.mfTab = k;
     state.mfOffset = 0;

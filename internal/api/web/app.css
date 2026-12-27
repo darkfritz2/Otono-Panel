@@ -721,21 +721,30 @@ html .content.server-strip select {
   outline-offset: 2px;
 }
 
-/* The same tabs as a menu at the side (Mail filtering); on a narrow screen it goes on top. */
+/* The same tabs as a menu at the side, in groups (Mail filtering). On a narrow window a list
+   replaces the menu. */
 .side-tabs {
   display: flex;
-  flex-wrap: wrap;
   align-items: flex-start;
   gap: 16px;
 }
 .side-tabs > nav {
-  flex: 1 0 170px;
-  max-width: 100%;
+  flex: 0 0 190px;
+}
+.side-tabs > nav > select {
+  display: none;
+}
+.side-group {
   display: flex;
-  flex-flow: row wrap;
+  flex-direction: column;
+  margin-bottom: 12px;
+}
+.side-title {
+  padding: 4px 12px;
+  color: var(--muted);
+  font-size: 12px;
 }
 .side-tabs > nav .tab {
-  flex: 1 0 150px;
   box-sizing: border-box;
   text-align: left;
   text-decoration: none;
@@ -748,12 +757,32 @@ html .content.server-strip select {
   border-left-color: var(--teal);
 }
 .side-tabs > nav p {
-  flex: 1 0 100%;
   padding: 0 12px;
 }
 .side-tabs > div {
-  flex: 1000 1 560px;
+  flex: 1;
   min-width: 0;
+}
+@media (max-width: 1100px) {
+  .side-tabs {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .side-tabs > nav {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .side-tabs > nav > select {
+    display: block;
+    flex: 0 1 280px;
+    width: auto;
+  }
+  .side-group {
+    display: none;
+  }
 }
 
 /* Card contents */

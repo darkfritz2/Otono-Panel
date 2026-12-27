@@ -1,5 +1,5 @@
-// Parts of Email › Mail filtering for the administrator (docs/MAIL_FEATURES.md): Service, Lists and
-// Config. Every option on the Config page, and its explanation, comes from the installed
+// Parts of Email › Mail filtering for the administrator (docs/MAIL_FEATURES.md): Service, the
+// lists and MailScanner.conf. Every option on that page, and its explanation, comes from the installed
 // MailScanner.conf, so the page follows an update of MailScanner.
 
 const api = '/api/mail/mailscanner';
