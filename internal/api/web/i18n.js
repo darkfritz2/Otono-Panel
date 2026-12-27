@@ -49,6 +49,9 @@ function matchValues(literals, key) {
   return values;
 }
 
+// {count} is a number, so "{count} sites" does not take "My sites".
+const isCount = (value) => /^\d[\d.,’\s]*$/.test(value);
+
 function lookup(key) {
   const line = key.replace(/\s+/g, ' ');
   const exact = messages.get(line);
@@ -61,6 +64,7 @@ function lookup(key) {
         const found = matchValues(p.literals, form);
         // A value never spans two facts of a line: those are looked up one by one below.
         if (!found || found.some((value) => value.includes(' · '))) continue;
+        if (p.names.some((name, i) => /^count\d*$/.test(name) && !isCount(found[i]))) continue;
         // {error}, {error2} are messages of the panel itself; every other value is data and stays as it is.
         const values = p.names.map((name, i) => (/^error\d*$/.test(name) ? translate(found[i]) : found[i]));
         // One pass: a value that reads like {name} is not filled in again.

@@ -34,6 +34,8 @@ is('Delete a.txt?', 'a.txt löschen?');
 is('Delete\n  a.txt?', 'a.txt löschen?');
 is('Delete ?', 'Delete ?'); // an empty value is no match
 is('Delete 3 files?', '3 Dateien löschen?'); // the most exact text wins
+is('Delete 1,204 files?', '1,204 Dateien löschen?');
+is('Delete old files?', 'old files löschen?'); // {count} takes a number only
 is('Move a to b', 'Auf b kommt a'); // another order in the translation
 
 // A value is data: it is not translated, not filled in again, and markup in it is left to esc().
@@ -85,7 +87,7 @@ for (const file of readdirSync(dir)) {
   setMessages(messages);
   for (const [key, text] of Object.entries(messages)) {
     if (!/(?<!\{)\{\w+\}(?!\})/.test(key)) continue;
-    const fill = (s) => s.replace(/(?<!\{)\{(\w+)\}(?!\})/g, (_, name) => `q-${name}-z`);
+    const fill = (s) => s.replace(/(?<!\{)\{(\w+)\}(?!\})/g, (_, name) => (/^count/.test(name) ? '12' : `q-${name}-z`));
     is(fill(key), fill(text));
   }
 }

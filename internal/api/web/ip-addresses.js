@@ -80,7 +80,7 @@ function bindCards(content, ui, items) {
       await send(false);
     } catch (e) {
       if (e.code !== code) throw e;
-      if (!confirm(`${e.message}.\n\n${question}`)) return false;
+      if (!confirm(`${e.message}\n\n${question}`)) return false;
       await send(true);
     }
     return true;
@@ -378,7 +378,7 @@ function bindMove(content, ui, state, move) {
         try {
           r = await send({ action });
         } catch (e) {
-          if (e.code !== 'not_on_server' || !confirm(`${e.message}.\n\nGo on anyway?`)) throw e;
+          if (e.code !== 'not_on_server' || !confirm(`${e.message}\n\nGo on anyway?`)) throw e;
           r = await send({ action, notOnServer: true });
         }
         ui.toast((r.notes || []).join('. ') || (r.jobId ? 'Started' : 'Done'));
