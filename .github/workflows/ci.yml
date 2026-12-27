@@ -12,11 +12,15 @@ permissions:
 jobs:
   release-gate:
     runs-on: ubuntu-latest
+    # The agent's tests expect what it runs on: AlmaLinux, as root.
+    container: almalinux:10
     timeout-minutes: 30
     env:
       CGO_ENABLED: "0"
-      GOFLAGS: -mod=mod
+      GOFLAGS: -mod=mod -buildvcs=false # git in a container does not trust the checkout's owner
     steps:
+      - run: dnf -y -q install git-core findutils tar gzip openssl gnupg2 hostname rsync sudo cpio policycoreutils acl
+      - run: mkdir -m 700 /var/lib/otono-agent # as systemd makes it for the agent
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:

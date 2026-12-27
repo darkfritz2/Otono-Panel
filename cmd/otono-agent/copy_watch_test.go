@@ -9,10 +9,11 @@ import (
 	"time"
 )
 
-// fastCopies makes the guard look every 50 ms; 100 KB count as activity.
+// fastCopies makes the guard look every 50 ms; 1 MB counts as activity: starting a small program again
+// and again (sleep) reads up to a few hundred KB on some systems.
 func fastCopies(t *testing.T) {
 	tick, step, most := copyTick, copyStep, copyMax
-	copyTick, copyStep = 50*time.Millisecond, 100_000
+	copyTick, copyStep = 50*time.Millisecond, 1_000_000
 	t.Cleanup(func() { copyTick, copyStep, copyMax = tick, step, most })
 }
 
@@ -25,7 +26,7 @@ func TestCopyStopsOnlyWhenNothingMoves(t *testing.T) {
 		return string(out), err, time.Since(start)
 	}
 	// Runs three times as long as it may be quiet, and moves data all the time.
-	out, err, took := run("for i in 1 2 3 4 5 6 7 8 9 10; do head -c 200000 /dev/zero | cat > /dev/null; sleep 0.2; done; echo whole")
+	out, err, took := run("for i in 1 2 3 4 5 6 7 8 9 10; do head -c 2000000 /dev/zero | cat > /dev/null; sleep 0.2; done; echo whole")
 	if err != nil || out != "whole\n" || took < 2*quiet {
 		t.Errorf("a copy that moves: %q %v after %s", out, err, took)
 	}

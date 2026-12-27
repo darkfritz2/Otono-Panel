@@ -41,6 +41,9 @@ func TestCPanelHomeParts(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root")
 	}
+	if _, err := os.Stat("/run/systemd/system"); err != nil {
+		t.Skip("needs systemd: a user's programs run in a unit")
+	}
 	const name = "zzcphome"
 	if _, err := user.Lookup(name); err == nil {
 		t.Fatalf("user %s exists already", name)
