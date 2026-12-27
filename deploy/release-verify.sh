@@ -22,7 +22,7 @@ fetch() { # fetch NAME: copy or download one bundle file into $WORK
   [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || die "bad file name $1"
   if [[ "$SRC" == https://* ]]; then
     # A release on GitHub answers with a redirect.
-    curl -fsSL --proto =https --max-filesize 209715200 -o "$WORK/$1" "${SRC%/}/$1" || die "cannot download $1"
+    curl -fsSL --proto =https --max-filesize 314572800 -o "$WORK/$1" "${SRC%/}/$1" || die "cannot download $1"
   elif [[ "$SRC" == http://* ]]; then
     die "use an https:// release URL"
   else
