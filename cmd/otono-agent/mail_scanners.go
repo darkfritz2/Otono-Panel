@@ -14,6 +14,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
@@ -139,6 +140,9 @@ func editMilters(edit func(setting string, items []string) []string) error {
 		}
 		next[name] = strings.Join(edit(name, items), ",")
 	}
+	if maps.Equal(next, previous) {
+		return reloadPostfix() // for what the caller changed; a main.cf written again makes Postfix's tools wait
+	}
 	for name, value := range next {
 		if out, err := exec.Command("postconf", "-e", name+"="+value).CombinedOutput(); err != nil {
 			restore()
@@ -192,8 +196,8 @@ func setScannerMilter(milter string, on bool, also ...string) error {
 func ensureDKIMMilter() error {
 	milterMu.Lock()
 	defer milterMu.Unlock()
-	if out, err := exec.Command("postconf", "-e", "milter_default_action=accept").CombinedOutput(); err != nil {
-		return fmt.Errorf("postconf: %s", strings.TrimSpace(string(out)))
+	if _, err := postconfSet([2]string{"milter_default_action", "accept"}); err != nil {
+		return err
 	}
 	return editMilters(func(_ string, items []string) []string {
 		items = without(items, "inet:127.0.0.1:8891", dkimMilter)

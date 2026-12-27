@@ -1,9 +1,13 @@
 package api
 
 import (
+	"bytes"
+	"compress/gzip"
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -84,7 +88,7 @@ type localeInfo struct {
 	Messages int    `json:"messages"`
 }
 
-// builtinLocaleList is read once: the list is public and the files are 16 MB together, too much to
+// builtinLocaleList is read once: the list is public and the files are over 30 MB together, too much to
 // parse for every request. Only the names and counts are kept, not the texts.
 var builtinLocaleList = sync.OnceValue(func() []localeInfo {
 	list := []localeInfo{}
@@ -131,15 +135,56 @@ func (s *Server) listLocales(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"languages": localeList(), "default": "en"})
 }
 
+type zippedLocale struct {
+	file string // the admin's file it was made with: time and size, "" without one
+	body []byte
+}
+
+// zippedLocales keeps the compressed answer for each language: the route is public, and reading and
+// compressing about 1 MB for every request would be a cheap way to keep the server busy.
+var zippedLocales sync.Map
+
+func localeAnswer(code string) ([]byte, bool) {
+	file := ""
+	if info, err := os.Stat(filepath.Join(localeDir, code+".json")); err == nil {
+		file = fmt.Sprint(info.ModTime().UnixNano(), info.Size())
+	}
+	if kept, ok := zippedLocales.Load(code); ok && kept.(zippedLocale).file == file {
+		return kept.(zippedLocale).body, true
+	}
+	l, ok := loadLocale(code)
+	if !ok {
+		return nil, false
+	}
+	var out bytes.Buffer
+	writer := gzip.NewWriter(&out)
+	_ = json.NewEncoder(writer).Encode(map[string]any{"code": code, "name": l.Name, "messages": l.Messages})
+	_ = writer.Close()
+	zippedLocales.Store(code, zippedLocale{file, out.Bytes()})
+	return out.Bytes(), true
+}
+
+// getLocale is public like listLocales. It does not use writeJSON, which forbids the browser to keep the answer.
 func (s *Server) getLocale(w http.ResponseWriter, r *http.Request) {
 	code := r.PathValue("code")
-	l, ok := loadLocale(code)
+	if !localeCodeRE.MatchString(code) {
+		writeError(w, 404, "not_found", "Unknown language")
+		return
+	}
+	body, ok := localeAnswer(code)
 	if !ok {
 		writeError(w, 404, "not_found", "Unknown language")
 		return
 	}
+	w.Header().Set("Vary", "Accept-Encoding")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, max-age=300")
-	writeJSON(w, 200, map[string]any{"code": code, "name": l.Name, "messages": l.Messages})
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(body)
+	} else if plain, err := gzip.NewReader(bytes.NewReader(body)); err == nil {
+		_, _ = io.Copy(w, plain)
+	}
 }
 
 func (s *Server) myLanguage(w http.ResponseWriter, r *http.Request) {

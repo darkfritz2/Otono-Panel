@@ -163,6 +163,36 @@ func restartPostfix() error {
 	return nil
 }
 
+// postconfSet writes the settings that main.cf does not have yet, in one go, and returns what all of them were.
+// Postfix's tools wait a second or two to read a main.cf that has just changed, so one that is written again
+// for nothing makes every mail job slow.
+func postconfSet(settings ...[2]string) (map[string]string, error) {
+	names := make([]string, len(settings))
+	for i, setting := range settings {
+		names[i] = setting[0]
+	}
+	out, _ := exec.Command("postconf", names...).Output() // a setting it does not print is written
+	previous := map[string]string{}
+	for line := range strings.Lines(string(out)) {
+		if name, value, ok := strings.Cut(line, "="); ok {
+			previous[strings.TrimSpace(name)] = strings.TrimSpace(value)
+		}
+	}
+	args := []string{"-e"}
+	for _, setting := range settings {
+		if value, ok := previous[setting[0]]; !ok || value != strings.TrimSpace(setting[1]) {
+			args = append(args, setting[0]+"="+setting[1])
+		}
+	}
+	if len(args) == 1 {
+		return previous, nil
+	}
+	if out, err := exec.Command("postconf", args...).CombinedOutput(); err != nil {
+		return previous, fmt.Errorf("postconf: %s", strings.TrimSpace(string(out)))
+	}
+	return previous, nil
+}
+
 // mailTLSFiles returns the certificate and key chosen for mail, or "" twice when none is usable.
 func mailTLSFiles() (string, string) {
 	raw, err := os.ReadFile("/etc/otono/mail/tls.conf")
@@ -203,10 +233,7 @@ func mailConfigure() error {
 		}
 	}
 	tlsCert, tlsKey := mailTLSFiles()
-	// Listening addresses change only with a full restart, not a reload.
-	previousInterfaces, _ := exec.Command("postconf", "-h", "inet_interfaces").Output()
 	settings := [][2]string{
-		{"inet_interfaces", "all"},
 		{"virtual_mailbox_domains", "texthash:/etc/postfix/otono-domains"},
 		// Backup-MX domains (Email Routing): accepted here and relayed to the domain's MX.
 		{"relay_domains", "texthash:" + relayDomainsPath},
@@ -227,18 +254,14 @@ func mailConfigure() error {
 		{"default_rbl_reply", smtpRBLReply},                         // no list name: a Spamhaus DQS zone carries the account key
 		{"smtpd_policy_service_default_action", "DUNNO"},            // greylisting: the agent down must not refuse all mail
 	}
-	for _, setting := range settings {
-		if out, err := exec.Command("postconf", "-e", setting[0]+"="+setting[1]).CombinedOutput(); err != nil {
-			return fmt.Errorf("postconf %s: %s", setting[0], strings.TrimSpace(string(out)))
-		}
+	if _, err := postconfSet(settings...); err != nil {
+		return err
 	}
 	if err := pipeResync(); err != nil { // pipe forwarders (mail_pipe.go)
 		return err
 	}
 	if tlsCert != "" && tlsKey != "" {
-		for _, setting := range [][2]string{{"smtpd_tls_cert_file", tlsCert}, {"smtpd_tls_key_file", tlsKey}, {"smtpd_tls_security_level", "may"}, {"smtp_tls_security_level", "may"}, {"smtpd_tls_protocols", ">=TLSv1.2"}, {"smtpd_tls_mandatory_protocols", ">=TLSv1.2"}} {
-			_, _ = exec.Command("postconf", "-e", setting[0]+"="+setting[1]).CombinedOutput()
-		}
+		_, _ = postconfSet([][2]string{{"smtpd_tls_cert_file", tlsCert}, {"smtpd_tls_key_file", tlsKey}, {"smtpd_tls_security_level", "may"}, {"smtp_tls_security_level", "may"}, {"smtpd_tls_protocols", ">=TLSv1.2"}, {"smtpd_tls_mandatory_protocols", ">=TLSv1.2"}}...)
 	}
 	dovecot := `# Otono Panel v3 virtual mail
 protocols = imap pop3 lmtp
@@ -321,7 +344,13 @@ service lmtp {
 	protectDovecotUsers()
 	_ = exec.Command("systemctl", "enable", "--now", "postfix").Run()
 	_ = exec.Command("systemctl", "enable", "--now", "dovecot").Run()
-	if strings.TrimSpace(string(previousInterfaces)) != "all" {
+	// Listening addresses change only with a full restart, not a reload. Written just before it: a step that
+	// fails in between would leave the setting without its restart.
+	previous, err := postconfSet([2]string{"inet_interfaces", "all"})
+	if err != nil {
+		return err
+	}
+	if previous["inet_interfaces"] != "all" {
 		if err := restartPostfix(); err != nil {
 			return err
 		}
@@ -341,16 +370,12 @@ func ensureBoxtrapperTransport() error {
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic("/etc/postfix/master.cf", []byte(masterWithFilter(string(master), reinjectOverrides())), 0644); err != nil {
+	if _, err := writeFileIfChanged("/etc/postfix/master.cf", []byte(masterWithFilter(string(master), reinjectOverrides())), 0644); err != nil {
 		return err
 	}
-	_ = os.Chmod("/etc/postfix/master.cf", 0644) // the agent's umask is 0077
-	if out, err := exec.Command("postconf", "-e", "content_filter=otono-boxtrapper").CombinedOutput(); err != nil {
-		return fmt.Errorf("content_filter: %s", strings.TrimSpace(string(out)))
-	}
 	// ${recipient} expands to one argument per recipient, and the filter reads only one.
-	if out, err := exec.Command("postconf", "-e", "otono-boxtrapper_destination_recipient_limit=1").CombinedOutput(); err != nil {
-		return fmt.Errorf("recipient limit: %s", strings.TrimSpace(string(out)))
+	if _, err := postconfSet([2]string{"content_filter", "otono-boxtrapper"}, [2]string{"otono-boxtrapper_destination_recipient_limit", "1"}); err != nil {
+		return err
 	}
 	if err := noSuccessReports(); err != nil {
 		return err

@@ -5,7 +5,7 @@
 
 const ATTRS = ['placeholder', 'title', 'aria-label'];
 // Names, files and other data are never translated, even when they read like a label.
-const DATA = 'code, pre, textarea, script, style, svg, .mono, .CodeMirror, [data-no-i18n]';
+const DATA = 'code, pre, textarea, script, style, svg, .mono, .CodeMirror, .xterm, [data-no-i18n]';
 // A table cell holds data, except its buttons, links styled as buttons, status pills, the line of an
 // empty table and what a page marks as the panel's own words (data-i18n).
 const CONTROL = 'button, .btn, .badge, label, option, td[colspan].muted, [data-i18n]';

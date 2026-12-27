@@ -2,7 +2,7 @@ package main
 
 // DKIM signing with OpenDKIM (mail.dkim): one 2048-bit key per mail domain, selector
 // "otono", in /etc/opendkim/keys/<domain>/. Each call also rewrites /etc/opendkim.conf and
-// the key and signing tables, restarts OpenDKIM and adds its milter to Postfix. The control
+// the key and signing tables, reloads OpenDKIM and adds its milter to Postfix. The control
 // plane publishes the TXT record this op returns.
 
 import (
@@ -26,14 +26,6 @@ func mailDKIM(payload map[string]any) (map[string]any, error) {
 		return nil, errors.New("opendkim is not installed")
 	}
 	keyDir := filepath.Join("/etc/opendkim/keys", domain)
-	state := func() (all string) {
-		for _, path := range []string{"/etc/opendkim.conf", "/etc/opendkim/KeyTable", "/etc/opendkim/SigningTable", "/etc/opendkim/TrustedHosts"} {
-			raw, _ := os.ReadFile(path)
-			all += string(raw) + "\x00"
-		}
-		return all
-	}
-	before, newKey := state(), false
 	if err := os.MkdirAll(keyDir, 0750); err != nil {
 		return nil, err
 	}
@@ -56,7 +48,6 @@ func mailDKIM(payload map[string]any) (map[string]any, error) {
 				return nil, err
 			}
 		}
-		newKey = true
 	}
 	_ = exec.Command("chown", "-R", "opendkim:opendkim", "/etc/opendkim").Run()
 	_ = os.Chmod(filepath.Join(keyDir, selector+".private"), 0600)
@@ -70,7 +61,7 @@ func mailDKIM(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	trustedHosts := "127.0.0.1\nlocalhost\n"
-	_ = writeFileSynced(trusted, []byte(trustedHosts), 0644)
+	_, _ = writeFileIfChanged(trusted, []byte(trustedHosts), 0644)
 	_ = os.MkdirAll("/run/opendkim", 0775)
 	_ = exec.Command("chown", "opendkim:opendkim", "/run/opendkim").Run()
 	_ = exec.Command("usermod", "-aG", "opendkim", "postfix").Run()
@@ -88,12 +79,15 @@ SigningTable refile:/etc/opendkim/SigningTable
 ExternalIgnoreList refile:/etc/opendkim/TrustedHosts
 InternalHosts refile:/etc/opendkim/TrustedHosts
 `
-	if err := writeFileSynced("/etc/opendkim.conf", []byte(config), 0644); err != nil {
+	newConf, err := writeFileIfChanged("/etc/opendkim.conf", []byte(config), 0644)
+	if err != nil {
 		return nil, err
 	}
 	_ = exec.Command("systemctl", "enable", "--now", "opendkim").Run()
-	// Mail sent during a restart leaves unsigned: only when there is something new to read.
-	if newKey || state() != before {
+	// Mail sent during a restart leaves unsigned: a reload reads the keys and tables at once, only new
+	// settings (socket, process) need the restart. Always one of the two: an earlier run may have failed
+	// after it wrote the tables.
+	if newConf || exec.Command("systemctl", "reload", "opendkim").Run() != nil {
 		_ = exec.Command("systemctl", "restart", "opendkim").Run()
 	}
 	// The DNS TXT record is created by the control plane after this operation,

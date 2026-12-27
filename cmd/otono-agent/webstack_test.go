@@ -318,6 +318,8 @@ func TestLSWSStopLive(t *testing.T) {
 func TestMailPanelRedirect(t *testing.T) {
 	defer func(f string) { mailPanelFile = f }(mailPanelFile)
 	mailPanelFile = filepath.Join(t.TempDir(), "mail-panel")
+	defer func(f string) { mailSetupScript = f }(mailSetupScript)
+	mailSetupScript = filepath.Join(t.TempDir(), "setup.php") // a data server has the real one
 	stacks := []string{"apache", "lsws", "openlitespeed", "nginx_apache"}
 	for _, stack := range stacks {
 		if strings.Contains(apacheStackConfig(stack), "autodiscover") {
@@ -341,8 +343,6 @@ func TestMailPanelRedirect(t *testing.T) {
 		t.Error("OpenLiteSpeed does not hand the address on")
 	}
 	// With the script of a server without the panel, that server answers itself.
-	defer func(f string) { mailSetupScript = f }(mailSetupScript)
-	mailSetupScript = filepath.Join(t.TempDir(), "setup.php")
 	if err := os.WriteFile(mailSetupScript, nil, 0644); err != nil {
 		t.Fatal(err)
 	}

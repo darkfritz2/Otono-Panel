@@ -1,7 +1,9 @@
 package api
 
 import (
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"regexp"
 	"slices"
@@ -116,5 +118,31 @@ func TestLocalesWithoutSession(t *testing.T) {
 		if code, _ := get(request[0], request[1]); code != 401 {
 			t.Errorf("%s %s: %d, want 401", request[0], request[1], code)
 		}
+	}
+}
+
+// Browsers get a language compressed and may keep it for a while; the second answer is the kept one.
+func TestLocaleCompressed(t *testing.T) {
+	handler := (&Server{Store: &store.Store{}}).Handler()
+	get := func(encoding string) *httptest.ResponseRecorder {
+		w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "/api/i18n/ro", nil)
+		r.Header.Set("Accept-Encoding", encoding)
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	plain := get("").Body.String()
+	for range 2 {
+		w := get("gzip, br")
+		zip, err := gzip.NewReader(w.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(zip)
+		if err != nil || string(raw) != plain || w.Header().Get("Content-Encoding") != "gzip" || w.Header().Get("Cache-Control") != "private, max-age=300" {
+			t.Errorf("not the same texts (%d and %d bytes, %v), or wrong headers: %v", len(raw), len(plain), err, w.Header())
+		}
+	}
+	if w := get(""); w.Header().Get("Content-Encoding") != "" || w.Header().Get("Vary") != "Accept-Encoding" {
+		t.Errorf("headers without compression: %v", w.Header())
 	}
 }

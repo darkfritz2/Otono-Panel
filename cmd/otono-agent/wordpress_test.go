@@ -262,7 +262,8 @@ func TestWordPressLoginRegistry(t *testing.T) {
 	}
 }
 
-// wpStub stands in for WP-CLI and WordPress: options and plugins are in state.json of the site,
+// wpStub stands in for WP-CLI and WordPress: options and plugins are in error_log of the site,
+// a name that a copy takes along and a push leaves alone, as each does with a database;
 // and "eval" runs the agent's own script against the functions it uses.
 const wpStub = `<?php
 $args = array();
@@ -272,8 +273,8 @@ foreach ( array_slice( $argv, 1 ) as $a ) {
 	elseif ( 0 === strpos( $a, '--' ) ) { $flags[] = $a; }
 	else { $args[] = $a; }
 }
-$state = json_decode( file_get_contents( ABSPATH . 'state.json' ), true );
-function save() { global $state; file_put_contents( ABSPATH . 'state.json', json_encode( $state ) ); }
+$state = json_decode( file_get_contents( ABSPATH . 'error_log' ), true );
+function save() { global $state; file_put_contents( ABSPATH . 'error_log', json_encode( $state ) ); }
 function stop( $text ) { fwrite( STDERR, "Error: $text\n" ); exit( 1 ); }
 file_put_contents( ABSPATH . 'calls.log', fileowner( '/proc/self' ) . ' ' . json_encode( 'eval' === $args[0] ? array( 'eval' ) : $args ) . "\n", FILE_APPEND );
 $config = ABSPATH . 'wp-config.php';
@@ -400,7 +401,7 @@ func TestWordPressSite(t *testing.T) {
 		home + "/public_html/with space/wp-includes/version.php": version,
 		home + "/public_html/with space/wp-config.php":           config,
 		home + "/public_html/zz-bare/wp-includes/version.php":    version, // never set up
-		site + "/state.json": `{"multisite":false,"options":{"siteurl":"https://zz.test/zz-site","home":"https://zz.test/zz-site","blogname":"ZZ &lt;b&gt;","stylesheet":"child","template":"base"},
+		site + "/error_log": `{"multisite":false,"options":{"siteurl":"https://zz.test/zz-site","home":"https://zz.test/zz-site","blogname":"ZZ &lt;b&gt;","stylesheet":"child","template":"base"},
 			"users":[{"ID":7,"user_login":"admin","display_name":"A","user_email":"a@zz.test","roles":["administrator"]},{"ID":8,"user_login":"r","display_name":"R","user_email":"r@zz.test","roles":["subscriber"]}],
 			"plugins":{"shop/main.php":{"Name":"Shop","Version":"1"},"pay/main.php":{"Name":"Pay","Version":"1","RequiresPlugins":"shop"},"lost/main.php":{"Name":"Lost","Version":"1","RequiresPlugins":"missing"}},
 			"active":["shop/main.php","pay/main.php"],"themes":{"base":{"Name":"Base","Version":"1"},"child":{"Name":"Child","Version":"1"},"spare":{"Name":"Spare","Version":"1"}},
@@ -486,7 +487,7 @@ func TestWordPressSite(t *testing.T) {
 	refused("not an administrator", "password", map[string]any{"userId": 8, "password": typed})
 	refused("12 to 200", "password", map[string]any{"userId": 7, "password": "short"})
 	works("password", map[string]any{"userId": 7, "password": typed})
-	if state := read("state.json"); !strings.Contains(state, `"passwordOf":7`) || !strings.Contains(state, `"signedOut":true`) || strings.Contains(read("calls.log"), secret) {
+	if state := read("error_log"); !strings.Contains(state, `"passwordOf":7`) || !strings.Contains(state, `"signedOut":true`) || strings.Contains(read("calls.log"), secret) {
 		t.Error("the password was not set, or is in a command line")
 	} else if sum := sha256.Sum256([]byte(strings.NewReplacer(`\`, `\\`, `'`, `\'`, `"`, `\"`).Replace(typed))); !strings.Contains(state, hex.EncodeToString(sum[:])) {
 		t.Error("wp-login.php would refuse this password: it compares the escaped form")
@@ -500,12 +501,12 @@ func TestWordPressSite(t *testing.T) {
 	if i = info(); i.FileEditor {
 		t.Error("the file editor is still on")
 	}
-	before, state := read("wp-config.php"), read("state.json")
-	must(os.WriteFile(site+"/state.json", []byte(strings.Replace(state, "{", `{"broken":true,`, 1)), 0644))
+	before, state := read("wp-config.php"), read("error_log")
+	must(os.WriteFile(site+"/error_log", []byte(strings.Replace(state, "{", `{"broken":true,`, 1)), 0644))
 	if _, err := call("debug", map[string]any{"enable": false}); err == nil || read("wp-config.php") != before {
 		t.Errorf("a wp-config.php that breaks the site stays: %v", err)
 	}
-	must(os.WriteFile(site+"/state.json", []byte(state), 0644))
+	must(os.WriteFile(site+"/error_log", []byte(state), 0644))
 
 	must(os.Chmod(site+"/wp-config.php", 0666))
 	if answer, _ := call("info", nil); answer["configWritable"] != true {
@@ -587,7 +588,10 @@ func TestWordPressSite(t *testing.T) {
 		before = strings.Replace(original, "<?php\n", "<?php\ndefine( 'WP_CONTENT_DIR', ABSPATH . 'content' );\n", 1)
 		must(os.WriteFile(site+"/wp-config.php", []byte(before), 0644))
 		must(os.Rename(site+"/wp-content", site+"/content"))
-		must(os.WriteFile(site+"/state.json", []byte(strings.Replace(read("state.json"), `"options":{`, `"options":{"upload_path":"..\/zz-site\/up",`, 1)), 0644))
+		must(os.WriteFile(site+"/error_log", []byte(strings.Replace(read("error_log"), `"options":{`, `"options":{"upload_path":"..\/zz-site\/up",`, 1)), 0644))
+		if out, err := exec.Command("chown", "-hR", username+":", site).CombinedOutput(); err != nil { // the account writes here below
+			t.Fatalf("%s", out)
+		}
 		result, err := wordpressManage(manage)
 		if err != nil {
 			t.Fatal(err)
@@ -606,7 +610,7 @@ func TestWordPressSite(t *testing.T) {
 		if fileExists(copyDir+"/content/object-cache.php") || !fileExists(site+"/content/object-cache.php") {
 			t.Error("the copy would share the live site's object cache")
 		}
-		if raw, _ := os.ReadFile(copyDir + "/state.json"); !strings.Contains(string(raw), `"upload_path":""`) {
+		if raw, _ := os.ReadFile(copyDir + "/error_log"); !strings.Contains(string(raw), `"upload_path":""`) {
 			t.Error("uploads of the copy would go to the original")
 		}
 		rules, _ := os.ReadFile(copyDir + "/.htaccess")
@@ -654,8 +658,8 @@ func TestWordPressSite(t *testing.T) {
 		}
 	})
 
-	state = read("state.json")
-	must(os.WriteFile(site+"/state.json", []byte(strings.Replace(state, `"multisite":false`, `"multisite":true`, 1)), 0644))
+	state = read("error_log")
+	must(os.WriteFile(site+"/error_log", []byte(strings.Replace(state, `"multisite":false`, `"multisite":true`, 1)), 0644))
 	if !info().Multisite {
 		t.Error("multisite is not shown")
 	}
