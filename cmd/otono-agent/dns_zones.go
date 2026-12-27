@@ -372,8 +372,12 @@ func dnsApply(payload map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	removeAcmeKey(domain)
-	if err := exec.Command("systemctl", "enable", "--now", "named").Run(); err != nil {
-		return nil, fmt.Errorf("start named: %w", err)
+	// Only when needed: each start, also of a named that runs, starts named-setup-rndc again, and systemd marks
+	// that as failed after five in ten seconds.
+	if !namedRuns() || exec.Command("systemctl", "is-enabled", "--quiet", "named").Run() != nil {
+		if err := exec.Command("systemctl", "enable", "--now", "named").Run(); err != nil {
+			return nil, fmt.Errorf("start named: %w", err)
+		}
 	}
 	// Changed records only: that zone alone is read again. A full reload would be a restart for every
 	// domain here while one of them is still on another server too (reloadNamed).
