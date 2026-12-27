@@ -68,9 +68,6 @@ Implemented:
 - Jobs worker, audit list and chain verification
 - Settings in MariaDB
 
-Release validation and known gaps: [docs/RELEASE_VALIDATION.md](docs/RELEASE_VALIDATION.md).
-Security review remediation: [docs/SECURITY_REMEDIATION.md](docs/SECURITY_REMEDIATION.md).
-
 Not fully validated in this build: real cPanel transfer, public ACME issuance,
 live OLS/LSWS, and external S3/Drive/WebDAV/
 Rsync destinations. MailScanner is installed by the agent when an
@@ -89,7 +86,7 @@ panel on the server instead.
 
 Then sign in with the address and password it prints: a setup wizard asks what this server is for,
 where DNS runs and how it is called, and installs the rest. `--all` or `--panel-only` with the other
-options skips the wizard (docs/INSTALLATION.md).
+options skips the wizard.
 
 It installs the service packages, creates the MariaDB database/user, creates
 the `otono` service account, builds the control plane, agent and mail filter (or
@@ -127,15 +124,13 @@ GET /api/health  → {"status":"ok","version":"3.0.0","database":true,"time":"..
 ```
 
 HTTPS is on by default (`OTONO_TLS=1`); set `OTONO_TLS=0` only behind a
-TLS-terminating proxy. See docs/INSTALLATION.md for the options.
+TLS-terminating proxy.
 
 ## Build/test
 
 ```bash
 deploy/release-check.sh   # tests, vet, gofmt, builds, JS and shell syntax, release key
 ```
-
-Cross-compiling from Windows and agent tests on Linux: see AGENTS.md.
 
 ## Layout
 
@@ -156,63 +151,4 @@ internal/phprt/       PHP runtimes and their paths
 internal/*sched/, internal/autossl/  schedulers: certificates, backups, detections, metrics, monitor, security, updates
 internal/malware/, webpages/, notify/, webhooks/, selfupdate/, geoip/, config/  scan rules, standard pages, admin mail, webhooks, signed releases, country lookup, environment
 deploy/               systemd, tmpfiles, installer
-AGENTS.md             rules for coding agents: layout, trust boundaries, build, server tests
-docs/ARCHITECTURE.md  dual-layer separation and config map
-docs/CONFIG_LAYOUT.md exact /etc/otono layout
-docs/PROVISIONING.md  account provisioning transaction and compensation
-docs/ACCOUNT_LIFECYCLE.md account states, actions and consistency
-docs/RESELLERS.md     reseller ownership, limits, IPs, nameservers
-docs/MAIL.md          Postfix/Dovecot stack and virtual mail layout
-docs/MAIL_FEATURES.md forwarders, Sieve, SpamAssassin, greylisting, archiving
-docs/FTP.md           Pure-FTPd virtual users, jail and settings
-docs/DNS.md           BIND zones, DNSSEC, dynamic DNS, raw editor
-docs/TRANSLATIONS.md  interface languages: the files, the lookup, what stays English
-docs/SSL.md           AutoSSL, ACME, manual import and certificate storage
-docs/BRUTE_FORCE.md        auth brute force, counters, CIDR/country policy
-docs/GEOIP.md         DB-IP country database, overrides and policy lookup
-docs/WEB_SERVER.md    Apache backend, NGINX front, engine selection
-docs/PHP.md           PHP versions, per-site FPM pools, php.ini and extensions
-docs/DATABASES.md     MariaDB/MySQL, phpMyAdmin and remote access
-docs/BACKUPS.md       incremental snapshots, retention and scheduling
-docs/BACKUP_DESTINATIONS.md  S3, FTP, Drive, Rsync and WebDAV
-docs/BACKUP_FORMAT.md        versioned snapshot manifest and tar layout
-docs/FILE_MANAGER.md         account-scoped file browser and editor
-docs/ISOLATION.md            cgroup v2 limits and SSH SFTP jail
-docs/REMOTE_NODES.md         mTLS agents and node-routed jobs
-docs/API_WHMCS.md            scoped API tokens and WHMCS actions
-docs/ACCOUNT_ACCESS.md       extra users and API tokens of an account, external login (OpenID Connect)
-docs/FEATURES.md            feature lists, package defaults and account overrides
-docs/METRICS.md             node metrics, monitoring thresholds and events
-docs/FIREWALL_2FA.md        firewalld/CSF firewall and TOTP 2FA
-docs/MIGRATION.md           cPanel transfer, inspect and restore
-docs/RELEASE_VALIDATION.md  integration matrix, defects fixed and RC gaps
-docs/EMAIL_SUITE.md          Roundcube, CalDAV/CardDAV, queue, tracking
-docs/INSTALLATION.md        installer, health check, CI and release gate
-docs/DOMAINS.md             addon, subdomain, alias and redirect domains
-docs/ACCOUNT_TOOLS.md       rename, convert an addon domain, bulk actions
-docs/APPS.md                Node.js, Python, Ruby, WordPress and the app catalog
-docs/CONTAINERS.md          containers and ready AI apps (rootless Podman)
-docs/CRON.md                cron jobs
-docs/GIT_DEPLOY.md          Git deployment
-docs/WEB_PROTECTION.md      directory privacy and IP blocker
-docs/NGINX_CACHE.md         per-account NGINX cache
-docs/LITESPEED.md           LiteSpeed Enterprise web stack
-docs/REDIS.md               Redis per account: own process, socket, memory limit
-docs/STATS.md               website statistics
-docs/EMAIL_TOOLS.md         domain forwarding, CSV import, archive
-docs/MAIL_TOOLS.md          mail, file and log tools
-docs/SERVER_ADMIN.md        server administration, tweak settings, panel designs
-docs/IP_ADDRESSES.md        reserved addresses, moving the server to new addresses
-docs/SERVER_TOOLS.md        server tools
-docs/MONITOR.md             monitor and PHP tracing
-docs/SECURITY_CENTER.md     security center and account resources
-docs/SECURITY_TOOLS.md      WAF, OWASP rule set and its updates
-docs/DETECTIONS.md          site-compromise detections
-docs/MALWARE.md             malware scanner
-docs/IMUNIFY.md             Imunify beside the panel
-docs/WEBHOOKS.md            webhooks
-docs/UPDATES.md             panel self-update
-docs/RECOVERY.md            recovery mode when MariaDB is down
-docs/MISSING.md             functions not built, known limits
-docs/AUDIT-2026-12-09.md, docs/AUDIT-2026-12-20.md  code audits: fixed and open findings
 ```

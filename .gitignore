@@ -1,4 +1,4 @@
-# Secrets never go in the repository (AGENTS.md): local env files, keys, certificates.
+# Secrets never go in the repository: local env files, keys, certificates.
 .env
 .env.*
 *.env

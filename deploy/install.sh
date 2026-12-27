@@ -127,6 +127,13 @@ fi
 # The agent rolls a web stack switch back when it is restarted half way.
 [[ ! -e /var/lib/otono/webstack/in-progress ]] || die "a web stack switch is running: wait for it to end"
 
+# What this script uses before its package step. A minimal system (a cloud image, a container) lacks some of them.
+if [[ "${OTONO_INSTALL_PACKAGES:-1}" == "1" ]]; then
+  for tool in openssl:openssl hostname:hostname awk:gawk ss:iproute sudo:sudo; do
+    command -v "${tool%%:*}" >/dev/null || dnf install -y -q "${tool#*:}" >/dev/null
+  done
+fi
+
 ENV_FILE=/etc/otono/v3.env
 random() { openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | cut -c "1-$1"; }
 # The settings of an earlier run, so that the database keeps the password the panel knows.
@@ -347,7 +354,7 @@ fi
 INSTALLED=0
 [[ "$NODE" != 1 || "$USERS" == 0 ]] || die "the database ${DB_NAME} on this server holds a panel: it cannot join another one"
 if [[ "$USERS" != 0 ]]; then
-  [[ -n "$DSN" ]] || die "the database ${DB_NAME} holds a panel, but $ENV_FILE is gone: put /etc/otono back from a panel backup first (docs/BACKUPS.md)"
+  [[ -n "$DSN" ]] || die "the database ${DB_NAME} holds a panel, but $ENV_FILE is gone: put /etc/otono back from a panel backup first"
   INSTALLED=1
   log "this server has a working panel: updating it; passwords, settings and services stay"
 fi
@@ -647,6 +654,6 @@ fi
 if [[ -n "$DNS_SERVERS" ]]; then
   echo "  DNS servers ${DNS_SERVERS//,/, }: Servers in the panel shows each one with the command to paste into it"
 fi
-echo "  1. configure mail/DNS/FTP modules from the panel or module docs"
+echo "  1. configure mail/DNS/FTP modules from the panel"
 echo "  2. run deploy/install.sh --check on the node at any time"
 echo "  3. keep /etc/otono/backup.key and /etc/otono/agent-tls safe"

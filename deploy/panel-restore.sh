@@ -24,7 +24,7 @@ case "${1:-}" in --replace) REPLACE=1; shift ;; --finish) FINISH=1; shift ;; esa
 [ $# -eq 1 ] || { echo "usage: $0 [--replace | --finish] otono-panel-<stamp>.tar" >&2; exit 64; }
 [ "$(id -u)" -eq 0 ] || die "run as root"
 [ -f "$1" ] || die "no such file: $1"
-[ -f /etc/otono/v3.env ] || die "install the panel first (docs/INSTALLATION.md)"
+[ -f /etc/otono/v3.env ] || die "install the panel first"
 
 HOLD=/var/lib/otono/backup-hold
 WORK=$(mktemp -d /root/otono-panel-restore.XXXXXX)
