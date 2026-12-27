@@ -1041,6 +1041,13 @@ func olsAccessBlocks(site olsSite, folders []olsFolderAccess, front bool) (conte
 				continue
 			}
 		}
+		// The one guard for a context: the folder's name goes into the config as it is, and the
+		// account chose that name. A closed folder of such a name got its rewrite rule above; an
+		// open one gets nothing and keeps the rules of the folder above it.
+		if f.unsafeName() {
+			log.Printf("ols access %s%q: no rule of its own, the config cannot hold the folder's name", site.Domain, f.uri)
+			continue
+		}
 		realm := ""
 		if needsAuth && f.closedWhy == "" {
 			if realm = realms[f.userFile]; realm == "" {

@@ -490,3 +490,14 @@ func TestUnreadVersion(t *testing.T) {
 		t.Error("an open <IfVersion> is not reported")
 	}
 }
+
+// A folder whose name the config cannot hold, with access open to everyone, gets no context: its name
+// would be written into the config as it is, and the account chose it.
+func TestOLSAccessBlocksUnsafeOpenFolder(t *testing.T) {
+	name := "x\n}\nextprocessor evil {"
+	folders := []olsFolderAccess{{uri: "/" + name + "/", dir: "/home/a/public_html/" + name, own: true, rules: htaccessRules{open: true}}}
+	contexts, rewrites := olsAccessBlocks(olsSite{Domain: "a.test"}, folders, true)
+	if strings.Contains(contexts+rewrites, "extprocessor") || strings.Contains(contexts, "context ") {
+		t.Fatalf("the folder's name reached the config:\n%s\n%s", contexts, rewrites)
+	}
+}
