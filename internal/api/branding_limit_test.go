@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"testing"
 )
@@ -27,13 +28,24 @@ func TestPublicLimit(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("GET", "/api/health", nil)
 		r.RemoteAddr = from
-		if !publicLimit(w, r, "zz-test", 2) {
+		if !publicLimit(w, r, "zz-test", 2, 5) {
 			return w.Code
 		}
 		return 200
 	}
 	if ask("198.51.100.7:1") != 200 || ask("198.51.100.7:2") != 200 || ask("198.51.100.7:3") != 429 {
 		t.Error("the third request of one address within the minute is not refused")
+	}
+	// All addresses together: five, and the refused third request above was not counted.
+	if ask("198.51.100.8:1") != 200 || ask("198.51.100.9:1") != 200 || ask("198.51.100.10:1") != 200 || ask("198.51.100.11:1") != 429 {
+		t.Error("the limit for all addresses together does not hold at five")
+	}
+	// A flood from many addresses empties the count per address, not the one for all together.
+	for i := 0; i < 20002; i++ {
+		publicAllowed("zz-flood", fmt.Sprint(i), 1)
+	}
+	if ask("198.51.100.12:1") != 429 {
+		t.Error("after a flood from many addresses the limit for all together started again")
 	}
 	for i := 0; i < 5; i++ {
 		if ask("127.0.0.1:9") != 200 || ask("[::1]:9") != 200 {

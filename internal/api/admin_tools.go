@@ -562,12 +562,21 @@ const (
 	mailSetupPerMinute = 60
 	localePerMinute    = 120
 	oidcStartPerMinute = 30
+	// From all addresses together, for the two answers that cost queries or a call to the identity
+	// provider: a flood from many addresses is cut here. It then also refuses honest callers for the
+	// rest of the minute, so the numbers are far above normal use; stopping the flood itself is the
+	// firewall's work.
+	mailSetupAllPerMinute = 1200
+	oidcStartAllPerMinute = 600
 )
 
 var publicAsked = struct {
 	sync.Mutex
 	since time.Time
 	by    map[string]int
+	// From all addresses together, per answer. Apart from by: a flood from many addresses empties by.
+	allSince time.Time
+	all      map[string]int
 }{}
 
 // publicAllowed counts the requests of one address for one public answer within the running minute.
@@ -582,13 +591,29 @@ func publicAllowed(what, ip string, perMinute int) bool {
 	return publicAsked.by[what+" "+ip] <= perMinute
 }
 
+// publicAllAllowed counts one answer's requests from all addresses together within the running minute.
+func publicAllAllowed(what string, perMinute int) bool {
+	publicAsked.Lock()
+	defer publicAsked.Unlock()
+	if time.Since(publicAsked.allSince) > time.Minute {
+		publicAsked.allSince, publicAsked.all = time.Now(), map[string]int{}
+	}
+	publicAsked.all[what]++
+	return publicAsked.all[what] <= perMinute
+}
+
 func brandingAllowed(ip string) bool { return publicAllowed("branding", ip, brandingPerMinute) }
 
-// publicLimit answers 429 when the caller's address asked for this public answer too often. The
-// machine itself is never counted: the updater, the deploy script and the nodes' checks ask from it.
-func publicLimit(w http.ResponseWriter, r *http.Request, what string, perMinute int) bool {
+// publicLimit answers 429 when the caller's address asked for this public answer too often, or all
+// addresses together more than all (0: no such limit). An address over its own limit does not count
+// against the others. The machine itself is never counted: the updater, the deploy script and the
+// nodes' checks ask from it.
+func publicLimit(w http.ResponseWriter, r *http.Request, what string, perMinute, all int) bool {
 	ip := clientIP(r)
-	if parsed := net.ParseIP(ip); parsed != nil && parsed.IsLoopback() || publicAllowed(what, ip, perMinute) {
+	if parsed := net.ParseIP(ip); parsed != nil && parsed.IsLoopback() {
+		return true
+	}
+	if publicAllowed(what, ip, perMinute) && (all <= 0 || publicAllAllowed(what, all)) {
 		return true
 	}
 	w.Header().Set("Retry-After", "60")

@@ -259,7 +259,7 @@ func xmlText(value string) string {
 
 // mailAutoconfig serves the Thunderbird autoconfig format: GET /mail/config-v1.1.xml?emailaddress=
 func (s *Server) mailAutoconfig(w http.ResponseWriter, r *http.Request) {
-	if !publicLimit(w, r, "mailsetup", mailSetupPerMinute) {
+	if !publicLimit(w, r, "mailsetup", mailSetupPerMinute, mailSetupAllPerMinute) {
 		return
 	}
 	addr, domain, ok := s.knownMailAddress(r.URL.Query().Get("emailaddress"))
@@ -300,7 +300,7 @@ func (s *Server) mailAutoconfig(w http.ResponseWriter, r *http.Request) {
 
 // mailAutodiscover serves the Outlook POX autodiscover format: POST /autodiscover/autodiscover.xml
 func (s *Server) mailAutodiscover(w http.ResponseWriter, r *http.Request) {
-	if !publicLimit(w, r, "mailsetup", mailSetupPerMinute) {
+	if !publicLimit(w, r, "mailsetup", mailSetupPerMinute, mailSetupAllPerMinute) {
 		return
 	}
 	var req struct {

@@ -199,7 +199,7 @@ func oidcBack(w http.ResponseWriter, r *http.Request, result string) {
 
 // oidcStart: GET /api/auth/oidc/start. Public: it sends the browser to the provider.
 func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
-	if !publicLimit(w, r, "oidc", oidcStartPerMinute) {
+	if !publicLimit(w, r, "oidc", oidcStartPerMinute, oidcStartAllPerMinute) {
 		return
 	}
 	c, err := s.oidcConfig()
