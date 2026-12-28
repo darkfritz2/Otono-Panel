@@ -56,6 +56,7 @@ func TestReplaceNodeLive(t *testing.T) {
 	admin.want(409, "DELETE", path+"?lost=1", mine)
 	admin.want(409, "POST", "/api/nodes/join-command", again)
 	dead.broken = true
+	l.exec("INSERT INTO monitor_events(node_id,kind,severity,message) VALUES (?,'offline','critical','the server does not answer the panel')", lost)
 
 	out := admin.want(200, "GET", path+"/replace", nil)
 	text := toText(out)
@@ -76,6 +77,29 @@ func TestReplaceNodeLive(t *testing.T) {
 	if l.count("SELECT COUNT(*) FROM nodes WHERE replaced_by IS NOT NULL")+l.count("SELECT COUNT(*) FROM account_transfers") != 0 {
 		t.Fatal("a refused request changed something")
 	}
+
+	// The key of the lost server, typed in: its encrypted backup can come back. A second one replaces it.
+	typed := map[string]any{"key": strings.Repeat("A", 43) + "=", "password": testPassword}
+	admin.want(400, "POST", path+"/backup-key", map[string]any{"key": "short", "password": testPassword})
+	admin.want(400, "POST", path+"/backup-key", map[string]any{"key": typed["key"], "password": "wrong"})
+	if status, _ := owner.call("POST", path+"/backup-key", typed); status != 403 && status != 404 {
+		t.Errorf("an account owner gave a backup key: %d", status)
+	}
+	if l.count("SELECT COUNT(*) FROM backup_keys WHERE typed=1") != 0 {
+		t.Fatal("a refused key was kept")
+	}
+	if got := admin.want(200, "POST", path+"/backup-key", typed); got["uploads"] != float64(1) {
+		t.Errorf("the typed key: %v", got)
+	}
+	admin.want(200, "POST", path+"/backup-key", map[string]any{"key": strings.Repeat("B", 43) + "=", "password": testPassword})
+	if l.count("SELECT COUNT(*) FROM backup_keys WHERE typed=1") != 1 || l.count("SELECT COUNT(*) FROM audit_logs WHERE action='node.backup_key' AND metadata LIKE '%BBBB%'") != 0 {
+		t.Error("a second typed key did not replace the first, or the key is in the audit log")
+	}
+	if strings.Contains(toText(admin.want(200, "GET", path+"/replace", nil)), "key that only the lost server had") {
+		t.Error("the backup still counts as without a key")
+	}
+	l.exec("UPDATE backup_uploads SET key_id=NULL WHERE key_id IN (SELECT id FROM backup_keys WHERE typed=1)")
+	l.exec("DELETE FROM backup_keys WHERE typed=1")
 
 	// No account that can come back: the zones stay signed and where they are.
 	l.exec("UPDATE backup_uploads SET status='failed'")
@@ -114,6 +138,26 @@ func TestReplaceNodeLive(t *testing.T) {
 		if n.name == "zz-dead" {
 			t.Error("the name servers still ask the lost server")
 		}
+	}
+	// Given up on purpose: Home no longer names it or counts it, and its open event is closed. The
+	// pickers and the commands for all servers leave it out, though it is still in the list.
+	if l.count("SELECT COUNT(*) FROM monitor_events WHERE node_id=? AND resolved_at IS NULL", lost) != 0 {
+		t.Error("the open events of the replaced server stay open")
+	}
+	home := admin.want(200, "GET", "/api/server/problems", nil)
+	if strings.Contains(toText(home["items"]), "zz-dead") || home["servers"] != float64(l.count("SELECT COUNT(*) FROM nodes WHERE status<>'joining'")-1) {
+		t.Errorf("Home after the replacement: %v", home)
+	}
+	if strings.Contains(toText(admin.want(200, "GET", "/api/nodes?ready=1", nil)), "zz-dead") || !strings.Contains(toText(admin.want(200, "GET", "/api/nodes", nil)), "zz-dead") {
+		t.Error("the replaced server is offered for accounts, or gone from the Servers page")
+	}
+	dead.took("", "")
+	target.took("", "")
+	schedule := admin.want(200, "GET", "/api/backups/settings", nil)
+	schedule["engine"] = "restic"
+	admin.want(200, "PATCH", "/api/backups/settings", schedule)
+	if dead.took("backup.engine", "") != 0 || target.took("backup.engine", "") != 1 {
+		t.Error("restic: the replaced server was asked, or the server in use was not")
 	}
 	admin.want(202, "POST", path+"/replace", body) // again: nothing is queued twice
 	if l.count("SELECT COUNT(*) FROM account_transfers") != 2 {

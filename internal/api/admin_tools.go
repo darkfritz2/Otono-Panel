@@ -550,6 +550,28 @@ var (
 	brandLogoRE  = regexp.MustCompile(`^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$`)
 )
 
+// brandingPerMinute is how often one address may ask for the branding: a page asks once when it
+// loads. It is the one answer with database queries that needs no session.
+const brandingPerMinute = 120
+
+var brandingAsked = struct {
+	sync.Mutex
+	since time.Time
+	by    map[string]int
+}{}
+
+// brandingAllowed counts the requests of one address within the running minute.
+func brandingAllowed(ip string) bool {
+	brandingAsked.Lock()
+	defer brandingAsked.Unlock()
+	// 20000 addresses in one minute is an attack from many: the count starts again, and memory stays bounded.
+	if time.Since(brandingAsked.since) > time.Minute || len(brandingAsked.by) > 20000 {
+		brandingAsked.since, brandingAsked.by = time.Now(), map[string]int{}
+	}
+	brandingAsked.by[ip]++
+	return brandingAsked.by[ip] <= brandingPerMinute
+}
+
 // branding: GET /api/branding is public (the login page needs it); PATCH is admin-only.
 func (s *Server) branding(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPatch {
@@ -580,6 +602,11 @@ func (s *Server) branding(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "branding.update", "settings", "branding", map[string]any{"name": body.Name, "color": body.Color, "logo": body.Logo != ""})
+	}
+	if r.Method == http.MethodGet && !brandingAllowed(clientIP(r)) {
+		w.Header().Set("Retry-After", "60")
+		writeError(w, 429, "rate_limited", "Too many requests; try again in a minute")
+		return
 	}
 	// tweaks: the few Tweak settings the login page and every role need (store.Tweak.Public).
 	tweaks, brand := s.Store.PublicTweaksWith("branding.name", "branding.color", "branding.logo")

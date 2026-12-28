@@ -570,7 +570,7 @@ func panelServerAddr(db *sql.DB, addr netip.Addr) bool {
 			}
 		}
 	}
-	rows, err := db.Query("SELECT endpoint FROM nodes WHERE status<>'joining'")
+	rows, err := db.Query("SELECT endpoint FROM nodes WHERE status<>'joining' AND replaced_by IS NULL")
 	if err != nil {
 		return true // unknown: refuse rather than block a server
 	}

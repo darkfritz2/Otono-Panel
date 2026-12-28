@@ -239,6 +239,16 @@ func panelOnlyLive(t *testing.T, l *liveTest, admin *person, own, other *limitsA
 	once("mail.country", 0, 1)
 	admin.want(200, "PUT", "/api/mail/country-filter", country)
 	once("mail.country", 0, 1)
+	// The first server refuses: the value kept before it was asked is taken back, with its time.
+	const keptAt = "SELECT CAST(UNIX_TIMESTAMP(MAX(updated_at))*1000 AS UNSIGNED) FROM node_settings WHERE op='mail.country'"
+	before := l.count(keptAt)
+	other.broken = true
+	admin.want(502, "PUT", "/api/mail/country-filter", map[string]any{"refuse": []string{"ZZ"}, "junk": []string{}, "allow": []string{}})
+	other.broken = false
+	if before == 0 || l.count(keptAt) != before || l.count("SELECT COUNT(*) FROM node_settings WHERE op='mail.country'") != 1 {
+		t.Error("a save the first server refused changed the kept setting")
+	}
+	other.took("", "")
 	// A card and its button are about the same server.
 	other.results = map[string]map[string]any{"mail.tls": {"hostname": "two.example", "hostnamePublic": true, "main": map[string]any{"automatic": true, "coversHostname": true}}}
 	if out := admin.want(200, "GET", "/api/mail/tls", nil); out["hostname"] != "two.example" {

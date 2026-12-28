@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -332,7 +333,7 @@ func (s *Server) serverPostfix(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// One record per key: a save changes only the keys it names.
-	names := []string{}
+	names, unkept := []string{}, []string{}
 	for key, value := range settings {
 		name, one := worker.PostfixName(key), map[string]any{"action": "write", "settings": map[string]any{key: value}}
 		if own {
@@ -341,12 +342,16 @@ func (s *Server) serverPostfix(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		worker.KeepSetting(s.Store, name, "config.postfix", one)
+		// shortcut: kept after the first server took it (one call writes all keys, one record per key); kept first as in setting() when that is split.
+		if _, err := worker.KeepSettingFor(s.Store, name, "config.postfix", one); err != nil {
+			unkept = append(unkept, key+": "+worker.NotKept(err))
+		}
 		worker.NoteFirst(s.Store, server.id, name, "config.postfix")
 		names = append(names, name)
 	}
 	if len(names) > 0 {
-		if problems := worker.SendToOthers(s.Store, s.Agent, "config.postfix", map[string]any{"action": "write", "settings": settings}, names...); len(problems) > 0 {
+		slices.Sort(unkept)
+		if problems := append(worker.SendToOthers(s.Store, s.Agent, "config.postfix", map[string]any{"action": "write", "settings": settings}, names...), unkept...); len(problems) > 0 {
 			result["otherServers"] = problems
 		}
 	}

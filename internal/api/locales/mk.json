@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin не е папка",
     "~/tmp changed while the jail was built; jail not used": "~/tmp се смени додека се градеше затворот; затворот не се користи",
     "~/tmp is not a directory": "~/tmp не е директориум",
-    "~/{top} cannot be used": "~/{top} не може да се користи"
+    "~/{top} cannot be used": "~/{top} не може да се користи",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} е заменет и се држи настрана: прво вратете го или отстранете го на страницата Сервери",
+    "Too many requests; try again in a minute": "Премногу барања; обидете се повторно за една минута",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Не е зачувано: панелот не можеше да ја задржи поставката за своите сервери. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Не е зачувано: панелот не можеше да ја задржи страницата за своите сервери. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Клучот за резервни копии е еден ред од 44 букви, цифри, + и /, што завршува на =: содржината на /etc/otono/backup.key на стариот сервер",
+    "The panel's own server has its key in the panel backup": "Сопствениот сервер на панелот го има својот клуч во резервната копија на панелот",
+    "I have the lost server's backup key": "Го имам клучот за резервни копии на изгубениот сервер",
+    "Backup key of {name}": "Клуч за резервни копии на {name}",
+    "For backups made before the panel kept a copy of the key.": "За резервни копии направени пред панелот да почне да чува копија од клучот.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Тоа е единствениот ред во /etc/otono/backup.key на изгубениот сервер, ако сте ја зачувале таа датотека. Панелот не може да го провери тука: погрешен клуч се покажува кога враќањето не успева, и тогаш можете да внесете друг.",
+    "Backup key": "Клуч за резервни копии",
+    "Keep the key": "Зачувај го клучот",
+    "Key kept for {uploads} uploaded backups": "Клучот е зачуван за прикачени резервни копии: {uploads}"
   }
 }

@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin-ը պանակ չէ",
     "~/tmp changed while the jail was built; jail not used": "~/tmp-ը փոխվել է jail-ի կառուցման ընթացքում. jail-ը չի օգտագործվում",
     "~/tmp is not a directory": "~/tmp-ը գրացուցակ չէ",
-    "~/{top} cannot be used": "~/{top}-ը հնարավոր չէ օգտագործել"
+    "~/{top} cannot be used": "~/{top}-ը հնարավոր չէ օգտագործել",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name}-ը փոխարինվել է և մեկուսացված է. նախ վերադարձրեք այն կամ հեռացրեք «Սերվերներ» էջում",
+    "Too many requests; try again in a minute": "Չափազանց շատ հարցումներ. կրկին փորձեք մեկ րոպեից",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Չի պահպանվել. վահանակը չկարողացավ պահել կարգավորումն իր սերվերների համար։ {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Չի պահպանվել. վահանակը չկարողացավ պահել էջն իր սերվերների համար։ {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Պահուստային պատճենի բանալին 44 տառից, թվանշանից, + և / նշաններից բաղկացած մեկ տող է, որն ավարտվում է = նշանով. դա հին սերվերի /etc/otono/backup.key ֆայլի բովանդակությունն է",
+    "The panel's own server has its key in the panel backup": "Վահանակի սեփական սերվերի բանալին վահանակի պահուստային պատճենում է",
+    "I have the lost server's backup key": "Ես ունեմ կորած սերվերի պահուստային բանալին",
+    "Backup key of {name}": "{name}-ի պահուստային բանալին",
+    "For backups made before the panel kept a copy of the key.": "Այն պահուստային պատճենների համար, որոնք արվել են մինչև վահանակի կողմից բանալու պատճենը պահելը։",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Դա կորած սերվերի /etc/otono/backup.key ֆայլի միակ տողն է, եթե պահել եք այդ ֆայլը։ Վահանակն այստեղ չի կարող ստուգել այն. սխալ բանալին երևում է, երբ վերականգնումը ձախողվում է, և այդ դեպքում կարող եք տալ ուրիշը։",
+    "Backup key": "Պահուստային բանալի",
+    "Keep the key": "Պահել բանալին",
+    "Key kept for {uploads} uploaded backups": "Բանալին պահվել է վերբեռնված պահուստային պատճենների համար՝ {uploads}"
   }
 }

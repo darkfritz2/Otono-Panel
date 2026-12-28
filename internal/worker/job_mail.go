@@ -400,7 +400,7 @@ func QueueSenderIPs(db *sql.DB, want bool) {
 // addresses; the agent keeps those that are addresses of that server.
 func (w *Worker) mailSenderIPs() error {
 	enabled := w.Store.TweakBool("mail.send_from_account_ip")
-	nodes, err := w.Store.DB.Query("SELECT id,endpoint FROM nodes WHERE status<>'joining' AND role<>'dns'")
+	nodes, err := w.Store.DB.Query("SELECT id,endpoint FROM nodes WHERE status<>'joining' AND role<>'dns' AND replaced_by IS NULL")
 	if err != nil {
 		return err
 	}

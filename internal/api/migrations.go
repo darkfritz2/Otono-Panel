@@ -100,7 +100,7 @@ func (s *Server) listMigrationArchives(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query("SELECT id,name,endpoint,is_local FROM nodes WHERE is_local=1 OR status='online' AND role<>'dns' ORDER BY is_local DESC,id")
+	rows, err := s.Store.DB.Query("SELECT id,name,endpoint,is_local FROM nodes WHERE is_local=1 OR status='online' AND role<>'dns' AND replaced_by IS NULL ORDER BY is_local DESC,id")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -181,7 +181,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 		body.ArchiveNodeID, _ = s.Store.ControlNodeID()
 	}
 	var endpoint string
-	if s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=? AND status<>'joining'", body.ArchiveNodeID).Scan(&endpoint) != nil {
+	if s.Store.DB.QueryRow("SELECT endpoint FROM nodes WHERE id=? AND status<>'joining' AND replaced_by IS NULL", body.ArchiveNodeID).Scan(&endpoint) != nil {
 		writeError(w, 400, "invalid_node", "The server that holds the archive is not in the panel")
 		return
 	}

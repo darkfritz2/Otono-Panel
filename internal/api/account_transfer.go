@@ -106,7 +106,7 @@ func (s *Server) transferTargets(id int64) ([]transferTarget, error) {
 		return nil, err
 	}
 	rows, err = s.Store.DB.Query(`SELECT n.id,n.name,n.address,n.is_local,n.status,n.new_accounts,
-		n.containers=0 AND EXISTS(SELECT 1 FROM app_containers c JOIN app_services p ON p.id=c.app_id WHERE p.account_id=a.id) FROM nodes n JOIN accounts a ON a.id=? WHERE n.id<>a.node_id AND n.status<>'joining' AND n.role<>'dns' ORDER BY n.is_local DESC,n.name`, id)
+		n.containers=0 AND EXISTS(SELECT 1 FROM app_containers c JOIN app_services p ON p.id=c.app_id WHERE p.account_id=a.id) FROM nodes n JOIN accounts a ON a.id=? WHERE n.id<>a.node_id AND n.status<>'joining' AND n.role<>'dns' AND n.replaced_by IS NULL ORDER BY n.is_local DESC,n.name`, id)
 	if err != nil {
 		return nil, err
 	}

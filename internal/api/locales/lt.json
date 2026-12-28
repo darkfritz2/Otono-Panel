@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin nėra aplankas",
     "~/tmp changed while the jail was built; jail not used": "kuriant jail ~/tmp pasikeitė; jail nenaudojamas",
     "~/tmp is not a directory": "~/tmp nėra katalogas",
-    "~/{top} cannot be used": "~/{top} naudoti negalima"
+    "~/{top} cannot be used": "~/{top} naudoti negalima",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} buvo pakeistas ir sulaikytas: pirmiausia susigrąžinkite arba pašalinkite jį puslapyje Serveriai",
+    "Too many requests; try again in a minute": "Per daug užklausų; bandykite dar kartą po minutės",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Neišsaugota: skydeliui nepavyko išlaikyti nustatymo savo serveriams. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Neišsaugota: skydeliui nepavyko išlaikyti puslapio savo serveriams. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Atsarginių kopijų raktas yra viena eilutė iš 44 raidžių, skaitmenų, + ir /, kuri baigiasi =: senojo serverio failo /etc/otono/backup.key turinys",
+    "The panel's own server has its key in the panel backup": "Paties skydelio serverio raktas yra skydelio atsarginėje kopijoje",
+    "I have the lost server's backup key": "Turiu prarasto serverio atsarginių kopijų raktą",
+    "Backup key of {name}": "{name} atsarginių kopijų raktas",
+    "For backups made before the panel kept a copy of the key.": "Atsarginėms kopijoms, padarytoms prieš tai, kai skydelis pradėjo saugoti rakto kopiją.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Tai vienintelė eilutė prarasto serverio faile /etc/otono/backup.key, jei tą failą išsaugojote. Skydelis čia jo patikrinti negali: neteisingas raktas paaiškėja, kai atkūrimas nepavyksta, ir tada galite nurodyti kitą.",
+    "Backup key": "Atsarginių kopijų raktas",
+    "Keep the key": "Išsaugoti raktą",
+    "Key kept for {uploads} uploaded backups": "Raktas išsaugotas įkeltoms atsarginėms kopijoms: {uploads}"
   }
 }

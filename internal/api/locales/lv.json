@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin nav mape",
     "~/tmp changed while the jail was built; jail not used": "~/tmp mainījās, kamēr veidoja jail; jail netiek izmantots",
     "~/tmp is not a directory": "~/tmp nav direktorija",
-    "~/{top} cannot be used": "~/{top} nevar izmantot"
+    "~/{top} cannot be used": "~/{top} nevar izmantot",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} ir aizstāts un tiek aizturēts: vispirms paņemiet to atpakaļ vai noņemiet lapā „Serveri”",
+    "Too many requests; try again in a minute": "Pārāk daudz pieprasījumu; mēģiniet vēlreiz pēc minūtes",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Nav saglabāts: panelis nevarēja paturēt iestatījumu saviem serveriem. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Nav saglabāts: panelis nevarēja paturēt lapu saviem serveriem. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Rezerves kopiju atslēga ir viena rinda ar 44 burtiem, cipariem, + un /, kas beidzas ar =: faila /etc/otono/backup.key saturs vecajā serverī",
+    "The panel's own server has its key in the panel backup": "Paša paneļa servera atslēga ir paneļa rezerves kopijā",
+    "I have the lost server's backup key": "Man ir zaudētā servera rezerves kopiju atslēga",
+    "Backup key of {name}": "{name} rezerves kopiju atslēga",
+    "For backups made before the panel kept a copy of the key.": "Rezerves kopijām, kas izveidotas, pirms panelis sāka glabāt atslēgas kopiju.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Tā ir vienīgā rinda zaudētā servera failā /etc/otono/backup.key, ja esat šo failu saglabājis. Panelis to šeit nevar pārbaudīt: nepareiza atslēga atklājas, kad atjaunošana neizdodas, un tad varat norādīt citu.",
+    "Backup key": "Rezerves kopiju atslēga",
+    "Keep the key": "Paturēt atslēgu",
+    "Key kept for {uploads} uploaded backups": "Atslēga paturēta augšupielādētajām rezerves kopijām: {uploads}"
   }
 }

@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +36,9 @@ type lostAccount struct {
 	status      string
 	upload      int64
 }
+
+// lostKeyProblem is also what the page offers the key form for (nodes.js).
+const lostKeyProblem = "Its backup is encrypted with a key that only the lost server had"
 
 // lostServer answers and returns false unless the server may be given up: another one than the
 // panel's, for accounts, and silent. It is asked now: the status can be minutes old.
@@ -124,7 +128,7 @@ func (s *Server) lostAccountState(a *lostAccount) error {
 	case !remoteArchiveRE.MatchString(path.Base(remote)):
 		problem("Its last uploaded backup is not one the panel can restore from")
 	case strings.HasSuffix(remote, ".enc") && !key:
-		problem("Its backup is encrypted with a key that only the lost server had")
+		problem(lostKeyProblem)
 	default:
 		a.BackupAt = &made
 	}
@@ -185,6 +189,84 @@ func (s *Server) nodeReplacement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"name": name, "accounts": accounts, "servers": servers, "signed": signed})
+}
+
+// backupKeyRE is the form of a server's backup key (/etc/otono/backup.key), as the agent checks it.
+var backupKeyRE = regexp.MustCompile(`^[A-Za-z0-9+/]{43}=$`)
+
+// giveBackupKey: POST /api/nodes/{id}/backup-key {key, password}. The key of a server whose
+// encrypted uploads the panel has no key for: they were made before the panel kept the servers'
+// keys, or the copy failed. The administrator has it from the old server's /etc/otono/backup.key.
+// On a server that answers, only uploads marked as made with a lost key get it: the others still
+// open with the server's own key.
+func (s *Server) giveBackupKey(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	id, ok := parseID(r)
+	if !ok {
+		writeError(w, 400, "invalid_id", "Invalid node")
+		return
+	}
+	if sessionFrom(r) == nil {
+		writeError(w, 403, "session_required", "Sign in to the panel for this")
+		return
+	}
+	var body struct {
+		Key      string `json:"key"`
+		Password string `json:"password"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	key := strings.TrimSpace(body.Key)
+	if !backupKeyRE.MatchString(key) {
+		writeError(w, 400, "validation_failed", "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server")
+		return
+	}
+	var name, status string
+	var local bool
+	switch err := s.Store.DB.QueryRow("SELECT name,status,is_local FROM nodes WHERE id=?", id).Scan(&name, &status, &local); {
+	case errors.Is(err, sql.ErrNoRows):
+		writeError(w, 404, "not_found", "Server not found")
+		return
+	case err != nil:
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	case local:
+		writeError(w, 409, "conflict", "The panel's own server has its key in the panel backup")
+		return
+	}
+	if !s.confirmPassword(w, r, currentUser(r), body.Password) {
+		return
+	}
+	// shortcut: the key is not tried on an archive (that needs a download); a wrong one fails the restore with "bad key", and typing again replaces it.
+	sealed := security.SealNodeKey(key)
+	var keyID int64
+	err := s.Store.DB.QueryRow("SELECT id FROM backup_keys WHERE node_id=? AND typed=1 ORDER BY id LIMIT 1", id).Scan(&keyID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		var res sql.Result
+		if res, err = s.Store.DB.Exec("INSERT INTO backup_keys(node_id,backup_key,typed) VALUES (?,?,1)", id, sealed); err == nil {
+			keyID, _ = res.LastInsertId()
+		}
+	case err == nil:
+		_, err = s.Store.DB.Exec("UPDATE backup_keys SET backup_key=? WHERE id=?", sealed, keyID)
+	}
+	var uploads int64
+	if err == nil {
+		_, err = s.Store.DB.Exec(`UPDATE backup_uploads u JOIN backups b ON b.id=u.backup_id SET u.key_id=?
+			WHERE b.node_id=? AND u.remote_path LIKE '%.enc' AND (u.key_id=0 OR u.key_id IS NULL AND ?<>'online')`, keyID, id, status)
+		if err == nil {
+			err = s.Store.DB.QueryRow("SELECT COUNT(*) FROM backup_uploads WHERE key_id=?", keyID).Scan(&uploads)
+		}
+	}
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	_ = s.Store.Audit(currentUser(r).ID, "admin", "node.backup_key", "node", name, map[string]any{"uploads": uploads})
+	writeJSON(w, 200, map[string]any{"ok": true, "uploads": uploads})
 }
 
 // replaceNode: POST /api/nodes/{id}/replace {nodeId, password}. May be sent again: accounts that came
@@ -273,6 +355,8 @@ func (s *Server) leaveServer(id, target int64) error {
 		args []any
 	}{
 		{"UPDATE nodes SET replaced_by=?,new_accounts=0 WHERE id=?", []any{target, id}},
+		// Given up on purpose: Home and the alerts stop naming it (monitoring leaves it out from now on).
+		{"UPDATE monitor_events SET resolved_at=UTC_TIMESTAMP(3) WHERE node_id=? AND resolved_at IS NULL", []any{id}},
 		{`UPDATE dns_zones z LEFT JOIN accounts a ON a.id=z.account_id SET z.node_id=IF(a.node_id IS NULL OR a.node_id=?,?,a.node_id),
 			z.dnssec_enabled=0,z.status='pending',z.serial=z.serial+1 WHERE z.node_id=?`, []any{id, target, id}},
 	} {

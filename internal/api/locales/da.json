@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin er ikke en mappe",
     "~/tmp changed while the jail was built; jail not used": "~/tmp blev ændret, mens jailen blev bygget; jail ikke brugt",
     "~/tmp is not a directory": "~/tmp er ikke en mappe",
-    "~/{top} cannot be used": "~/{top} kan ikke bruges"
+    "~/{top} cannot be used": "~/{top} kan ikke bruges",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} er blevet erstattet og holdes tilbage: tag den først tilbage, eller fjern den på siden Servere",
+    "Too many requests; try again in a minute": "For mange forespørgsler; prøv igen om et minut",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Ikke gemt: panelet kunne ikke bevare indstillingen til sine servere. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Ikke gemt: panelet kunne ikke bevare siden til sine servere. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "En backupnøgle er én linje med 44 bogstaver, cifre, + og /, der slutter med =: indholdet af /etc/otono/backup.key på den gamle server",
+    "The panel's own server has its key in the panel backup": "Nøglen til panelets egen server ligger i sikkerhedskopien af panelet",
+    "I have the lost server's backup key": "Jeg har den mistede servers backupnøgle",
+    "Backup key of {name}": "Backupnøgle for {name}",
+    "For backups made before the panel kept a copy of the key.": "Til sikkerhedskopier, der er lavet, før panelet gemte en kopi af nøglen.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Det er den ene linje i /etc/otono/backup.key på den mistede server, hvis du har gemt den fil. Panelet kan ikke kontrollere den her: en forkert nøgle viser sig, når en gendannelse mislykkes, og så kan du angive en anden.",
+    "Backup key": "Backupnøgle",
+    "Keep the key": "Gem nøglen",
+    "Key kept for {uploads} uploaded backups": "Nøglen er gemt til uploadede sikkerhedskopier: {uploads}"
   }
 }

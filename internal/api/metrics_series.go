@@ -87,9 +87,9 @@ type serverProblem struct {
 // openProblems lists what is wrong on the servers now, for Home: the open monitoring events, and a
 // server that does not answer also when monitoring is turned off.
 func (s *Server) openProblems() ([]serverProblem, error) {
-	rows, err := s.Store.DB.Query(`SELECT name,severity,message,since FROM (SELECT n.name,e.severity,e.message,e.created_at since FROM monitor_events e JOIN nodes n ON n.id=e.node_id WHERE e.resolved_at IS NULL
+	rows, err := s.Store.DB.Query(`SELECT name,severity,message,since FROM (SELECT n.name,e.severity,e.message,e.created_at since FROM monitor_events e JOIN nodes n ON n.id=e.node_id WHERE e.resolved_at IS NULL AND n.replaced_by IS NULL
 		UNION ALL SELECT n.name,'critical','the server does not answer the panel',COALESCE(n.last_seen_at,UTC_TIMESTAMP(3)) FROM nodes n
-		WHERE n.status='offline' AND NOT EXISTS (SELECT 1 FROM monitor_events e WHERE e.node_id=n.id AND e.kind='offline' AND e.resolved_at IS NULL)
+		WHERE n.status='offline' AND n.replaced_by IS NULL AND NOT EXISTS (SELECT 1 FROM monitor_events e WHERE e.node_id=n.id AND e.kind='offline' AND e.resolved_at IS NULL)
 		) x ORDER BY severity='critical' DESC,since LIMIT 50`)
 	if err != nil {
 		return nil, err
@@ -116,8 +116,9 @@ func (s *Server) serverProblems(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
+	// The panel's own server starts as 'unknown' and only monitoring changes that: it counts unless monitoring found it offline.
 	var online, total int
-	if err := s.Store.DB.QueryRow("SELECT COALESCE(SUM(status='online' OR is_local=1),0),COUNT(*) FROM nodes WHERE status<>'joining'").Scan(&online, &total); err != nil {
+	if err := s.Store.DB.QueryRow("SELECT COALESCE(SUM(status='online' OR is_local=1 AND status<>'offline'),0),COUNT(*) FROM nodes WHERE status<>'joining' AND replaced_by IS NULL").Scan(&online, &total); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}

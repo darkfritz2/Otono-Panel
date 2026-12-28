@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin is geen map",
     "~/tmp changed while the jail was built; jail not used": "~/tmp is gewijzigd terwijl de jail werd opgebouwd; jail niet gebruikt",
     "~/tmp is not a directory": "~/tmp is geen map",
-    "~/{top} cannot be used": "~/{top} kan niet worden gebruikt"
+    "~/{top} cannot be used": "~/{top} kan niet worden gebruikt",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} is vervangen en wordt tegengehouden: neem de server eerst terug of verwijder hem op de pagina Servers",
+    "Too many requests; try again in a minute": "Te veel verzoeken; probeer het over een minuut opnieuw",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Niet opgeslagen: het paneel kon de instelling niet bewaren voor zijn servers. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Niet opgeslagen: het paneel kon de pagina niet bewaren voor zijn servers. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Een back-upsleutel is één regel van 44 letters, cijfers, + en /, eindigend op =: de inhoud van /etc/otono/backup.key op de oude server",
+    "The panel's own server has its key in the panel backup": "De eigen server van het paneel heeft zijn sleutel in de paneelback-up",
+    "I have the lost server's backup key": "Ik heb de back-upsleutel van de verloren server",
+    "Backup key of {name}": "Back-upsleutel van {name}",
+    "For backups made before the panel kept a copy of the key.": "Voor back-ups die zijn gemaakt voordat het paneel een kopie van de sleutel bewaarde.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Het is de ene regel in /etc/otono/backup.key op de verloren server, als u dat bestand hebt bewaard. Het paneel kan de sleutel hier niet controleren: een verkeerde sleutel blijkt wanneer een herstel mislukt, en dan kunt u een andere opgeven.",
+    "Backup key": "Back-upsleutel",
+    "Keep the key": "Sleutel bewaren",
+    "Key kept for {uploads} uploaded backups": "Sleutel bewaard voor geüploade back-ups: {uploads}"
   }
 }

@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin no és una carpeta",
     "~/tmp changed while the jail was built; jail not used": "~/tmp ha canviat mentre es construïa la gàbia; la gàbia no es fa servir",
     "~/tmp is not a directory": "~/tmp no és un directori",
-    "~/{top} cannot be used": "no es pot fer servir ~/{top}"
+    "~/{top} cannot be used": "no es pot fer servir ~/{top}",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} s'ha substituït i es manté retingut: primer recupereu-lo o elimineu-lo a la pàgina Servidors",
+    "Too many requests; try again in a minute": "Massa peticions; torneu-ho a provar d'aquí a un minut",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "No s'ha desat: el tauler no ha pogut conservar el paràmetre per als seus servidors. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "No s'ha desat: el tauler no ha pogut conservar la pàgina per als seus servidors. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Una clau de còpia de seguretat és una línia de 44 lletres, xifres, + i /, acabada en =: el contingut de /etc/otono/backup.key al servidor antic",
+    "The panel's own server has its key in the panel backup": "La clau del servidor propi del tauler és a la còpia del tauler",
+    "I have the lost server's backup key": "Tinc la clau de còpia de seguretat del servidor perdut",
+    "Backup key of {name}": "Clau de còpia de seguretat de {name}",
+    "For backups made before the panel kept a copy of the key.": "Per a les còpies fetes abans que el tauler conservés una còpia de la clau.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "És l'única línia de /etc/otono/backup.key al servidor perdut, si vau desar aquest fitxer. El tauler no la pot comprovar aquí: una clau errònia es detecta quan falla una restauració, i llavors podeu donar-ne una altra.",
+    "Backup key": "Clau de còpia de seguretat",
+    "Keep the key": "Conserva la clau",
+    "Key kept for {uploads} uploaded backups": "Clau conservada per a les còpies pujades: {uploads}"
   }
 }

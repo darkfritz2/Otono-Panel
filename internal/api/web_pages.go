@@ -204,11 +204,17 @@ func (s *Server) setCatchAll(w http.ResponseWriter, page any) bool {
 		writeError(w, 409, "no_server", err.Error())
 		return false
 	}
+	// Kept first, as in setting(): a server that is away gets it when it is back, and the Servers page says so.
+	kept, undo, err := worker.KeepFirst(s.Store, op, op, payload)
+	if err != nil {
+		writeError(w, 500, "internal_error", "Not saved: the panel could not keep the page for its servers. "+err.Error())
+		return false
+	}
 	if _, err := s.Agent.Call(endpoint, op, payload); err != nil {
+		undo()
 		writeError(w, 502, "agent_error", err.Error())
 		return false
 	}
-	// One that is away gets it when it is back, and the Servers page says so.
-	worker.ToOtherServers(s.Store, s.Agent, op, op, payload)
+	worker.SendKept(s.Store, s.Agent, op, op, kept)
 	return true
 }

@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin nie je priečinok",
     "~/tmp changed while the jail was built; jail not used": "~/tmp sa počas zostavovania uzavretého shellu zmenil; uzavretý shell sa nepoužil",
     "~/tmp is not a directory": "~/tmp nie je adresár",
-    "~/{top} cannot be used": "~/{top} sa nedá použiť"
+    "~/{top} cannot be used": "~/{top} sa nedá použiť",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "Server {name} bol nahradený a je pozastavený: najprv ho prijmite späť alebo ho odstráňte na stránke Servery",
+    "Too many requests; try again in a minute": "Priveľa požiadaviek; skúste to znova o minútu",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Neuložené: panel nedokázal uchovať nastavenie pre svoje servery. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Neuložené: panel nedokázal uchovať stránku pre svoje servery. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Zálohovací kľúč je jeden riadok so 44 písmenami, číslicami, znakmi + a /, zakončený znakom =: obsah súboru /etc/otono/backup.key na starom serveri",
+    "The panel's own server has its key in the panel backup": "Vlastný server panela má svoj kľúč v zálohe panela",
+    "I have the lost server's backup key": "Mám zálohovací kľúč strateného servera",
+    "Backup key of {name}": "Zálohovací kľúč servera {name}",
+    "For backups made before the panel kept a copy of the key.": "Pre zálohy vytvorené predtým, než si panel začal uchovávať kópiu kľúča.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Je to jediný riadok v súbore /etc/otono/backup.key na stratenom serveri, ak ste si tento súbor uložili. Panel ho tu nemôže overiť: nesprávny kľúč sa prejaví, keď zlyhá obnova, a potom môžete zadať iný.",
+    "Backup key": "Zálohovací kľúč",
+    "Keep the key": "Ponechať kľúč",
+    "Key kept for {uploads} uploaded backups": "Kľúč uchovaný; počet nahratých záloh: {uploads}"
   }
 }

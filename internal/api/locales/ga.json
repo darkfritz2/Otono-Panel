@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "ní fillteán é ~/bin",
     "~/tmp changed while the jail was built; jail not used": "athraíodh ~/tmp fad a bhí an príosún á thógáil; níor úsáideadh an príosún",
     "~/tmp is not a directory": "ní eolaire é ~/tmp",
-    "~/{top} cannot be used": "ní féidir ~/{top} a úsáid"
+    "~/{top} cannot be used": "ní féidir ~/{top} a úsáid",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "Cuireadh freastalaí eile in ionad {name} agus tá sé á choinneáil siar: tóg ar ais é nó bain é ar an leathanach Freastalaithe ar dtús",
+    "Too many requests; try again in a minute": "An iomarca iarratas; bain triail eile as i gceann nóiméid",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Níor sábháladh: níorbh fhéidir leis an bpainéal an socrú a choinneáil dá fhreastalaithe. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Níor sábháladh: níorbh fhéidir leis an bpainéal an leathanach a choinneáil dá fhreastalaithe. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Is éard is eochair chúltaca ann líne amháin de 44 litir, digit, + agus /, a chríochnaíonn le =: inneachar /etc/otono/backup.key ar an seanfhreastalaí",
+    "The panel's own server has its key in the panel backup": "Tá eochair fhreastalaí an phainéil féin i gcúltaca an phainéil",
+    "I have the lost server's backup key": "Tá eochair chúltaca an fhreastalaí caillte agam",
+    "Backup key of {name}": "Eochair chúltaca {name}",
+    "For backups made before the panel kept a copy of the key.": "Do chúltacaí a rinneadh sular choinnigh an painéal cóip den eochair.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Is í an t-aon líne amháin in /etc/otono/backup.key ar an bhfreastalaí caillte í, má shábháil tú an comhad sin. Ní féidir leis an bpainéal í a sheiceáil anseo: feictear eochair mhícheart nuair a theipeann ar athchóiriú, agus is féidir leat ceann eile a thabhairt ansin.",
+    "Backup key": "Eochair chúltaca",
+    "Keep the key": "Coinnigh an eochair",
+    "Key kept for {uploads} uploaded backups": "Coinníodh an eochair do chúltacaí uaslódáilte: {uploads}"
   }
 }

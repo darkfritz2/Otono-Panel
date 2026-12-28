@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin no es una carpeta",
     "~/tmp changed while the jail was built; jail not used": "~/tmp cambió mientras se construía la jaula; no se usa la jaula",
     "~/tmp is not a directory": "~/tmp no es un directorio",
-    "~/{top} cannot be used": "~/{top} no se puede usar"
+    "~/{top} cannot be used": "~/{top} no se puede usar",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} fue reemplazado y está retenido: primero recupérelo o elimínelo en la página Servidores",
+    "Too many requests; try again in a minute": "Demasiadas solicitudes; vuelva a intentarlo dentro de un minuto",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "No se ha guardado: el panel no pudo conservar el ajuste para sus servidores. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "No se ha guardado: el panel no pudo conservar la página para sus servidores. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Una clave de copia de seguridad es una línea de 44 letras, dígitos, + y /, terminada en =: el contenido de /etc/otono/backup.key en el servidor antiguo",
+    "The panel's own server has its key in the panel backup": "La clave del propio servidor del panel está en la copia del panel",
+    "I have the lost server's backup key": "Tengo la clave de copia de seguridad del servidor perdido",
+    "Backup key of {name}": "Clave de copia de seguridad de {name}",
+    "For backups made before the panel kept a copy of the key.": "Para las copias hechas antes de que el panel conservara una copia de la clave.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Es la única línea de /etc/otono/backup.key en el servidor perdido, si guardó ese archivo. El panel no puede comprobarla aquí: una clave errónea se descubre cuando falla una restauración, y entonces puede indicar otra.",
+    "Backup key": "Clave de copia de seguridad",
+    "Keep the key": "Conservar la clave",
+    "Key kept for {uploads} uploaded backups": "Clave conservada para las copias subidas: {uploads}"
   }
 }

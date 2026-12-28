@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin nuk është dosje",
     "~/tmp changed while the jail was built; jail not used": "~/tmp ndryshoi ndërsa ndërtohej jail-i; jail nuk u përdor",
     "~/tmp is not a directory": "~/tmp nuk është direktori",
-    "~/{top} cannot be used": "~/{top} nuk mund të përdoret"
+    "~/{top} cannot be used": "~/{top} nuk mund të përdoret",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} u zëvendësua dhe po mbahet i bllokuar: më parë pranojeni përsëri ose hiqeni te faqja Serverët",
+    "Too many requests; try again in a minute": "Shumë kërkesa; provoni përsëri pas një minute",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Nuk u ruajt: paneli nuk mundi ta mbante cilësimin për serverët e tij. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Nuk u ruajt: paneli nuk mundi ta mbante faqen për serverët e tij. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Çelësi i kopjeve rezervë është një rresht i vetëm me 44 shkronja, shifra, + dhe /, që mbaron me =: përmbajtja e /etc/otono/backup.key në serverin e vjetër",
+    "The panel's own server has its key in the panel backup": "Serveri i vetë panelit e ka çelësin te kopja rezervë e panelit",
+    "I have the lost server's backup key": "E kam çelësin e kopjeve rezervë të serverit të humbur",
+    "Backup key of {name}": "Çelësi i kopjeve rezervë të {name}",
+    "For backups made before the panel kept a copy of the key.": "Për kopjet rezervë të bëra përpara se paneli të mbante një kopje të çelësit.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Është rreshti i vetëm te /etc/otono/backup.key në serverin e humbur, nëse e keni ruajtur atë skedar. Paneli nuk mund ta kontrollojë këtu: një çelës i gabuar del në pah kur një rikthim dështon, dhe mund të jepni një tjetër.",
+    "Backup key": "Çelësi i kopjeve rezervë",
+    "Keep the key": "Mbaje çelësin",
+    "Key kept for {uploads} uploaded backups": "Çelësi u ruajt; kopje rezervë të ngarkuara: {uploads}"
   }
 }

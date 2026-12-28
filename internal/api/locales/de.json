@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin ist kein Ordner",
     "~/tmp changed while the jail was built; jail not used": "~/tmp hat sich beim Aufbau des Jails geändert; Jail nicht verwendet",
     "~/tmp is not a directory": "~/tmp ist kein Verzeichnis",
-    "~/{top} cannot be used": "~/{top} kann nicht verwendet werden"
+    "~/{top} cannot be used": "~/{top} kann nicht verwendet werden",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} wurde ersetzt und wird zurückgehalten: Nehmen Sie ihn zuerst auf der Seite Server wieder auf oder entfernen Sie ihn dort",
+    "Too many requests; try again in a minute": "Zu viele Anfragen; versuchen Sie es in einer Minute erneut",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Nicht gespeichert: Das Panel konnte die Einstellung nicht für seine Server vorhalten. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Nicht gespeichert: Das Panel konnte die Seite nicht für seine Server vorhalten. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Ein Backup-Schlüssel ist eine Zeile aus 44 Buchstaben, Ziffern, + und /, die auf = endet: der Inhalt von /etc/otono/backup.key auf dem alten Server",
+    "The panel's own server has its key in the panel backup": "Der Schlüssel des eigenen Servers des Panels ist im Panel-Backup enthalten",
+    "I have the lost server's backup key": "Ich habe den Backup-Schlüssel des verlorenen Servers",
+    "Backup key of {name}": "Backup-Schlüssel von {name}",
+    "For backups made before the panel kept a copy of the key.": "Für Backups, die erstellt wurden, bevor das Panel eine Kopie des Schlüssels aufbewahrt hat.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Es ist die eine Zeile in /etc/otono/backup.key auf dem verlorenen Server, falls Sie diese Datei gesichert haben. Das Panel kann ihn hier nicht prüfen: Ein falscher Schlüssel zeigt sich, wenn eine Wiederherstellung fehlschlägt, und Sie können dann einen anderen angeben.",
+    "Backup key": "Backup-Schlüssel",
+    "Keep the key": "Schlüssel aufbewahren",
+    "Key kept for {uploads} uploaded backups": "Schlüssel für hochgeladene Backups aufbewahrt: {uploads}"
   }
 }

@@ -641,7 +641,7 @@ func (s *Store) SettingEndpoint(op string, payload map[string]any, dst *string) 
 // NodeEndpoints lists the agents of every server for accounts that has joined, the panel's own first: for
 // what must be done wherever a user may have left something (an open phpMyAdmin).
 func (s *Store) NodeEndpoints() ([]string, error) {
-	rows, err := s.DB.Query("SELECT endpoint FROM nodes WHERE status<>'joining' AND role<>'dns' ORDER BY is_local DESC,id")
+	rows, err := s.DB.Query("SELECT endpoint FROM nodes WHERE status<>'joining' AND role<>'dns' AND replaced_by IS NULL ORDER BY is_local DESC,id")
 	if err != nil {
 		return nil, err
 	}

@@ -753,10 +753,10 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	// ?ready=1: the servers an account can be placed on (not one that is still joining).
+	// ?ready=1: the servers an account can be placed on (not one that is still joining or was replaced).
 	ready := ""
 	if r.URL.Query().Get("ready") == "1" {
-		ready = " WHERE n.status<>'joining'"
+		ready = " WHERE n.status<>'joining' AND n.replaced_by IS NULL"
 	}
 	rows, err := s.Store.DB.Query(`SELECT n.id,n.name,n.hostname,n.role,n.endpoint,n.fingerprint,n.status,n.is_local,n.last_seen_at,n.address,n.new_accounts,n.join_step,n.cert_expires_at,
 		(SELECT COUNT(*) FROM accounts a WHERE a.node_id=n.id),COALESCE((SELECT b.name FROM nodes b WHERE b.id=n.replaced_by),'') FROM nodes n` + ready + ` ORDER BY n.is_local DESC,n.id`)

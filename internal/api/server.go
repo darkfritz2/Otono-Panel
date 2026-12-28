@@ -129,6 +129,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/nodes/{id}/test", s.testNode)
 	mux.HandleFunc("GET /api/nodes/{id}/replace", s.nodeReplacement)
 	mux.HandleFunc("POST /api/nodes/{id}/replace", s.replaceNode)
+	mux.HandleFunc("POST /api/nodes/{id}/backup-key", s.giveBackupKey)
 	mux.HandleFunc("PUT /api/nodes/{id}/new-accounts", s.setNodeAccounts)
 	mux.HandleFunc("POST /api/nodes/{id}/enroll", s.enrollNode)
 	mux.HandleFunc("POST /api/nodes/{id}/rotate", s.enrollNode)

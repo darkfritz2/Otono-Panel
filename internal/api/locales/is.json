@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin er ekki mappa",
     "~/tmp changed while the jail was built; jail not used": "~/tmp breyttist meðan afgirta umhverfið var byggt; það er ekki notað",
     "~/tmp is not a directory": "~/tmp er ekki mappa",
-    "~/{top} cannot be used": "ekki er hægt að nota ~/{top}"
+    "~/{top} cannot be used": "ekki er hægt að nota ~/{top}",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "Skipt var um {name} og honum er haldið til hliðar: taktu hann fyrst aftur eða fjarlægðu hann á síðunni Þjónar",
+    "Too many requests; try again in a minute": "Of margar beiðnir; reyndu aftur eftir mínútu",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Ekki vistað: stjórnborðið gat ekki geymt stillinguna fyrir þjóna sína. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Ekki vistað: stjórnborðið gat ekki geymt síðuna fyrir þjóna sína. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Öryggisafritslykill er ein lína með 44 bókstöfum, tölustöfum, + og /, sem endar á =: innihald /etc/otono/backup.key á gamla þjóninum",
+    "The panel's own server has its key in the panel backup": "Lykill eigin þjóns stjórnborðsins er í öryggisafriti stjórnborðsins",
+    "I have the lost server's backup key": "Ég er með öryggisafritslykil glataða þjónsins",
+    "Backup key of {name}": "Öryggisafritslykill fyrir {name}",
+    "For backups made before the panel kept a copy of the key.": "Fyrir öryggisafrit sem voru tekin áður en stjórnborðið fór að geyma afrit af lyklinum.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Þetta er eina línan í /etc/otono/backup.key á glataða þjóninum, ef þú vistaðir þá skrá. Stjórnborðið getur ekki sannreynt hana hér: rangur lykill kemur í ljós þegar endurheimt mistekst og þá getur þú gefið annan.",
+    "Backup key": "Öryggisafritslykill",
+    "Keep the key": "Geyma lykilinn",
+    "Key kept for {uploads} uploaded backups": "Lykillinn var geymdur fyrir upphlaðin öryggisafrit: {uploads}"
   }
 }

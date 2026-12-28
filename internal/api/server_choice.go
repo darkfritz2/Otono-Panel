@@ -215,16 +215,30 @@ func (s *Server) setting(w http.ResponseWriter, r *http.Request, name, op string
 	if !ok {
 		return nil, false
 	}
+	// The common value is kept before a server has it: a panel that stops in between then leaves a
+	// value that shows as not confirmed (Servers page), not one that only the first server knows.
+	common := save && !s.ownValue(r)
+	kept, undo := payload, func() {}
+	if common {
+		var err error
+		if kept, undo, err = worker.KeepFirst(s.Store, name, op, payload); err != nil {
+			writeError(w, 500, "internal_error", "Not saved: the panel could not keep the setting for its servers. "+err.Error())
+			return nil, false
+		}
+	}
 	result, err := s.Agent.Call(c.endpoint, op, payload)
 	if err != nil {
+		undo()
 		writeError(w, 502, "agent_error", err.Error())
 		return nil, false
 	}
 	if save && !s.keepOwn(w, r, c, name, op, payload) {
 		return nil, false
 	}
-	if save && !s.ownValue(r) {
-		s.toOtherServers(result, name, op, payload)
+	if common {
+		if problems := worker.SendKept(s.Store, s.Agent, name, op, kept); len(problems) > 0 && result != nil {
+			result["otherServers"] = problems
+		}
 	}
 	return result, true
 }
@@ -305,7 +319,7 @@ func (s *Server) ownValue(r *http.Request) bool {
 		return false
 	}
 	var servers int
-	err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes WHERE status<>'joining' AND role<>'dns'").Scan(&servers)
+	err := s.Store.DB.QueryRow("SELECT COUNT(*) FROM nodes WHERE status<>'joining' AND role<>'dns' AND replaced_by IS NULL").Scan(&servers)
 	return err != nil || servers > 1
 }
 
@@ -319,10 +333,4 @@ func (s *Server) keepOwn(w http.ResponseWriter, r *http.Request, c chosenServer,
 		return false
 	}
 	return true
-}
-
-func (s *Server) toOtherServers(result map[string]any, name, op string, payload map[string]any) {
-	if problems := worker.ToOtherServers(s.Store, s.Agent, name, op, payload); len(problems) > 0 && result != nil {
-		result["otherServers"] = problems
-	}
 }

@@ -66,6 +66,9 @@ export const joinDialog = async (ui, ask) => {
   return join.id;
 };
 
+// LOST_KEY is the reason the key form is offered for (node_replace.go, lostKeyProblem).
+const LOST_KEY = 'Its backup is encrypted with a key that only the lost server had';
+
 // replaceDialog: a server that is gone for good. Its accounts come back on another server from their
 // last uploaded backups.
 const replaceDialog = async (ui, node) => {
@@ -101,6 +104,19 @@ const replaceDialog = async (ui, node) => {
       (values) => joinDialog(ui, { id: node.id, role: node.role, password: values.password }),
       'Get the command',
     );
+  const giveKey = () =>
+    ui.openModal(
+      `Backup key of ${d.name}`,
+      'For backups made before the panel kept a copy of the key.',
+      `<p class="small">It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.</p>
+       ${field('key', 'Backup key', '', 'password')}${field('password', 'Your password', '', 'password')}`,
+      async (values) => {
+        const got = await api(`/api/nodes/${node.id}/backup-key`, post({ key: values.key, password: values.password }));
+        toast(`Key kept for ${got.uploads} uploaded backups`);
+        replaceDialog(ui, node);
+      },
+      'Keep the key',
+    );
   const targets = d.servers.map((s) => ({ value: s.id, label: s.name }));
   ui.openModal(
     `Replace ${d.name}`,
@@ -115,7 +131,11 @@ const replaceDialog = async (ui, node) => {
      ${d.signed.length ? `<li><strong>DNSSEC is turned off</strong> for ${d.signed.map(esc).join(', ')}: its keys are gone. Remove the DS record at the registrar, or the domain does not resolve.</li>` : ''}
      <li>Accounts that are not restored stay in the list. Run this again when the reason is solved, or delete them.</li>
      <li>If the old server comes back, the panel closes the restored accounts on it.</li></ul>
-     <p><button type="button" class="btn sm" id="lost-again">Install the same machine again instead</button></p>
+     <p><button type="button" class="btn sm" id="lost-again">Install the same machine again instead</button>${
+       d.accounts.some((a) => a.problems.includes(LOST_KEY))
+         ? ' <button type="button" class="btn sm" id="lost-key">I have the lost server\'s backup key</button>'
+         : ''
+     }</p>
      ${targets.length ? field('password', 'Your password', '', 'password') : ''}`,
     async (values) => {
       const got = await api(url, post({ nodeId: Number(values.nodeId), password: values.password }));
@@ -127,6 +147,8 @@ const replaceDialog = async (ui, node) => {
     'Replace the server',
   );
   document.getElementById('lost-again').onclick = again;
+  const lostKey = document.getElementById('lost-key');
+  if (lostKey) lostKey.onclick = giveKey;
   const choice = document.querySelector('#modal-form select[name=nodeId]');
   if (choice) choice.onchange = () => (document.getElementById('lost-accounts').innerHTML = list(choice.value));
   else document.querySelector('#modal-form button[type=submit]').disabled = true;

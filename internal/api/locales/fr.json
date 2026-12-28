@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin n'est pas un dossier",
     "~/tmp changed while the jail was built; jail not used": "~/tmp a changé pendant la construction du jail ; jail non utilisé",
     "~/tmp is not a directory": "~/tmp n'est pas un répertoire",
-    "~/{top} cannot be used": "~/{top} ne peut pas être utilisé"
+    "~/{top} cannot be used": "~/{top} ne peut pas être utilisé",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} a été remplacé et est tenu à l'écart : reprenez-le ou retirez-le d'abord sur la page Serveurs",
+    "Too many requests; try again in a minute": "Trop de requêtes ; réessayez dans une minute",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Non enregistré : le panneau n'a pas pu conserver le paramètre pour ses serveurs. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Non enregistré : le panneau n'a pas pu conserver la page pour ses serveurs. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Une clé de sauvegarde est une ligne de 44 lettres, chiffres, + et /, se terminant par = : le contenu de /etc/otono/backup.key sur l'ancien serveur",
+    "The panel's own server has its key in the panel backup": "La clé du serveur du panneau lui-même se trouve dans la sauvegarde du panneau",
+    "I have the lost server's backup key": "J'ai la clé de sauvegarde du serveur perdu",
+    "Backup key of {name}": "Clé de sauvegarde de {name}",
+    "For backups made before the panel kept a copy of the key.": "Pour les sauvegardes effectuées avant que le panneau ne conserve une copie de la clé.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "C'est l'unique ligne de /etc/otono/backup.key sur le serveur perdu, si vous avez enregistré ce fichier. Le panneau ne peut pas la vérifier ici : une clé erronée se révèle lorsqu'une restauration échoue, et vous pouvez alors en indiquer une autre.",
+    "Backup key": "Clé de sauvegarde",
+    "Keep the key": "Conserver la clé",
+    "Key kept for {uploads} uploaded backups": "Clé conservée pour les sauvegardes importées : {uploads}"
   }
 }

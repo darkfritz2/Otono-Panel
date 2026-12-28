@@ -35,7 +35,7 @@ func (s *Server) webServers() ([]webServer, error) {
 		(SELECT COUNT(*) FROM sites s JOIN accounts a ON a.id=s.account_id WHERE s.node_id=n.id AND a.status='active' AND s.status NOT IN ('suspended','terminated')),
 		COALESCE(j.status,''),COALESCE(j.error,'')
 		FROM nodes n LEFT JOIN jobs j ON j.id=(SELECT MAX(id) FROM jobs k WHERE k.type='web.stack' AND COALESCE(JSON_VALUE(k.payload,'$.nodeId'),0) IN (n.id,IF(n.is_local,0,n.id)))
-		WHERE n.status<>'joining' AND n.role<>?`+where+` ORDER BY n.is_local DESC,n.id`, store.DNSRole)
+		WHERE n.status<>'joining' AND n.replaced_by IS NULL AND n.role<>?`+where+` ORDER BY n.is_local DESC,n.id`, store.DNSRole)
 	if err != nil {
 		return nil, err
 	}

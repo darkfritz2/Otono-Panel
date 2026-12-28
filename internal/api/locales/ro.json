@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin nu este un dosar",
     "~/tmp changed while the jail was built; jail not used": "~/tmp s-a modificat în timp ce se construia jail-ul; jail-ul nu este folosit",
     "~/tmp is not a directory": "~/tmp nu este un director",
-    "~/{top} cannot be used": "~/{top} nu poate fi folosit"
+    "~/{top} cannot be used": "~/{top} nu poate fi folosit",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} a fost înlocuit și este reținut: mai întâi reprimiți-l sau eliminați-l pe pagina Servere",
+    "Too many requests; try again in a minute": "Prea multe cereri; încercați din nou peste un minut",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Nesalvat: panoul nu a putut păstra setarea pentru serverele sale. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Nesalvat: panoul nu a putut păstra pagina pentru serverele sale. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "O cheie de backup este un singur rând de 44 de litere, cifre, + și /, terminat cu =: conținutul fișierului /etc/otono/backup.key de pe serverul vechi",
+    "The panel's own server has its key in the panel backup": "Serverul propriu al panoului își are cheia în copia de siguranță a panoului",
+    "I have the lost server's backup key": "Am cheia de backup a serverului pierdut",
+    "Backup key of {name}": "Cheia de backup a serverului {name}",
+    "For backups made before the panel kept a copy of the key.": "Pentru copiile de siguranță făcute înainte ca panoul să păstreze o copie a cheii.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Este singurul rând din /etc/otono/backup.key de pe serverul pierdut, dacă ați salvat acel fișier. Panoul nu o poate verifica aici: o cheie greșită iese la iveală când o restaurare eșuează, și puteți da alta.",
+    "Backup key": "Cheie de backup",
+    "Keep the key": "Păstrează cheia",
+    "Key kept for {uploads} uploaded backups": "Cheie păstrată pentru copiile de siguranță încărcate: {uploads}"
   }
 }

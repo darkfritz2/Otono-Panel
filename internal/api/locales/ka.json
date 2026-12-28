@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin საქაღალდე არ არის",
     "~/tmp changed while the jail was built; jail not used": "~/tmp jail-ის აგებისას შეიცვალა; jail არ გამოიყენება",
     "~/tmp is not a directory": "~/tmp საქაღალდე არ არის",
-    "~/{top} cannot be used": "~/{top}-ის გამოყენება შეუძლებელია"
+    "~/{top} cannot be used": "~/{top}-ის გამოყენება შეუძლებელია",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} შეიცვალა და შეჩერებულია: ჯერ დააბრუნეთ ან მოაცილეთ ის გვერდზე „სერვერები“",
+    "Too many requests; try again in a minute": "ძალიან ბევრი მოთხოვნაა; სცადეთ ხელახლა ერთ წუთში",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "არ შენახულა: პანელმა ვერ შეინარჩუნა პარამეტრი თავისი სერვერებისთვის. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "არ შენახულა: პანელმა ვერ შეინარჩუნა გვერდი თავისი სერვერებისთვის. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "სარეზერვო ასლის გასაღები არის ერთი სტრიქონი 44 ასოთი, ციფრით, + და / ნიშნებით, რომელიც მთავრდება = ნიშნით: ძველ სერვერზე /etc/otono/backup.key ფაილის შიგთავსი",
+    "The panel's own server has its key in the panel backup": "პანელის საკუთარი სერვერის გასაღები პანელის სარეზერვო ასლშია",
+    "I have the lost server's backup key": "მაქვს დაკარგული სერვერის სარეზერვო გასაღები",
+    "Backup key of {name}": "{name}-ის სარეზერვო გასაღები",
+    "For backups made before the panel kept a copy of the key.": "იმ სარეზერვო ასლებისთვის, რომლებიც შეიქმნა მანამ, სანამ პანელი გასაღების ასლს შეინახავდა.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "ეს არის ერთადერთი სტრიქონი დაკარგული სერვერის /etc/otono/backup.key ფაილში, თუ ეს ფაილი შენახული გაქვთ. პანელი მას აქ ვერ ამოწმებს: არასწორი გასაღები გამოჩნდება, როცა აღდგენა ვერ შესრულდება, და შეგეძლებათ სხვის მითითება.",
+    "Backup key": "სარეზერვო გასაღები",
+    "Keep the key": "გასაღების შენახვა",
+    "Key kept for {uploads} uploaded backups": "გასაღები შენახულია ატვირთული სარეზერვო ასლებისთვის: {uploads}"
   }
 }

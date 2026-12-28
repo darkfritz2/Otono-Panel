@@ -61,7 +61,7 @@ type crsNode struct{ name, endpoint, version string }
 // crsNodes asks every server for accounts. The distribution's package is replaced only when the
 // administrator asks for it, so a server with that one is left out.
 func crsNodes(db *sql.DB) ([]crsNode, error) {
-	rows, err := db.Query("SELECT name,endpoint FROM nodes WHERE status NOT IN ('joining','offline') AND role NOT IN ('dns','panel') ORDER BY is_local DESC,id")
+	rows, err := db.Query("SELECT name,endpoint FROM nodes WHERE status NOT IN ('joining','offline') AND role NOT IN ('dns','panel') AND replaced_by IS NULL ORDER BY is_local DESC,id")
 	if err != nil {
 		return nil, err
 	}

@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin ass keen Dossier",
     "~/tmp changed while the jail was built; jail not used": "~/tmp huet sech geännert, wärend de Jail gebaut gouf; de Jail gëtt net benotzt",
     "~/tmp is not a directory": "~/tmp ass kee Verzeechnes",
-    "~/{top} cannot be used": "~/{top} kann net benotzt ginn"
+    "~/{top} cannot be used": "~/{top} kann net benotzt ginn",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} gouf ersat a gëtt zeréckgehalen: huelt en als éischt op der Säit „Serveren“ zeréck oder huelt en ewech",
+    "Too many requests; try again in a minute": "Ze vill Ufroen; probéiert an enger Minutt nach eng Kéier",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Net gespäichert: de Panel konnt d'Astellung net fir seng Servere behalen. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Net gespäichert: de Panel konnt d'Säit net fir seng Servere behalen. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "E Backup-Schlëssel ass eng Zeil vu 44 Buschtawen, Zifferen, + an /, déi mat = ophält: den Inhalt vun /etc/otono/backup.key op dem ale Server",
+    "The panel's own server has its key in the panel backup": "Den eegene Server vum Panel huet säi Schlëssel am Panel-Backup",
+    "I have the lost server's backup key": "Ech hunn de Backup-Schlëssel vum verluerene Server",
+    "Backup key of {name}": "Backup-Schlëssel vun {name}",
+    "For backups made before the panel kept a copy of the key.": "Fir Backuppen, déi gemaach goufen, ier de Panel eng Kopie vum Schlëssel behalen huet.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Et ass déi eng Zeil an /etc/otono/backup.key op dem verluerene Server, wann Dir dee Fichier gespäichert hutt. De Panel kann en hei net iwwerpréiwen: e falsche Schlëssel weist sech, wann eng Restauratioun feelschléit, an Dir kënnt dann en aneren uginn.",
+    "Backup key": "Backup-Schlëssel",
+    "Keep the key": "Schlëssel behalen",
+    "Key kept for {uploads} uploaded backups": "Schlëssel behale fir eropgeluede Backuppen: {uploads}"
   }
 }

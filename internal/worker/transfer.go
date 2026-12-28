@@ -102,13 +102,22 @@ func (w *Worker) jobAccountTransfer(j *job) {
 	j.finish("completed", strings.Join(notes, "; "))
 }
 
+// lostAnswers is the error of a move from a lost server that answers after all: its files are newer
+// than the backup, so nothing more is done and its copy stays as it is.
+func (w *Worker) lostAnswers(t *transfer) error {
+	if !t.lost() {
+		return nil
+	}
+	if _, err := w.Agent.Call(t.from, "node.ping", map[string]any{}); err == nil {
+		return fmt.Errorf("the server %s answers again: nothing was restored over its accounts. Take it back into use under Servers, or move the account from it", t.fromName)
+	}
+	return nil
+}
+
 // transferAccount does the move; notes name what the owner or the administrator has to look at.
 func (w *Worker) transferAccount(j *job, t *transfer) (notes []string, err error) {
-	if t.lost() {
-		// It may have come back since the move was asked for: its files are newer than the backup.
-		if _, err := w.Agent.Call(t.from, "node.ping", map[string]any{}); err == nil {
-			return nil, fmt.Errorf("the server %s answers again: nothing was restored over its accounts. Take it back into use under Servers, or move the account from it", t.fromName)
-		}
+	if err := w.lostAnswers(t); err != nil {
+		return nil, err
 	}
 	// What the old copy is made of, now: afterwards the records belong to the new server.
 	t.cleanup.Terminate = map[string]any{"username": t.username, "homeDir": t.home, "domain": t.domain}
@@ -155,6 +164,10 @@ func (w *Worker) transferAccount(j *job, t *transfer) (notes []string, err error
 	}
 	defer w.dropFetched(t.to, copied)
 
+	// Fetching the backup took minutes: asked again before the records move.
+	if err := w.lostAnswers(t); err != nil {
+		return nil, err
+	}
 	if err := w.switchTransfer(t); err != nil {
 		return nil, err
 	}
@@ -173,6 +186,11 @@ func (w *Worker) transferAccount(j *job, t *transfer) (notes []string, err error
 	p.agent["diskMb"], p.agent["inodes"] = limits["diskMb"], limits["inodes"]
 	if _, err := w.Agent.Call(t.to, "account.provision", p.agent); err != nil {
 		return nil, fmt.Errorf("setting the account up: %w", err)
+	}
+	// And before the backup is put in place; a failure here turns the records back (undoTransfer).
+	// shortcut: a server that comes back during the restore itself is seen only afterwards (closeReturned), a check per restore step when that matters.
+	if err := w.lostAnswers(t); err != nil {
+		return nil, err
 	}
 	more, err := w.restoreArchive(t.accountID, t.username, t.home, copied, t.to, true)
 	if err != nil {

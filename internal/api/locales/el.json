@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "το ~/bin δεν είναι φάκελος",
     "~/tmp changed while the jail was built; jail not used": "το ~/tmp άλλαξε όσο στηνόταν το jail· το jail δεν χρησιμοποιήθηκε",
     "~/tmp is not a directory": "το ~/tmp δεν είναι κατάλογος",
-    "~/{top} cannot be used": "το ~/{top} δεν μπορεί να χρησιμοποιηθεί"
+    "~/{top} cannot be used": "το ~/{top} δεν μπορεί να χρησιμοποιηθεί",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "Ο διακομιστής {name} αντικαταστάθηκε και κρατείται εκτός: πρώτα πάρτε τον πίσω ή αφαιρέστε τον στη σελίδα Διακομιστές",
+    "Too many requests; try again in a minute": "Πάρα πολλά αιτήματα· δοκιμάστε ξανά σε ένα λεπτό",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Δεν αποθηκεύτηκε: ο πίνακας δεν μπόρεσε να κρατήσει τη ρύθμιση για τους διακομιστές του. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Δεν αποθηκεύτηκε: ο πίνακας δεν μπόρεσε να κρατήσει τη σελίδα για τους διακομιστές του. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Το κλειδί αντιγράφων ασφαλείας είναι μία γραμμή 44 γραμμάτων, ψηφίων, + και /, που τελειώνει σε =: το περιεχόμενο του /etc/otono/backup.key στον παλιό διακομιστή",
+    "The panel's own server has its key in the panel backup": "Το κλειδί του διακομιστή του ίδιου του πίνακα βρίσκεται στο αντίγραφο του πίνακα",
+    "I have the lost server's backup key": "Έχω το κλειδί αντιγράφων ασφαλείας του χαμένου διακομιστή",
+    "Backup key of {name}": "Κλειδί αντιγράφων ασφαλείας του {name}",
+    "For backups made before the panel kept a copy of the key.": "Για αντίγραφα ασφαλείας που δημιουργήθηκαν πριν αρχίσει ο πίνακας να κρατά αντίγραφο του κλειδιού.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Είναι η μοναδική γραμμή του /etc/otono/backup.key στον χαμένο διακομιστή, αν είχατε αποθηκεύσει αυτό το αρχείο. Ο πίνακας δεν μπορεί να το ελέγξει εδώ: ένα λανθασμένο κλειδί φαίνεται όταν αποτύχει μια επαναφορά, και τότε μπορείτε να δώσετε άλλο.",
+    "Backup key": "Κλειδί αντιγράφων ασφαλείας",
+    "Keep the key": "Διατήρηση του κλειδιού",
+    "Key kept for {uploads} uploaded backups": "Το κλειδί διατηρήθηκε για τα μεταφορτωμένα αντίγραφα ασφαλείας: {uploads}"
   }
 }

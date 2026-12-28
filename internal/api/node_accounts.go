@@ -85,7 +85,7 @@ func (s *Server) importTargets() ([]importTarget, error) {
 			COALESCE((SELECT l.disk_free_mb FROM metric_samples l WHERE l.id=u.last),-1),COALESCE(u.busy,-1)
 		FROM nodes n LEFT JOIN (SELECT node_id,MAX(id) AS last,GREATEST(AVG(cpu_pct),AVG(100*memory_used_mb/GREATEST(memory_total_mb,1))) AS busy
 			FROM metric_samples WHERE created_at>DATE_SUB(UTC_TIMESTAMP(3),INTERVAL 1 HOUR) GROUP BY node_id) u ON u.node_id=n.id
-		WHERE n.new_accounts=1 AND (n.is_local=1 OR n.status='online')
+		WHERE n.new_accounts=1 AND n.replaced_by IS NULL AND (n.is_local=1 OR n.status='online')
 		ORDER BY n.is_local DESC,n.id`)
 	if err != nil {
 		return nil, err

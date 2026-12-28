@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin är ingen mapp",
     "~/tmp changed while the jail was built; jail not used": "~/tmp ändrades medan jailet byggdes; jail används inte",
     "~/tmp is not a directory": "~/tmp är ingen katalog",
-    "~/{top} cannot be used": "~/{top} kan inte användas"
+    "~/{top} cannot be used": "~/{top} kan inte användas",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} har ersatts och hålls tillbaka: ta först tillbaka den eller ta bort den på sidan Servrar",
+    "Too many requests; try again in a minute": "För många förfrågningar; försök igen om en minut",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Inte sparat: panelen kunde inte behålla inställningen för sina servrar. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Inte sparat: panelen kunde inte behålla sidan för sina servrar. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "En säkerhetskopieringsnyckel är en enda rad med 44 bokstäver, siffror, + och /, som slutar på =: innehållet i /etc/otono/backup.key på den gamla servern",
+    "The panel's own server has its key in the panel backup": "Panelens egen server har sin nyckel i panelens säkerhetskopia",
+    "I have the lost server's backup key": "Jag har den förlorade serverns säkerhetskopieringsnyckel",
+    "Backup key of {name}": "Säkerhetskopieringsnyckel för {name}",
+    "For backups made before the panel kept a copy of the key.": "För säkerhetskopior som gjordes innan panelen började spara en kopia av nyckeln.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Det är den enda raden i /etc/otono/backup.key på den förlorade servern, om ni har sparat den filen. Panelen kan inte kontrollera den här: en felaktig nyckel visar sig när en återställning misslyckas, och då kan ni ange en annan.",
+    "Backup key": "Säkerhetskopieringsnyckel",
+    "Keep the key": "Behåll nyckeln",
+    "Key kept for {uploads} uploaded backups": "Nyckeln sparad för uppladdade säkerhetskopior: {uploads}"
   }
 }

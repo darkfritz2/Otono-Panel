@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin bir klasör değil",
     "~/tmp changed while the jail was built; jail not used": "hapis kurulurken ~/tmp değişti; hapis kullanılmadı",
     "~/tmp is not a directory": "~/tmp bir dizin değil",
-    "~/{top} cannot be used": "~/{top} kullanılamaz"
+    "~/{top} cannot be used": "~/{top} kullanılamaz",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} değiştirildi ve bekletiliyor: önce Sunucular sayfasından onu geri alın veya kaldırın",
+    "Too many requests; try again in a minute": "Çok fazla istek; bir dakika sonra yeniden deneyin",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Kaydedilmedi: panel ayarı sunucuları için saklayamadı. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Kaydedilmedi: panel sayfayı sunucuları için saklayamadı. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Yedek anahtarı; 44 harf, rakam, + ve / karakterinden oluşan ve = ile biten tek bir satırdır: eski sunucudaki /etc/otono/backup.key dosyasının içeriği",
+    "The panel's own server has its key in the panel backup": "Panelin kendi sunucusunun anahtarı panel yedeğindedir",
+    "I have the lost server's backup key": "Kaybedilen sunucunun yedek anahtarı bende",
+    "Backup key of {name}": "Yedek anahtarı: {name}",
+    "For backups made before the panel kept a copy of the key.": "Panel anahtarın bir kopyasını saklamaya başlamadan önce alınan yedekler için.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Bu, dosyayı kaydettiyseniz, kaybedilen sunucudaki /etc/otono/backup.key dosyasında bulunan tek satırdır. Panel onu burada doğrulayamaz: yanlış anahtar, bir geri yükleme başarısız olduğunda anlaşılır ve başka bir anahtar verebilirsiniz.",
+    "Backup key": "Yedek anahtarı",
+    "Keep the key": "Anahtarı sakla",
+    "Key kept for {uploads} uploaded backups": "Anahtar saklandı; yüklenen yedek sayısı: {uploads}"
   }
 }

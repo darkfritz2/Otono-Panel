@@ -5,7 +5,9 @@
 package worker
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -79,18 +81,61 @@ func settingsNodes(st *store.Store, where string, args ...any) ([]settingsNode, 
 // replaces it. It returns what to tell the administrator, one line per server that did not
 // take it (nil when all did, or there is only one server).
 func ToOtherServers(st *store.Store, a agent.Client, name, op string, payload map[string]any) []string {
-	payload, kept := keepSettingFor(st, name, op, payload)
-	// The first server took it before this: the one SettingServer named to the caller.
-	if first, _, err := SettingServer(st, name, op, payload); err == nil {
-		NoteFirst(st, first, name, op)
-	}
-	problems := sendToOthers(saveWait, st, a, op, payload, name)
-	if kept != nil {
+	kept, err := KeepSettingFor(st, name, op, payload)
+	problems := SendKept(st, a, name, op, kept)
+	if err != nil {
 		// The servers that answer have it; one that is away or joins later would never get it.
-		// shortcut: a panel that stops between the first server's answer and this leaves the same gap unsaid; write the value first when saves become jobs.
-		problems = append(problems, "The panel could not keep this setting for servers that are away or join later ("+kept.Error()+"): save it again")
+		problems = append(problems, NotKept(err))
 	}
 	return problems
+}
+
+// NotKept is what a save says when the panel could not keep a value that servers have taken.
+func NotKept(err error) string {
+	return "The panel could not keep this setting for servers that are away or join later (" + err.Error() + "): save it again"
+}
+
+// KeepFirst keeps a common setting before any server is asked, so that a panel that stops halfway
+// leaves a value the Servers page shows as not confirmed, not one that only the first server has.
+// It returns what the other servers need (SendKept), and undo for when the first server refuses:
+// the earlier value comes back with its time, so no server shows as waiting for it.
+func KeepFirst(st *store.Store, name, op string, payload map[string]any) (kept map[string]any, undo func(), err error) {
+	var oldOp, oldRaw string
+	var oldAt time.Time
+	had := true
+	if err := st.DB.QueryRow("SELECT op,payload,updated_at FROM node_settings WHERE name=?", name).Scan(&oldOp, &oldRaw, &oldAt); errors.Is(err, sql.ErrNoRows) {
+		had = false
+	} else if err != nil {
+		return nil, nil, err
+	}
+	if kept, err = KeepSettingFor(st, name, op, payload); err != nil {
+		return nil, nil, err
+	}
+	mine, err := savedAt(st, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	return kept, func() {
+		// Only while the value is still this save's: a second save of the same setting meanwhile stays.
+		var err error
+		if had {
+			_, err = st.DB.Exec("UPDATE node_settings SET op=?,payload=?,updated_at=? WHERE name=? AND updated_at=?", oldOp, oldRaw, oldAt, name, mine)
+		} else {
+			_, err = st.DB.Exec("DELETE FROM node_settings WHERE name=? AND updated_at=?", name, mine)
+		}
+		if err != nil {
+			log.Printf("setting %s: the value no server took is still kept: %v", name, err)
+		}
+	}, nil
+}
+
+// SendKept sends a kept setting (KeepFirst, KeepSettingFor) to the other servers, once the first
+// one took it: the one SettingServer named to the caller.
+func SendKept(st *store.Store, a agent.Client, name, op string, kept map[string]any) []string {
+	if first, _, err := SettingServer(st, name, op, kept); err == nil {
+		NoteFirst(st, first, name, op)
+	}
+	return sendToOthers(saveWait, st, a, op, kept, name)
 }
 
 // keptWhenOmitted: the fields a save may leave out (an empty relay password counts as that).
@@ -120,15 +165,15 @@ func OnlyAction(op string, payload map[string]any) bool {
 // KeepSetting stores a setting for servers that are away or join later, and returns the
 // payload another server needs.
 func KeepSetting(st *store.Store, name, op string, payload map[string]any) map[string]any {
-	payload, err := keepSettingFor(st, name, op, payload)
+	payload, err := KeepSettingFor(st, name, op, payload)
 	if err != nil {
 		log.Printf("setting %s for the other servers: %v", name, err)
 	}
 	return payload
 }
 
-// keepSettingFor is KeepSetting for a caller that tells the administrator when it was not kept.
-func keepSettingFor(st *store.Store, name, op string, payload map[string]any) (map[string]any, error) {
+// KeepSettingFor is KeepSetting for a caller that tells the administrator when it was not kept.
+func KeepSettingFor(st *store.Store, name, op string, payload map[string]any) (map[string]any, error) {
 	payload = maps.Clone(payload)
 	// What a save leaves out means "as it was", which another server cannot know.
 	if _, earlier, err := loadSetting(st, name); err == nil {

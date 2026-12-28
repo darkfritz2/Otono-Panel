@@ -52,6 +52,7 @@ func TestTransferLostLive(t *testing.T) {
 	var mu sync.Mutex
 	calls := map[string][]string{}
 	broken := map[string]bool{} // "server op", or "server" for all of them
+	wake := ""                  // "server op": the lost server answers again from this call on
 	key := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 	var since int64 // since when the server has its key; 0 as an agent from before 3.0.9, which does not say
 	agent := func(name string) string {
@@ -77,6 +78,9 @@ func TestTransferLostLive(t *testing.T) {
 				mu.Lock()
 				calls[name] = append(calls[name], req.Op+" "+string(payload))
 				answer := map[string]any{"ok": true, "result": map[string]any{}}
+				if wake == name+" "+req.Op {
+					broken["dead"] = false
+				}
 				if broken[name] || broken[name+" "+req.Op] {
 					answer = map[string]any{"ok": false, "error": "gone"}
 				} else if req.Op == "backup.destination" && req.Payload["action"] == "fetch" {
@@ -217,6 +221,25 @@ func TestTransferLostLive(t *testing.T) {
 	set("dead", true)
 	exec("DELETE FROM jobs")
 	exec("UPDATE sites SET status='active'")
+
+	// It answers again while the backup is fetched, or while the account is set up: the records stay
+	// or go back, and nothing is restored.
+	for _, during := range []string{"fresh backup.destination", "fresh account.provision"} {
+		restored := took("fresh", "backup.adopt", "")
+		mu.Lock()
+		wake = during
+		mu.Unlock()
+		move("failed")
+		mu.Lock()
+		wake = ""
+		mu.Unlock()
+		if took("fresh", "backup.adopt", "") != restored || count("SELECT COUNT(*) FROM accounts WHERE id=? AND node_id=? AND status='suspended' AND ip_address='192.0.2.1'", account, dead) != 1 {
+			t.Errorf("the lost server answered during %q and was replaced all the same", during)
+		}
+		set("dead", true)
+		exec("DELETE FROM jobs")
+		exec("UPDATE sites SET status='active'")
+	}
 
 	id := move("completed")
 	if n := took("dead", "", "") - took("dead", "node.ping", ""); n != 0 {

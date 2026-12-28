@@ -284,7 +284,7 @@ func (s *Server) traceStatus(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	rows, err := s.Store.DB.Query("SELECT id, name, endpoint FROM nodes WHERE status<>'joining' AND role<>'dns' ORDER BY id")
+	rows, err := s.Store.DB.Query("SELECT id, name, endpoint FROM nodes WHERE status<>'joining' AND role<>'dns' AND replaced_by IS NULL ORDER BY id")
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

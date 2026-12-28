@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin не является папкой",
     "~/tmp changed while the jail was built; jail not used": "~/tmp изменился во время сборки jail; jail не используется",
     "~/tmp is not a directory": "~/tmp не является каталогом",
-    "~/{top} cannot be used": "~/{top} использовать нельзя"
+    "~/{top} cannot be used": "~/{top} использовать нельзя",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "Сервер {name} был заменён и удерживается: сначала верните его или удалите на странице «Серверы»",
+    "Too many requests; try again in a minute": "Слишком много запросов; повторите попытку через минуту",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Не сохранено: панель не смогла сохранить настройку для своих серверов. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Не сохранено: панель не смогла сохранить страницу для своих серверов. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Ключ резервного копирования — это одна строка из 44 букв, цифр, знаков + и /, оканчивающаяся на =: содержимое /etc/otono/backup.key на старом сервере",
+    "The panel's own server has its key in the panel backup": "Ключ собственного сервера панели хранится в резервной копии панели",
+    "I have the lost server's backup key": "У меня есть ключ резервного копирования утраченного сервера",
+    "Backup key of {name}": "Ключ резервного копирования сервера {name}",
+    "For backups made before the panel kept a copy of the key.": "Для резервных копий, сделанных до того, как панель стала хранить копию ключа.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Это единственная строка в /etc/otono/backup.key на утраченном сервере, если вы сохранили этот файл. Панель не может проверить его здесь: неверный ключ обнаружится, когда восстановление завершится ошибкой, и тогда можно указать другой.",
+    "Backup key": "Ключ резервного копирования",
+    "Keep the key": "Сохранить ключ",
+    "Key kept for {uploads} uploaded backups": "Ключ сохранён; загруженных резервных копий: {uploads}"
   }
 }

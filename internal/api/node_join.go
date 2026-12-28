@@ -723,6 +723,15 @@ func (s *Server) nodeVersion(id int64, endpoint string) {
 // nodes.status and last_seen_at current, so the Servers page shows what is true now and not
 // what the last press of Test found.
 func (s *Server) WatchNodes(ctx context.Context) {
+	// Once: a replaced server that a version before 3.0.9 marked online without taking its copies of
+	// the moved zones off it. nodeOnline does that only when a server comes back.
+	if err := s.eachPair("SELECT id,endpoint FROM nodes WHERE replaced_by IS NOT NULL AND status='online' AND is_local=0", func(id, endpoint string) {
+		if n, err := strconv.ParseInt(id, 10, 64); err == nil {
+			go s.withdrawMovedZones(n, endpoint)
+		}
+	}); err != nil {
+		log.Printf("replaced servers that answer: %v", err)
+	}
 	misses := map[int64]int{}
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()

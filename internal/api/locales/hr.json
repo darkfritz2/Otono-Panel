@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin nije mapa",
     "~/tmp changed while the jail was built; jail not used": "~/tmp se promijenio dok se jail izrađivao; jail se ne koristi",
     "~/tmp is not a directory": "~/tmp nije direktorij",
-    "~/{top} cannot be used": "~/{top} se ne može koristiti"
+    "~/{top} cannot be used": "~/{top} se ne može koristiti",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} je zamijenjen i zadržan po strani: najprije ga vratite ili uklonite na stranici Poslužitelji",
+    "Too many requests; try again in a minute": "Previše zahtjeva; pokušajte ponovno za minutu",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Nije spremljeno: panel nije mogao zadržati postavku za svoje poslužitelje. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Nije spremljeno: panel nije mogao zadržati stranicu za svoje poslužitelje. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Ključ sigurnosne kopije jedan je redak od 44 slova, znamenki, + i /, koji završava s =: sadržaj datoteke /etc/otono/backup.key na starom poslužitelju",
+    "The panel's own server has its key in the panel backup": "Vlastiti poslužitelj panela ima svoj ključ u sigurnosnoj kopiji panela",
+    "I have the lost server's backup key": "Imam ključ sigurnosnih kopija izgubljenog poslužitelja",
+    "Backup key of {name}": "Ključ sigurnosnih kopija poslužitelja {name}",
+    "For backups made before the panel kept a copy of the key.": "Za sigurnosne kopije izrađene prije nego što je panel počeo čuvati presliku ključa.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "To je jedan redak u datoteci /etc/otono/backup.key na izgubljenom poslužitelju, ako ste tu datoteku spremili. Panel ga ovdje ne može provjeriti: pogrešan ključ pokazuje se kada vraćanje ne uspije, a tada možete unijeti drugi.",
+    "Backup key": "Ključ sigurnosnih kopija",
+    "Keep the key": "Sačuvaj ključ",
+    "Key kept for {uploads} uploaded backups": "Ključ je sačuvan za prenesene sigurnosne kopije: {uploads}"
   }
 }

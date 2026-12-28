@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin nie jest folderem",
     "~/tmp changed while the jail was built; jail not used": "~/tmp zmienił się podczas budowania uwięzionej powłoki; uwięziona powłoka nieużywana",
     "~/tmp is not a directory": "~/tmp nie jest katalogiem",
-    "~/{top} cannot be used": "nie można użyć ~/{top}"
+    "~/{top} cannot be used": "nie można użyć ~/{top}",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "Serwer {name} został zastąpiony i jest wstrzymany: najpierw przyjmij go z powrotem albo usuń na stronie Serwery",
+    "Too many requests; try again in a minute": "Zbyt wiele żądań; spróbuj ponownie za minutę",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Nie zapisano: panel nie mógł zachować tego ustawienia dla swoich serwerów. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Nie zapisano: panel nie mógł zachować tej strony dla swoich serwerów. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Klucz kopii zapasowych to jeden wiersz złożony z 44 liter, cyfr, znaków + i /, zakończony znakiem =: zawartość pliku /etc/otono/backup.key na starym serwerze",
+    "The panel's own server has its key in the panel backup": "Klucz własnego serwera panelu znajduje się w kopii zapasowej panelu",
+    "I have the lost server's backup key": "Mam klucz kopii zapasowych utraconego serwera",
+    "Backup key of {name}": "Klucz kopii zapasowych serwera {name}",
+    "For backups made before the panel kept a copy of the key.": "Dla kopii zapasowych utworzonych, zanim panel zaczął przechowywać kopię klucza.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "To jeden wiersz z pliku /etc/otono/backup.key na utraconym serwerze, o ile ten plik został przez Państwa zapisany. Panel nie może go tutaj sprawdzić: błędny klucz ujawni się, gdy przywracanie się nie powiedzie, i można wtedy podać inny.",
+    "Backup key": "Klucz kopii zapasowych",
+    "Keep the key": "Zachowaj klucz",
+    "Key kept for {uploads} uploaded backups": "Klucz zachowany; liczba przesłanych kopii zapasowych: {uploads}"
   }
 }

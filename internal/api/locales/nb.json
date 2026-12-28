@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin er ikke en mappe",
     "~/tmp changed while the jail was built; jail not used": "~/tmp ble endret mens jailen ble bygget; jail brukes ikke",
     "~/tmp is not a directory": "~/tmp er ikke en mappe",
-    "~/{top} cannot be used": "~/{top} kan ikke brukes"
+    "~/{top} cannot be used": "~/{top} kan ikke brukes",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} ble erstattet og holdes tilbake: ta den først tilbake eller fjern den på siden Servere",
+    "Too many requests; try again in a minute": "For mange forespørsler; prøv igjen om et minutt",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Ikke lagret: panelet kunne ikke beholde innstillingen for serverne sine. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Ikke lagret: panelet kunne ikke beholde siden for serverne sine. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "En sikkerhetskopinøkkel er én linje med 44 bokstaver, sifre, + og /, som slutter på =: innholdet i /etc/otono/backup.key på den gamle serveren",
+    "The panel's own server has its key in the panel backup": "Panelets egen server har nøkkelen sin i panelsikkerhetskopien",
+    "I have the lost server's backup key": "Jeg har sikkerhetskopinøkkelen til den tapte serveren",
+    "Backup key of {name}": "Sikkerhetskopinøkkel for {name}",
+    "For backups made before the panel kept a copy of the key.": "For sikkerhetskopier som ble laget før panelet begynte å beholde en kopi av nøkkelen.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Det er den ene linjen i /etc/otono/backup.key på den tapte serveren, hvis du har lagret den filen. Panelet kan ikke kontrollere den her: en feil nøkkel viser seg når en gjenoppretting mislykkes, og da kan du oppgi en annen.",
+    "Backup key": "Sikkerhetskopinøkkel",
+    "Keep the key": "Behold nøkkelen",
+    "Key kept for {uploads} uploaded backups": "Nøkkelen er beholdt for opplastede sikkerhetskopier: {uploads}"
   }
 }

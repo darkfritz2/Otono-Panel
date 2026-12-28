@@ -118,7 +118,7 @@ type fetchServer struct {
 
 // otherFetchServers are the servers for accounts besides the panel's own and except, those that answer.
 func (w *Worker) otherFetchServers(except int64) ([]fetchServer, error) {
-	rows, err := w.Store.DB.Query("SELECT id,name,endpoint FROM nodes WHERE is_local=0 AND id<>? AND role<>'dns' AND status NOT IN ('joining','offline') ORDER BY id", except)
+	rows, err := w.Store.DB.Query("SELECT id,name,endpoint FROM nodes WHERE is_local=0 AND id<>? AND role<>'dns' AND status NOT IN ('joining','offline') AND replaced_by IS NULL ORDER BY id", except)
 	if err != nil {
 		return nil, err
 	}

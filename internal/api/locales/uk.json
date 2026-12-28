@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin не є текою",
     "~/tmp changed while the jail was built; jail not used": "~/tmp змінився, поки будувався jail; jail не використовується",
     "~/tmp is not a directory": "~/tmp не є каталогом",
-    "~/{top} cannot be used": "~/{top} не можна використовувати"
+    "~/{top} cannot be used": "~/{top} не можна використовувати",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "Сервер {name} було замінено, і він утримується: спочатку поверніть його або видаліть на сторінці Сервери",
+    "Too many requests; try again in a minute": "Забагато запитів; спробуйте ще раз за хвилину",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Не збережено: панель не змогла зберегти налаштування для своїх серверів. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Не збережено: панель не змогла зберегти сторінку для своїх серверів. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Ключ резервного копіювання — це один рядок із 44 літер, цифр, знаків + і /, що закінчується на =: вміст /etc/otono/backup.key на старому сервері",
+    "The panel's own server has its key in the panel backup": "Ключ власного сервера панелі зберігається в резервній копії панелі",
+    "I have the lost server's backup key": "Я маю ключ резервного копіювання втраченого сервера",
+    "Backup key of {name}": "Ключ резервного копіювання сервера {name}",
+    "For backups made before the panel kept a copy of the key.": "Для резервних копій, створених до того, як панель почала зберігати копію ключа.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Це єдиний рядок у /etc/otono/backup.key на втраченому сервері, якщо ви зберегли цей файл. Панель не може перевірити його тут: неправильний ключ виявиться, коли відновлення завершиться помилкою, і тоді можна вказати інший.",
+    "Backup key": "Ключ резервного копіювання",
+    "Keep the key": "Зберегти ключ",
+    "Key kept for {uploads} uploaded backups": "Ключ збережено; вивантажених резервних копій: {uploads}"
   }
 }

@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin non è una cartella",
     "~/tmp changed while the jail was built; jail not used": "~/tmp è cambiata durante la creazione della jail; jail non usata",
     "~/tmp is not a directory": "~/tmp non è una directory",
-    "~/{top} cannot be used": "~/{top} non può essere usato"
+    "~/{top} cannot be used": "~/{top} non può essere usato",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} è stato sostituito ed è tenuto in sospeso: prima riprendilo o rimuovilo nella pagina Server",
+    "Too many requests; try again in a minute": "Troppe richieste; riprova tra un minuto",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Non salvato: il pannello non è riuscito a conservare l'impostazione per i suoi server. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Non salvato: il pannello non è riuscito a conservare la pagina per i suoi server. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Una chiave di backup è una sola riga di 44 lettere, cifre, + e /, che termina con =: il contenuto di /etc/otono/backup.key sul vecchio server",
+    "The panel's own server has its key in the panel backup": "Il server del pannello ha la sua chiave nel backup del pannello",
+    "I have the lost server's backup key": "Ho la chiave di backup del server perso",
+    "Backup key of {name}": "Chiave di backup di {name}",
+    "For backups made before the panel kept a copy of the key.": "Per i backup creati prima che il pannello conservasse una copia della chiave.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "È l'unica riga in /etc/otono/backup.key sul server perso, se hai salvato quel file. Il pannello non può verificarla qui: una chiave errata emerge quando un ripristino non riesce, e puoi indicarne un'altra.",
+    "Backup key": "Chiave di backup",
+    "Keep the key": "Conserva la chiave",
+    "Key kept for {uploads} uploaded backups": "Chiave conservata per i backup caricati: {uploads}"
   }
 }

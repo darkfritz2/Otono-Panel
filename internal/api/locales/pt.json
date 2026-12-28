@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin não é uma pasta",
     "~/tmp changed while the jail was built; jail not used": "~/tmp mudou enquanto a jaula era construída; a jaula não é usada",
     "~/tmp is not a directory": "~/tmp não é um diretório",
-    "~/{top} cannot be used": "não é possível usar ~/{top}"
+    "~/{top} cannot be used": "não é possível usar ~/{top}",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} foi substituído e está retido: primeiro aceite-o de volta ou remova-o na página Servidores",
+    "Too many requests; try again in a minute": "Demasiados pedidos; tente novamente dentro de um minuto",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Não guardado: o painel não conseguiu manter a definição para os seus servidores. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Não guardado: o painel não conseguiu manter a página para os seus servidores. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Uma chave de cópias de segurança é uma única linha de 44 letras, dígitos, + e /, terminada em =: o conteúdo de /etc/otono/backup.key no servidor antigo",
+    "The panel's own server has its key in the panel backup": "O próprio servidor do painel tem a sua chave na cópia de segurança do painel",
+    "I have the lost server's backup key": "Tenho a chave de cópias de segurança do servidor perdido",
+    "Backup key of {name}": "Chave de cópias de segurança de {name}",
+    "For backups made before the panel kept a copy of the key.": "Para cópias de segurança feitas antes de o painel passar a guardar uma cópia da chave.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "É a única linha em /etc/otono/backup.key no servidor perdido, caso tenha guardado esse ficheiro. O painel não a pode verificar aqui: uma chave errada só se revela quando um restauro falha, e pode indicar outra.",
+    "Backup key": "Chave de cópias de segurança",
+    "Keep the key": "Guardar a chave",
+    "Key kept for {uploads} uploaded backups": "Chave guardada para as cópias de segurança carregadas: {uploads}"
   }
 }

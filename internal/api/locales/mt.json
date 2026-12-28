@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin mhuwiex folder",
     "~/tmp changed while the jail was built; jail not used": "~/tmp inbidel waqt li kien qed jinbena l-ħabs; il-ħabs ma ntużax",
     "~/tmp is not a directory": "~/tmp mhuwiex direttorju",
-    "~/{top} cannot be used": "~/{top} ma jistax jintuża"
+    "~/{top} cannot be used": "~/{top} ma jistax jintuża",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} ġie sostitwit u qed jinżamm lura: l-ewwel ħudu lura jew neħħih fil-paġna Servers",
+    "Too many requests; try again in a minute": "Wisq talbiet; erġa' pprova fi żmien minuta",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Mhux issejvjat: il-panel ma setax iżomm is-setting għas-servers tiegħu. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Mhux issejvjat: il-panel ma setax iżomm il-paġna għas-servers tiegħu. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Iċ-ċavetta tal-backup hija linja waħda ta' 44 ittra, ċifra, + u /, li tispiċċa b'=: il-kontenut ta' /etc/otono/backup.key fuq is-server il-qadim",
+    "The panel's own server has its key in the panel backup": "Is-server tal-panel stess għandu ċ-ċavetta tiegħu fil-backup tal-panel",
+    "I have the lost server's backup key": "Għandi ċ-ċavetta tal-backup tas-server mitluf",
+    "Backup key of {name}": "Ċavetta tal-backup ta' {name}",
+    "For backups made before the panel kept a copy of the key.": "Għal backups li saru qabel il-panel beda jżomm kopja taċ-ċavetta.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Hija l-linja waħda f'/etc/otono/backup.key fuq is-server mitluf, jekk issejvjajt dak il-fajl. Il-panel ma jistax jiċċekkjaha hawn: ċavetta ħażina tidher meta restawr ifalli, u tista' tagħti oħra.",
+    "Backup key": "Ċavetta tal-backup",
+    "Keep the key": "Żomm iċ-ċavetta",
+    "Key kept for {uploads} uploaded backups": "Iċ-ċavetta nżammet għal backups imtellgħin: {uploads}"
   }
 }

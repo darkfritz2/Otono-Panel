@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin qovluq deyil",
     "~/tmp changed while the jail was built; jail not used": "jail yığılarkən ~/tmp dəyişdi; jail istifadə edilmədi",
     "~/tmp is not a directory": "~/tmp qovluq deyil",
-    "~/{top} cannot be used": "~/{top} istifadə edilə bilməz"
+    "~/{top} cannot be used": "~/{top} istifadə edilə bilməz",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} əvəz edilib və saxlanılır: əvvəlcə Serverlər səhifəsində onu geri qaytarın və ya silin",
+    "Too many requests; try again in a minute": "Sorğular həddindən çoxdur; bir dəqiqədən sonra yenidən cəhd edin",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Yadda saxlanılmadı: panel bu parametri öz serverləri üçün saxlaya bilmədi. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Yadda saxlanılmadı: panel bu səhifəni öz serverləri üçün saxlaya bilmədi. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Ehtiyat nüsxə açarı 44 hərf, rəqəm, + və / işarəsindən ibarət, = ilə bitən bir sətirdir: köhnə serverdəki /etc/otono/backup.key faylının məzmunu",
+    "The panel's own server has its key in the panel backup": "Panelin öz serverinin açarı panel ehtiyat nüsxəsindədir",
+    "I have the lost server's backup key": "İtirilmiş serverin ehtiyat nüsxə açarı məndə var",
+    "Backup key of {name}": "{name} serverinin ehtiyat nüsxə açarı",
+    "For backups made before the panel kept a copy of the key.": "Panel açarın surətini saxlamağa başlamazdan əvvəl yaradılmış ehtiyat nüsxələr üçün.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Bu, itirilmiş serverdəki /etc/otono/backup.key faylında olan yeganə sətirdir, əgər həmin faylı saxlamısınızsa. Panel onu burada yoxlaya bilmir: səhv açar bərpa uğursuz olduqda üzə çıxır və siz başqa açar verə bilərsiniz.",
+    "Backup key": "Ehtiyat nüsxə açarı",
+    "Keep the key": "Açarı saxla",
+    "Key kept for {uploads} uploaded backups": "Yüklənmiş ehtiyat nüsxələr üçün açar saxlanıldı: {uploads}"
   }
 }

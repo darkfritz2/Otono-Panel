@@ -71,7 +71,7 @@ func SyncDatabaseServers(st *store.Store, ag agent.Client) (map[string]string, e
 		local    bool
 	}
 	nodes := []node{}
-	if rows, err = st.DB.Query("SELECT id,endpoint,is_local FROM nodes WHERE status<>'joining' AND role<>'dns' ORDER BY id"); err != nil {
+	if rows, err = st.DB.Query("SELECT id,endpoint,is_local FROM nodes WHERE status<>'joining' AND role<>'dns' AND replaced_by IS NULL ORDER BY id"); err != nil {
 		return nil, err
 	}
 	for rows.Next() {

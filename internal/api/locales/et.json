@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin pole kaust",
     "~/tmp changed while the jail was built; jail not used": "~/tmp muutus jaili ehitamise ajal; jaili ei kasutata",
     "~/tmp is not a directory": "~/tmp pole kataloog",
-    "~/{top} cannot be used": "~/{top} ei saa kasutada"
+    "~/{top} cannot be used": "~/{top} ei saa kasutada",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} on asendatud ja hoitakse kõrval: esmalt võta see tagasi või eemalda see lehel Serverid",
+    "Too many requests; try again in a minute": "Liiga palju päringuid; proovi minuti pärast uuesti",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Ei salvestatud: paneel ei suutnud seadet oma serverite jaoks alles hoida. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Ei salvestatud: paneel ei suutnud lehte oma serverite jaoks alles hoida. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Varukoopia võti on üks rida, milles on 44 tähte, numbrit, + ja / märki ning mille lõpus on =: vana serveri faili /etc/otono/backup.key sisu",
+    "The panel's own server has its key in the panel backup": "Paneeli enda serveri võti on paneeli varukoopias",
+    "I have the lost server's backup key": "Mul on kaotatud serveri varukoopia võti",
+    "Backup key of {name}": "Serveri {name} varukoopia võti",
+    "For backups made before the panel kept a copy of the key.": "Varukoopiate jaoks, mis tehti enne, kui paneel hakkas võtme koopiat hoidma.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "See on kaotatud serveri failis /etc/otono/backup.key olev üks rida, kui oled selle faili alles hoidnud. Paneel ei saa seda siin kontrollida: vale võti ilmneb taastamise nurjumisel ja siis saad anda teise.",
+    "Backup key": "Varukoopia võti",
+    "Keep the key": "Hoia võti alles",
+    "Key kept for {uploads} uploaded backups": "Võti on alles hoitud üleslaaditud varukoopiate jaoks: {uploads}"
   }
 }

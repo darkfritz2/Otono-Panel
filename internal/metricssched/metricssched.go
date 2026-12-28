@@ -234,7 +234,7 @@ func Offline(db *sql.DB, nodeID int64, offline bool) {
 	var enabled int
 	if !offline {
 		resolve(db, nodeID, "offline")
-	} else if db.QueryRow("SELECT enabled FROM monitor_settings WHERE id=1").Scan(&enabled) == nil && enabled != 0 {
+	} else if db.QueryRow("SELECT enabled FROM monitor_settings WHERE id=1 AND NOT EXISTS (SELECT 1 FROM nodes WHERE id=? AND replaced_by IS NOT NULL)", nodeID).Scan(&enabled) == nil && enabled != 0 { // a replaced server was given up on purpose
 		alert(db, nodeID, "offline", "critical", "the server does not answer the panel")
 	}
 }

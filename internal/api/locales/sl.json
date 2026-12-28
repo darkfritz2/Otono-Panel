@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin ni mapa",
     "~/tmp changed while the jail was built; jail not used": "~/tmp se je med gradnjo ječe spremenila; ječa ni uporabljena",
     "~/tmp is not a directory": "~/tmp ni mapa",
-    "~/{top} cannot be used": "~/{top} ni mogoče uporabiti"
+    "~/{top} cannot be used": "~/{top} ni mogoče uporabiti",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "Strežnik {name} je bil zamenjan in je zadržan: najprej ga sprejmite nazaj ali ga odstranite na strani Strežniki",
+    "Too many requests; try again in a minute": "Preveč zahtev; poskusite znova čez minuto",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Ni shranjeno: nadzorna plošča ni mogla obdržati nastavitve za svoje strežnike. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Ni shranjeno: nadzorna plošča ni mogla obdržati strani za svoje strežnike. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Ključ za varnostne kopije je ena vrstica s 44 črkami, števkami, znaki + in /, ki se konča z =: vsebina datoteke /etc/otono/backup.key na starem strežniku",
+    "The panel's own server has its key in the panel backup": "Lastni strežnik nadzorne plošče ima svoj ključ v varnostni kopiji nadzorne plošče",
+    "I have the lost server's backup key": "Imam ključ za varnostne kopije izgubljenega strežnika",
+    "Backup key of {name}": "Ključ za varnostne kopije strežnika {name}",
+    "For backups made before the panel kept a copy of the key.": "Za varnostne kopije, narejene, preden je nadzorna plošča začela hraniti kopijo ključa.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "To je edina vrstica v datoteki /etc/otono/backup.key na izgubljenem strežniku, če ste to datoteko shranili. Nadzorna plošča ga tukaj ne more preveriti: napačen ključ se pokaže, ko obnovitev ne uspe, in takrat lahko vnesete drugega.",
+    "Backup key": "Ključ za varnostne kopije",
+    "Keep the key": "Obdrži ključ",
+    "Key kept for {uploads} uploaded backups": "Ključ shranjen; število naloženih varnostnih kopij: {uploads}"
   }
 }

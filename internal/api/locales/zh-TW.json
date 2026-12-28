@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin 不是資料夾",
     "~/tmp changed while the jail was built; jail not used": "建置 jail 時 ~/tmp 有變更；未使用 jail",
     "~/tmp is not a directory": "~/tmp 不是目錄",
-    "~/{top} cannot be used": "無法使用 ~/{top}"
+    "~/{top} cannot be used": "無法使用 ~/{top}",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} 已被取代並暫停使用：請先在「伺服器」頁面將其收回或移除",
+    "Too many requests; try again in a minute": "請求過多；請一分鐘後再試",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "未儲存：控制台無法為其伺服器保留該設定。{error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "未儲存：控制台無法為其伺服器保留該頁面。{error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "備份金鑰是由 44 個字母、數字、+ 和 / 組成並以 = 結尾的一行：即舊伺服器上 /etc/otono/backup.key 的內容",
+    "The panel's own server has its key in the panel backup": "控制台自身伺服器的金鑰包含在控制台備份中",
+    "I have the lost server's backup key": "我有遺失伺服器的備份金鑰",
+    "Backup key of {name}": "{name} 的備份金鑰",
+    "For backups made before the panel kept a copy of the key.": "適用於控制台開始保存金鑰副本之前製作的備份。",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "如果您保存過遺失伺服器上的 /etc/otono/backup.key 檔案，金鑰就是其中的那一行。控制台無法在此驗證它：金鑰錯誤會在還原失敗時顯現，屆時您可以提供另一個。",
+    "Backup key": "備份金鑰",
+    "Keep the key": "保留金鑰",
+    "Key kept for {uploads} uploaded backups": "已為 {uploads} 個上傳的備份保留金鑰"
   }
 }

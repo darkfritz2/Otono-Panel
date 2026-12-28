@@ -83,22 +83,18 @@ func (s *Server) saveBackupSettings(w http.ResponseWriter, r *http.Request) {
 	if body.Engine == "restic" {
 		// Every node backs up with it: each installs restic now, so a missing package fails
 		// here instead of in the night's backups.
-		rows, err := s.Store.DB.Query("SELECT endpoint FROM nodes WHERE status<>'joining' AND role<>'dns'")
-		if err != nil {
+		// A server that is away must not block the others: it installs restic when it is back
+		// (worker.ReplaySettings). One that was replaced is asked nothing.
+		servers := map[string]string{}
+		if err := s.eachPair("SELECT name,endpoint FROM nodes WHERE status<>'joining' AND role<>'dns' AND replaced_by IS NULL AND (is_local=1 OR status='online')", func(name, endpoint string) {
+			servers[name] = endpoint
+		}); err != nil {
 			writeError(w, 500, "internal_error", err.Error())
 			return
 		}
-		var endpoints []string
-		for rows.Next() {
-			var endpoint string
-			if rows.Scan(&endpoint) == nil {
-				endpoints = append(endpoints, endpoint)
-			}
-		}
-		rows.Close()
-		for _, endpoint := range endpoints {
+		for name, endpoint := range servers {
 			if _, err := s.Agent.Call(endpoint, "backup.engine", map[string]any{"engine": "restic"}); err != nil {
-				writeError(w, 502, "agent_error", "restic: "+err.Error())
+				writeError(w, 502, "agent_error", "restic on "+name+": "+err.Error())
 				return
 			}
 		}

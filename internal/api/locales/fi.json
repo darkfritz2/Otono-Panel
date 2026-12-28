@@ -8491,6 +8491,19 @@
     "~/bin is not a folder": "~/bin ei ole kansio",
     "~/tmp changed while the jail was built; jail not used": "~/tmp muuttui jailia rakennettaessa; jailia ei käytetä",
     "~/tmp is not a directory": "~/tmp ei ole hakemisto",
-    "~/{top} cannot be used": "~/{top} ei voi käyttää"
+    "~/{top} cannot be used": "~/{top} ei voi käyttää",
+    "{name} was replaced and is held back: take it back or remove it on the Servers page first": "{name} on korvattu ja sitä pidätetään: ota se ensin takaisin tai poista se Palvelimet-sivulla",
+    "Too many requests; try again in a minute": "Liian monta pyyntöä; yritä uudelleen minuutin kuluttua",
+    "Not saved: the panel could not keep the setting for its servers. {error}": "Ei tallennettu: paneeli ei pystynyt säilyttämään asetusta palvelimiaan varten. {error}",
+    "Not saved: the panel could not keep the page for its servers. {error}": "Ei tallennettu: paneeli ei pystynyt säilyttämään sivua palvelimiaan varten. {error}",
+    "A backup key is one line of 44 letters, digits, + and /, ending in =: the content of /etc/otono/backup.key on the old server": "Varmuuskopioavain on yksi rivi, jossa on 44 kirjainta, numeroa, + ja / merkkiä ja joka päättyy merkkiin =: vanhan palvelimen tiedoston /etc/otono/backup.key sisältö",
+    "The panel's own server has its key in the panel backup": "Paneelin oman palvelimen avain on paneelin varmuuskopiossa",
+    "I have the lost server's backup key": "Minulla on menetetyn palvelimen varmuuskopioavain",
+    "Backup key of {name}": "Palvelimen {name} varmuuskopioavain",
+    "For backups made before the panel kept a copy of the key.": "Varmuuskopioille, jotka on tehty ennen kuin paneeli alkoi säilyttää kopiota avaimesta.",
+    "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Se on menetetyn palvelimen tiedoston /etc/otono/backup.key ainoa rivi, jos olet tallentanut tiedoston. Paneeli ei voi tarkistaa sitä tässä: väärä avain paljastuu, kun palautus epäonnistuu, ja silloin voit antaa toisen.",
+    "Backup key": "Varmuuskopioavain",
+    "Keep the key": "Säilytä avain",
+    "Key kept for {uploads} uploaded backups": "Avain säilytetty ladatuille varmuuskopioille: {uploads}"
   }
 }
