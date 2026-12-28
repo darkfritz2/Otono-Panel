@@ -24,16 +24,51 @@ func TestDirectSizes(t *testing.T) {
 }
 
 func TestDirectSource(t *testing.T) {
-	good := map[string]any{"host": "old.example.com", "cpanelUser": "joe", "password": "a b'$x"}
+	// A stand-in for ssh-keyscan: the old server has two keys.
+	dir := t.TempDir()
+	const scan = "# old.example.com:22 SSH-2.0-OpenSSH_9.9\n" +
+		"old.example.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC7\n" +
+		"old.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKq1b0c2Vd3o8N4j0tYw5kq8fZ0yq1r2s3t4u5v6w7x8\n" +
+		"old.example.com ssh-unknown AAAA\nnot a key line\n"
+	if err := os.WriteFile(filepath.Join(dir, "ssh-keyscan"), []byte("#!/bin/sh\ncat <<'E'\n"+scan+"E\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	old := directKnownHost
+	directKnownHost = filepath.Join(dir, "known")
+	t.Cleanup(func() { directKnownHost = old })
+
+	keys := parseHostKeys(scan)
+	if len(keys) != 2 || keys[0].Type != "ssh-ed25519" || !sshFingerprintRE.MatchString(keys[0].SHA256) || keys[0].SHA256 == keys[1].SHA256 {
+		t.Fatalf("keys read from the scan: %+v", keys)
+	}
+	good := map[string]any{"host": "old.example.com", "cpanelUser": "joe", "password": "a b'$x", "sshSha256": keys[0].SHA256}
 	s, err := newDirectSource(good)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(strings.Join(s.options(), " "), "a b") || s.port != "22" {
+	options := strings.Join(s.options(), " ")
+	if strings.Contains(options, "a b") || s.port != "22" || !strings.Contains(options, "StrictHostKeyChecking=yes") || !strings.Contains(options, "UserKnownHostsFile="+s.knownHosts) {
 		t.Errorf("options %v", s.options())
 	}
+	// ssh is held to the confirmed key alone, not to every key the server offered.
+	if pinned, _ := os.ReadFile(s.knownHosts); string(pinned) != keys[0].line+"\n" {
+		t.Errorf("known hosts: %q", pinned)
+	}
+	// No fingerprint, a made-up one, or one in another form: the password is not sent.
+	for _, fingerprint := range []string{"", "SHA256:" + strings.Repeat("A", 43), strings.TrimPrefix(keys[0].SHA256, "SHA256:"), keys[0].SHA256 + " -oProxyCommand=id"} {
+		bad := map[string]any{"host": "old.example.com", "cpanelUser": "joe", "password": "x", "sshSha256": fingerprint}
+		if _, err := newDirectSource(bad); err == nil {
+			t.Errorf("accepted the fingerprint %q", fingerprint)
+		}
+	}
+	// The administrator's own choice to take any key.
+	open, err := newDirectSource(map[string]any{"host": "old.example.com", "cpanelUser": "joe", "password": "x", "insecure": true})
+	if err != nil || !strings.Contains(strings.Join(open.options(), " "), "StrictHostKeyChecking=no") {
+		t.Errorf("insecure: %v", err)
+	}
 	for key, value := range map[string]string{"host": "-oProxyCommand=id", "cpanelUser": "joe;id", "sshPort": "22 -v", "password": "a\nb"} {
-		bad := map[string]any{"host": "old.example.com", "cpanelUser": "joe", "password": "x"}
+		bad := map[string]any{"host": "old.example.com", "cpanelUser": "joe", "password": "x", "sshSha256": keys[0].SHA256}
 		bad[key] = value
 		if _, err := newDirectSource(bad); err == nil {
 			t.Errorf("accepted %s=%q", key, value)

@@ -10,6 +10,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -37,9 +41,78 @@ var (
 type directSource struct {
 	host, port, password, account string
 	insecure                      bool
+	knownHosts                    string // holds the one key the administrator confirmed
 }
 
-// newDirectSource reads host, sshPort, password (of root), cpanelUser and insecure.
+// sshFingerprintRE: a key's fingerprint as ssh-keygen -l prints it.
+var sshFingerprintRE = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
+
+// sshHostKey is one key a server offers.
+type sshHostKey struct{ Type, SHA256, line string }
+
+// sshKeyOrder: the key shown first, and pinned when several match.
+var sshKeyOrder = map[string]int{"ssh-ed25519": 0, "ecdsa-sha2-nistp256": 1, "ecdsa-sha2-nistp384": 2, "ecdsa-sha2-nistp521": 3, "rsa-sha2-512": 4, "ssh-rsa": 5}
+
+// parseHostKeys reads ssh-keyscan's lines ("host type base64"; "[host]:port" for another port).
+func parseHostKeys(scan string) []sshHostKey {
+	var keys []sshHostKey
+	for _, line := range strings.Split(scan, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		blob, err := base64.StdEncoding.DecodeString(f[2])
+		if _, known := sshKeyOrder[f[1]]; err != nil || !known {
+			continue
+		}
+		sum := sha256.Sum256(blob)
+		keys = append(keys, sshHostKey{Type: f[1], SHA256: "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]), line: strings.Join(f, " ")})
+	}
+	sort.SliceStable(keys, func(i, j int) bool { return sshKeyOrder[keys[i].Type] < sshKeyOrder[keys[j].Type] })
+	return keys
+}
+
+// sshHostKeys asks a server for its keys. Nothing is sent to it but the question.
+func sshHostKeys(host, port string) ([]sshHostKey, error) {
+	if !transferHostRE.MatchString(host) || !transferPortRE.MatchString(port) {
+		return nil, errors.New("host or SSH port is not valid")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ssh-keyscan", "-T", "10", "-p", port, "--", host).Output()
+	keys := parseHostKeys(string(out))
+	if len(keys) == 0 {
+		if err == nil {
+			err = errors.New("no answer")
+		}
+		return nil, fmt.Errorf("no SSH key from %s port %s (%v): check the SSH port and that server's firewall", host, port, err)
+	}
+	return keys, nil
+}
+
+// pin makes the known-hosts file ssh is held to: the one key whose fingerprint the administrator
+// confirmed in the panel. Without it ssh would take whatever key answers first and then send
+// root's password to it.
+func (s *directSource) pin(fingerprint string) error {
+	if !sshFingerprintRE.MatchString(fingerprint) {
+		return errors.New("the SSH key of " + s.host + " is not confirmed: start the transfer from the list of accounts, which shows the key's fingerprint")
+	}
+	keys, err := sshHostKeys(s.host, s.port)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if key.SHA256 == fingerprint {
+			sum := sha256.Sum256([]byte(key.line))
+			s.knownHosts = directKnownHost + "." + hex.EncodeToString(sum[:8])
+			_, err := writeFileIfChanged(s.knownHosts, []byte(key.line+"\n"), 0600)
+			return err
+		}
+	}
+	return fmt.Errorf("the SSH key of %s is not the one that was confirmed (it has %s now); the password was not sent. If that server was reinstalled, start the transfer again and compare the new fingerprint", s.host, keys[0].SHA256)
+}
+
+// newDirectSource reads host, sshPort, password (of root), cpanelUser, sshSha256 and insecure.
 func newDirectSource(payload map[string]any) (*directSource, error) {
 	s := &directSource{host: str(payload, "host"), port: str(payload, "sshPort"), password: str(payload, "password"), account: strings.ToLower(str(payload, "cpanelUser"))}
 	s.insecure, _ = payload["insecure"].(bool)
@@ -51,6 +124,11 @@ func newDirectSource(payload map[string]any) (*directSource, error) {
 	}
 	if s.password == "" || strings.ContainsAny(s.password, "\r\n\x00") {
 		return nil, errors.New("the root password of the cPanel server is required")
+	}
+	if !s.insecure {
+		if err := s.pin(str(payload, "sshSha256")); err != nil {
+			return nil, err
+		}
 	}
 	// ssh takes a password only from a terminal or from this program; the password itself is in
 	// the environment of the ssh process (readable by root only), never in a file or argument.
@@ -69,7 +147,8 @@ func newDirectSource(payload map[string]any) (*directSource, error) {
 }
 
 func (s *directSource) options() []string {
-	hosts, check := directKnownHost, "accept-new"
+	// Only the confirmed key (pin); "insecure" is the administrator's own choice to take any.
+	hosts, check := s.knownHosts, "yes"
 	if s.insecure {
 		hosts, check = "/dev/null", "no"
 	}
@@ -105,7 +184,7 @@ func (s *directSource) explain(err error, stderr string) error {
 	case strings.Contains(stderr, "root@"+s.host+": Permission denied"):
 		return errors.New("the cPanel server refused root's password over SSH (wrong password, or root may not sign in with one): allow it there, or use a WHM API token, which makes a full backup on that server first")
 	case strings.Contains(stderr, "Host key verification failed"):
-		return errors.New("the SSH key of " + s.host + " is not the one it had at the last transfer. If that server was reinstalled, tick Accept an untrusted certificate")
+		return errors.New("the SSH key of " + s.host + " changed while the transfer ran; the password was not sent again. Start the transfer again and compare the new fingerprint")
 	case strings.Contains(stderr, "ssh: connect to host"):
 		return errors.New("no SSH connection to " + s.host + " port " + s.port + ": check the SSH port and that server's firewall, or use a WHM API token, which makes a full backup on that server first")
 	}

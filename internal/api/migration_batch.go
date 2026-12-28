@@ -21,7 +21,15 @@ type whmLogin struct {
 	Host, WhmUser, Password, Token, CertSHA256 string
 	SSHPort                                    string // for a direct copy; empty is 22
 	Insecure                                   bool   // take any certificate and SSH key
+	// The fingerprint of the server's SSH key that the administrator compared and confirmed (as
+	// ssh-keygen -l prints it); a direct copy sends root's password only to that key.
+	SSHSHA256 string
 }
+
+var sshSHA256RE = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
+
+// direct: the accounts are copied over SSH as root (agent migration_transfer.go).
+func (l *whmLogin) direct() bool { return l.WhmUser == "root" && l.Password != "" && l.Token == "" }
 
 func (l *whmLogin) clean() string {
 	l.Host, l.WhmUser = strings.TrimSpace(l.Host), strings.ToLower(strings.TrimSpace(l.WhmUser))
@@ -39,10 +47,14 @@ func (l *whmLogin) clean() string {
 	if l.CertSHA256 != "" && !certSHA256RE.MatchString(l.CertSHA256) {
 		return "The certificate fingerprint must be a SHA-256 fingerprint (64 hex digits)"
 	}
+	if l.SSHSHA256 = strings.TrimSpace(l.SSHSHA256); l.SSHSHA256 != "" && !sshSHA256RE.MatchString(l.SSHSHA256) {
+		return "The SSH key fingerprint must look like SHA256: followed by 43 characters"
+	}
 	return ""
 }
 
-// migrationAccounts: POST /api/migrations/accounts {host, whmUser, password or token, certSha256}.
+// migrationAccounts: POST /api/migrations/accounts {host, whmUser, password or token, certSha256, sshPort}.
+// For a direct copy the answer also has sshKeys [{type, sha256}], the server's SSH keys to compare (sshError when none came).
 // The login is not stored. exists marks accounts this panel cannot take because the name or domain is here.
 func (s *Server) migrationAccounts(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
@@ -58,7 +70,7 @@ func (s *Server) migrationAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	var endpoint string
 	_ = s.Store.ControlEndpoint(&endpoint)
-	result, err := s.Agent.Call(endpoint, "migration.accounts", map[string]any{"host": body.Host, "whmUser": body.WhmUser, "password": body.Password, "token": body.Token, "certSha256": body.CertSHA256, "insecure": body.Insecure})
+	result, err := s.Agent.Call(endpoint, "migration.accounts", map[string]any{"host": body.Host, "whmUser": body.WhmUser, "password": body.Password, "token": body.Token, "certSha256": body.CertSHA256, "insecure": body.Insecure, "sshPort": body.SSHPort})
 	if err != nil {
 		writeError(w, 502, "agent_error", err.Error())
 		return
@@ -98,6 +110,11 @@ func (s *Server) createMigrationBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if message := body.clean(); message != "" {
 		writeError(w, 400, "validation_failed", message)
+		return
+	}
+	// The agent refuses as well; here the administrator gets the answer before 500 jobs fail with it.
+	if body.direct() && !body.UseExisting && !body.Insecure && body.SSHSHA256 == "" {
+		writeError(w, 400, "ssh_key_unconfirmed", "Confirm the fingerprint of the server's SSH key first: root's password is sent only to that key")
 		return
 	}
 	if len(body.Accounts) == 0 || len(body.Accounts) > 500 {
@@ -153,7 +170,7 @@ func (s *Server) createMigrationBatch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			payload, _ := json.Marshal(map[string]any{"migrationId": id, "host": body.Host, "cpanelUser": user, "whmUser": body.WhmUser, "password": password, "token": token,
-				"sshPort": body.SSHPort, "certSha256": body.CertSHA256, "insecure": body.Insecure, "useExisting": use, "restoreAs": currentUser(r).ID, "packageId": body.PackageID})
+				"sshPort": body.SSHPort, "certSha256": body.CertSHA256, "sshSha256": body.SSHSHA256, "insecure": body.Insecure, "useExisting": use, "restoreAs": currentUser(r).ID, "packageId": body.PackageID})
 			_, err = tx.Exec("INSERT INTO jobs(type,status,payload) VALUES ('migration.transfer','queued',?)", payload)
 		}
 		if err != nil {
@@ -165,7 +182,7 @@ func (s *Server) createMigrationBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
-	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.batch", "migration", body.Host, map[string]any{"accounts": body.Accounts, "packageId": body.PackageID, "nodeId": body.NodeID, "insecure": body.Insecure, "ip": clientIP(r)})
+	_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "migration.batch", "migration", body.Host, map[string]any{"accounts": body.Accounts, "packageId": body.PackageID, "nodeId": body.NodeID, "insecure": body.Insecure, "sshSha256": body.SSHSHA256, "ip": clientIP(r)})
 	writeJSON(w, 202, map[string]any{"queued": len(body.Accounts)})
 }
 

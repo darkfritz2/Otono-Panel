@@ -210,6 +210,7 @@ func main() {
 	})
 
 	agent.SetCallGuard(db.HeldBack)
+	webhooks.AllowLocal = func() bool { return db.TweakBool("webhooks.allow_local") }
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

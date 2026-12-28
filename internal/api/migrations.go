@@ -364,7 +364,7 @@ func (s *Server) createMigrationRestore(w http.ResponseWriter, r *http.Request) 
 			}
 			// Beside remote, not in it: where the end of a job removes it (worker finish).
 			job["password"] = sealed
-			job["remote"] = map[string]any{"host": remote["host"], "sshPort": remote["sshPort"], "cpanelUser": remote["cpanelUser"], "insecure": remote["insecure"]}
+			job["remote"] = map[string]any{"host": remote["host"], "sshPort": remote["sshPort"], "cpanelUser": remote["cpanelUser"], "insecure": remote["insecure"], "sshSha256": remote["sshSha256"]}
 		}
 		payload, _ := json.Marshal(job)
 		if _, err := tx.Exec(`INSERT INTO jobs(type,status,payload) VALUES ('migration.restore','queued',?)`, payload); err != nil {

@@ -30,6 +30,11 @@ func validWebhook(w http.ResponseWriter, body *webhookBody) bool {
 		writeError(w, 400, "invalid_url", "URL must be http(s)://host/path without credentials")
 		return false
 	}
+	// The connection itself is checked again (webhooks.guardDial): this is only the clear answer.
+	if webhooks.LocalTarget(parsed.Hostname()) {
+		writeError(w, 400, "local_url", "This address is local or private. Allow it under Tweak settings (Webhooks to local addresses) first.")
+		return false
+	}
 	body.URL = parsed.String()
 	if len(body.Events) == 0 {
 		writeError(w, 400, "invalid_events", "Choose at least one event")

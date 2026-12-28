@@ -155,5 +155,23 @@ func migrationAccounts(payload map[string]any) (map[string]any, error) {
 			items = append(items, map[string]any{"user": a.User, "domain": a.Domain, "plan": a.Plan, "owner": a.Owner, "diskUsed": a.DiskUsed, "suspended": a.Suspended.String() == "1"})
 		}
 	}
-	return map[string]any{"items": items}, nil
+	out := map[string]any{"items": items}
+	// A direct copy will sign in over SSH as root: the page shows the keys' fingerprints first, and
+	// the transfer is held to the one the administrator confirmed (migration_direct.go).
+	if insecure, _ := payload["insecure"].(bool); !insecure && str(payload, "whmUser") == "root" && str(payload, "password") != "" && str(payload, "token") == "" {
+		port := str(payload, "sshPort")
+		if port == "" {
+			port = "22"
+		}
+		keys, err := sshHostKeys(str(payload, "host"), port)
+		if err != nil {
+			out["sshError"] = err.Error()
+		}
+		list := []map[string]any{}
+		for _, key := range keys {
+			list = append(list, map[string]any{"type": key.Type, "sha256": key.SHA256})
+		}
+		out["sshKeys"] = list
+	}
+	return out, nil
 }

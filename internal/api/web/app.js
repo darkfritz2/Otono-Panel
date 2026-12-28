@@ -3891,10 +3891,19 @@ async function renderPHPStack(content) {
 }
 
 // chooseMigrationAccounts: the second step of a cPanel transfer through port 2087.
-function chooseMigrationAccounts(login, accounts, packages, nodes) {
+function chooseMigrationAccounts(login, accounts, packages, nodes, ssh) {
+  // A direct copy signs in over SSH as root: the administrator compares the key first.
+  const direct = login.whmUser === 'root' && login.password && !login.token;
+  const sshKey = (ssh.keys || [])[0];
+  const sshStep =
+    !direct || login.insecure
+      ? ''
+      : sshKey
+        ? `<div class="alert small"><strong>SSH key of the cPanel server</strong> <span>${esc(login.host)}</span><br><code>${esc(sshKey.sha256)}</code> <span>(${esc(sshKey.type)})</span><br>On that server, this command prints the fingerprint of its key:<br><code>ssh-keygen -lf /etc/ssh/ssh_host_${sshKey.type.includes('ed25519') ? 'ed25519' : sshKey.type.includes('ecdsa') ? 'ecdsa' : 'rsa'}_key.pub</code><br>Compare the two. Root's password is sent only to this key.<br><label><input type="checkbox" name="sshOk"> The fingerprint is the same</label></div>`
+        : `<div class="alert small">The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.<br><span>${esc(ssh.error || '')}</span></div>`;
   openModal(
     `Accounts on ${login.host}`,
-    (login.whmUser === 'root' && login.password && !login.token
+    (direct
       ? 'The files and databases of each chosen account are copied straight into a new account here over SSH. Nothing is backed up on the old server first.'
       : 'Each chosen account is backed up in its home on the old server, downloaded, and restored into a new account here. Both servers need free disk space for that. Sign in as root with the password, without a token, to copy directly instead.') +
       ' Owners get a new panel password: set one under Accounts.',
@@ -3916,10 +3925,15 @@ function chooseMigrationAccounts(login, accounts, packages, nodes) {
         packages.map((p) => ({ value: p.id, label: p.name })),
       ) +
       importServer(nodes) +
-      '<label class="small"><input type="checkbox" name="useExisting"> Use the newest backup already in each home instead of making a new one</label>',
+      '<label class="small"><input type="checkbox" name="useExisting"> Use the newest backup already in each home instead of making a new one</label>' +
+      sshStep,
     async (v) => {
       const chosen = [...document.querySelectorAll('.mig-pick:checked')].map((x) => x.value);
       if (!chosen.length) throw new Error('Choose at least one account');
+      if (sshStep && !v.useExisting) {
+        if (!sshKey || !v.sshOk) throw new Error('Compare the SSH key fingerprint and tick the box first');
+        login.sshSha256 = sshKey.sha256;
+      }
       await api('/api/migrations/batch', {
         method: 'POST',
         body: JSON.stringify({
@@ -4031,7 +4045,14 @@ async function renderMigrations(content) {
         if (v.port === '2087') {
           Object.assign(login, { whmUser: v.user, sshPort: v.sshPort });
           const found = await api('/api/migrations/accounts', { method: 'POST', body: JSON.stringify(login) });
-          setTimeout(() => chooseMigrationAccounts(login, found.items || [], packages.items, nodes), 0);
+          setTimeout(
+            () =>
+              chooseMigrationAccounts(login, found.items || [], packages.items, nodes, {
+                keys: found.sshKeys,
+                error: found.sshError,
+              }),
+            0,
+          );
           return;
         }
         await api('/api/migrations/transfer', {

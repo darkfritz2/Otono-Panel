@@ -27,7 +27,8 @@ const (
 )
 
 var client = &http.Client{
-	Timeout: 10 * time.Second,
+	Timeout:   10 * time.Second,
+	Transport: transport, // refuses local and private addresses (guard.go)
 	// A redirect could send the signed event somewhere the admin did not register.
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }

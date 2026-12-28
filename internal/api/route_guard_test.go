@@ -160,3 +160,76 @@ func TestCSFFrameKey(t *testing.T) {
 		t.Error("the server of the key can be changed")
 	}
 }
+
+// sessionOps are the agent operations that hand out more than an API token may carry: a shell, a
+// sign-on as root, a key the panel trusts as root. A route whose handler runs one, itself or
+// through a helper it calls, must check for a panel session in its own body
+// (sessionFrom(r) != nil): TestEveryRouteReachesRoleGuard only proves that some role check is
+// named, and a token of an administrator passes requireAdmin.
+// A new operation of that kind is added here.
+var sessionOps = map[string]bool{"pty.root": true, "pty.user": true, "pma.sso": true, "csf.ui": true, "node.enroll": true, "node.cert": true}
+
+func TestRootLevelRoutesNeedSession(t *testing.T) {
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, ".", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string]map[string]bool{} // function -> names it references
+	runs := map[string]string{}           // function -> the sessionOps literal in its body
+	for name, file := range pkgs["api"].Files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		for _, d := range file.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			set := map[string]bool{}
+			calls[fn.Name.Name] = set
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.Ident:
+					set[x.Name] = true
+				case *ast.SelectorExpr:
+					set[x.Sel.Name] = true
+				case *ast.BasicLit:
+					if x.Kind == token.STRING && sessionOps[strings.Trim(x.Value, "\"`")] {
+						runs[fn.Name.Name] = strings.Trim(x.Value, "\"`")
+					}
+				}
+				return true
+			})
+		}
+	}
+	if len(runs) < len(sessionOps) {
+		t.Fatalf("only %d of the %d operations were found in the handlers: the list or the search is out of date (%v)", len(runs), len(sessionOps), runs)
+	}
+	// The handler itself, or a helper it names (one step: further away, names start to collide).
+	opOf := func(handler string) string {
+		if op := runs[handler]; op != "" {
+			return op
+		}
+		for ref := range calls[handler] {
+			if op := runs[ref]; op != "" {
+				return op
+			}
+		}
+		return ""
+	}
+	checked := 0
+	for pattern, handler := range registeredRoutes(t) {
+		op := opOf(handler.name)
+		if handler.name == "" || op == "" {
+			continue
+		}
+		checked++
+		if !calls[handler.name]["sessionFrom"] {
+			t.Errorf("%s -> %s runs %s without asking for a panel session (sessionFrom)", pattern, handler.name, op)
+		}
+	}
+	if checked < len(sessionOps)-1 { // node.cert and node.enroll may share a route's helper
+		t.Errorf("only %d routes were checked", checked)
+	}
+}

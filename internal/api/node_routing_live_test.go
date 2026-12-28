@@ -339,7 +339,7 @@ func newAccountsLive(t *testing.T, l *liveTest, admin *person, second int64) {
 	placed("zzwhmtwo", second, "198.51.100.7")
 	destination := l.exec("INSERT INTO backup_destinations(name,type,config,secret,enabled) VALUES ('zz-off','local','{}','{}',0)")
 	imports := map[string]map[string]any{
-		"/api/migrations/batch":    {"host": "source.example", "whmUser": "root", "password": "x", "accounts": []string{"zzmoved"}, "packageId": pkg},
+		"/api/migrations/batch":    {"host": "source.example", "whmUser": "root", "password": "x", "sshSha256": "SHA256:" + strings.Repeat("A", 43), "accounts": []string{"zzmoved"}, "packageId": pkg},
 		"/api/migrations/transfer": {"host": "source.example", "cpanelUser": "zzmoved", "password": "x"},
 		"/api/backup-destinations/" + security.Itoa(destination) + "/restore-accounts": {"names": []string{"cpmove-zzgone-20261220T024100Z.tar"}},
 	}
@@ -386,7 +386,9 @@ func importsLive(t *testing.T, l *liveTest, admin *person, own, other *limitsAge
 	for i := 0; i < 20; i++ {
 		users = append(users, "zzmany"+strconv.Itoa(i))
 	}
-	batch := map[string]any{"host": "source.example", "whmUser": "root", "password": "x", "accounts": users, "packageId": pkg}
+	batch := map[string]any{"host": "source.example", "whmUser": "root", "password": "x", "sshSha256": "SHA256:" + strings.Repeat("A", 43), "accounts": users, "packageId": pkg}
+	// A direct copy without a confirmed SSH key is refused before any job is made.
+	admin.want(400, "POST", "/api/migrations/batch", map[string]any{"host": "source.example", "whmUser": "root", "password": "x", "accounts": users, "packageId": pkg})
 	admin.want(202, "POST", "/api/migrations/batch", batch)
 	if a, b := accounts(local)+on(local), accounts(second)+on(second); a-b > 1 || b-a > 1 || on(local)+on(second) != 20 {
 		t.Errorf("20 transfers are not spread: %d and %d accounts", a, b)

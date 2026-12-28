@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -73,5 +74,38 @@ func TestSendOpensSealedSecret(t *testing.T) {
 	// One that cannot be opened is not sent with a wrong signature.
 	if code, err := Send(srv.URL, sealed[:len(sealed)-6]+"AAAAAA", "webhook.test", 8, []byte("{}")); err == nil || code != 0 {
 		t.Errorf("a secret that cannot be opened was used: %d %v", code, err)
+	}
+}
+
+// The test servers listen on 127.0.0.1, which a real delivery must not reach.
+func TestMain(m *testing.M) {
+	AllowLocal = func() bool { return true }
+	os.Exit(m.Run())
+}
+
+func TestLocalTargetsRefused(t *testing.T) {
+	AllowLocal = func() bool { return false }
+	defer func() { AllowLocal = func() bool { return true } }()
+	hit := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))
+	defer srv.Close()
+	client.CloseIdleConnections() // an earlier test's open connection would skip the dial
+	if _, err := Send(srv.URL, "s", "webhook.test", 1, []byte("{}")); !errors.Is(err, ErrLocalTarget) || hit {
+		t.Errorf("a webhook to %s: error %v, reached %v", srv.URL, err, hit)
+	}
+	// A name is checked by the address it resolves to.
+	if _, err := Send("http://localhost:"+srv.URL[strings.LastIndex(srv.URL, ":")+1:]+"/", "s", "webhook.test", 1, []byte("{}")); !errors.Is(err, ErrLocalTarget) || hit {
+		t.Errorf("a webhook to localhost by name: error %v, reached %v", err, hit)
+	}
+	for _, host := range []string{"127.0.0.1", "localhost", "LOCALHOST.", "x.localhost", "10.1.2.3", "192.168.0.9", "172.16.5.5", "169.254.169.254", "100.64.0.1",
+		"0.0.0.0", "::1", "::ffff:127.0.0.1", "fe80::1", "fd00::1", "64:ff9b::7f00:1", "224.0.0.1"} {
+		if !LocalTarget(host) {
+			t.Errorf("%s is taken for a public address", host)
+		}
+	}
+	for _, host := range []string{"example.com", "93.184.216.34", "2606:2800:220:1::1", "localhost.example.com"} {
+		if LocalTarget(host) {
+			t.Errorf("%s is refused", host)
+		}
 	}
 }

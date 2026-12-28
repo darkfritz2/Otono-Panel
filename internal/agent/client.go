@@ -214,6 +214,8 @@ var longOps = map[string]bool{
 	"account.measure":        true, // du of a large home
 	"malware.clamav.install": true, // packages and the first signatures
 	"malware.signatures":     true, // three downloads and the trial, up to 5 minutes each
+	"csf":                    true, // the install downloads and builds; a restart loads every list
+	"fail2ban":               true, // dnf on the first use
 	"phptrace.install":       true, // dnf plus an Excimer build from source (docs/MONI
 }
 
