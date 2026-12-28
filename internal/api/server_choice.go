@@ -43,12 +43,19 @@ func (s *Server) chosenServer(w http.ResponseWriter, r *http.Request) (chosenSer
 	}
 	id, err := strconv.ParseInt(raw, 10, 64)
 	var status string
-	if err != nil || s.Store.DB.QueryRow("SELECT id,name,hostname,endpoint,is_local,status FROM nodes WHERE id=?", id).Scan(&c.id, &c.name, &c.hostname, &c.endpoint, &c.local, &status) != nil {
+	var replaced bool
+	if err != nil || s.Store.DB.QueryRow("SELECT id,name,hostname,endpoint,is_local,status,replaced_by IS NOT NULL FROM nodes WHERE id=?", id).Scan(&c.id, &c.name, &c.hostname, &c.endpoint, &c.local, &status, &replaced) != nil {
 		writeError(w, 404, "not_found", "This server is not in the panel")
 		return c, false
 	}
 	if status == "joining" {
 		writeError(w, 409, "not_ready", "This server has not joined yet")
+		return c, false
+	}
+	if replaced {
+		// Replaced as lost: its accounts and zones are served elsewhere, and what it holds is old. It
+		// gets no setting and no command until it is taken back (takeBackServer) or removed.
+		writeError(w, 409, "held_back", c.name+" was replaced and is held back: take it back or remove it on the Servers page first")
 		return c, false
 	}
 	if c.local {

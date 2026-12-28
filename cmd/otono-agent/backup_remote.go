@@ -376,13 +376,18 @@ func givenBackupKey(folder, text string) (string, error) {
 	return f.Name(), nil
 }
 
-// ownBackupKey gives the panel a copy of the key that this server's archives are encrypted with.
+// ownBackupKey gives the panel a copy of the key that this server's archives are encrypted with, and
+// since when the server has it: an archive from before that was made with another key.
 func ownBackupKey() (map[string]any, error) {
 	raw, err := os.ReadFile(backupKeyPath)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"key": strings.TrimSpace(string(raw))}, nil
+	out := map[string]any{"key": strings.TrimSpace(string(raw))}
+	if info, err := os.Stat(backupKeyPath); err == nil {
+		out["since"] = info.ModTime().Unix() // the file is written once (firstBackupKey)
+	}
+	return out, nil
 }
 
 // remoteDrop removes an archive that remoteFetch brought here, after its restore.

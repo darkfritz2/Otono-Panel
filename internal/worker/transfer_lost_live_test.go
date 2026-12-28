@@ -53,6 +53,7 @@ func TestTransferLostLive(t *testing.T) {
 	calls := map[string][]string{}
 	broken := map[string]bool{} // "server op", or "server" for all of them
 	key := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	var since int64 // since when the server has its key; 0 as an agent from before 3.0.9, which does not say
 	agent := func(name string) string {
 		socket := filepath.Join(t.TempDir(), "a.sock")
 		listener, err := net.Listen("unix", socket)
@@ -81,7 +82,7 @@ func TestTransferLostLive(t *testing.T) {
 				} else if req.Op == "backup.destination" && req.Payload["action"] == "fetch" {
 					answer["result"] = map[string]any{"path": "/var/lib/otono/migrations/fetched-cpmove-zzlost-20261220T024100Z.tar.gz"}
 				} else if req.Op == "backup.destination" && req.Payload["action"] == "key" {
-					answer["result"] = map[string]any{"key": key}
+					answer["result"] = map[string]any{"key": key, "since": since}
 				} else if req.Op == "backup.adopt" {
 					answer["result"] = map[string]any{"path": "/var/backups/otono/snapshots/zzlost/import-1"}
 				}
@@ -140,12 +141,22 @@ func TestTransferLostLive(t *testing.T) {
 	// Installed again since, it has another key: the older upload keeps the one it was made with.
 	mu.Lock()
 	key = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA="
+	since = time.Now().Add(-time.Hour).Unix()
 	mu.Unlock()
+	// Two uploads the panel has no key of: only the one from after the server got this key was made with it.
+	before := exec("INSERT INTO backup_uploads(backup_id,destination_id,status,remote_path,finished_at) VALUES (?,?,'completed','dest:/x/cpmove-zzlost-20261217T024100Z.tar.gz.enc',DATE_SUB(UTC_TIMESTAMP(3),INTERVAL 2 HOUR))", backup, place)
+	after := exec("INSERT INTO backup_uploads(backup_id,destination_id,status,remote_path,finished_at) VALUES (?,?,'completed','dest:/x/cpmove-zzlost-20261218T024100Z.tar.gz.enc',DATE_SUB(UTC_TIMESTAMP(3),INTERVAL 30 MINUTE))", backup, place)
 	later := exec("INSERT INTO backup_uploads(backup_id,destination_id,status,remote_path) VALUES (?,?,'completed','dest:/x/cpmove-zzlost-20261219T024100Z.tar.gz.enc')", backup, place)
 	for range 2 {
 		if err := w.keepBackupKey(w.endpointOf(t, dead), later); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if count("SELECT COUNT(*) FROM backup_uploads WHERE id=? AND key_id IS NULL", before) != 1 {
+		t.Error("an upload from before the server had this key was given it")
+	}
+	if count("SELECT COUNT(*) FROM backup_uploads a JOIN backup_uploads l ON l.key_id=a.key_id WHERE a.id=? AND l.id=?", after, later) != 1 {
+		t.Error("an upload without a key, made with the server's key, did not get it")
 	}
 	key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 	if count("SELECT COUNT(*) FROM backup_keys") != 2 || count("SELECT COUNT(DISTINCT key_id) FROM backup_uploads WHERE key_id IS NOT NULL") != 2 {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"otonopanel/v3/internal/security"
 )
@@ -163,6 +164,10 @@ func (w *Worker) fetchCall(typ string, config, secret []byte, name string, desti
 // keepBackupKey keeps a sealed copy of the key a server encrypted an upload with, and notes it on the
 // upload. A server that was installed again has a new key: its older copies stay, for the archives
 // made with them. The panel's own server's key is in the panel backup.
+//
+// The server's other uploads without a key (from before the panel kept keys, or when this failed) get
+// it only when they were finished after the server got the key. An older one was made with a key the
+// panel never saw: naming this one would promise a restore that cannot open the archive.
 func (w *Worker) keepBackupKey(endpoint string, upload int64) error {
 	var node int64
 	err := w.Store.DB.QueryRow("SELECT id FROM nodes WHERE endpoint=? AND is_local=0", endpoint).Scan(&node)
@@ -207,16 +212,22 @@ func (w *Worker) keepBackupKey(endpoint string, upload int64) error {
 			return err
 		}
 		id, _ = res.LastInsertId()
-		if others == 0 {
-			// Its uploads from before the panel kept keys were made with this one.
-			if _, err := w.Store.DB.Exec(`UPDATE backup_uploads u JOIN backups b ON b.id=u.backup_id SET u.key_id=?
-				WHERE u.key_id IS NULL AND u.status='completed' AND u.remote_path LIKE '%.enc' AND b.node_id=?`, id, node); err != nil {
-				return err
-			}
+	}
+	// An agent from before 3.0.9 does not say since when: only this upload gets the key then.
+	// shortcut: the two clocks are compared as they are, so an upload within their difference of the key's first second stays without it.
+	if since, ok := result["since"].(float64); ok && since > 0 {
+		if _, err := w.Store.DB.Exec(`UPDATE backup_uploads u JOIN backups b ON b.id=u.backup_id SET u.key_id=?
+			WHERE u.key_id IS NULL AND u.status='completed' AND u.remote_path LIKE '%.enc' AND b.node_id=? AND u.finished_at>?`, id, node, time.Unix(int64(since), 0).UTC()); err != nil { // not FROM_UNIXTIME: that answers in the session's time zone
+			return err
 		}
 	}
 	_, err = w.Store.DB.Exec("UPDATE backup_uploads SET key_id=? WHERE id=?", id, upload)
 	return err
+}
+
+// noBackupKey is what an upload's job ends with when the panel got no copy of the key.
+func noBackupKey(err error) string {
+	return "uploaded, but the panel has no copy of this server's backup key: until the server's next encrypted upload this archive opens only on that server (" + err.Error() + ")"
 }
 
 // dropFetched removes an archive from this server once it is restored. One the administrator

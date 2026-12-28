@@ -690,9 +690,10 @@ func (w *Worker) recordOffsite(j *job, endpoint string, stored map[string]any) (
 	if err != nil {
 		return "", err
 	}
+	keyNote := ""
 	if uploadID, _ := res.LastInsertId(); strings.HasSuffix(remote, ".enc") {
 		if err := w.keepBackupKey(endpoint, uploadID); err != nil {
-			j.log.step("the panel has no copy of this server's backup key: this archive opens only on this server (%v)", err)
+			keyNote = "; " + noBackupKey(err)
 		}
 	}
 	var name, others string
@@ -702,7 +703,7 @@ func (w *Worker) recordOffsite(j *job, endpoint string, stored map[string]any) (
 	if others != "" {
 		note += "; no copy at " + others
 	}
-	return note, nil
+	return note + keyNote, nil
 }
 
 // jobBackupUpload copies a finished backup to one destination.
@@ -737,17 +738,23 @@ func (w *Worker) jobBackupUpload(j *job) {
 	if how, _ := result["verified"].(string); how != "" {
 		j.log.step("the copy at the destination is the same (checked by %s)", how)
 	}
+	// Completed first: keepBackupKey gives the key to the server's completed uploads.
+	_, _ = w.Store.DB.Exec("UPDATE backup_uploads SET status='completed',remote_path=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", remote, j.payload.UploadID)
+	keyNote := ""
 	if strings.HasSuffix(remote, ".enc") {
 		if err := w.keepBackupKey(endpoint, j.payload.UploadID); err != nil {
-			j.log.step("the panel has no copy of this server's backup key: this archive opens only on this server (%v)", err)
+			keyNote = noBackupKey(err) // on the Jobs page, not only in the job's log
 		}
 	}
-	_, _ = w.Store.DB.Exec("UPDATE backup_uploads SET status='completed',remote_path=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", remote, j.payload.UploadID)
 	if j.payload.DropArchive {
 		// The upload is done either way; retention deletes the file later.
 		if err := w.dropUploadedArchive(endpoint, backupID); err != nil {
 			log.Printf("backup %d: local archive kept: %v", backupID, err)
 		}
+	}
+	if keyNote != "" {
+		j.finish("completed", keyNote)
+		return
 	}
 	j.done()
 }

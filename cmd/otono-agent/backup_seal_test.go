@@ -418,4 +418,10 @@ func TestGivenBackupKey(t *testing.T) {
 	if string(given) != other+"\n" || string(kept) != key+"\n" {
 		t.Errorf("given %q, kept %q", given, kept)
 	}
+	// The panel learns the key and since when the server has it.
+	own, err := ownBackupKey()
+	since, _ := own["since"].(int64)
+	if age := time.Now().Unix() - since; err != nil || own["key"] != key || age < 0 || age > 60 {
+		t.Errorf("own key: %v, %v", own, err)
+	}
 }

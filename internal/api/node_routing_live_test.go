@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"otonopanel/v3/internal/metricssched"
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/selfupdate"
 	"otonopanel/v3/internal/store"
@@ -65,6 +66,10 @@ func TestLiveNodeRouting(t *testing.T) {
 	}
 	// A server that answers again after it was away gets them once more.
 	l.exec("UPDATE nodes SET status='offline' WHERE id=?", second)
+	// Monitoring asks it first and must leave the mark to checkNodes, or nothing is sent again.
+	if err := metricssched.Collect(l.s.Store.DB); err != nil {
+		t.Fatal(err)
+	}
 	l.s.checkNodes(map[int64]int{})
 	if other.took("dns.cluster.apply", "203.0.113.5") != 1 {
 		t.Error("a server that came back did not get the DNS peers")

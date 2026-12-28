@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -64,6 +65,25 @@ func TestLiveExternalSignIn(t *testing.T) {
 	admin.want(400, "PUT", "/api/settings/oidc", settings) // a new provider never gets the old secret
 	if public := visitor.want(200, "GET", "/api/branding", nil); toText(public["oidc"]) != `{"enabled":true,"label":"Company login"}` {
 		t.Errorf("branding: %v", public["oidc"])
+	}
+	// The public answer: the name, a public setting and its default, and 304 for a browser that has it.
+	admin.want(200, "PATCH", "/api/branding", map[string]any{"name": "Zz Panel"})
+	if _, err := l.s.Store.SetTweak("ui.design", "aurora"); err != nil {
+		t.Fatal(err)
+	}
+	first := visitor.send("GET", "/api/branding", nil)
+	public := map[string]any{}
+	_ = json.Unmarshal(first.Body.Bytes(), &public)
+	tweaks, _ := public["tweaks"].(map[string]any)
+	if public["name"] != "Zz Panel" || tweaks["ui.design"] != "aurora" || len(tweaks) != len(l.s.Store.PublicTweaks()) || len(tweaks) < 2 {
+		t.Errorf("branding: %v", public)
+	}
+	repeat := httptest.NewRequest("GET", "/api/branding", nil)
+	repeat.Header.Set("If-None-Match", first.Header().Get("ETag"))
+	unchanged := httptest.NewRecorder()
+	l.s.branding(unchanged, repeat)
+	if first.Header().Get("ETag") == "" || unchanged.Code != 304 || unchanged.Body.Len() != 0 {
+		t.Errorf("branding asked again: %d, tag %q", unchanged.Code, first.Header().Get("ETag"))
 	}
 
 	// Nobody linked it: refused, also with the owner's e-mail address, and no user appears.

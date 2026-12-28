@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -20,8 +21,10 @@ import (
 // open the same alert and mail it twice.
 var collectMu sync.Mutex
 
-// Collect takes one sample from every node. A node that does not answer is skipped; the panel's
-// own is marked offline here, the others by the check that asks them three times (api.WatchNodes). Samples older than the retention time are deleted at the end.
+// Collect takes one sample from every node. A node that does not answer is skipped. Only the panel's
+// own is marked online or offline here; the others by the check that asks them three times
+// (api.WatchNodes), which also gives a server that is back what it missed. A server that was replaced
+// as lost is left out. Old samples and events are deleted once an hour (prune).
 func Collect(db *sql.DB) error {
 	collectMu.Lock()
 	defer collectMu.Unlock()
@@ -33,7 +36,7 @@ func Collect(db *sql.DB) error {
 	if enabled == 0 {
 		return nil
 	}
-	rows, err := db.Query("SELECT id,endpoint,role FROM nodes WHERE status<>'joining' ORDER BY id")
+	rows, err := db.Query("SELECT id,endpoint,role FROM nodes WHERE status<>'joining' AND replaced_by IS NULL ORDER BY id")
 	if err != nil {
 		return err
 	}
@@ -55,7 +58,9 @@ func Collect(db *sql.DB) error {
 			_, _ = db.Exec("UPDATE nodes SET status='offline' WHERE id=? AND is_local=1", n.id)
 			continue
 		}
-		_, _ = db.Exec("UPDATE nodes SET status='online',last_seen_at=UTC_TIMESTAMP(3) WHERE id=?", n.id)
+		// Not status='online' for another server: api.nodeOnline must see it come back, or it would
+		// get no DNS peers and none of the settings it missed.
+		_, _ = db.Exec("UPDATE nodes SET status=IF(is_local=1,'online',status),last_seen_at=UTC_TIMESTAMP(3) WHERE id=? AND (is_local=1 OR status='online')", n.id)
 		if n.role != store.DNSRole { // it has no mail
 			mailAlertsDue(db, n.id, n.endpoint)
 		}
@@ -175,9 +180,31 @@ func Collect(db *sql.DB) error {
 			}
 		}
 	}
-	_, _ = db.Exec(fmt.Sprintf("DELETE FROM metric_samples WHERE created_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL %d DAY)", retentionDays))
-	_, _ = db.Exec(fmt.Sprintf("DELETE FROM account_metric_samples WHERE created_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL %d DAY)", retentionDays))
+	if time.Since(pruned) >= time.Hour {
+		pruned = time.Now()
+		prune(db, retentionDays)
+	}
 	return nil
+}
+
+// pruned is when old rows were last deleted (under collectMu).
+var pruned time.Time
+
+// eventDays is how long a resolved event is kept; an open one stays.
+const eventDays = 90
+
+// prune deletes the samples older than the retention time and the long-resolved events. Once an hour
+// is enough, and each delete walks an index on the time (migration 137).
+func prune(db *sql.DB, retentionDays int) {
+	for table, where := range map[string]string{
+		"metric_samples":         fmt.Sprintf("created_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL %d DAY)", retentionDays),
+		"account_metric_samples": fmt.Sprintf("created_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL %d DAY)", retentionDays),
+		"monitor_events":         fmt.Sprintf("resolved_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL %d DAY)", eventDays),
+	} {
+		if _, err := db.Exec("DELETE FROM " + table + " WHERE " + where); err != nil {
+			log.Printf("monitoring: old rows of %s stay: %v", table, err)
+		}
+	}
 }
 
 // alert opens a monitor event and notifies the administrator, unless an open event of

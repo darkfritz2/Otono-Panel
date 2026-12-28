@@ -147,8 +147,9 @@ async function serverStrip(route) {
   // A failed list is an error of the page: without it the page would be about the wrong server.
   let list = shown
     ? (await api('/api/nodes')).items.filter(
-        // A server for DNS only has logs and nothing else that a page here shows.
-        (n) => n.status !== 'joining' && (n.role !== 'dns' || route === 'serverlogs'),
+        // A server for DNS only has logs and nothing else that a page here shows. One that was
+        // replaced is held back (chosenServer refuses it).
+        (n) => n.status !== 'joining' && !n.replacedBy && (n.role !== 'dns' || route === 'serverlogs'),
       )
     : [];
   if (state.route !== route) return; // the user went on meanwhile

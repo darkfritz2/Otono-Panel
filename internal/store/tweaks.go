@@ -218,11 +218,52 @@ func (s *Store) SetTweak(key string, value any) (any, error) {
 
 // PublicTweaks: the values the login page and every signed-in role may read.
 func (s *Store) PublicTweaks() map[string]any {
-	out := map[string]any{}
+	tweaks, _ := s.PublicTweaksWith()
+	return tweaks
+}
+
+// PublicTweaksWith is PublicTweaks plus the settings of the given keys (absent when not set), in
+// one query: the sign-in page asks for them without a session, on every visit.
+func (s *Store) PublicTweaksWith(keys ...string) (tweaks, settings map[string]any) {
+	tweaks, settings = map[string]any{}, map[string]any{}
+	ask := []any{}
+	for _, key := range keys {
+		ask = append(ask, key)
+	}
 	for _, t := range Tweaks {
 		if t.Public {
-			out[t.Key] = s.TweakValue(t.Key)
+			tweaks[t.Key] = t.Default
+			ask = append(ask, t.storageKey())
 		}
 	}
-	return out
+	if len(ask) == 0 {
+		return
+	}
+	stored := map[string]any{}
+	rows, err := s.DB.Query("SELECT setting_key,setting_value FROM settings WHERE setting_key IN (?"+strings.Repeat(",?", len(ask)-1)+")", ask...)
+	if err != nil {
+		return // as Setting: a value that cannot be read is the default
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var raw []byte
+		var value any
+		if rows.Scan(&key, &raw) == nil && json.Unmarshal(raw, &value) == nil && value != nil {
+			stored[key] = value
+		}
+	}
+	for _, key := range keys {
+		if v, ok := stored[key]; ok {
+			settings[key] = v
+		}
+	}
+	for _, t := range Tweaks {
+		if v, ok := stored[t.storageKey()]; ok && t.Public {
+			if valid, err := ValidateTweak(t.Key, v); err == nil {
+				tweaks[t.Key] = valid
+			}
+		}
+	}
+	return
 }

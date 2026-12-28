@@ -1,7 +1,10 @@
 package api
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -578,10 +581,26 @@ func (s *Server) branding(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "branding.update", "settings", "branding", map[string]any{"name": body.Name, "color": body.Color, "logo": body.Logo != ""})
 	}
-	get := func(key string) string { v, _ := s.Store.Setting(key, "").(string); return v }
-	w.Header().Set("Cache-Control", "no-cache")
 	// tweaks: the few Tweak settings the login page and every role need (store.Tweak.Public).
-	writeJSON(w, 200, map[string]any{"name": get("branding.name"), "color": get("branding.color"), "logo": get("branding.logo"), "tweaks": s.Store.PublicTweaks(), "oidc": s.oidcPublic()})
+	tweaks, brand := s.Store.PublicTweaksWith("branding.name", "branding.color", "branding.logo")
+	get := func(key string) string { v, _ := brand[key].(string); return v }
+	body, err := json.Marshal(map[string]any{"name": get("branding.name"), "color": get("branding.color"), "logo": get("branding.logo"), "tweaks": tweaks, "oidc": s.oidcPublic()})
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	// Asked without a session on every visit, with a logo of up to 96 KB in it: the browser keeps
+	// its copy and only asks whether it still holds (writeJSON would say no-store).
+	sum := sha256.Sum256(body)
+	tag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", tag)
+	if r.Method == http.MethodGet && r.Header.Get("If-None-Match") == tag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(body)
 }
 
 // notificationSettings: GET/PATCH /api/notifications/settings (admin) {events:{key:bool}, from}

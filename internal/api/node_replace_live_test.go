@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"otonopanel/v3/internal/metricssched"
 	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/worker"
 )
@@ -127,9 +128,22 @@ func TestReplaceNodeLive(t *testing.T) {
 	// servers leave it out, and its own copy of a zone that another server answers now goes.
 	dead.broken = false
 	dead.took("", "")
+	// Monitoring asks first: it leaves the server alone, or nodeOnline would not see it come back and
+	// its zone files would stay.
+	if err := metricssched.Collect(l.s.Store.DB); err != nil {
+		t.Fatal(err)
+	}
+	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND status='offline'", lost) != 1 || dead.took("metrics.snapshot", "") != 0 {
+		t.Error("monitoring asked the replaced server, or marked it online")
+	}
 	l.s.nodeOnline(lost, dead.endpoint)
 	if l.count("SELECT COUNT(*) FROM nodes WHERE id=? AND status='online'", lost) != 1 {
 		t.Error("the server that answers again is not shown as online")
+	}
+	// Chosen by its number, it takes no command either.
+	admin.want(409, "GET", "/api/server/services?node="+security.Itoa(lost), nil)
+	if dead.took("system.services", "") != 0 {
+		t.Error("a command reached the server that is held back")
 	}
 	list, err := l.s.joinedServers("role<>'dns'")
 	if err != nil || len(list) == 0 {
