@@ -65,4 +65,5 @@ while IFS=$'\t' read -r name sha size; do
   seen="$seen $name"
 done < <(jq -r '.files[] | [.name, .sha256, (.size|tostring)] | @tsv' "$M")
 [[ "$seen" == *" otonod"* && "$seen" == *" otono-agent"* ]] || die "bundle must contain otonod and otono-agent"
+printf '%s\n' "$version" > "$OUT/version" # install.sh compares it with the running panel
 echo "[otono] release $version verified:$seen"

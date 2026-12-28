@@ -359,6 +359,32 @@ if [[ "$USERS" != 0 ]]; then
   log "this server has a working panel: updating it; passwords, settings and services stay"
 fi
 
+STAGE=""
+UNITS="$(mktemp -d /root/otono-units.XXXXXX)"
+trap 'rm -rf "$UNITS"; [[ -z "$STAGE" ]] || { chmod -R u+w "$STAGE"; rm -rf "$STAGE"; }' EXIT # the Go module cache is read-only
+if [[ $USE_RELEASE -eq 1 && "$NODE" != 1 ]]; then
+  log "checking signed release binaries"
+  # A new root-only folder, never a fixed name in /tmp: on a second run a local user could
+  # have made that folder first and put a binary of their own in it.
+  STAGE=$(mktemp -d /root/otono-install.XXXXXX)
+  bash "${ROOT}/deploy/release-verify.sh" "${RELEASE_DIR:-$RELEASE_URL}" "$STAGE"
+  if [[ $INSTALLED -eq 1 ]]; then
+    # Before a file of the panel is touched: an older otonod starts on a newer database (it
+    # leaves out the migrations it does not know) and works with tables it does not understand.
+    # shortcut: a panel that does not answer is not held back, until otonod can print its version without running.
+    HEALTH_URL="https://127.0.0.1:$(env_value OTONO_ADDR | sed 's/.*://')/api/health"
+    [[ "$(env_value OTONO_TLS)" != 0 ]] || HEALTH_URL="${HEALTH_URL/https/http}"
+    [[ "$HEALTH_URL" != *1:/* ]] || HEALTH_URL="${HEALTH_URL/1:/1:2087}" # no OTONO_ADDR: the default port
+    running="$(curl -sk --max-time 5 "$HEALTH_URL" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)"
+    release="$(cat "$STAGE/version" 2>/dev/null || true)"
+    semver='^[0-9]+\.[0-9]+\.[0-9]+$'
+    if [[ "$running" =~ $semver && "$release" =~ $semver && "$running" != "$release" &&
+      "$(printf '%s\n%s\n' "$running" "$release" | sort -V | tail -n 1)" == "$running" ]]; then
+      die "this panel runs $running and the release is $release, which is older: the panel was not changed. To go back to an older version, restore the panel's backup from before the update"
+    fi
+  fi
+fi
+
 id otono >/dev/null 2>&1 || useradd --system --home-dir /opt/otono-v3 --shell /sbin/nologin otono
 install -d -o root -g otono -m 0750 /opt/otono-v3 /etc/otono
 
@@ -510,20 +536,11 @@ if [[ "$NODE" != 1 ]]; then
     chown -R -h otono:otono "/opt/otono-v3/${dir}"
   done
 fi
-STAGE=""
-UNITS="$(mktemp -d /root/otono-units.XXXXXX)"
-trap 'rm -rf "$UNITS"; [[ -z "$STAGE" ]] || { chmod -R u+w "$STAGE"; rm -rf "$STAGE"; }' EXIT # the Go module cache is read-only
 if [[ "$NODE" == 1 ]]; then
   # From the panel, over the pinned connection join.sh made: the same version as the panel.
   STAGE=$(mktemp -d /root/otono-install.XXXXXX)
   cp "${ROOT}/bin/"otono-* "$STAGE/"
-elif [[ $USE_RELEASE -eq 1 ]]; then
-  log "checking signed release binaries"
-  # A new root-only folder, never a fixed name in /tmp: on a second run a local user could
-  # have made that folder first and put a binary of their own in it.
-  STAGE=$(mktemp -d /root/otono-install.XXXXXX)
-  bash "${ROOT}/deploy/release-verify.sh" "${RELEASE_DIR:-$RELEASE_URL}" "$STAGE"
-else
+elif [[ $USE_RELEASE -eq 0 ]]; then
   log "building from source"
   cd /opt/otono-v3
   export GOTOOLCHAIN=auto

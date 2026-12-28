@@ -62,7 +62,7 @@ exit 0
 X
 cat >$S/curl <<'X'
 #!/bin/bash
-[ -e /state/up ] && echo '{"status":"ok"}'
+[ -e /state/up ] && echo "{\"status\":\"ok\",\"version\":\"$(cat /state/runs 2>/dev/null)\"}"
 X
 # The running firewall: the same files, plus a note of what was asked for.
 cat >$S/firewall-cmd <<'X'
@@ -88,6 +88,7 @@ export PATH=$S:$PATH OTONO_RELEASE_DIR=/rel
 # A release without its signature check, and webmail without Radicale.
 cat >/src/deploy/release-verify.sh <<'X'
 for b in otonod otono-agent; do printf '\x7fELF %s\n' "$(cat /state/version)" >"$2/$b"; done
+[ ! -e /state/release ] || cp /state/release "$2/version"
 X
 echo 'exit 0' >/src/deploy/radicale.sh
 echo one >/state/version
@@ -341,6 +342,14 @@ OTONO_ADMIN_ALLOW=203.0.113.7 run; ok "OTONO_ADMIN_ALLOW on an update" test $cod
 ok "2087 only from there" fwhas 'source address="203.0.113.7" port port="2087"'
 ok "2087 and 2089 closed to others" no fwhas '^ *ports:.*(2087|2089)'
 OTONO_ADMIN_ALLOW='1.2.3.4;x' run; ok "a bad address stops before anything" grep -q 'bad address' <<<"$out"
+echo 3.0.9 >/state/runs; echo 3.0.8 >/state/release; : >/state/calls
+sum=$(sha256sum /usr/local/bin/otonod /etc/systemd/system/otonod.service /opt/otono-v3/deploy/install.sh)
+run; ok "a release older than the running panel is refused" bash -c '[ $0 -ne 0 ] && grep -q "runs 3.0.9 and the release is 3.0.8" <<<"$1"' $code "$out"
+ok "and changes nothing" bash -c '[ "$(sha256sum /usr/local/bin/otonod /etc/systemd/system/otonod.service /opt/otono-v3/deploy/install.sh)" = "$0" ] && ! grep -q restart /state/calls && [ -z "$(ls -d /root/otono-install.* 2>/dev/null)" ]' "$sum"
+echo 3.0.10 >/state/release; run; ok "a newer one goes in (3.0.10 after 3.0.9)" test $code -eq 0
+/usr/bin/sleep 1 # each update names its backup by the second
+echo 3.0.10 >/state/runs; run; ok "the same version again is a repair" test $code -eq 0; show
+rm /state/runs /state/release
 mkdir -p /var/lib/otono/webstack; touch /var/lib/otono/webstack/in-progress
 run; ok "refused during a web stack switch" test $code -ne 0; rm /var/lib/otono/webstack/in-progress
 mv /etc/otono/v3.env /state/env; run; ok "a panel without v3.env is refused" grep -q 'is gone' <<<"$out"; mv /state/env /etc/otono/v3.env
