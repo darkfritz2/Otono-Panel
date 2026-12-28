@@ -209,6 +209,8 @@ func main() {
 		return agent.Credentials{CACert: ca, ClientCert: cert, ClientKey: key, Fingerprint: fingerprint}, nil
 	})
 
+	agent.SetCallGuard(db.HeldBack)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	queue := &worker.Worker{Store: db, Agent: agent.Client{}}
@@ -291,6 +293,8 @@ var nodeSecretColumns = []struct{ table, id, column string }{
 	{"node_settings", "name", "payload"},
 	{"node_setting_servers", "id", "payload"},
 	{"backup_keys", "id", "backup_key"}, // opens a lost server's uploaded backups
+	{"dns_zones", "id", "ddns_secret"},  // changes a zone's records
+	{"webhooks", "id", "secret"},        // signs events as the panel
 }
 
 // sealNodeSecrets encrypts what was stored for other servers before the key existed: the panel's

@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Είναι η μοναδική γραμμή του /etc/otono/backup.key στον χαμένο διακομιστή, αν είχατε αποθηκεύσει αυτό το αρχείο. Ο πίνακας δεν μπορεί να το ελέγξει εδώ: ένα λανθασμένο κλειδί φαίνεται όταν αποτύχει μια επαναφορά, και τότε μπορείτε να δώσετε άλλο.",
     "Backup key": "Κλειδί αντιγράφων ασφαλείας",
     "Keep the key": "Διατήρηση του κλειδιού",
-    "Key kept for {uploads} uploaded backups": "Το κλειδί διατηρήθηκε για τα μεταφορτωμένα αντίγραφα ασφαλείας: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Το κλειδί διατηρήθηκε για τα μεταφορτωμένα αντίγραφα ασφαλείας: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Διατήρηση των ολοκληρωμένων εργασιών, των ειδοποιήσεων και των ολοκληρωμένων μεταφορών για",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Οι παλαιότερες διαγράφονται μία φορά την ώρα, μαζί με τα αρχεία καταγραφής τους. Το 0 τις διατηρεί όλες.",
+    "Keep the audit log for": "Διατήρηση του αρχείου καταγραφής ελέγχου για",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "Το 0 διατηρεί όλες τις εγγραφές. Οι παλαιότερες εγγραφές διαγράφονται μία φορά την ώρα· ο έλεγχος του αρχείου καταγραφής ξεκινά τότε από την παλαιότερη εγγραφή που απομένει."
   }
 }

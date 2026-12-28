@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "To jeden wiersz z pliku /etc/otono/backup.key na utraconym serwerze, o ile ten plik został przez Państwa zapisany. Panel nie może go tutaj sprawdzić: błędny klucz ujawni się, gdy przywracanie się nie powiedzie, i można wtedy podać inny.",
     "Backup key": "Klucz kopii zapasowych",
     "Keep the key": "Zachowaj klucz",
-    "Key kept for {uploads} uploaded backups": "Klucz zachowany; liczba przesłanych kopii zapasowych: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Klucz zachowany; liczba przesłanych kopii zapasowych: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Zakończone zadania, powiadomienia i zakończone transfery przechowuj przez",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Starsze są usuwane raz na godzinę wraz z ich logami. 0 zachowuje wszystkie.",
+    "Keep the audit log for": "Dziennik audytu przechowuj przez",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 zachowuje wszystkie wpisy. Starsze wpisy są usuwane raz na godzinę; sprawdzanie dziennika zaczyna się wtedy od najstarszego pozostałego wpisu."
   }
 }

@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Është rreshti i vetëm te /etc/otono/backup.key në serverin e humbur, nëse e keni ruajtur atë skedar. Paneli nuk mund ta kontrollojë këtu: një çelës i gabuar del në pah kur një rikthim dështon, dhe mund të jepni një tjetër.",
     "Backup key": "Çelësi i kopjeve rezervë",
     "Keep the key": "Mbaje çelësin",
-    "Key kept for {uploads} uploaded backups": "Çelësi u ruajt; kopje rezervë të ngarkuara: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Çelësi u ruajt; kopje rezervë të ngarkuara: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Mbaji punët e përfunduara, njoftimet dhe transferimet e përfunduara për",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Më të vjetrat fshihen një herë në orë, bashkë me regjistrat e tyre. 0 i mban të gjitha.",
+    "Keep the audit log for": "Mbaje regjistrin e auditimit për",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 i mban të gjitha shënimet. Shënimet më të vjetra fshihen një herë në orë; kontrolli i regjistrit atëherë fillon nga shënimi më i vjetër që ka mbetur."
   }
 }

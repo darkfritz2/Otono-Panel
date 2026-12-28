@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Ez az elveszett szerver /etc/otono/backup.key fájljának egyetlen sora, ha elmentette azt a fájlt. A panel itt nem tudja ellenőrizni: a hibás kulcs akkor derül ki, amikor egy visszaállítás meghiúsul, és ekkor megadhat egy másikat.",
     "Backup key": "Mentési kulcs",
     "Keep the key": "Kulcs megőrzése",
-    "Key kept for {uploads} uploaded backups": "A kulcs megőrizve ennyi feltöltött mentéshez: {uploads}"
+    "Key kept for {uploads} uploaded backups": "A kulcs megőrizve ennyi feltöltött mentéshez: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "A befejezett feladatok, értesítések és befejezett átvitelek megőrzése",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "A régebbiek óránként egyszer törlődnek a naplóikkal együtt. A 0 mindet megtartja.",
+    "Keep the audit log for": "Az auditnapló megőrzése",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "A 0 minden bejegyzést megtart. A régebbi bejegyzések óránként egyszer törlődnek; a napló ellenőrzése ezután a legrégebbi megmaradt bejegyzésnél kezdődik."
   }
 }

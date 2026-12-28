@@ -51,6 +51,21 @@ var credentialResolver func(endpoint string) (Credentials, error)
 // SetCredentialResolver installs the control plane's per-node credential lookup.
 func SetCredentialResolver(fn func(endpoint string) (Credentials, error)) { credentialResolver = fn }
 
+// callGuard is asked before every call and stream: an error stops it before a connection is made.
+// The control plane refuses a server that is held back here (store.HeldBack), so that no handler
+// or job that looks a server up by its number can reach it by mistake.
+var callGuard func(endpoint, op string) error
+
+// SetCallGuard installs the guard, once at start-up, before the first call.
+func SetCallGuard(fn func(endpoint, op string) error) { callGuard = fn }
+
+func guarded(endpoint, op string) error {
+	if callGuard == nil {
+		return nil
+	}
+	return callGuard(endpoint, op)
+}
+
 // response is the agent's one-line answer.
 type response struct {
 	OK     bool           `json:"ok"`
@@ -126,6 +141,9 @@ func tlsAgentConfig(serverName, endpoint string) (*tls.Config, error) {
 // Stream opens a long-lived op (pty.root). After the agent's OK line the connection is the
 // stream; read it through the returned reader, which may already hold the first output bytes.
 func (Client) Stream(endpoint, op string, payload map[string]any) (net.Conn, *bufio.Reader, error) {
+	if err := guarded(endpoint, op); err != nil {
+		return nil, nil, err
+	}
 	conn, err := dialAgent(endpoint)
 	if err != nil {
 		return nil, nil, err
@@ -318,6 +336,9 @@ func (c Client) Call(endpoint, op string, payload map[string]any) (map[string]an
 
 // call is one request and its answer. opened, when set, gets the connection.
 func call(endpoint, op string, payload map[string]any, opened func(net.Conn)) (map[string]any, error) {
+	if err := guarded(endpoint, op); err != nil {
+		return nil, err
+	}
 	var conn net.Conn
 	var err error
 	if strings.HasPrefix(endpoint, "tls://") {

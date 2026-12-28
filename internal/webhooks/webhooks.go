@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"otonopanel/v3/internal/security"
 )
 
 const (
@@ -37,8 +40,22 @@ func Sign(secret, timestamp string, body []byte) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
+// openSecret opens a signing secret as it is stored: sealed, because whoever reads it can sign
+// events the receiver takes for the panel's. One stored before sealing comes back as it is.
+func openSecret(stored string) (string, error) {
+	secret, err := security.OpenNodeKey(stored)
+	if err != nil {
+		return "", errors.New("the webhook's signing secret cannot be opened")
+	}
+	return secret, nil
+}
+
 // Send posts one event. It returns the HTTP status (0 when no response arrived).
 func Send(url, secret, event string, deliveryID int64, body []byte) (int, error) {
+	secret, err := openSecret(secret)
+	if err != nil {
+		return 0, err
+	}
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {

@@ -70,7 +70,8 @@ func (s *Server) serverTerminalWS(w http.ResponseWriter, r *http.Request) {
 	cols, rows := termSize(r)
 	s.termBridge(w, r, termOpen{endpoint: endpoint, op: "pty.root", payload: map[string]any{"cols": cols, "rows": rows}, auditTarget: "node", auditID: security.Itoa(nodeID),
 		live: func() bool {
-			return s.sessionLive(sess.TokenHash, u.ID, `u.role='admin'`) && s.adminAddressOK(clientIP(r))
+			// A server replaced while the shell is open: the guard stops new calls, this ends the open one.
+			return s.sessionLive(sess.TokenHash, u.ID, `u.role='admin'`) && s.adminAddressOK(clientIP(r)) && s.Store.HeldBack(endpoint, "pty.root") == nil
 		}})
 }
 

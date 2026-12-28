@@ -1028,6 +1028,16 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "conflict", "The local node cannot be removed")
 		return
 	}
+	// A server it replaced still names it: its zones were handed here, and taking it back asks this one.
+	var replaced string
+	if err := s.Store.DB.QueryRow("SELECT COALESCE(GROUP_CONCAT(name ORDER BY id SEPARATOR ', '),'') FROM nodes WHERE replaced_by=?", id).Scan(&replaced); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	if replaced != "" {
+		writeError(w, 409, "conflict", "This server replaced "+replaced+", which is still in the list: take that one back or remove it first")
+		return
+	}
 	lost := r.URL.Query().Get("lost") == "1"
 	var body struct{ Password string }
 	if lost {
@@ -2077,15 +2087,29 @@ func (s *Server) verifyAudit(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r) {
 		return
 	}
-	// Read before the entries: one written meanwhile comes after it. Empty: not kept yet.
-	head, _ := s.Store.Setting("audit.head", "").(string)
-	rows, err := s.Store.DB.Query(`SELECT actor_name,action,target_type,target_id,COALESCE(metadata,'{}'),prev_hash,hash,created_at FROM audit_logs ORDER BY id`)
+	// One snapshot for the two marks and the entries: an entry written or old ones deleted
+	// meanwhile (store.PruneAudit) would otherwise look like a broken chain.
+	tx, err := s.Store.DB.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	defer tx.Rollback()
+	// head: the newest hash, empty when not kept yet. start: the hash of the last entry deleted as
+	// too old, where the chain of the entries that are left begins.
+	var head, start string
+	if err := tx.QueryRow(`SELECT COALESCE((SELECT JSON_UNQUOTE(setting_value) FROM settings WHERE setting_key='audit.head'),''),
+		COALESCE((SELECT JSON_UNQUOTE(setting_value) FROM settings WHERE setting_key='audit.start'),'')`).Scan(&head, &start); err != nil {
+		writeError(w, 500, "internal_error", err.Error())
+		return
+	}
+	rows, err := tx.Query(`SELECT actor_name,action,target_type,target_id,COALESCE(metadata,'{}'),prev_hash,hash,created_at FROM audit_logs ORDER BY id`)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}
 	defer rows.Close()
-	previous, checked, headSeen := "", 0, head == ""
+	previous, checked, headSeen := start, 0, head == "" || head == start
 	for rows.Next() {
 		var actor, action, targetType, targetID, metadata, prev, hash string
 		var created time.Time

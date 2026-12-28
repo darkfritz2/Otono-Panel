@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "To je jedini red u datoteci /etc/otono/backup.key na izgubljenom serveru, ako ste sačuvali tu datoteku. Panel ga ovdje ne može provjeriti: pogrešan ključ pokaže se kada vraćanje ne uspije, a tada možete unijeti drugi.",
     "Backup key": "Ključ rezervne kopije",
     "Keep the key": "Sačuvaj ključ",
-    "Key kept for {uploads} uploaded backups": "Ključ je sačuvan za otpremljene rezervne kopije: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Ključ je sačuvan za otpremljene rezervne kopije: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Završene poslove, obavještenja i završene prijenose čuvaj",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Stariji se brišu jednom na sat, zajedno sa svojim dnevnicima. 0 čuva sve.",
+    "Keep the audit log for": "Dnevnik revizije čuvaj",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 čuva sve zapise. Stariji zapisi brišu se jednom na sat; provjera dnevnika tada počinje od najstarijeg preostalog zapisa."
   }
 }

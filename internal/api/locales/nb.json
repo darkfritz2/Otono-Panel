@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Det er den ene linjen i /etc/otono/backup.key på den tapte serveren, hvis du har lagret den filen. Panelet kan ikke kontrollere den her: en feil nøkkel viser seg når en gjenoppretting mislykkes, og da kan du oppgi en annen.",
     "Backup key": "Sikkerhetskopinøkkel",
     "Keep the key": "Behold nøkkelen",
-    "Key kept for {uploads} uploaded backups": "Nøkkelen er beholdt for opplastede sikkerhetskopier: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Nøkkelen er beholdt for opplastede sikkerhetskopier: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Behold fullførte jobber, varsler og fullførte overføringer i",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Eldre slettes én gang i timen, sammen med loggene sine. 0 beholder alle.",
+    "Keep the audit log for": "Behold revisjonsloggen i",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 beholder alle oppføringer. Eldre oppføringer slettes én gang i timen; kontrollen av loggen starter da ved den eldste oppføringen som er igjen."
   }
 }

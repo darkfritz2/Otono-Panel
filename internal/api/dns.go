@@ -319,7 +319,7 @@ func (s *Server) enableDDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	secret := base64.StdEncoding.EncodeToString(buf)
-	if _, err := s.Store.DB.Exec("UPDATE dns_zones SET ddns_enabled=1,ddns_key_name=?,ddns_secret=? WHERE id=?", keyName, secret, id); err != nil {
+	if _, err := s.Store.DB.Exec("UPDATE dns_zones SET ddns_enabled=1,ddns_key_name=?,ddns_secret=? WHERE id=?", keyName, security.SealNodeKey(secret), id); err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
 	}

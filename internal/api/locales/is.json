@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Þetta er eina línan í /etc/otono/backup.key á glataða þjóninum, ef þú vistaðir þá skrá. Stjórnborðið getur ekki sannreynt hana hér: rangur lykill kemur í ljós þegar endurheimt mistekst og þá getur þú gefið annan.",
     "Backup key": "Öryggisafritslykill",
     "Keep the key": "Geyma lykilinn",
-    "Key kept for {uploads} uploaded backups": "Lykillinn var geymdur fyrir upphlaðin öryggisafrit: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Lykillinn var geymdur fyrir upphlaðin öryggisafrit: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Geyma lokin verk, tilkynningar og lokna flutninga í",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Eldri færslum er eytt einu sinni á klukkustund ásamt annálum þeirra. 0 geymir allt.",
+    "Keep the audit log for": "Geyma úttektarskrána í",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 geymir allar færslur. Eldri færslum er eytt einu sinni á klukkustund; athugun á skránni byrjar þá á elstu færslunni sem eftir er."
   }
 }

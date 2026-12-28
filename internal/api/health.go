@@ -9,6 +9,9 @@ import (
 
 // health: GET /api/health. Public. Reports whether the database answers.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	if !publicLimit(w, r, "health", healthPerMinute) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	status := "ok"
 	code := http.StatusOK

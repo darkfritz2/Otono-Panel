@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Hija l-linja waħda f'/etc/otono/backup.key fuq is-server mitluf, jekk issejvjajt dak il-fajl. Il-panel ma jistax jiċċekkjaha hawn: ċavetta ħażina tidher meta restawr ifalli, u tista' tagħti oħra.",
     "Backup key": "Ċavetta tal-backup",
     "Keep the key": "Żomm iċ-ċavetta",
-    "Key kept for {uploads} uploaded backups": "Iċ-ċavetta nżammet għal backups imtellgħin: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Iċ-ċavetta nżammet għal backups imtellgħin: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Żomm ix-xogħlijiet lesti, in-notifiki u t-trasferimenti lesti għal",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Dawk eqdem jitħassru darba fis-siegħa, bir-reġistri tagħhom. 0 iżommhom kollha.",
+    "Keep the audit log for": "Żomm ir-reġistru tal-awditjar għal",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 iżomm kull daħla. Id-daħliet eqdem jitħassru darba fis-siegħa; il-verifika tar-reġistru mbagħad tibda mill-eqdem daħla li jkun fadal."
   }
 }

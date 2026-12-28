@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Je to jediný riadok v súbore /etc/otono/backup.key na stratenom serveri, ak ste si tento súbor uložili. Panel ho tu nemôže overiť: nesprávny kľúč sa prejaví, keď zlyhá obnova, a potom môžete zadať iný.",
     "Backup key": "Zálohovací kľúč",
     "Keep the key": "Ponechať kľúč",
-    "Key kept for {uploads} uploaded backups": "Kľúč uchovaný; počet nahratých záloh: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Kľúč uchovaný; počet nahratých záloh: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Dokončené úlohy, upozornenia a dokončené prenosy ponechávať po dobu",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Staršie sa raz za hodinu mažú aj so svojimi protokolmi. 0 ponechá všetko.",
+    "Keep the audit log for": "Auditný záznam ponechávať po dobu",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 ponechá všetky záznamy. Staršie záznamy sa mažú raz za hodinu; kontrola auditného záznamu potom začína od najstaršieho zostávajúceho záznamu."
   }
 }

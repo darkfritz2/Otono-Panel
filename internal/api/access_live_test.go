@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"otonopanel/v3/internal/agent"
 	"otonopanel/v3/internal/config"
 	"otonopanel/v3/internal/notify"
 	"otonopanel/v3/internal/security"
@@ -62,6 +63,7 @@ func newLive(t *testing.T) *liveTest {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	agent.SetCallGuard(st.HeldBack) // as otonod does
 	live := &liveTest{T: t, s: New(st, config.Config{PublicURL: "https://panel.test:2087", UserAddr: "0.0.0.0:2083", CookieSecure: true, SessionDuration: time.Hour, GeoIPPath: "/nonexistent"})}
 	live.exec("UPDATE nodes SET endpoint='unix:///nonexistent/agent.sock'")
 	for _, table := range []string{"login_failures", "password_resets", "api_tokens", "sessions", "user_totp", "jobs", "oidc_settings", "accounts"} {

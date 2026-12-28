@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "如果您保存過遺失伺服器上的 /etc/otono/backup.key 檔案，金鑰就是其中的那一行。控制台無法在此驗證它：金鑰錯誤會在還原失敗時顯現，屆時您可以提供另一個。",
     "Backup key": "備份金鑰",
     "Keep the key": "保留金鑰",
-    "Key kept for {uploads} uploaded backups": "已為 {uploads} 個上傳的備份保留金鑰"
+    "Key kept for {uploads} uploaded backups": "已為 {uploads} 個上傳的備份保留金鑰",
+    "Keep finished jobs, notifications and finished transfers for": "已完成的工作、通知和已完成的轉移保留時間",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "較舊的項目及其記錄檔每小時刪除一次。0 表示全部保留。",
+    "Keep the audit log for": "稽核記錄保留時間",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 表示保留所有項目。較舊的項目每小時刪除一次；之後記錄的檢查會從剩下的最舊項目開始。"
   }
 }

@@ -189,6 +189,26 @@ func TestReplaceNodeLive(t *testing.T) {
 	if dead.took("system.services", "") != 0 {
 		t.Error("a command reached the server that is held back")
 	}
+	// Nor through a page that looks a server up itself: every call passes the guard (store.HeldBack).
+	// The root terminal, its switch, a shell and a new certificate are refused; a ping is not.
+	admin.call("POST", "/api/server/terminal", map[string]any{"nodeId": lost, "command": "id"})
+	admin.call("GET", "/api/server/root-terminal?nodeId="+security.Itoa(lost), nil)
+	admin.call("POST", "/api/server/root-terminal", map[string]any{"nodeId": lost, "action": "disable"})
+	admin.want(409, "POST", path+"/renew", nil)
+	if _, _, err := l.s.Agent.Stream(dead.endpoint, "pty.root", map[string]any{}); err == nil || !strings.Contains(err.Error(), "held back") {
+		t.Errorf("a root shell on the server that is held back: %v", err)
+	}
+	l.s.renewDue(lost)
+	if n := dead.took("", "") - dead.took("node.ping", "") - dead.took("dns.remove", ""); n != 0 {
+		t.Errorf("%d commands reached the server that is held back", n)
+	}
+	if _, err := l.s.Agent.Call(dead.endpoint, "node.ping", map[string]any{}); err != nil {
+		t.Errorf("the held back server is not asked whether it answers: %v", err)
+	}
+	// The server that replaced it cannot go while the old one still names it.
+	if status, out := admin.call("DELETE", "/api/nodes/"+security.Itoa(second), nil); status != 409 || !strings.Contains(toText(out), "zz-dead") {
+		t.Errorf("the replacement was removed, or for another reason: %d %v", status, out)
+	}
 	list, err := l.s.joinedServers("role<>'dns'")
 	if err != nil || len(list) == 0 {
 		t.Fatalf("the servers for the pages: %v (%v)", list, err)

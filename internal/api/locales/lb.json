@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Et ass déi eng Zeil an /etc/otono/backup.key op dem verluerene Server, wann Dir dee Fichier gespäichert hutt. De Panel kann en hei net iwwerpréiwen: e falsche Schlëssel weist sech, wann eng Restauratioun feelschléit, an Dir kënnt dann en aneren uginn.",
     "Backup key": "Backup-Schlëssel",
     "Keep the key": "Schlëssel behalen",
-    "Key kept for {uploads} uploaded backups": "Schlëssel behale fir eropgeluede Backuppen: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Schlëssel behale fir eropgeluede Backuppen: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Ofgeschloss Aufgaben, Notifikatiounen an ofgeschloss Transferen behalen fir",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Méi al ginn eemol an der Stonn mat hire Logbicher geläscht. 0 behält se all.",
+    "Keep the audit log for": "Den Audit-Log behalen fir",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 behält all Entréen. Méi al Entréë ginn eemol an der Stonn geläscht; d'Iwwerpréiwung vum Log fänkt dann bei der eelster Entrée un, déi nach do ass."
   }
 }

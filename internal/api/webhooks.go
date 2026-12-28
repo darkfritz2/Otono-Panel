@@ -110,7 +110,7 @@ func (s *Server) createWebhook(w http.ResponseWriter, r *http.Request) {
 	events, _ := json.Marshal(body.Events)
 	enabled := body.Enabled == nil || *body.Enabled
 	failClosed := body.FailClosed != nil && *body.FailClosed
-	res, err := s.Store.DB.Exec("INSERT INTO webhooks(url,secret,events,enabled,fail_closed,description) VALUES (?,?,?,?,?,?)", body.URL, secret, string(events), enabled, failClosed, body.Description)
+	res, err := s.Store.DB.Exec("INSERT INTO webhooks(url,secret,events,enabled,fail_closed,description) VALUES (?,?,?,?,?,?)", body.URL, security.SealNodeKey(secret), string(events), enabled, failClosed, body.Description)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return
@@ -197,7 +197,7 @@ func (s *Server) rotateWebhookSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	secret := security.RandomToken(32)
-	res, err := s.Store.DB.Exec("UPDATE webhooks SET secret=? WHERE id=?", secret, id)
+	res, err := s.Store.DB.Exec("UPDATE webhooks SET secret=? WHERE id=?", security.SealNodeKey(secret), id)
 	if err != nil {
 		writeError(w, 500, "internal_error", err.Error())
 		return

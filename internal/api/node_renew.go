@@ -55,7 +55,7 @@ var certPinRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // renewDue renews the certificate of a server that answers when it ends soon, at most one try a day.
 func (s *Server) renewDue(id int64) {
 	var due bool
-	if s.Store.DB.QueryRow("SELECT cert_expires_at < ? FROM nodes WHERE id=? AND cert_expires_at IS NOT NULL", time.Now().UTC().Add(nodeRenewBefore), id).Scan(&due) != nil || !due {
+	if s.Store.DB.QueryRow("SELECT cert_expires_at < ? FROM nodes WHERE id=? AND cert_expires_at IS NOT NULL AND replaced_by IS NULL", time.Now().UTC().Add(nodeRenewBefore), id).Scan(&due) != nil || !due {
 		return
 	}
 	if last, tried := nodeRenewTried.Load(id); tried && time.Since(last.(time.Time)) < 24*time.Hour {
@@ -80,8 +80,8 @@ func (s *Server) renewNodeCert(id int64) (string, error) {
 	defer nodeRenewMu.Unlock()
 	var name, hostname, address, endpoint, ca, oldCert, oldKey, pins string
 	if err := s.Store.DB.QueryRow(`SELECT `+store.NodeKeyName+`,hostname,address,endpoint,COALESCE(agent_ca,''),COALESCE(agent_client_cert,''),COALESCE(agent_client_key,''),cert_fingerprint
-		FROM nodes WHERE id=? AND is_local=0 AND status<>'joining'`, id).Scan(&name, &hostname, &address, &endpoint, &ca, &oldCert, &oldKey, &pins); err != nil {
-		return "", errors.New("this is not another server that has joined")
+		FROM nodes WHERE id=? AND is_local=0 AND status<>'joining' AND replaced_by IS NULL`, id).Scan(&name, &hostname, &address, &endpoint, &ca, &oldCert, &oldKey, &pins); err != nil {
+		return "", errors.New("this is not another server that has joined, or it was replaced and is held back")
 	}
 	if ca == "" || pins == "" {
 		return "", errors.New("this server was not enrolled by the panel")

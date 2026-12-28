@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "そのファイルを保存していた場合、失われたサーバーの /etc/otono/backup.key にある 1 行がそれです。パネルはここでは確認できません。キーが誤っていると復元が失敗して判明します。その場合は別のキーを指定できます。",
     "Backup key": "バックアップキー",
     "Keep the key": "キーを保持",
-    "Key kept for {uploads} uploaded backups": "アップロードされたバックアップ {uploads} 件のキーを保持しました"
+    "Key kept for {uploads} uploaded backups": "アップロードされたバックアップ {uploads} 件のキーを保持しました",
+    "Keep finished jobs, notifications and finished transfers for": "完了したジョブ、通知、完了した転送を保管する期間",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "それより古いものは、ログとともに1時間に1回削除されます。0にするとすべて保持します。",
+    "Keep the audit log for": "監査ログを保管する期間",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0にするとすべての記録を保持します。それより古い記録は1時間に1回削除され、以後のログの検査は残っている最も古い記録から始まります。"
   }
 }

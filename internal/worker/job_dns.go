@@ -5,7 +5,10 @@ package worker
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
+
+	"otonopanel/v3/internal/security"
 )
 
 // jobDNSApply publishes a zone with its current records.
@@ -72,6 +75,11 @@ func (w *Worker) publishZoneAt(zoneID int64, at string) error {
 	var dnssec, ddns int
 	if err := w.Store.DB.QueryRow(`SELECT z.domain,z.primary_ns,z.admin_email,z.serial,n.endpoint,z.dnssec_enabled,z.ddns_enabled,z.ddns_key_name,z.ddns_secret FROM dns_zones z JOIN nodes n ON n.id=z.node_id WHERE z.id=?`, zoneID).Scan(&domain, &primaryNS, &adminEmail, &serial, &endpoint, &dnssec, &ddns, &keyName, &keySecret); err != nil {
 		return err
+	}
+	// Sealed at rest: the key lets its holder change the zone (security.SealNodeKey).
+	var openErr error
+	if keySecret, openErr = security.OpenNodeKey(keySecret); openErr != nil {
+		return fmt.Errorf("the dynamic DNS key of %s cannot be opened: %w", domain, openErr)
 	}
 	if at != "" {
 		endpoint = at

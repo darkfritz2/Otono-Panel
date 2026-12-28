@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"regexp"
 	"slices"
@@ -554,22 +555,45 @@ var (
 // loads. It is the one answer with database queries that needs no session.
 const brandingPerMinute = 120
 
-var brandingAsked = struct {
+// The other answers that need no session, per address and minute. Mail programs ask for their
+// settings once per mailbox they set up; a sign-in start asks the identity provider.
+const (
+	healthPerMinute    = 120
+	mailSetupPerMinute = 60
+	localePerMinute    = 120
+	oidcStartPerMinute = 30
+)
+
+var publicAsked = struct {
 	sync.Mutex
 	since time.Time
 	by    map[string]int
 }{}
 
-// brandingAllowed counts the requests of one address within the running minute.
-func brandingAllowed(ip string) bool {
-	brandingAsked.Lock()
-	defer brandingAsked.Unlock()
-	// 20000 addresses in one minute is an attack from many: the count starts again, and memory stays bounded.
-	if time.Since(brandingAsked.since) > time.Minute || len(brandingAsked.by) > 20000 {
-		brandingAsked.since, brandingAsked.by = time.Now(), map[string]int{}
+// publicAllowed counts the requests of one address for one public answer within the running minute.
+func publicAllowed(what, ip string, perMinute int) bool {
+	publicAsked.Lock()
+	defer publicAsked.Unlock()
+	// 20000 entries in one minute is an attack from many: the count starts again, and memory stays bounded.
+	if time.Since(publicAsked.since) > time.Minute || len(publicAsked.by) > 20000 {
+		publicAsked.since, publicAsked.by = time.Now(), map[string]int{}
 	}
-	brandingAsked.by[ip]++
-	return brandingAsked.by[ip] <= brandingPerMinute
+	publicAsked.by[what+" "+ip]++
+	return publicAsked.by[what+" "+ip] <= perMinute
+}
+
+func brandingAllowed(ip string) bool { return publicAllowed("branding", ip, brandingPerMinute) }
+
+// publicLimit answers 429 when the caller's address asked for this public answer too often. The
+// machine itself is never counted: the updater, the deploy script and the nodes' checks ask from it.
+func publicLimit(w http.ResponseWriter, r *http.Request, what string, perMinute int) bool {
+	ip := clientIP(r)
+	if parsed := net.ParseIP(ip); parsed != nil && parsed.IsLoopback() || publicAllowed(what, ip, perMinute) {
+		return true
+	}
+	w.Header().Set("Retry-After", "60")
+	writeError(w, 429, "rate_limited", "Too many requests; try again in a minute")
+	return false
 }
 
 // branding: GET /api/branding is public (the login page needs it); PATCH is admin-only.

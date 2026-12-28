@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Is í an t-aon líne amháin in /etc/otono/backup.key ar an bhfreastalaí caillte í, má shábháil tú an comhad sin. Ní féidir leis an bpainéal í a sheiceáil anseo: feictear eochair mhícheart nuair a theipeann ar athchóiriú, agus is féidir leat ceann eile a thabhairt ansin.",
     "Backup key": "Eochair chúltaca",
     "Keep the key": "Coinnigh an eochair",
-    "Key kept for {uploads} uploaded backups": "Coinníodh an eochair do chúltacaí uaslódáilte: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Coinníodh an eochair do chúltacaí uaslódáilte: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Coinnigh jabanna críochnaithe, fógraí agus aistrithe críochnaithe ar feadh",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Scriostar na cinn níos sine uair san uair, mar aon lena logaí. Coinníonn 0 iad go léir.",
+    "Keep the audit log for": "Coinnigh an loga iniúchta ar feadh",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "Coinníonn 0 gach iontráil. Scriostar iontrálacha níos sine uair san uair; tosaíonn seiceáil an loga ansin ag an iontráil is sine atá fágtha."
   }
 }

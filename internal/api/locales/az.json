@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Bu, itirilmiş serverdəki /etc/otono/backup.key faylında olan yeganə sətirdir, əgər həmin faylı saxlamısınızsa. Panel onu burada yoxlaya bilmir: səhv açar bərpa uğursuz olduqda üzə çıxır və siz başqa açar verə bilərsiniz.",
     "Backup key": "Ehtiyat nüsxə açarı",
     "Keep the key": "Açarı saxla",
-    "Key kept for {uploads} uploaded backups": "Yüklənmiş ehtiyat nüsxələr üçün açar saxlanıldı: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Yüklənmiş ehtiyat nüsxələr üçün açar saxlanıldı: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Tamamlanmış tapşırıqları, bildirişləri və tamamlanmış köçürmələri bu müddət saxla:",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Daha köhnələri jurnalları ilə birlikdə saatda bir dəfə silinir. 0 hamısını saxlayır.",
+    "Keep the audit log for": "Audit jurnalını bu müddət saxla:",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 bütün qeydləri saxlayır. Daha köhnə qeydlər saatda bir dəfə silinir; bundan sonra jurnalın yoxlanması qalan ən köhnə qeyddən başlayır."
   }
 }

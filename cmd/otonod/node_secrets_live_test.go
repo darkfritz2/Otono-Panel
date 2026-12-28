@@ -31,6 +31,7 @@ func TestSealNodeSecretsLive(t *testing.T) {
 		"INSERT INTO node_settings(name,op,payload) VALUES ('zz-s','mail.smtpchecks','{\"rbls\":[\"PLAIN\"]}')",
 		"INSERT INTO node_setting_servers(node_id,name,op,payload) SELECT id,'zz-s','mail.relay','{\"password\":\"PLAIN\"}' FROM nodes WHERE name='zz-k'",
 		"INSERT INTO backup_keys(node_id,backup_key) SELECT id,'PLAIN BACKUP KEY' FROM nodes WHERE name='zz-k'",
+		"INSERT INTO webhooks(url,secret,events) VALUES ('https://hook.example/zz','PLAIN HOOK','[\"*\"]')",
 		"INSERT INTO oidc_settings(id,enabled,issuer,client_id,client_secret,label) VALUES (1,0,'https://id.example','zz','PLAIN SECRET','') ON DUPLICATE KEY UPDATE client_secret='PLAIN SECRET'",
 	} {
 		if _, err := st.DB.Exec(query); err != nil {
@@ -44,7 +45,7 @@ func TestSealNodeSecretsLive(t *testing.T) {
 	if err := security.LoadTOTPKey(file); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := sealNodeSecrets(st.DB); n != 4 || err != nil {
+	if n, err := sealNodeSecrets(st.DB); n != 5 || err != nil {
 		t.Fatalf("%d encrypted, %v", n, err)
 	}
 	if n, err := sealNodeSecrets(st.DB); n != 0 || err != nil {

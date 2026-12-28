@@ -6,6 +6,7 @@ package metricssched
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -52,8 +53,40 @@ func Collect(db *sql.DB) error {
 		}
 	}
 	rows.Close()
-	for _, n := range nodes {
-		metrics, err := agent.Client{}.Call(n.endpoint, "metrics.snapshot", map[string]any{})
+	// Every server is asked at once, and none is waited for longer than SnapshotWait: one that
+	// hangs costs the others neither their sample nor their alerts. What follows runs one server
+	// after another, in their order.
+	type answer struct {
+		metrics map[string]any
+		err     error
+	}
+	answers := make([]chan answer, len(nodes))
+	for i, n := range nodes {
+		answers[i] = make(chan answer, 1)
+		if _, out := snapshotOut.LoadOrStore(n.id, true); out {
+			answers[i] <- answer{err: errors.New("the earlier question is still out")}
+			continue
+		}
+		go func(id int64, endpoint string, to chan<- answer) {
+			defer snapshotOut.Delete(id)
+			metrics, err := agent.Client{}.Call(endpoint, "metrics.snapshot", map[string]any{})
+			to <- answer{metrics, err}
+		}(n.id, n.endpoint, answers[i])
+	}
+	late, stop := context.WithTimeout(context.Background(), SnapshotWait)
+	defer stop()
+	for i, n := range nodes {
+		var got answer
+		select {
+		case got = <-answers[i]:
+		default: // not there yet: wait, but an answer that is there always wins over the time
+			select {
+			case got = <-answers[i]:
+			case <-late.Done():
+				got.err = errors.New("no answer in time")
+			}
+		}
+		metrics, err := got.metrics, got.err
 		if err != nil {
 			_, _ = db.Exec("UPDATE nodes SET status='offline' WHERE id=? AND is_local=1", n.id)
 			continue
@@ -186,6 +219,14 @@ func Collect(db *sql.DB) error {
 	}
 	return nil
 }
+
+// SnapshotWait is how long one round waits for the servers' answers. A sample is read in well
+// under a second; the agent's own limit for the call is 10 minutes. A test shortens it.
+var SnapshotWait = 30 * time.Second
+
+// snapshotOut holds the servers whose question from an earlier round is still out, so that a
+// server that hangs is asked once and not again every minute.
+var snapshotOut sync.Map
 
 // pruned is when old rows were last deleted (under collectMu).
 var pruned time.Time

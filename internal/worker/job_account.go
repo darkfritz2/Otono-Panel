@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"otonopanel/v3/internal/notify"
+	"otonopanel/v3/internal/security"
 	"otonopanel/v3/internal/webpages"
 )
 
@@ -539,6 +540,11 @@ func (w *Worker) provisionPayload(accountID int64) (*provision, error) {
 	}
 	_ = w.Store.DB.QueryRow("SELECT id,domain,document_root,php_version,engine FROM sites WHERE account_id=? ORDER BY id LIMIT 1", accountID).Scan(&siteID, &siteDomain, &documentRoot, &phpVersion, &siteEngine)
 	_ = w.Store.DB.QueryRow("SELECT id,domain,primary_ns,admin_email,serial,dnssec_enabled,ddns_key_name,ddns_secret FROM dns_zones WHERE account_id=? ORDER BY id LIMIT 1", accountID).Scan(&zoneID, &zoneDomain, &primaryNS, &adminEmail, &serial, &dnssec, &ddnsKey, &ddnsSecret)
+	if opened, err := security.OpenNodeKey(ddnsSecret); err != nil {
+		return nil, fmt.Errorf("the dynamic DNS key of %s cannot be opened: %w", zoneDomain, err)
+	} else {
+		ddnsSecret = opened
+	}
 	dnsRecords, recordsErr := w.zoneRecords(zoneID)
 	agentPayload := map[string]any{
 		"username": username, "domain": domain, "homeDir": home, "package": packageName,

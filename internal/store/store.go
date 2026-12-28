@@ -606,6 +606,24 @@ var ErrNoHosting = errors.New("the panel's server has no mailboxes, DNS or FTP o
 
 // PanelOnly reports whether the panel's own server was installed for the panel only
 // (install.sh --panel-only): Apache, PHP, MariaDB and Postfix, but no Dovecot, BIND, Pure-FTPd.
+// heldBackOps is what the panel still asks of a server that was replaced as lost: whether it
+// answers, and the closing of what moved away from it (api withdrawMovedZones, worker closeReturned).
+var heldBackOps = map[string]bool{"node.ping": true, "job.progress": true, "dns.remove": true, "account.suspend": true}
+
+// HeldBack is the guard of every agent call (agent.SetCallGuard): a server that was replaced as lost
+// takes no other command until it is taken back or removed, whichever handler or job asks.
+func (s *Store) HeldBack(endpoint, op string) error {
+	if heldBackOps[op] {
+		return nil
+	}
+	var name string
+	// A read that fails lets the call through: the guard must not stop every server when the database stumbles.
+	if s.DB.QueryRow("SELECT name FROM nodes WHERE endpoint=? AND replaced_by IS NOT NULL AND is_local=0", endpoint).Scan(&name) != nil {
+		return nil
+	}
+	return errors.New(name + " was replaced and is held back: take it back or remove it on the Servers page first")
+}
+
 func (s *Store) PanelOnly() bool {
 	var role string
 	return s.DB.QueryRow("SELECT role "+controlNode).Scan(&role) == nil && role == panelRole
@@ -705,6 +723,42 @@ func (s *Store) SetSetting(key string, value any) error {
 	_, err = s.DB.Exec(`INSERT INTO settings(setting_key,setting_value) VALUES (?,?)
 		ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`, key, raw)
 	return err
+}
+
+// PruneAudit deletes the audit entries older than days (0: none), at most 10000 a call, oldest
+// first. The hash of the last one deleted is kept as audit.start in the same transaction: the
+// check of the chain starts there (api verifyAudit), so a cut made here is not read as tampering.
+func (s *Store) PruneAudit(days int) (int64, error) {
+	if days <= 0 {
+		return 0, nil
+	}
+	auditMu.Lock()
+	defer auditMu.Unlock()
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var last int64
+	var hash string
+	// The oldest 10000 by number: a bounded read, and entries are numbered in the order of their time.
+	err = tx.QueryRow(`SELECT id,hash FROM (SELECT id,hash,created_at FROM audit_logs ORDER BY id LIMIT 10000) oldest
+		WHERE created_at < UTC_TIMESTAMP(3) - INTERVAL ? DAY ORDER BY id DESC LIMIT 1`, days).Scan(&last, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`INSERT INTO settings(setting_key,setting_value) VALUES ('audit.start',JSON_QUOTE(?)) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)`, hash); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec("DELETE FROM audit_logs WHERE id<=?", last)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, tx.Commit()
 }
 
 // auditMu makes read-last-hash and insert one step. Without it two concurrent entries

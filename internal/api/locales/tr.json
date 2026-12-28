@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Bu, dosyayı kaydettiyseniz, kaybedilen sunucudaki /etc/otono/backup.key dosyasında bulunan tek satırdır. Panel onu burada doğrulayamaz: yanlış anahtar, bir geri yükleme başarısız olduğunda anlaşılır ve başka bir anahtar verebilirsiniz.",
     "Backup key": "Yedek anahtarı",
     "Keep the key": "Anahtarı sakla",
-    "Key kept for {uploads} uploaded backups": "Anahtar saklandı; yüklenen yedek sayısı: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Anahtar saklandı; yüklenen yedek sayısı: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Tamamlanan işleri, bildirimleri ve tamamlanan aktarımları şu süre boyunca sakla:",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Daha eskiler, günlükleriyle birlikte saatte bir silinir. 0 tümünü saklar.",
+    "Keep the audit log for": "Denetim günlüğünü şu süre boyunca sakla:",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 tüm kayıtları saklar. Daha eski kayıtlar saatte bir silinir; günlüğün denetimi bundan sonra kalan en eski kayıttan başlar."
   }
 }

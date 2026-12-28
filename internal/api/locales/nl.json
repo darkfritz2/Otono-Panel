@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Het is de ene regel in /etc/otono/backup.key op de verloren server, als u dat bestand hebt bewaard. Het paneel kan de sleutel hier niet controleren: een verkeerde sleutel blijkt wanneer een herstel mislukt, en dan kunt u een andere opgeven.",
     "Backup key": "Back-upsleutel",
     "Keep the key": "Sleutel bewaren",
-    "Key kept for {uploads} uploaded backups": "Sleutel bewaard voor geüploade back-ups: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Sleutel bewaard voor geüploade back-ups: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Voltooide taken, meldingen en voltooide overdrachten bewaren gedurende",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Oudere worden eenmaal per uur verwijderd, samen met hun logboeken. 0 bewaart alles.",
+    "Keep the audit log for": "Het auditlogboek bewaren gedurende",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 bewaart alle vermeldingen. Oudere vermeldingen worden eenmaal per uur verwijderd; de controle van het logboek begint dan bij de oudste vermelding die over is."
   }
 }

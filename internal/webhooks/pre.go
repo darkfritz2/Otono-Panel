@@ -79,6 +79,10 @@ func Pre(db *sql.DB, event, actor string, data map[string]any) string {
 
 // callPre posts one blocking event and reads its verdict.
 func callPre(url, secret, event string, body []byte) (bool, string, int, error) {
+	secret, err := openSecret(secret)
+	if err != nil {
+		return false, "", 0, err
+	}
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return false, "", 0, err

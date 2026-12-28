@@ -166,6 +166,9 @@ func localeAnswer(code string) ([]byte, bool) {
 
 // getLocale is public like listLocales. It does not use writeJSON, which forbids the browser to keep the answer.
 func (s *Server) getLocale(w http.ResponseWriter, r *http.Request) {
+	if !publicLimit(w, r, "locale", localePerMinute) {
+		return
+	}
 	code := r.PathValue("code")
 	if !localeCodeRE.MatchString(code) {
 		writeError(w, 404, "not_found", "Unknown language")

@@ -8504,6 +8504,10 @@
     "It is the one line in /etc/otono/backup.key on the lost server, if you saved that file. The panel cannot check it here: a wrong key shows when a restore fails, and you can give another one.": "Este singurul rând din /etc/otono/backup.key de pe serverul pierdut, dacă ați salvat acel fișier. Panoul nu o poate verifica aici: o cheie greșită iese la iveală când o restaurare eșuează, și puteți da alta.",
     "Backup key": "Cheie de backup",
     "Keep the key": "Păstrează cheia",
-    "Key kept for {uploads} uploaded backups": "Cheie păstrată pentru copiile de siguranță încărcate: {uploads}"
+    "Key kept for {uploads} uploaded backups": "Cheie păstrată pentru copiile de siguranță încărcate: {uploads}",
+    "Keep finished jobs, notifications and finished transfers for": "Păstrează sarcinile încheiate, notificările și transferurile încheiate timp de",
+    "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Cele mai vechi sunt șterse o dată pe oră, împreună cu jurnalele lor. 0 le păstrează pe toate.",
+    "Keep the audit log for": "Păstrează jurnalul de audit timp de",
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 păstrează toate intrările. Intrările mai vechi sunt șterse o dată pe oră; verificarea jurnalului începe apoi de la cea mai veche intrare rămasă."
   }
 }
