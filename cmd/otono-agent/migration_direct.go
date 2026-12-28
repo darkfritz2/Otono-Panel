@@ -153,7 +153,7 @@ func (s *directSource) options() []string {
 		hosts, check = "/dev/null", "no"
 	}
 	options := []string{"-F", "/dev/null", "-p", s.port}
-	for _, o := range []string{"StrictHostKeyChecking=" + check, "UserKnownHostsFile=" + hosts, "PubkeyAuthentication=no", "PreferredAuthentications=password,keyboard-interactive",
+	for _, o := range []string{"StrictHostKeyChecking=" + check, "UserKnownHostsFile=" + hosts, "GlobalKnownHostsFile=/dev/null", "PubkeyAuthentication=no", "PreferredAuthentications=password,keyboard-interactive",
 		"NumberOfPasswordPrompts=1", "ConnectTimeout=20", "ServerAliveInterval=30", "ServerAliveCountMax=6", "ClearAllForwardings=yes", "LogLevel=ERROR"} {
 		options = append(options, "-o", o)
 	}

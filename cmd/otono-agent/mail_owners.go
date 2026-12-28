@@ -234,7 +234,7 @@ func fromDomains(message string) []string {
 		// would swallow the address with the comment.
 		value = strings.ToLower(value)
 		tight := strings.Join(strings.Fields(value), "")
-		for _, text := range []string{value, tight, withoutComments(tight)} {
+		for _, text := range []string{value, tight, withoutComments(tight, true), withoutComments(tight, false)} {
 			for _, m := range fromDomainRE.FindAllStringSubmatch(text, -1) {
 				if !slices.Contains(domains, m[1]) {
 					domains = append(domains, m[1])
@@ -245,18 +245,35 @@ func fromDomains(message string) []string {
 	return domains
 }
 
-var commentRE = regexp.MustCompile(`\([^()]*\)`)
-
-// withoutComments drops (comments), nested ones too.
-func withoutComments(s string) string {
-	for range 10 {
-		next := commentRE.ReplaceAllString(s, "")
-		if next == s {
-			break
+// withoutComments drops (comments), nested ones too. A backslash takes the next character with
+// it ("(\))" is one comment). With quotes, a bracket inside a "quoted name" is no comment; the
+// caller reads both forms, because a lone quote would otherwise hide every comment after it.
+func withoutComments(s string, quotes bool) string {
+	var out strings.Builder
+	depth, quoted := 0, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\\' && i+1 < len(s):
+			if depth == 0 {
+				out.WriteString(s[i : i+2])
+			}
+			i++
+			continue
+		case c == '"' && depth == 0 && quotes:
+			quoted = !quoted
+		case c == '(' && !quoted:
+			depth++
+			continue
+		case c == ')' && !quoted && depth > 0:
+			depth--
+			continue
 		}
-		s = next
+		if depth == 0 {
+			out.WriteByte(c)
+		}
 	}
-	return s
+	return out.String()
 }
 
 // passedSenders remembers, for an hour, the mail with a From at a hosted domain that came from that
