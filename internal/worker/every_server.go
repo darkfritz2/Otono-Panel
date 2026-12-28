@@ -20,10 +20,12 @@ import (
 	"otonopanel/v3/internal/store"
 )
 
-// everyServerWait is how long a save waits for the other servers; a slower one finishes on
-// its own and is named as still working. Short: a server that has just gone away still counts as
-// online for three minutes (api.nodeMisses), and every save would wait this long for it.
-var everyServerWait = 8 * time.Second
+// everyServerWait is how long a command waits for the other servers; a slower one finishes on
+// its own and is named as still working. saveWait is that for a kept setting: short, because a
+// server that has just gone away still counts as online for three minutes (api.nodeMisses), every
+// save would wait this long for it, and it gets the value again when it is back. A command is not
+// sent again, and a job that fails on "still working" (the cache purge) needs the long one.
+var everyServerWait, saveWait = 25 * time.Second, 8 * time.Second
 
 type settingsNode struct {
 	id                             int64
@@ -82,7 +84,7 @@ func ToOtherServers(st *store.Store, a agent.Client, name, op string, payload ma
 	if first, _, err := SettingServer(st, name, op, payload); err == nil {
 		NoteFirst(st, first, name, op)
 	}
-	problems := SendToOthers(st, a, op, payload, name)
+	problems := sendToOthers(saveWait, st, a, op, payload, name)
 	if kept != nil {
 		// The servers that answer have it; one that is away or joins later would never get it.
 		// shortcut: a panel that stops between the first server's answer and this leaves the same gap unsaid; write the value first when saves become jobs.
@@ -149,6 +151,10 @@ func fillOmitted(op string, payload, earlier map[string]any) {
 // a setting is left out. Several names are the Postfix settings, whose own values are left out
 // one by one.
 func SendToOthers(st *store.Store, a agent.Client, op string, payload map[string]any, names ...string) []string {
+	return sendToOthers(everyServerWait, st, a, op, payload, names...)
+}
+
+func sendToOthers(wait time.Duration, st *store.Store, a agent.Client, op string, payload map[string]any, names ...string) []string {
 	nodes, err := otherServers(st, "status='online'")
 	if err != nil {
 		return []string{"The other servers could not be read: " + err.Error()}
@@ -195,7 +201,7 @@ func SendToOthers(st *store.Store, a agent.Client, op string, payload map[string
 		}()
 	}
 	var problems []string
-	timeout := time.After(everyServerWait)
+	timeout := time.After(wait)
 	for len(waiting) > 0 {
 		select {
 		case got := <-answers:
