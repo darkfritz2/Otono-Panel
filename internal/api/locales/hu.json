@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "A befejezett feladatok, értesítések és befejezett átvitelek megőrzése",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "A régebbiek óránként egyszer törlődnek a naplóikkal együtt. A 0 mindet megtartja.",
     "Keep the audit log for": "Az auditnapló megőrzése",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "A 0 minden bejegyzést megtart. A régebbi bejegyzések óránként egyszer törlődnek; a napló ellenőrzése ezután a legrégebbi megmaradt bejegyzésnél kezdődik."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "A 0 minden bejegyzést megtart. A régebbi bejegyzések óránként egyszer törlődnek; a napló ellenőrzése ezután a legrégebbi megmaradt bejegyzésnél kezdődik.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Más fiókok feladói címeinek engedélyezése: egy postafiók vagy szkript küldhet a szerver egy másik fiókjának levelezési domainjén lévő címmel. Kikapcsolt állapotban az ilyen leveleket a rendszer elutasítja, vagy a küldő fiók „Kimenő levelek” listájában tartja.",
+    "SSH key of the cPanel server": "A cPanel-kiszolgáló SSH-kulcsa",
+    "On that server, this command prints the fingerprint of its key:": "Azon a kiszolgálón ez a parancs kiírja a kulcsa ujjlenyomatát:",
+    "Compare the two. Root's password is sent only to this key.": "Hasonlítsa össze a kettőt. A root jelszava csak ehhez a kulcshoz kerül elküldésre.",
+    "The fingerprint is the same": "Az ujjlenyomat megegyezik",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "A kiszolgáló SSH-kulcsát nem sikerült beolvasni. Enélkül jelölje be „Az egyes saját könyvtárakban már meglévő legújabb mentés használata” lehetőséget.",
+    "Compare the SSH key fingerprint and tick the box first": "Először hasonlítsa össze az SSH-kulcs ujjlenyomatát, és jelölje be a négyzetet",
+    "Webhooks to local addresses": "Webhookok helyi címekre",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Kikapcsolva a webhook nem küldhető magának ennek a kiszolgálónak vagy privát hálózati címnek (127.0.0.1, 10.x, 192.168.x, 169.254.x és hasonlók). Csak akkor kapcsolja be, ha a fogadó ott fut."
   }
 }

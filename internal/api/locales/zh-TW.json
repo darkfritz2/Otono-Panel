@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "已完成的工作、通知和已完成的轉移保留時間",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "較舊的項目及其記錄檔每小時刪除一次。0 表示全部保留。",
     "Keep the audit log for": "稽核記錄保留時間",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 表示保留所有項目。較舊的項目每小時刪除一次；之後記錄的檢查會從剩下的最舊項目開始。"
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 表示保留所有項目。較舊的項目每小時刪除一次；之後記錄的檢查會從剩下的最舊項目開始。",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "允許使用其他帳戶的寄件者地址：信箱或指令碼可以使用本伺服器上另一個帳戶的郵件網域地址寄信。關閉時，此類郵件會遭到拒收，或保留在寄件帳戶的「外寄郵件」清單中。",
+    "SSH key of the cPanel server": "cPanel 伺服器的 SSH 金鑰",
+    "On that server, this command prints the fingerprint of its key:": "在該伺服器上，此指令會顯示其金鑰的指紋：",
+    "Compare the two. Root's password is sent only to this key.": "請比對兩者。root 密碼只會傳送給此金鑰。",
+    "The fingerprint is the same": "指紋相符",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "無法讀取伺服器的 SSH 金鑰。沒有金鑰時，請勾選「使用各家目錄中現有的最新備份」。",
+    "Compare the SSH key fingerprint and tick the box first": "請先比對 SSH 金鑰指紋並勾選方塊",
+    "Webhooks to local addresses": "傳送至本機與區域位址的 webhook",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "關閉時，webhook 不會傳送至本伺服器本身或私人網路位址（127.0.0.1、10.x、192.168.x、169.254.x 等）。僅當接收端在這些位址上執行時才開啟。"
   }
 }

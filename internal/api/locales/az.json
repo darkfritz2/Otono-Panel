@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Tamamlanmış tapşırıqları, bildirişləri və tamamlanmış köçürmələri bu müddət saxla:",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Daha köhnələri jurnalları ilə birlikdə saatda bir dəfə silinir. 0 hamısını saxlayır.",
     "Keep the audit log for": "Audit jurnalını bu müddət saxla:",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 bütün qeydləri saxlayır. Daha köhnə qeydlər saatda bir dəfə silinir; bundan sonra jurnalın yoxlanması qalan ən köhnə qeyddən başlayır."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 bütün qeydləri saxlayır. Daha köhnə qeydlər saatda bir dəfə silinir; bundan sonra jurnalın yoxlanması qalan ən köhnə qeyddən başlayır.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Digər hesabların göndərən ünvanlarına icazə ver: poçt qutusu və ya skript bu serverdəki başqa hesabın poçt domenində olan ünvandan göndərə bilər. Söndürüldükdə belə məktub rədd edilir və ya göndərən hesabın «Gedən poçt» siyahısında saxlanılır.",
+    "SSH key of the cPanel server": "cPanel serverinin SSH açarı",
+    "On that server, this command prints the fingerprint of its key:": "Həmin serverdə bu əmr onun açarının barmaq izini göstərir:",
+    "Compare the two. Root's password is sent only to this key.": "İkisini müqayisə edin. Root parolu yalnız bu açara göndərilir.",
+    "The fingerprint is the same": "Barmaq izi eynidir",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Serverin SSH açarını oxumaq mümkün olmadı. Onsuz “Hər ev qovluğunda artıq mövcud olan ən yeni ehtiyat nüsxəni istifadə et” seçimini işarələyin.",
+    "Compare the SSH key fingerprint and tick the box first": "Əvvəlcə SSH açarının barmaq izini müqayisə edin və xananı işarələyin",
+    "Webhooks to local addresses": "Lokal ünvanlara webhook-lar",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Söndürüldükdə webhook bu serverin özünə və ya özəl şəbəkə ünvanına (127.0.0.1, 10.x, 192.168.x, 169.254.x və bənzəri) göndərilmir. Yalnız qəbuledici orada işləyirsə yandırın."
   }
 }

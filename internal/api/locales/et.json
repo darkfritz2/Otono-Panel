@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Hoia lõpetatud töid, teavitusi ja lõpetatud ülekandeid",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Vanemad kustutatakse kord tunnis koos nende logidega. 0 säilitab kõik.",
     "Keep the audit log for": "Hoia auditilogi",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 säilitab kõik kirjed. Vanemad kirjed kustutatakse kord tunnis; logi kontroll algab siis vanimast allesjäänud kirjest."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 säilitab kõik kirjed. Vanemad kirjed kustutatakse kord tunnis; logi kontroll algab siis vanimast allesjäänud kirjest.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Luba teiste kontode saatja-aadressid: postkast või skript võib saata kirju aadressilt, mis kuulub selle serveri teise konto meilidomeeni. Kui see on välja lülitatud, siis selline kiri lükatakse tagasi või jäetakse saatva konto loendisse „Väljaminev post“.",
+    "SSH key of the cPanel server": "cPaneli serveri SSH-võti",
+    "On that server, this command prints the fingerprint of its key:": "Selles serveris väljastab see käsk tema võtme sõrmejälje:",
+    "Compare the two. Root's password is sent only to this key.": "Võrrelge neid. Root-kasutaja parool saadetakse ainult sellele võtmele.",
+    "The fingerprint is the same": "Sõrmejälg on sama",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Serveri SSH-võtit ei õnnestunud lugeda. Ilma selleta märkige „Kasuta uusimat varukoopiat, mis on igas kodukataloogis juba olemas“.",
+    "Compare the SSH key fingerprint and tick the box first": "Kõigepealt võrrelge SSH-võtme sõrmejälge ja märkige ruut",
+    "Webhooks to local addresses": "Webhookid kohalikele aadressidele",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Väljalülitatuna ei saadeta webhooki sellele serverile endale ega privaatvõrgu aadressile (127.0.0.1, 10.x, 192.168.x, 169.254.x jms). Lülitage sisse ainult siis, kui vastuvõtja töötab seal."
   }
 }

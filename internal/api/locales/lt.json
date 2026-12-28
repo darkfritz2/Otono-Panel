@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Baigtus darbus, pranešimus ir baigtus perkėlimus laikyti",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Senesni kartą per valandą ištrinami kartu su jų žurnalais. 0 palieka visus.",
     "Keep the audit log for": "Audito žurnalą laikyti",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 palieka visus įrašus. Senesni įrašai ištrinami kartą per valandą; tada žurnalo patikra prasideda nuo seniausio likusio įrašo."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 palieka visus įrašus. Senesni įrašai ištrinami kartą per valandą; tada žurnalo patikra prasideda nuo seniausio likusio įrašo.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Leisti kitų paskyrų siuntėjo adresus: pašto dėžutė arba scenarijus gali siųsti adresu, priklausančiu kitos šio serverio paskyros pašto domenui. Kai išjungta, tokie laiškai atmetami arba sulaikomi siunčiančios paskyros sąraše „Siunčiami laiškai“.",
+    "SSH key of the cPanel server": "cPanel serverio SSH raktas",
+    "On that server, this command prints the fingerprint of its key:": "Tame serveryje ši komanda išveda jo rakto kontrolinį kodą:",
+    "Compare the two. Root's password is sent only to this key.": "Palyginkite juos. Root slaptažodis siunčiamas tik šiam raktui.",
+    "The fingerprint is the same": "Kontrolinis kodas sutampa",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Nepavyko nuskaityti serverio SSH rakto. Be jo pažymėkite „Naudoti naujausią atsarginę kopiją, jau esančią kiekviename namų kataloge“.",
+    "Compare the SSH key fingerprint and tick the box first": "Pirmiausia palyginkite SSH rakto kontrolinį kodą ir pažymėkite langelį",
+    "Webhooks to local addresses": "Webhook į vietinius adresus",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Kai išjungta, webhook nesiunčiamas į patį šį serverį ar į privataus tinklo adresą (127.0.0.1, 10.x, 192.168.x, 169.254.x ir panašius). Įjunkite tik tada, kai gavėjas veikia ten."
   }
 }

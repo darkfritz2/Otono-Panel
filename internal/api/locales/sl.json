@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Končana opravila, obvestila in končane prenose hrani",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Starejši se enkrat na uro izbrišejo skupaj z njihovimi dnevniki. 0 ohrani vse.",
     "Keep the audit log for": "Revizijski dnevnik hrani",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 ohrani vse vnose. Starejši vnosi se izbrišejo enkrat na uro; preverjanje dnevnika se nato začne pri najstarejšem preostalem vnosu."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 ohrani vse vnose. Starejši vnosi se izbrišejo enkrat na uro; preverjanje dnevnika se nato začne pri najstarejšem preostalem vnosu.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Dovoli naslove pošiljatelja drugih računov: poštni predal ali skripta lahko pošilja z naslova v poštni domeni drugega računa na tem strežniku. Ko je možnost izklopljena, se taka pošta zavrne ali zadrži na seznamu »Odhodna pošta« računa, ki pošilja.",
+    "SSH key of the cPanel server": "Ključ SSH strežnika cPanel",
+    "On that server, this command prints the fingerprint of its key:": "Na tistem strežniku ta ukaz izpiše prstni odtis njegovega ključa:",
+    "Compare the two. Root's password is sent only to this key.": "Primerjajte oba. Geslo uporabnika root se pošlje samo temu ključu.",
+    "The fingerprint is the same": "Prstni odtis je enak",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Ključa SSH strežnika ni bilo mogoče prebrati. Brez njega označite »Uporabi najnovejšo varnostno kopijo, ki je že v vsakem domačem imeniku«.",
+    "Compare the SSH key fingerprint and tick the box first": "Najprej primerjajte prstni odtis ključa SSH in označite polje",
+    "Webhooks to local addresses": "Webhooki na lokalne naslove",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Ko je izklopljeno, se webhook ne pošlje na ta strežnik sam ali na naslov zasebnega omrežja (127.0.0.1, 10.x, 192.168.x, 169.254.x in podobne). Vklopite samo, če prejemnik teče tam."
   }
 }

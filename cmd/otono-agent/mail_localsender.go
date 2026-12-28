@@ -27,18 +27,35 @@ const localSenderPolicy = "check_policy_service { inet:" + sendLimitAddr + ", po
 var localSenderRE = regexp.MustCompile(`^warn: (?:DATA|BDAT) from \S+: otono-uid=(\d{1,10});`)
 
 func localSenderAction(f map[string]string) string {
+	if f["protocol_state"] != "DATA" && f["protocol_state"] != "BDAT" {
+		return "DUNNO"
+	}
+	sender := strings.ToLower(f["sender"])
+	if login := f["sasl_username"]; login != "" {
+		// A signed-in mailbox, from anywhere: only its sender address is checked here.
+		if refusal := senderPolicy(login, "", sender); refusal != "" {
+			return refusal
+		}
+		return "DUNNO"
+	}
 	client := net.ParseIP(f["client_address"])
-	if f["protocol_state"] != "DATA" && f["protocol_state"] != "BDAT" || f["sasl_username"] != "" || client == nil || !ownAddress(client) {
+	if client == nil || !ownAddress(client) {
 		return "DUNNO"
 	}
 	for _, table := range []string{"/proc/net/tcp", "/proc/net/tcp6"} { // tcp6 also holds IPv4 of a dual-stack program
 		raw, _ := os.ReadFile(table)
 		if uid, ok := socketUser(string(raw), client, atoiOr(f["client_port"]), net.ParseIP(f["server_address"]), atoiOr(f["server_port"])); ok {
-			if account := panelAccountOf(uid); account != "" {
+			account := panelAccountOf(uid)
+			if account != "" {
+				if refusal := senderPolicy("", account, sender); refusal != "" {
+					return refusal
+				}
 				if refusal := localSMTPLimit(account, f, sendLimitConfig(), time.Now()); refusal != "" {
 					return refusal
 				}
 			}
+			// For the mail filter, which sees the headers but not the program (otherSenderKeep).
+			noteLocalSender(f["queue_id"], client.String(), f["client_port"], uid, account, time.Now())
 			return fmt.Sprintf("WARN otono-uid=%d", uid)
 		}
 	}
@@ -139,6 +156,16 @@ func upgradeLocalSenderPolicy() {
 		return // no mail server of the panel
 	}
 	changed, err := ensureLocalSenderPolicy()
+	// The filter's line of a version before the sender check lacks the queue id and the port.
+	masterCfMu.Lock()
+	if master, rerr := os.ReadFile("/etc/postfix/master.cf"); rerr == nil && !strings.Contains(string(master), "port=${client_port}") {
+		rewritten, werr := writeFileIfChanged("/etc/postfix/master.cf", []byte(masterWithFilter(string(master), reinjectOverrides())), 0644)
+		changed = changed || rewritten
+		if err == nil {
+			err = werr
+		}
+	}
+	masterCfMu.Unlock()
 	if changed { // also when only the first of the two was set
 		if rerr := reloadPostfix(); err == nil {
 			err = rerr

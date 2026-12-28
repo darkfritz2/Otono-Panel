@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Coinnigh jabanna críochnaithe, fógraí agus aistrithe críochnaithe ar feadh",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Scriostar na cinn níos sine uair san uair, mar aon lena logaí. Coinníonn 0 iad go léir.",
     "Keep the audit log for": "Coinnigh an loga iniúchta ar feadh",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "Coinníonn 0 gach iontráil. Scriostar iontrálacha níos sine uair san uair; tosaíonn seiceáil an loga ansin ag an iontráil is sine atá fágtha."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "Coinníonn 0 gach iontráil. Scriostar iontrálacha níos sine uair san uair; tosaíonn seiceáil an loga ansin ag an iontráil is sine atá fágtha.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Ceadaigh seoltaí seoltóra cuntas eile: féadfaidh bosca poist nó script seoladh mar sheoladh ar fhearann ríomhphoist de chuid cuntais eile ar an bhfreastalaí seo. Nuair atá sé seo múchta, diúltaítear do phost den sórt sin nó coinnítear é i liosta Post amach an chuntais seolta.",
+    "SSH key of the cPanel server": "Eochair SSH an fhreastalaí cPanel",
+    "On that server, this command prints the fingerprint of its key:": "Ar an bhfreastalaí sin, priontálann an t-ordú seo méarlorg a eochrach:",
+    "Compare the two. Root's password is sent only to this key.": "Cuir an dá cheann i gcomparáid. Ní sheoltar pasfhocal root ach chuig an eochair seo.",
+    "The fingerprint is the same": "Is ionann an méarlorg",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Níorbh fhéidir eochair SSH an fhreastalaí a léamh. Gan í, cuir tic le “Úsáid an chúltaca is nuaí atá i ngach comhadlann bhaile cheana”.",
+    "Compare the SSH key fingerprint and tick the box first": "Cuir méarlorg na heochrach SSH i gcomparáid agus cuir tic sa bhosca ar dtús",
+    "Webhooks to local addresses": "Webhooks chuig seoltaí áitiúla",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Nuair atá sé múchta, ní sheoltar webhook chuig an bhfreastalaí seo féin ná chuig seoladh líonra phríobháidigh (127.0.0.1, 10.x, 192.168.x, 169.254.x agus a leithéid). Ná cuir air é ach nuair a ritheann an glacadóir ansin."
   }
 }

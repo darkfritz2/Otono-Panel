@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Conserver les tâches terminées, les notifications et les transferts terminés pendant",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Les éléments plus anciens sont supprimés une fois par heure, avec leurs journaux. 0 les conserve tous.",
     "Keep the audit log for": "Conserver le journal d'audit pendant",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 conserve toutes les entrées. Les entrées plus anciennes sont supprimées une fois par heure ; la vérification du journal commence alors à la plus ancienne entrée restante."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 conserve toutes les entrées. Les entrées plus anciennes sont supprimées une fois par heure ; la vérification du journal commence alors à la plus ancienne entrée restante.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Autoriser les adresses d'expéditeur d'autres comptes : une boîte mail ou un script peut envoyer avec une adresse d'un domaine de messagerie appartenant à un autre compte de ce serveur. Si la case est décochée, ces messages sont refusés ou retenus dans la liste « Courrier sortant » du compte expéditeur.",
+    "SSH key of the cPanel server": "Clé SSH du serveur cPanel",
+    "On that server, this command prints the fingerprint of its key:": "Sur ce serveur, cette commande affiche l'empreinte de sa clé :",
+    "Compare the two. Root's password is sent only to this key.": "Comparez les deux. Le mot de passe root n'est envoyé qu'à cette clé.",
+    "The fingerprint is the same": "L'empreinte est identique",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "La clé SSH du serveur n'a pas pu être lue. Sans elle, cochez « Utiliser la sauvegarde la plus récente déjà présente dans chaque répertoire personnel ».",
+    "Compare the SSH key fingerprint and tick the box first": "Comparez d'abord l'empreinte de la clé SSH et cochez la case",
+    "Webhooks to local addresses": "Webhooks vers des adresses locales",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Si l'option est désactivée, aucun webhook n'est envoyé à ce serveur lui-même ni à une adresse de réseau privé (127.0.0.1, 10.x, 192.168.x, 169.254.x et similaires). Activez-la seulement si le destinataire s'y trouve."
   }
 }

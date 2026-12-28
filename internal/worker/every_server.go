@@ -141,7 +141,7 @@ func SendKept(st *store.Store, a agent.Client, name, op string, kept map[string]
 // keptWhenOmitted: the fields a save may leave out (an empty relay password counts as that).
 var keptWhenOmitted = map[string][]string{
 	"mail.relay":      {"password"},
-	"mail.smtpchecks": {"tlsAuthOnly", "srs", "outgoingSpamScan", "autoHold"},
+	"mail.smtpchecks": {"tlsAuthOnly", "srs", "outgoingSpamScan", "autoHold", "allowOtherSenders"},
 	"mail.scanners":   {"spam", "antivirus"},
 	// The isolation page changes one of the two at a time.
 	"security.isolation": {"hidepid", "tmp"},
@@ -363,7 +363,7 @@ func seedSettings(st *store.Store, a agent.Client) (notes []string) {
 		"logs.retention": {"period", "rotate", "compress"},
 		"mail.country":   {"refuse", "junk", "allow"},
 		"mail.smtpchecks": {"greylisting", "rbls", "archive", "sendLimitPerHour", "spamRcptPerHour", "heloChecks",
-			"slowFailures", "maxRecipients", "rejectHostname", "srs", "outgoingSpamScan", "autoHold"},
+			"slowFailures", "maxRecipients", "rejectHostname", "srs", "outgoingSpamScan", "autoHold", "allowOtherSenders"},
 	} {
 		if payload := read(op, "status", fields...); len(payload) > 0 {
 			payload["action"] = "save"

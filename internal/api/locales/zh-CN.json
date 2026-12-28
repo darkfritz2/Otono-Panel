@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "已完成的任务、通知和已完成的传输保留",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "更早的内容及其日志每小时删除一次。0 表示全部保留。",
     "Keep the audit log for": "审计日志保留",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 表示保留所有记录。更早的记录每小时删除一次；此后日志校验从剩余的最早记录开始。"
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 表示保留所有记录。更早的记录每小时删除一次；此后日志校验从剩余的最早记录开始。",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "允许使用其他账户的发件人地址：邮箱或脚本可以使用本服务器上另一账户的邮件域名地址发信。关闭时，此类邮件会被拒收，或保留在发送账户的“外发邮件”列表中。",
+    "SSH key of the cPanel server": "cPanel 服务器的 SSH 密钥",
+    "On that server, this command prints the fingerprint of its key:": "在那台服务器上，此命令会显示其密钥的指纹：",
+    "Compare the two. Root's password is sent only to this key.": "请比对两者。root 密码只会发送给此密钥。",
+    "The fingerprint is the same": "指纹一致",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "无法读取服务器的 SSH 密钥。没有密钥时，请勾选“使用各主目录中已有的最新备份”。",
+    "Compare the SSH key fingerprint and tick the box first": "请先比对 SSH 密钥指纹并勾选复选框",
+    "Webhooks to local addresses": "发送到本地地址的 webhook",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "关闭时，webhook 不会发送到本服务器自身或私有网络地址（127.0.0.1、10.x、192.168.x、169.254.x 等）。仅当接收端运行在这些地址上时才开启。"
   }
 }

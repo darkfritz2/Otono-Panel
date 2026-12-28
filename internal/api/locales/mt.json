@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Żomm ix-xogħlijiet lesti, in-notifiki u t-trasferimenti lesti għal",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Dawk eqdem jitħassru darba fis-siegħa, bir-reġistri tagħhom. 0 iżommhom kollha.",
     "Keep the audit log for": "Żomm ir-reġistru tal-awditjar għal",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 iżomm kull daħla. Id-daħliet eqdem jitħassru darba fis-siegħa; il-verifika tar-reġistru mbagħad tibda mill-eqdem daħla li jkun fadal."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 iżomm kull daħla. Id-daħliet eqdem jitħassru darba fis-siegħa; il-verifika tar-reġistru mbagħad tibda mill-eqdem daħla li jkun fadal.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Ippermetti indirizzi ta' mittent ta' kontijiet oħra: kaxxa postali jew skript jistgħu jibagħtu b'indirizz f'dominju tal-posta ta' kont ieħor fuq dan is-server. Meta tkun mitfija, posta bħal din tiġi miċħuda jew miżmuma fil-lista \"Posta ħierġa\" tal-kont li jibgħat.",
+    "SSH key of the cPanel server": "Iċ-ċavetta SSH tas-server cPanel",
+    "On that server, this command prints the fingerprint of its key:": "Fuq dak is-server, dan il-kmand juri l-marka tas-swaba' taċ-ċavetta tiegħu:",
+    "Compare the two. Root's password is sent only to this key.": "Qabbel it-tnejn. Il-password ta' root tintbagħat biss lil din iċ-ċavetta.",
+    "The fingerprint is the same": "Il-marka tas-swaba' hija l-istess",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Iċ-ċavetta SSH tas-server ma setgħetx tinqara. Mingħajrha, immarka “Uża l-aktar backup riċenti li diġà jinsab f'kull direttorju home”.",
+    "Compare the SSH key fingerprint and tick the box first": "L-ewwel qabbel il-marka tas-swaba' taċ-ċavetta SSH u mmarka l-kaxxa",
+    "Webhooks to local addresses": "Webhooks lejn indirizzi lokali",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Meta jkun mitfi, webhook ma jintbagħatx lil dan is-server innifsu jew lil indirizz ta' netwerk privat (127.0.0.1, 10.x, 192.168.x, 169.254.x u bħalhom). Ixgħelu biss meta r-riċevitur jaħdem hemm."
   }
 }

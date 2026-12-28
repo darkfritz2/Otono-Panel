@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Dokončené úlohy, upozornenia a dokončené prenosy ponechávať po dobu",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Staršie sa raz za hodinu mažú aj so svojimi protokolmi. 0 ponechá všetko.",
     "Keep the audit log for": "Auditný záznam ponechávať po dobu",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 ponechá všetky záznamy. Staršie záznamy sa mažú raz za hodinu; kontrola auditného záznamu potom začína od najstaršieho zostávajúceho záznamu."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 ponechá všetky záznamy. Staršie záznamy sa mažú raz za hodinu; kontrola auditného záznamu potom začína od najstaršieho zostávajúceho záznamu.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Povoliť adresy odosielateľa iných účtov: poštová schránka alebo skript môžu odosielať z adresy na poštovej doméne iného účtu na tomto serveri. Keď je voľba vypnutá, takáto pošta sa odmietne alebo zostane v zozname „Odchádzajúca pošta“ odosielajúceho účtu.",
+    "SSH key of the cPanel server": "SSH kľúč servera cPanel",
+    "On that server, this command prints the fingerprint of its key:": "Na danom serveri tento príkaz vypíše odtlačok jeho kľúča:",
+    "Compare the two. Root's password is sent only to this key.": "Porovnajte ich. Heslo používateľa root sa odošle iba tomuto kľúču.",
+    "The fingerprint is the same": "Odtlačok sa zhoduje",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "SSH kľúč servera sa nepodarilo načítať. Bez neho začiarknite „Použiť najnovšiu zálohu, ktorá už je v každom domovskom adresári“.",
+    "Compare the SSH key fingerprint and tick the box first": "Najprv porovnajte odtlačok SSH kľúča a začiarknite políčko",
+    "Webhooks to local addresses": "Webhooky na lokálne adresy",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Keď je vypnuté, webhook sa neodošle na samotný tento server ani na adresu súkromnej siete (127.0.0.1, 10.x, 192.168.x, 169.254.x a podobne). Zapnite iba vtedy, keď tam beží príjemca."
   }
 }

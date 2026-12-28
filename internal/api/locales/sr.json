@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Završene poslove, obaveštenja i završene prenose čuvaj",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Stariji se brišu jednom na sat, zajedno sa svojim dnevnicima. 0 čuva sve.",
     "Keep the audit log for": "Dnevnik nadzora čuvaj",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 čuva sve unose. Stariji unosi se brišu jednom na sat; provera dnevnika tada počinje od najstarijeg preostalog unosa."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 čuva sve unose. Stariji unosi se brišu jednom na sat; provera dnevnika tada počinje od najstarijeg preostalog unosa.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Дозволи адресе пошиљаоца других налога: поштанско сандуче или скрипта могу да шаљу са адресе на домену е-поште другог налога на овом серверу. Када је искључено, таква пошта се одбија или задржава на листи „Одлазна пошта“ налога који шаље.",
+    "SSH key of the cPanel server": "SSH кључ cPanel сервера",
+    "On that server, this command prints the fingerprint of its key:": "На том серверу ова команда исписује отисак његовог кључа:",
+    "Compare the two. Root's password is sent only to this key.": "Упоредите та два. Лозинка за root шаље се само овом кључу.",
+    "The fingerprint is the same": "Отисак је исти",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "SSH кључ сервера није могао да се прочита. Без њега означите „Користи најновију резервну копију која већ постоји у сваком home директоријуму“.",
+    "Compare the SSH key fingerprint and tick the box first": "Прво упоредите отисак SSH кључа и означите поље",
+    "Webhooks to local addresses": "Webhook на локалне адресе",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Када је искључено, webhook се не шаље на сам овај сервер нити на адресу приватне мреже (127.0.0.1, 10.x, 192.168.x, 169.254.x и сличне). Укључите само ако прималац ради тамо."
   }
 }

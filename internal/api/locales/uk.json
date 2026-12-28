@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Зберігати завершені завдання, сповіщення та завершені перенесення протягом",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Старіші видаляються раз на годину разом з їхніми журналами. 0 — зберігати все.",
     "Keep the audit log for": "Зберігати журнал аудиту протягом",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 — зберігати всі записи. Старіші записи видаляються раз на годину; перевірка журналу тоді починається з найдавнішого запису, що залишився."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 — зберігати всі записи. Старіші записи видаляються раз на годину; перевірка журналу тоді починається з найдавнішого запису, що залишився.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Дозволити адреси відправника інших облікових записів: поштова скринька або скрипт можуть надсилати з адреси на поштовому домені іншого облікового запису на цьому сервері. Якщо вимкнено, така пошта відхиляється або затримується в списку «Вихідна пошта» облікового запису відправника.",
+    "SSH key of the cPanel server": "SSH-ключ сервера cPanel",
+    "On that server, this command prints the fingerprint of its key:": "На тому сервері ця команда виводить відбиток його ключа:",
+    "Compare the two. Root's password is sent only to this key.": "Порівняйте їх. Пароль root надсилається лише цьому ключу.",
+    "The fingerprint is the same": "Відбиток збігається",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Не вдалося прочитати SSH-ключ сервера. Без нього позначте «Використати найновішу резервну копію, яка вже є в кожному домашньому каталозі».",
+    "Compare the SSH key fingerprint and tick the box first": "Спочатку порівняйте відбиток SSH-ключа та встановіть прапорець",
+    "Webhooks to local addresses": "Webhook на локальні адреси",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Якщо вимкнено, webhook не надсилається на сам цей сервер або на адресу приватної мережі (127.0.0.1, 10.x, 192.168.x, 169.254.x тощо). Вмикайте, лише коли отримувач працює там."
   }
 }

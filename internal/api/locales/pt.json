@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Manter as tarefas concluídas, as notificações e as transferências concluídas durante",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Os elementos mais antigos são eliminados uma vez por hora, com os respetivos registos. 0 mantém todos.",
     "Keep the audit log for": "Manter o registo de auditoria durante",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 mantém todas as entradas. As entradas mais antigas são eliminadas uma vez por hora; a verificação do registo passa então a começar na entrada mais antiga que restar."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 mantém todas as entradas. As entradas mais antigas são eliminadas uma vez por hora; a verificação do registo passa então a começar na entrada mais antiga que restar.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Permitir endereços de remetente de outras contas: uma caixa de correio ou um script pode enviar como um endereço de um domínio de e-mail de outra conta neste servidor. Se desativado, esse e-mail é recusado ou retido na lista «E-mail de saída» da conta remetente.",
+    "SSH key of the cPanel server": "Chave SSH do servidor cPanel",
+    "On that server, this command prints the fingerprint of its key:": "Nesse servidor, este comando mostra a impressão digital da respetiva chave:",
+    "Compare the two. Root's password is sent only to this key.": "Compare as duas. A palavra-passe de root é enviada apenas a esta chave.",
+    "The fingerprint is the same": "A impressão digital é a mesma",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Não foi possível ler a chave SSH do servidor. Sem ela, assinale “Usar a cópia de segurança mais recente já existente em cada diretório pessoal”.",
+    "Compare the SSH key fingerprint and tick the box first": "Compare primeiro a impressão digital da chave SSH e assinale a caixa",
+    "Webhooks to local addresses": "Webhooks para endereços locais",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Desativado, não é enviado nenhum webhook para este próprio servidor nem para um endereço de rede privada (127.0.0.1, 10.x, 192.168.x, 169.254.x e semelhantes). Ative apenas quando o destinatário estiver em execução aí."
   }
 }

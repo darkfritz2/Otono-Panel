@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Пази приключените задачи, известията и приключените прехвърляния",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "По-старите се изтриват веднъж на час заедно с дневниците им. 0 запазва всички.",
     "Keep the audit log for": "Пази одитния дневник",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 запазва всички записи. По-старите записи се изтриват веднъж на час; проверката на дневника тогава започва от най-стария останал запис."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 запазва всички записи. По-старите записи се изтриват веднъж на час; проверката на дневника тогава започва от най-стария останал запис.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Разрешаване на адреси на подател от други акаунти: пощенска кутия или скрипт може да изпраща от адрес в пощенски домейн на друг акаунт на този сървър. Когато е изключено, такава поща се отхвърля или се задържа в списъка „Изходяща поща“ на изпращащия акаунт.",
+    "SSH key of the cPanel server": "SSH ключ на cPanel сървъра",
+    "On that server, this command prints the fingerprint of its key:": "На онзи сървър тази команда извежда отпечатъка на неговия ключ:",
+    "Compare the two. Root's password is sent only to this key.": "Сравнете двата. Паролата на root се изпраща само към този ключ.",
+    "The fingerprint is the same": "Отпечатъкът съвпада",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "SSH ключът на сървъра не можа да бъде прочетен. Без него отбележете „Използвай най-новия архив, който вече е във всяка домашна директория“.",
+    "Compare the SSH key fingerprint and tick the box first": "Първо сравнете отпечатъка на SSH ключа и поставете отметката",
+    "Webhooks to local addresses": "Webhook към локални адреси",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Когато е изключено, webhook не се изпраща към самия този сървър или към адрес от частна мрежа (127.0.0.1, 10.x, 192.168.x, 169.254.x и подобни). Включете го само когато получателят работи там."
   }
 }

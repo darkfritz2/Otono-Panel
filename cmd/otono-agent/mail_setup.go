@@ -428,7 +428,7 @@ func masterWithFilter(master, overrides string) string {
 		return service == "otono-boxtrapper" || service == "otono-reinject" || service == "127.0.0.1:2525"
 	})
 	addition := filterMarker + "\n" +
-		"otono-boxtrapper unix - n n - - pipe flags=Rq user=otono argv=/usr/local/bin/otono-mailfilter ${sender} ${recipient} client=${client_address} helo=${client_helo} rdns=${client_hostname} sasl=${sasl_username}\n" +
+		"otono-boxtrapper unix - n n - - pipe flags=Rq user=otono argv=/usr/local/bin/otono-mailfilter ${sender} ${recipient} client=${client_address} helo=${client_helo} rdns=${client_hostname} sasl=${sasl_username} queue=${queue_id} port=${client_port}\n" +
 		// private/ socket: root and Postfix only. Postfix treats it as localhost[127.0.0.1] (mynetworks, milters).
 		"otono-reinject unix - - n - - smtpd\n" +
 		"  -o syslog_name=" + reinjectName + "\n" +

@@ -65,7 +65,7 @@ func main() {
 	if len(os.Args) > 2 {
 		recipient = os.Args[2]
 	}
-	// client=, helo=, rdns=, sasl=: the client facts Postfix itself knows (master.cf), so the
+	// client=, helo=, rdns=, sasl=, queue=, port=: the client facts Postfix itself knows (master.cf), so the
 	// agent does not read them from a Received header a sender could shape.
 	client := map[string]any{}
 	for _, arg := range os.Args[min(3, len(os.Args)):] {
@@ -79,6 +79,10 @@ func main() {
 				client["hostname"] = value
 			case "sasl":
 				client["sasl"] = value
+			case "queue":
+				client["queue"] = value
+			case "port":
+				client["port"] = value
 			}
 		}
 	}

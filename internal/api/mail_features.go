@@ -414,6 +414,8 @@ func (s *Server) mailSMTPChecks(w http.ResponseWriter, r *http.Request) {
 			SRS              *bool    `json:"srs"` // omitted: the saved value stays
 			OutgoingSpamScan *bool    `json:"outgoingSpamScan"`
 			AutoHold         *bool    `json:"autoHold"` // omitted: the saved value stays
+			// Mail with a sender address at another account's domain may leave; omitted: the saved value stays.
+			AllowOtherSenders *bool `json:"allowOtherSenders"`
 		}
 		if !decode(w, r, &body) {
 			return
@@ -444,6 +446,9 @@ func (s *Server) mailSMTPChecks(w http.ResponseWriter, r *http.Request) {
 		if body.SRS != nil {
 			payload["srs"] = *body.SRS
 		}
+		if body.AllowOtherSenders != nil {
+			payload["allowOtherSenders"] = *body.AllowOtherSenders
+		}
 	}
 	result, ok := s.setting(w, r, "mail.smtpchecks", "mail.smtpchecks", payload, r.Method == http.MethodPut)
 	if !ok {
@@ -452,7 +457,7 @@ func (s *Server) mailSMTPChecks(w http.ResponseWriter, r *http.Request) {
 	// Zones are not logged: a Spamhaus DQS zone carries the account key.
 	if r.Method == http.MethodPut {
 		_ = s.Store.Audit(currentUser(r).ID, currentUser(r).Username, "mail.smtpchecks", "server", "mail", onNode(r, map[string]any{"greylisting": payload["greylisting"], "blocklists": len(payload["rbls"].([]string)), "copy": payload["archive"] != "", "sendLimitPerHour": payload["sendLimitPerHour"], "spamRcptPerHour": payload["spamRcptPerHour"],
-			"tlsAuthOnly": payload["tlsAuthOnly"], "heloChecks": payload["heloChecks"], "slowFailures": payload["slowFailures"], "maxRecipients": payload["maxRecipients"], "rejectHostname": payload["rejectHostname"], "srs": payload["srs"], "outgoingSpamScan": payload["outgoingSpamScan"], "autoHold": payload["autoHold"]}))
+			"tlsAuthOnly": payload["tlsAuthOnly"], "heloChecks": payload["heloChecks"], "slowFailures": payload["slowFailures"], "maxRecipients": payload["maxRecipients"], "rejectHostname": payload["rejectHostname"], "srs": payload["srs"], "outgoingSpamScan": payload["outgoingSpamScan"], "autoHold": payload["autoHold"], "allowOtherSenders": payload["allowOtherSenders"]}))
 	}
 	writeJSON(w, 200, result)
 }

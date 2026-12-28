@@ -230,6 +230,7 @@ func (w *Worker) jobMailDomain(j *job) {
 		j.fail(err.Error())
 		return
 	}
+	w.sendMailOwners(endpoint) // before the domain can send: its owner is known on the server from the start
 	if _, err := w.Agent.Call(endpoint, "mail.domain", map[string]any{"domain": domain, "routing": routing}); err != nil {
 		_, _ = w.Store.DB.Exec("UPDATE mail_domains SET status='failed' WHERE id=?", j.payload.MailDomainID)
 		j.fail(err.Error())

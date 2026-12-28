@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Abgeschlossene Aufträge, Benachrichtigungen und abgeschlossene Übertragungen aufbewahren für",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Ältere werden einmal pro Stunde samt ihren Protokollen gelöscht. 0 behält alle.",
     "Keep the audit log for": "Audit-Protokoll aufbewahren für",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 behält alle Einträge. Ältere Einträge werden einmal pro Stunde gelöscht; die Prüfung des Protokolls beginnt dann beim ältesten verbliebenen Eintrag."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 behält alle Einträge. Ältere Einträge werden einmal pro Stunde gelöscht; die Prüfung des Protokolls beginnt dann beim ältesten verbliebenen Eintrag.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Absenderadressen anderer Konten erlauben: Ein Postfach oder Skript darf mit einer Adresse einer Mail-Domain eines anderen Kontos auf diesem Server senden. Ist die Option aus, werden solche E-Mails abgelehnt oder in der Liste „Ausgehende E-Mails“ des sendenden Kontos zurückgehalten.",
+    "SSH key of the cPanel server": "SSH-Schlüssel des cPanel-Servers",
+    "On that server, this command prints the fingerprint of its key:": "Auf jenem Server gibt dieser Befehl den Fingerabdruck seines Schlüssels aus:",
+    "Compare the two. Root's password is sent only to this key.": "Vergleichen Sie beide. Das Root-Passwort wird nur an diesen Schlüssel gesendet.",
+    "The fingerprint is the same": "Der Fingerabdruck stimmt überein",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Der SSH-Schlüssel des Servers konnte nicht gelesen werden. Aktivieren Sie ohne ihn „Die neueste bereits in jedem Home-Verzeichnis vorhandene Sicherung verwenden“.",
+    "Compare the SSH key fingerprint and tick the box first": "Vergleichen Sie zuerst den Fingerabdruck des SSH-Schlüssels und setzen Sie den Haken",
+    "Webhooks to local addresses": "Webhooks an lokale Adressen",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Ist dies ausgeschaltet, wird kein Webhook an diesen Server selbst oder an eine private Netzwerkadresse (127.0.0.1, 10.x, 192.168.x, 169.254.x und ähnliche) gesendet. Nur einschalten, wenn der Empfänger dort läuft."
   }
 }

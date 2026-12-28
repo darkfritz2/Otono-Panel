@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Conserva les tasques acabades, les notificacions i les transferències acabades durant",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Els elements més antics se suprimeixen un cop cada hora, juntament amb els seus registres. 0 els conserva tots.",
     "Keep the audit log for": "Conserva el registre d'auditoria durant",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 conserva totes les entrades. Les entrades més antigues se suprimeixen un cop cada hora; la comprovació del registre comença llavors a l'entrada més antiga que queda."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 conserva totes les entrades. Les entrades més antigues se suprimeixen un cop cada hora; la comprovació del registre comença llavors a l'entrada més antiga que queda.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Permet adreces de remitent d'altres comptes: una bústia o un script pot enviar com una adreça d'un domini de correu d'un altre compte d'aquest servidor. Si està desactivat, aquest correu es rebutja o es reté a la llista «Correu sortint» del compte que l'envia.",
+    "SSH key of the cPanel server": "Clau SSH del servidor cPanel",
+    "On that server, this command prints the fingerprint of its key:": "En aquell servidor, aquesta ordre mostra l'empremta de la seva clau:",
+    "Compare the two. Root's password is sent only to this key.": "Compareu-les. La contrasenya de root només s'envia a aquesta clau.",
+    "The fingerprint is the same": "L'empremta és la mateixa",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "No s'ha pogut llegir la clau SSH del servidor. Sense ella, marqueu «Utilitza la còpia de seguretat més recent que ja hi ha a cada directori personal».",
+    "Compare the SSH key fingerprint and tick the box first": "Primer compareu l'empremta de la clau SSH i marqueu la casella",
+    "Webhooks to local addresses": "Webhooks a adreces locals",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Si està desactivat, no s'envia cap webhook a aquest mateix servidor ni a una adreça de xarxa privada (127.0.0.1, 10.x, 192.168.x, 169.254.x i similars). Activeu-ho només si el receptor s'hi executa."
   }
 }

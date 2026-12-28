@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Voltooide taken, meldingen en voltooide overdrachten bewaren gedurende",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Oudere worden eenmaal per uur verwijderd, samen met hun logboeken. 0 bewaart alles.",
     "Keep the audit log for": "Het auditlogboek bewaren gedurende",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 bewaart alle vermeldingen. Oudere vermeldingen worden eenmaal per uur verwijderd; de controle van het logboek begint dan bij de oudste vermelding die over is."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 bewaart alle vermeldingen. Oudere vermeldingen worden eenmaal per uur verwijderd; de controle van het logboek begint dan bij de oudste vermelding die over is.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Afzenderadressen van andere accounts toestaan: een mailbox of script mag verzenden met een adres op een maildomein van een ander account op deze server. Staat dit uit, dan wordt zulke e-mail geweigerd of vastgehouden in de lijst Uitgaande e-mail van het verzendende account.",
+    "SSH key of the cPanel server": "SSH-sleutel van de cPanel-server",
+    "On that server, this command prints the fingerprint of its key:": "Op die server toont deze opdracht de vingerafdruk van zijn sleutel:",
+    "Compare the two. Root's password is sent only to this key.": "Vergelijk de twee. Het root-wachtwoord wordt alleen naar deze sleutel gestuurd.",
+    "The fingerprint is the same": "De vingerafdruk is gelijk",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "De SSH-sleutel van de server kon niet worden gelezen. Vink zonder die sleutel “De nieuwste back-up gebruiken die al in elke home-map staat” aan.",
+    "Compare the SSH key fingerprint and tick the box first": "Vergelijk eerst de vingerafdruk van de SSH-sleutel en vink het vakje aan",
+    "Webhooks to local addresses": "Webhooks naar lokale adressen",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Uitgeschakeld wordt een webhook niet naar deze server zelf of naar een privénetwerkadres (127.0.0.1, 10.x, 192.168.x, 169.254.x en dergelijke) gestuurd. Schakel dit alleen in als de ontvanger daar draait."
   }
 }

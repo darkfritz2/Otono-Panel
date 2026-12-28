@@ -47,6 +47,9 @@ type smtpChecks struct {
 	OutgoingSpamScan bool `json:"outgoingSpamScan"`
 	// Hold an account or mailbox that trips a limit (mail_outhold_auto.go).
 	AutoHold bool `json:"autoHold"`
+	// Off (the default): mail with a sender address at another account's domain does not leave
+	// (mail_owners.go). On is for a server whose accounts belong to one owner.
+	AllowOtherSenders bool `json:"allowOtherSenders"`
 }
 
 // srsRecipientMaps is local_recipient_maps with SRS on: Postfix's default plus the SRS map,
@@ -626,6 +629,11 @@ func mailSMTPChecks(payload map[string]any) (map[string]any, error) {
 		} else {
 			c.AutoHold = loadSMTPChecks().AutoHold // omitted (an older page or a script): keep
 		}
+		if v, ok := payload["allowOtherSenders"].(bool); ok {
+			c.AllowOtherSenders = v
+		} else {
+			c.AllowOtherSenders = loadSMTPChecks().AllowOtherSenders
+		}
 		c.MaxRecipients = intValue(payload, "maxRecipients", 0)
 		if list, ok := payload["rbls"].([]any); ok {
 			for _, v := range list {
@@ -649,7 +657,7 @@ func mailSMTPChecks(payload map[string]any) (map[string]any, error) {
 	}
 	return map[string]any{"greylisting": c.Greylisting, "rbls": c.RBLs, "archive": c.Archive, "sendLimitPerHour": c.SendLimitPerHour, "spamRcptPerHour": c.SpamRcptPerHour,
 		"tlsAuthOnly": authOnly == "yes", "hostname": func() string { h, _ := serverHostname(); return h }(), "heloChecks": c.HELOChecks, "slowFailures": c.SlowFailures, "maxRecipients": c.MaxRecipients, "rejectHostname": c.RejectHostname,
-		"srs": c.SRS, "outgoingSpamScan": c.OutgoingSpamScan, "autoHold": c.AutoHold, "known": []string{"zen.spamhaus.org", "bl.spamcop.net"}}, nil
+		"srs": c.SRS, "outgoingSpamScan": c.OutgoingSpamScan, "autoHold": c.AutoHold, "allowOtherSenders": c.AllowOtherSenders, "known": []string{"zen.spamhaus.org", "bl.spamcop.net"}}, nil
 }
 
 // postfixNames reports whether main.cf still names path (a map must not go while it is used:

@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Pabeigtos darbus, paziņojumus un pabeigtās pārsūtīšanas glabāt",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Vecākie reizi stundā tiek dzēsti kopā ar to žurnāliem. 0 saglabā visus.",
     "Keep the audit log for": "Audita žurnālu glabāt",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 saglabā visus ierakstus. Vecākie ieraksti tiek dzēsti reizi stundā; žurnāla pārbaude tad sākas no vecākā atlikušā ieraksta."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 saglabā visus ierakstus. Vecākie ieraksti tiek dzēsti reizi stundā; žurnāla pārbaude tad sākas no vecākā atlikušā ieraksta.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Atļaut citu kontu sūtītāja adreses: pastkaste vai skripts drīkst sūtīt ar adresi, kas pieder cita šī servera konta pasta domēnam. Ja izslēgts, šādas vēstules tiek noraidītas vai aizturētas sūtītāja konta sarakstā “Izejošais pasts”.",
+    "SSH key of the cPanel server": "cPanel servera SSH atslēga",
+    "On that server, this command prints the fingerprint of its key:": "Tajā serverī šī komanda izvada tā atslēgas pirkstu nospiedumu:",
+    "Compare the two. Root's password is sent only to this key.": "Salīdziniet abus. Root parole tiek sūtīta tikai šai atslēgai.",
+    "The fingerprint is the same": "Pirkstu nospiedums sakrīt",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Servera SSH atslēgu neizdevās nolasīt. Bez tās atzīmējiet “Izmantot jaunāko dublējumu, kas jau ir katrā mājas direktorijā”.",
+    "Compare the SSH key fingerprint and tick the box first": "Vispirms salīdziniet SSH atslēgas pirkstu nospiedumu un atzīmējiet rūtiņu",
+    "Webhooks to local addresses": "Webhook uz lokālām adresēm",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Kad izslēgts, webhook netiek sūtīts uz pašu šo serveri vai privātā tīkla adresi (127.0.0.1, 10.x, 192.168.x, 169.254.x un tamlīdzīgām). Ieslēdziet tikai tad, ja saņēmējs darbojas tur."
   }
 }

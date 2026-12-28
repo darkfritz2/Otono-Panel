@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Păstrează sarcinile încheiate, notificările și transferurile încheiate timp de",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Cele mai vechi sunt șterse o dată pe oră, împreună cu jurnalele lor. 0 le păstrează pe toate.",
     "Keep the audit log for": "Păstrează jurnalul de audit timp de",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 păstrează toate intrările. Intrările mai vechi sunt șterse o dată pe oră; verificarea jurnalului începe apoi de la cea mai veche intrare rămasă."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 păstrează toate intrările. Intrările mai vechi sunt șterse o dată pe oră; verificarea jurnalului începe apoi de la cea mai veche intrare rămasă.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Permite adresele de expeditor ale altor conturi: o căsuță poștală sau un script poate trimite de pe o adresă dintr-un domeniu de e-mail al altui cont de pe acest server. Când opțiunea este debifată, astfel de mesaje sunt refuzate sau reținute în lista „E-mail trimis spre exterior” a contului expeditor.",
+    "SSH key of the cPanel server": "Cheia SSH a serverului cPanel",
+    "On that server, this command prints the fingerprint of its key:": "Pe acel server, această comandă afișează amprenta cheii sale:",
+    "Compare the two. Root's password is sent only to this key.": "Comparați-le. Parola root este trimisă numai către această cheie.",
+    "The fingerprint is the same": "Amprenta este aceeași",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Cheia SSH a serverului nu a putut fi citită. Fără ea, bifați „Folosește cea mai nouă copie de rezervă aflată deja în fiecare director home”.",
+    "Compare the SSH key fingerprint and tick the box first": "Comparați mai întâi amprenta cheii SSH și bifați caseta",
+    "Webhooks to local addresses": "Webhookuri către adrese locale",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Când este dezactivat, un webhook nu este trimis către acest server însuși sau către o adresă de rețea privată (127.0.0.1, 10.x, 192.168.x, 169.254.x și altele asemenea). Activați numai dacă destinatarul rulează acolo."
   }
 }

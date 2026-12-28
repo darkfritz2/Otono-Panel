@@ -244,6 +244,12 @@ func filterMessage(payload map[string]any) (map[string]any, error) {
 	} else if held {
 		return map[string]any{"action": "held-outgoing"}, nil
 	}
+	// A sender address at another account's domain: kept for an admin (mail_owners.go).
+	if kept, err := otherSenderKeep(payload, sender, recipient, message); err != nil {
+		return nil, err
+	} else if kept {
+		return map[string]any{"action": "held-outgoing", "reason": "sender of another account"}, nil
+	}
 	// A local program over the hourly limit: its mail is kept for an admin (Outgoing mail)
 	// instead of waiting in the Postfix queue, where a script sending thousands of messages
 	// would slow every other account's mail.

@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Geyma lokin verk, tilkynningar og lokna flutninga í",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Eldri færslum er eytt einu sinni á klukkustund ásamt annálum þeirra. 0 geymir allt.",
     "Keep the audit log for": "Geyma úttektarskrána í",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 geymir allar færslur. Eldri færslum er eytt einu sinni á klukkustund; athugun á skránni byrjar þá á elstu færslunni sem eftir er."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 geymir allar færslur. Eldri færslum er eytt einu sinni á klukkustund; athugun á skránni byrjar þá á elstu færslunni sem eftir er.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Leyfa sendandanetföng annarra reikninga: pósthólf eða skrifta má senda með netfangi á póstléni annars reiknings á þessum netþjóni. Þegar slökkt er á þessu er slíkum pósti hafnað eða honum haldið í listanum „Útpóstur“ hjá reikningnum sem sendir.",
+    "SSH key of the cPanel server": "SSH-lykill cPanel-þjónsins",
+    "On that server, this command prints the fingerprint of its key:": "Á þeim þjóni prentar þessi skipun fingrafar lykils hans:",
+    "Compare the two. Root's password is sent only to this key.": "Berðu þau saman. Lykilorð root er aðeins sent til þessa lykils.",
+    "The fingerprint is the same": "Fingrafarið er það sama",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Ekki tókst að lesa SSH-lykil þjónsins. Án hans skaltu haka við „Nota nýjasta öryggisafritið sem þegar er í hverri heimamöppu“.",
+    "Compare the SSH key fingerprint and tick the box first": "Berðu fyrst saman fingrafar SSH-lykilsins og hakaðu í reitinn",
+    "Webhooks to local addresses": "Webhook á staðbundin vistföng",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Þegar slökkt er á þessu er webhook ekki sent á þennan þjón sjálfan eða á vistfang á einkaneti (127.0.0.1, 10.x, 192.168.x, 169.254.x og þess háttar). Kveiktu aðeins þegar viðtakandinn keyrir þar."
   }
 }

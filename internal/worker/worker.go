@@ -217,6 +217,8 @@ func (w *Worker) Start(ctx context.Context) {
 					} else {
 						lastMoveLook = time.Now()
 					}
+					// Reads only; a slow server must not hold the jobs up.
+					go w.sendMailOwnersSoon()
 					running.turn.Lock() // these write to jobs as well
 					w.reapStuck()
 					w.queueDriftCheck()

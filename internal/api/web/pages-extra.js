@@ -594,6 +594,7 @@ async function serverConfigPage(content, ui, section) {
       <label class="small" style="display:block"><input type="checkbox" id="smtp-host" ${smtp.rejectHostname ? 'checked' : ''}> Refuse outside mail sent to the server's hostname (such as root@${esc(smtp.hostname || 'the hostname')}), except postmaster@ and abuse@. Local programs still can; bounces to scripts that send as user@ the hostname are lost.</label>
       <label class="small" style="display:block"><input type="checkbox" id="smtp-srs" ${smtp.srs ? 'checked' : ''}> SRS for forwarders: mail from outside that a forwarder sends on to another server gets a sender at ${esc(smtp.hostname || 'the hostname')} (SRS0=…), so SPF passes there; bounces come back here and go to the original sender.</label>
       <label class="small" style="display:block"><input type="checkbox" id="smtp-outspam" ${smtp.outgoingSpamScan ? 'checked' : ''}> Scan outgoing mail: spam sent from this server (signed-in users, scripts) to other servers is kept in the sending account's Outgoing mail list instead of leaving. Needs the SpamAssassin check above.</label>
+      <label class="small" style="display:block"><input type="checkbox" id="smtp-othersenders" ${smtp.allowOtherSenders ? 'checked' : ''}> Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.</label>
       ${ui.field('smtp-maxrcpt', 'Recipients per message, at most (0 = Postfix default, 1000; else 10 to 1000)', String(smtp.maxRecipients || 0), 'number')}
       <button class="btn sm primary" id="smtp-save">Save</button>`,
       '',
@@ -969,6 +970,7 @@ async function serverConfigPage(content, ui, section) {
           srs: document.getElementById('smtp-srs').checked,
           outgoingSpamScan: document.getElementById('smtp-outspam').checked,
           autoHold: document.getElementById('smtp-autohold').checked,
+          allowOtherSenders: document.getElementById('smtp-othersenders').checked,
           maxRecipients: Number(content.querySelector('[name="smtp-maxrcpt"]').value) || 0,
         }),
       });

@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Хранить завершённые задания, уведомления и завершённые переносы в течение",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Более старые удаляются раз в час вместе с их журналами. 0 — хранить всё.",
     "Keep the audit log for": "Хранить журнал аудита в течение",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 — хранить все записи. Более старые записи удаляются раз в час; проверка журнала тогда начинается с самой старой из оставшихся записей."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 — хранить все записи. Более старые записи удаляются раз в час; проверка журнала тогда начинается с самой старой из оставшихся записей.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Разрешить адреса отправителя других аккаунтов: почтовый ящик или скрипт может отправлять с адреса на почтовом домене другого аккаунта на этом сервере. Если выключено, такая почта отклоняется или задерживается в списке «Исходящая почта» отправляющего аккаунта.",
+    "SSH key of the cPanel server": "SSH-ключ сервера cPanel",
+    "On that server, this command prints the fingerprint of its key:": "На том сервере эта команда выводит отпечаток его ключа:",
+    "Compare the two. Root's password is sent only to this key.": "Сравните их. Пароль root отправляется только этому ключу.",
+    "The fingerprint is the same": "Отпечаток совпадает",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Не удалось прочитать SSH-ключ сервера. Без него отметьте «Использовать самую новую резервную копию, уже имеющуюся в каждом домашнем каталоге».",
+    "Compare the SSH key fingerprint and tick the box first": "Сначала сравните отпечаток SSH-ключа и установите флажок",
+    "Webhooks to local addresses": "Webhook на локальные адреса",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Если выключено, webhook не отправляется на сам этот сервер или на адрес частной сети (127.0.0.1, 10.x, 192.168.x, 169.254.x и подобные). Включайте, только если получатель работает там."
   }
 }

@@ -607,6 +607,8 @@ func dispatch(req request) (map[string]any, error) {
 		return ftpSettings(req.Payload)
 	case "mail.domain":
 		return mailDomain(req.Payload)
+	case "mail.owners":
+		return mailOwnersSet(req.Payload)
 	case "mail.senderips":
 		return mailSenderIPs(req.Payload)
 	case "mail.mailbox":

@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Behold fullførte jobber, varsler og fullførte overføringer i",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Eldre slettes én gang i timen, sammen med loggene sine. 0 beholder alle.",
     "Keep the audit log for": "Behold revisjonsloggen i",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 beholder alle oppføringer. Eldre oppføringer slettes én gang i timen; kontrollen av loggen starter da ved den eldste oppføringen som er igjen."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 beholder alle oppføringer. Eldre oppføringer slettes én gang i timen; kontrollen av loggen starter da ved den eldste oppføringen som er igjen.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Tillat avsenderadresser fra andre kontoer: en postboks eller et skript kan sende som en adresse på et e-postdomene til en annen konto på denne serveren. Når dette er av, blir slik e-post avvist eller holdt tilbake i listen Utgående e-post for kontoen som sender.",
+    "SSH key of the cPanel server": "SSH-nøkkelen til cPanel-serveren",
+    "On that server, this command prints the fingerprint of its key:": "På den serveren skriver denne kommandoen ut fingeravtrykket til nøkkelen:",
+    "Compare the two. Root's password is sent only to this key.": "Sammenlign de to. Root-passordet sendes kun til denne nøkkelen.",
+    "The fingerprint is the same": "Fingeravtrykket er det samme",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Serverens SSH-nøkkel kunne ikke leses. Uten den må du krysse av for «Bruk den nyeste sikkerhetskopien som allerede ligger i hver hjemmemappe».",
+    "Compare the SSH key fingerprint and tick the box first": "Sammenlign først fingeravtrykket til SSH-nøkkelen og kryss av i boksen",
+    "Webhooks to local addresses": "Webhooks til lokale adresser",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Når dette er av, sendes ingen webhook til denne serveren selv eller til en adresse i et privat nettverk (127.0.0.1, 10.x, 192.168.x, 169.254.x og lignende). Slå på bare når mottakeren kjører der."
   }
 }

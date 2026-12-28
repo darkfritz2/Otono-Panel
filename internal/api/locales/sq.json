@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Mbaji punët e përfunduara, njoftimet dhe transferimet e përfunduara për",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Më të vjetrat fshihen një herë në orë, bashkë me regjistrat e tyre. 0 i mban të gjitha.",
     "Keep the audit log for": "Mbaje regjistrin e auditimit për",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 i mban të gjitha shënimet. Shënimet më të vjetra fshihen një herë në orë; kontrolli i regjistrit atëherë fillon nga shënimi më i vjetër që ka mbetur."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 i mban të gjitha shënimet. Shënimet më të vjetra fshihen një herë në orë; kontrolli i regjistrit atëherë fillon nga shënimi më i vjetër që ka mbetur.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Lejo adresat e dërguesit të llogarive të tjera: një kuti postare ose një skript mund të dërgojë me një adresë në një domen poste të një llogarie tjetër në këtë server. Kur është joaktive, posta e tillë refuzohet ose mbahet në listën «Posta dalëse» të llogarisë dërguese.",
+    "SSH key of the cPanel server": "Çelësi SSH i serverit cPanel",
+    "On that server, this command prints the fingerprint of its key:": "Në atë server, kjo komandë shfaq gjurmën e gishtit të çelësit të tij:",
+    "Compare the two. Root's password is sent only to this key.": "Krahasoni të dyja. Fjalëkalimi i root i dërgohet vetëm këtij çelësi.",
+    "The fingerprint is the same": "Gjurma e gishtit është e njëjtë",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Çelësi SSH i serverit nuk mund të lexohej. Pa të, shënoni “Përdor kopjen rezervë më të re që ndodhet tashmë në çdo direktori home”.",
+    "Compare the SSH key fingerprint and tick the box first": "Së pari krahasoni gjurmën e çelësit SSH dhe shënoni kutinë",
+    "Webhooks to local addresses": "Webhook drejt adresave lokale",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Kur është i çaktivizuar, webhook nuk dërgohet te vetë ky server ose te një adresë rrjeti privat (127.0.0.1, 10.x, 192.168.x, 169.254.x e të ngjashme). Aktivizojeni vetëm kur marrësi funksionon atje."
   }
 }

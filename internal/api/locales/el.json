@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Διατήρηση των ολοκληρωμένων εργασιών, των ειδοποιήσεων και των ολοκληρωμένων μεταφορών για",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Οι παλαιότερες διαγράφονται μία φορά την ώρα, μαζί με τα αρχεία καταγραφής τους. Το 0 τις διατηρεί όλες.",
     "Keep the audit log for": "Διατήρηση του αρχείου καταγραφής ελέγχου για",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "Το 0 διατηρεί όλες τις εγγραφές. Οι παλαιότερες εγγραφές διαγράφονται μία φορά την ώρα· ο έλεγχος του αρχείου καταγραφής ξεκινά τότε από την παλαιότερη εγγραφή που απομένει."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "Το 0 διατηρεί όλες τις εγγραφές. Οι παλαιότερες εγγραφές διαγράφονται μία φορά την ώρα· ο έλεγχος του αρχείου καταγραφής ξεκινά τότε από την παλαιότερη εγγραφή που απομένει.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Να επιτρέπονται διευθύνσεις αποστολέα άλλων λογαριασμών: ένα γραμματοκιβώτιο ή script μπορεί να στέλνει ως διεύθυνση σε domain αλληλογραφίας άλλου λογαριασμού σε αυτόν τον διακομιστή. Όταν είναι απενεργοποιημένο, τέτοια μηνύματα απορρίπτονται ή κρατούνται στη λίστα «Εξερχόμενη αλληλογραφία» του λογαριασμού αποστολής.",
+    "SSH key of the cPanel server": "Κλειδί SSH του διακομιστή cPanel",
+    "On that server, this command prints the fingerprint of its key:": "Σε εκείνον τον διακομιστή, αυτή η εντολή εμφανίζει το αποτύπωμα του κλειδιού του:",
+    "Compare the two. Root's password is sent only to this key.": "Συγκρίνετε τα δύο. Ο κωδικός του root αποστέλλεται μόνο σε αυτό το κλειδί.",
+    "The fingerprint is the same": "Το αποτύπωμα είναι το ίδιο",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Δεν ήταν δυνατή η ανάγνωση του κλειδιού SSH του διακομιστή. Χωρίς αυτό, επιλέξτε «Χρήση του νεότερου αντιγράφου ασφαλείας που υπάρχει ήδη σε κάθε αρχικό κατάλογο».",
+    "Compare the SSH key fingerprint and tick the box first": "Πρώτα συγκρίνετε το αποτύπωμα του κλειδιού SSH και επιλέξτε το πλαίσιο",
+    "Webhooks to local addresses": "Webhooks σε τοπικές διευθύνσεις",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Όταν είναι ανενεργό, τα webhook δεν αποστέλλονται στον ίδιο τον διακομιστή ούτε σε διεύθυνση ιδιωτικού δικτύου (127.0.0.1, 10.x, 192.168.x, 169.254.x και παρόμοιες). Ενεργοποιήστε το μόνο όταν ο παραλήπτης εκτελείται εκεί."
   }
 }

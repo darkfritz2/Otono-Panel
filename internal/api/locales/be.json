@@ -8508,6 +8508,15 @@
     "Keep finished jobs, notifications and finished transfers for": "Захоўваць завершаныя заданні, апавяшчэнні і завершаныя пераносы на працягу",
     "Older ones are deleted once an hour, with their logs. 0 keeps them all.": "Старэйшыя выдаляюцца раз на гадзіну разам з іх журналамі. 0 — захоўваць усё.",
     "Keep the audit log for": "Захоўваць часопіс аўдыту на працягу",
-    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 — захоўваць усе запісы. Старэйшыя запісы выдаляюцца раз на гадзіну; праверка часопіса тады пачынаецца з самага старога запісу, які застаўся."
+    "0 keeps every entry. Older entries are deleted once an hour; the check of the log then starts at the oldest entry that is left.": "0 — захоўваць усе запісы. Старэйшыя запісы выдаляюцца раз на гадзіну; праверка часопіса тады пачынаецца з самага старога запісу, які застаўся.",
+    "Allow sender addresses of other accounts: a mailbox or script may send as an address at a mail domain of another account on this server. Off, such mail is refused or kept in the sending account's Outgoing mail list.": "Дазволіць адрасы адпраўніка іншых уліковых запісаў: паштовая скрынка або скрыпт могуць адпраўляць з адраса на паштовым дамене іншага ўліковага запісу на гэтым серверы. Калі выключана, такая пошта адхіляецца або затрымліваецца ў спісе «Выходная пошта» ўліковага запісу адпраўніка.",
+    "SSH key of the cPanel server": "SSH-ключ сервера cPanel",
+    "On that server, this command prints the fingerprint of its key:": "На тым серверы гэтая каманда выводзіць адбітак яго ключа:",
+    "Compare the two. Root's password is sent only to this key.": "Параўнайце іх. Пароль root адпраўляецца толькі гэтаму ключу.",
+    "The fingerprint is the same": "Адбітак супадае",
+    "The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.": "Не ўдалося прачытаць SSH-ключ сервера. Без яго адзначце «Выкарыстоўваць найноўшую рэзервовую копію, якая ўжо ёсць у кожным хатнім каталогу».",
+    "Compare the SSH key fingerprint and tick the box first": "Спачатку параўнайце адбітак SSH-ключа і пастаўце сцяжок",
+    "Webhooks to local addresses": "Webhook на лакальныя адрасы",
+    "Off, a webhook is not sent to this server itself or to a private network address (127.0.0.1, 10.x, 192.168.x, 169.254.x and the like). Turn it on only when the receiver runs there.": "Калі выключана, webhook не адпраўляецца на сам гэты сервер або на адрас прыватнай сеткі (127.0.0.1, 10.x, 192.168.x, 169.254.x і падобныя). Уключайце, толькі калі атрымальнік працуе там."
   }
 }
