@@ -40,7 +40,6 @@ var (
 
 type directSource struct {
 	host, port, password, account string
-	insecure                      bool
 	knownHosts                    string // holds the one key the administrator confirmed
 }
 
@@ -112,10 +111,10 @@ func (s *directSource) pin(fingerprint string) error {
 	return fmt.Errorf("the SSH key of %s is not the one that was confirmed (it has %s now); the password was not sent. If that server was reinstalled, start the transfer again and compare the new fingerprint", s.host, keys[0].SHA256)
 }
 
-// newDirectSource reads host, sshPort, password (of root), cpanelUser, sshSha256 and insecure.
+// newDirectSource reads host, sshPort, password (of root), cpanelUser and sshSha256. "insecure" is
+// about the certificate of port 2087 alone: the SSH key is confirmed for every direct copy.
 func newDirectSource(payload map[string]any) (*directSource, error) {
 	s := &directSource{host: str(payload, "host"), port: str(payload, "sshPort"), password: str(payload, "password"), account: strings.ToLower(str(payload, "cpanelUser"))}
-	s.insecure, _ = payload["insecure"].(bool)
 	if s.port == "" {
 		s.port = "22"
 	}
@@ -125,10 +124,8 @@ func newDirectSource(payload map[string]any) (*directSource, error) {
 	if s.password == "" || strings.ContainsAny(s.password, "\r\n\x00") {
 		return nil, errors.New("the root password of the cPanel server is required")
 	}
-	if !s.insecure {
-		if err := s.pin(str(payload, "sshSha256")); err != nil {
-			return nil, err
-		}
+	if err := s.pin(str(payload, "sshSha256")); err != nil {
+		return nil, err
 	}
 	// ssh takes a password only from a terminal or from this program; the password itself is in
 	// the environment of the ssh process (readable by root only), never in a file or argument.
@@ -147,13 +144,9 @@ func newDirectSource(payload map[string]any) (*directSource, error) {
 }
 
 func (s *directSource) options() []string {
-	// Only the confirmed key (pin); "insecure" is the administrator's own choice to take any.
-	hosts, check := s.knownHosts, "yes"
-	if s.insecure {
-		hosts, check = "/dev/null", "no"
-	}
+	// Only the confirmed key (pin).
 	options := []string{"-F", "/dev/null", "-p", s.port}
-	for _, o := range []string{"StrictHostKeyChecking=" + check, "UserKnownHostsFile=" + hosts, "GlobalKnownHostsFile=/dev/null", "PubkeyAuthentication=no", "PreferredAuthentications=password,keyboard-interactive",
+	for _, o := range []string{"StrictHostKeyChecking=yes", "UserKnownHostsFile=" + s.knownHosts, "GlobalKnownHostsFile=/dev/null", "PubkeyAuthentication=no", "PreferredAuthentications=password,keyboard-interactive",
 		"NumberOfPasswordPrompts=1", "ConnectTimeout=20", "ServerAliveInterval=30", "ServerAliveCountMax=6", "ClearAllForwardings=yes", "LogLevel=ERROR"} {
 		options = append(options, "-o", o)
 	}

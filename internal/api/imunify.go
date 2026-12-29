@@ -115,6 +115,10 @@ func (s *Server) imunifyAction(w http.ResponseWriter, r *http.Request) {
 	case "register":
 		_, err = s.Agent.Call(endpoint, "imunify.register", map[string]any{"key": body.Key})
 	case "open":
+		if sessionFrom(r) == nil { // a sign-in to Imunify360 as root
+			writeError(w, 403, "forbidden", "Sign in to the panel for this")
+			return
+		}
 		var result map[string]any
 		if result, err = s.Agent.Call(endpoint, "imunify.login", map[string]any{"admin": true}); err == nil {
 			answer["url"] = result["url"]
@@ -157,6 +161,10 @@ func (s *Server) accountImunifyOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	if currentUser(r).Role != "account" { // a reseller would pass with a customer's account
 		writeError(w, 403, "forbidden", "Only the customer can open this page")
+		return
+	}
+	if sessionFrom(r) == nil { // a sign-in is not for an API token
+		writeError(w, 403, "forbidden", "Sign in to the panel for this")
 		return
 	}
 	endpoint := s.customerImunify(accountID)

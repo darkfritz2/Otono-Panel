@@ -163,11 +163,14 @@ func TestCSFFrameKey(t *testing.T) {
 
 // sessionOps are the agent operations that hand out more than an API token may carry: a shell, a
 // sign-on as root, a key the panel trusts as root. A route whose handler runs one, itself or
-// through a helper it calls, must check for a panel session in its own body
-// (sessionFrom(r) != nil): TestEveryRouteReachesRoleGuard only proves that some role check is
-// named, and a token of an administrator passes requireAdmin.
+// through a helper it calls, must refuse a request without a panel session in its own body
+// (sessionFrom(r) == nil, or the same on a variable that holds it): TestEveryRouteReachesRoleGuard
+// only proves that some role check is named, and a token of an administrator passes requireAdmin.
 // A new operation of that kind is added here.
-var sessionOps = map[string]bool{"pty.root": true, "pty.user": true, "pma.sso": true, "csf.ui": true, "node.enroll": true, "node.cert": true}
+// shortcut: the comparison is looked for, not what follows it; a guard that compares and then lets
+// the request through is a reviewer's to find.
+var sessionOps = map[string]bool{"pty.root": true, "pty.user": true, "pma.sso": true, "csf.ui": true, "node.enroll": true, "node.cert": true,
+	"imunify.login": true, "terminal.root": true, "terminal.exec": true, "root-terminal.enable": true}
 
 func TestRootLevelRoutesNeedSession(t *testing.T) {
 	fset := token.NewFileSet()
@@ -177,6 +180,15 @@ func TestRootLevelRoutesNeedSession(t *testing.T) {
 	}
 	calls := map[string]map[string]bool{} // function -> names it references
 	runs := map[string]string{}           // function -> the sessionOps literal in its body
+	guards := map[string]bool{}           // function -> it compares the session with nil
+	session := func(e ast.Expr) bool {
+		call, ok := e.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		name, ok := call.Fun.(*ast.Ident)
+		return ok && name.Name == "sessionFrom"
+	}
 	for name, file := range pkgs["api"].Files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -188,7 +200,19 @@ func TestRootLevelRoutesNeedSession(t *testing.T) {
 			}
 			set := map[string]bool{}
 			calls[fn.Name.Name] = set
+			held := map[string]bool{} // variables set from sessionFrom
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.AssignStmt:
+					if id, ok := x.Lhs[0].(*ast.Ident); ok && len(x.Rhs) == 1 && session(x.Rhs[0]) {
+						held[id.Name] = true
+					}
+				case *ast.BinaryExpr:
+					id, _ := x.X.(*ast.Ident)
+					if y, ok := x.Y.(*ast.Ident); ok && y.Name == "nil" && x.Op == token.EQL && (session(x.X) || (id != nil && held[id.Name])) {
+						guards[fn.Name.Name] = true
+					}
+				}
 				switch x := n.(type) {
 				case *ast.Ident:
 					set[x.Name] = true
@@ -225,8 +249,8 @@ func TestRootLevelRoutesNeedSession(t *testing.T) {
 			continue
 		}
 		checked++
-		if !calls[handler.name]["sessionFrom"] {
-			t.Errorf("%s -> %s runs %s without asking for a panel session (sessionFrom)", pattern, handler.name, op)
+		if !guards[handler.name] {
+			t.Errorf("%s -> %s runs %s without refusing a request that has no panel session (sessionFrom(r) == nil)", pattern, handler.name, op)
 		}
 	}
 	if checked < len(sessionOps)-1 { // node.cert and node.enroll may share a route's helper

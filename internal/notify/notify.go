@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"otonopanel/v3/internal/webhooks"
 )
 
 // Events lists the notifications an administrator can switch off. Unknown keys
@@ -175,7 +177,8 @@ func Admin(db *sql.DB, event, subject, message string) {
 	if webhook != "" {
 		go func() {
 			body, _ := json.Marshal(map[string]string{"event": event, "subject": subject, "message": message, "source": "otono"})
-			client := &http.Client{Timeout: 5 * time.Second}
+			// The address is an administrator's, as a webhook's is: not to this machine or a private network.
+			client := &http.Client{Timeout: 5 * time.Second, Transport: webhooks.Transport}
 			resp, err := client.Post(webhook, "application/json", bytes.NewReader(body))
 			if err != nil {
 				log.Printf("notify: webhook failed: %v", err)

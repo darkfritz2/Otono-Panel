@@ -20,7 +20,22 @@ import (
 	"time"
 )
 
-const localSenderPolicy = "check_policy_service { inet:" + sendLimitAddr + ", policy_context=local, timeout=5s, default_action=DUNNO }"
+// Five tries two seconds apart: Postfix waits out a restart of the agent (an update) instead of
+// letting the mail through unasked after one second.
+// shortcut: with the agent down for longer the mail still passes unasked (default_action); a
+// refusal there would turn away all mail, also from other servers, for as long as it is down.
+const localSenderPolicy = "check_policy_service { inet:" + sendLimitAddr + ", policy_context=local, timeout=5s, try_limit=5, retry_delay=2s, default_action=DUNNO }"
+
+// localPolicyRE finds the question as an earlier version wrote it.
+var localPolicyRE = regexp.MustCompile(`check_policy_service \{[^{}]*policy_context=local[^{}]*\}`)
+
+// withLocalPolicy puts the question before the checks in cur, or brings an earlier form of it up to date.
+func withLocalPolicy(cur string) string {
+	if old := localPolicyRE.FindString(cur); old != "" {
+		return strings.Replace(cur, old, localSenderPolicy, 1)
+	}
+	return strings.TrimRight(localSenderPolicy+", "+cur, ", ")
+}
 
 // localSenderRE reads the line Postfix writes for the answer:
 // "warn: DATA from localhost[127.0.0.1]: otono-uid=1001; from=<a@b> ...".
@@ -134,11 +149,10 @@ func ensureLocalSenderPolicy() (changed bool, err error) {
 		changed = true
 	}
 	cur, err := postconfValue("smtpd_data_restrictions")
-	if err != nil || strings.Contains(cur, "policy_context=local") {
+	if err != nil || strings.Contains(cur, localSenderPolicy) {
 		return changed, err
 	}
-	next := strings.TrimRight(localSenderPolicy+", "+cur, ", ")
-	if out, err := exec.Command("postconf", "-e", "smtpd_data_restrictions="+next).CombinedOutput(); err != nil {
+	if out, err := exec.Command("postconf", "-e", "smtpd_data_restrictions="+withLocalPolicy(cur)).CombinedOutput(); err != nil {
 		return changed, fmt.Errorf("smtpd_data_restrictions: %s", lastLines(string(out), 2))
 	}
 	return true, nil

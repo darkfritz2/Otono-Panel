@@ -97,6 +97,52 @@ func TestWrongSender(t *testing.T) {
 	if _, wrong := wrongSender(owners, map[string]any{"client": login("box@a.test")}, "box@a.test", redirected, now); wrong != "zzb" {
 		t.Errorf("a mailbox sending a copy of zzb's mail as its own: got %q, want zzb", wrong)
 	}
+	// The same body under another subject, recipient or reply address, or with a second Subject
+	// put before the real one, is another mail.
+	for _, changed := range []string{strings.Replace(sent, "Subject: s", "Subject: pay now", 1), "Reply-To: thief@else.test\r\n" + sent, "To: victim@else.test\r\n" + sent,
+		"Subject: pay now\r\n" + sent, strings.Replace(sent, "Subject: s", "Subject: s\r\n pay now", 1)} {
+		if _, wrong := wrongSender(owners, map[string]any{"client": local("ZZQUEUEA1")}, "box@a.test", changed, now); wrong != "zzb" {
+			t.Errorf("zzb's mail sent again as %q passes as a redirect", changed)
+		}
+	}
+	// Mail from another server with zzb's address: a redirect of it is kept (anyone can send that
+	// from outside), and it is known as mail nobody here wrote.
+	outside := "From: ceo@b.test\r\nMessage-ID: <o@x>\r\nSubject: o\r\n\r\nfrom outside"
+	wrongSender(owners, map[string]any{"client": map[string]any{"address": "203.0.113.9"}}, "ceo@b.test", outside, now)
+	if _, wrong := wrongSender(owners, map[string]any{"client": local("ZZQUEUEA1")}, "box@a.test", "X-Sieve: redirect\r\n"+outside, now); wrong != "zzb" {
+		t.Errorf("a redirect of outside mail with zzb's address: got %q, want zzb", wrong)
+	}
+	if seen, from := passedSender(outside, now); !seen || !from {
+		t.Error("mail from another server is not remembered as such")
+	}
+	// With the kept mail full it waits, also over several tries more than an hour apart; mail
+	// that was not tried in between is forgotten after six hours.
+	if !outsideWaits(outside, now.Add(70*time.Minute)) || !outsideWaits(outside, now.Add(5*time.Hour)) || !outsideWaits(outside, now.Add(10*time.Hour)) {
+		t.Error("a redirect of outside mail stops waiting between two tries")
+	}
+	if outsideWaits(outside, now.Add(17*time.Hour)) || outsideWaits(sent, now) {
+		t.Error("mail waits that is not known as mail from another server")
+	}
+	// A copy from outside does not turn zzb's own mail into a stranger's.
+	wrongSender(owners, map[string]any{"client": map[string]any{"address": "203.0.113.9"}}, "news@b.test", sent, now)
+	if seen, from := passedSender(sent, now); !seen || from {
+		t.Error("a copy from outside undid the mail zzb's own account sent")
+	}
+}
+
+func TestWithLocalPolicy(t *testing.T) {
+	old := "check_policy_service { inet:" + sendLimitAddr + ", policy_context=local, timeout=5s, default_action=DUNNO }"
+	for cur, want := range map[string]string{
+		"":                                 localSenderPolicy,
+		"reject_unauth_pipelining":         localSenderPolicy + ", reject_unauth_pipelining",
+		old:                                localSenderPolicy,
+		old + ", reject_unauth_pipelining": localSenderPolicy + ", reject_unauth_pipelining",
+		localSenderPolicy:                  localSenderPolicy,
+	} {
+		if got := withLocalPolicy(cur); got != want {
+			t.Errorf("%q became %q", cur, got)
+		}
+	}
 }
 
 func TestMailOwnersFile(t *testing.T) {

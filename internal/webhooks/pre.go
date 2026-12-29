@@ -24,7 +24,7 @@ const preTimeout = 5 * time.Second
 
 var preClient = &http.Client{
 	Timeout:       preTimeout,
-	Transport:     transport,
+	Transport:     Transport,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 

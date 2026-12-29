@@ -5,12 +5,14 @@ package api
 import (
 	"database/sql"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"otonopanel/v3/internal/metricssched"
 	"otonopanel/v3/internal/notify"
+	"otonopanel/v3/internal/webhooks"
 )
 
 // listMetrics returns node samples of the last hours (admin).
@@ -135,6 +137,18 @@ func (s *Server) monitoringSettings(w http.ResponseWriter, r *http.Request) {
 	if len(body.AlertWebhook) > 500 || len(body.AlertEmail) > 255 {
 		writeError(w, 400, "validation_failed", "Alert destination too long")
 		return
+	}
+	if body.AlertWebhook = strings.TrimSpace(body.AlertWebhook); body.AlertWebhook != "" {
+		parsed, err := url.Parse(body.AlertWebhook)
+		if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil {
+			writeError(w, 400, "invalid_url", "URL must be http(s)://host/path without credentials")
+			return
+		}
+		// The connection itself is checked again (webhooks.Transport): this is only the clear answer.
+		if webhooks.LocalTarget(parsed.Hostname()) {
+			writeError(w, 400, "local_url", "This address is local or private. Allow it under Tweak settings (Webhooks to local addresses) first.")
+			return
+		}
 	}
 	for _, addr := range strings.Split(body.AlertEmail, ",") {
 		if addr = strings.TrimSpace(addr); addr != "" && !notify.AddrRE.MatchString(addr) {

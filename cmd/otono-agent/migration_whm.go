@@ -158,7 +158,7 @@ func migrationAccounts(payload map[string]any) (map[string]any, error) {
 	out := map[string]any{"items": items}
 	// A direct copy will sign in over SSH as root: the page shows the keys' fingerprints first, and
 	// the transfer is held to the one the administrator confirmed (migration_direct.go).
-	if insecure, _ := payload["insecure"].(bool); !insecure && str(payload, "whmUser") == "root" && str(payload, "password") != "" && str(payload, "token") == "" {
+	if str(payload, "whmUser") == "root" && str(payload, "password") != "" && str(payload, "token") == "" {
 		port := str(payload, "sshPort")
 		if port == "" {
 			port = "22"

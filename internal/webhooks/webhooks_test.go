@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -101,6 +102,13 @@ func TestLocalTargetsRefused(t *testing.T) {
 		"0.0.0.0", "::1", "::ffff:127.0.0.1", "fe80::1", "fd00::1", "64:ff9b::7f00:1", "224.0.0.1"} {
 		if !LocalTarget(host) {
 			t.Errorf("%s is taken for a public address", host)
+		}
+	}
+	// The machine's own addresses, the public ones too.
+	own, _ := net.InterfaceAddrs()
+	for _, a := range own {
+		if n, ok := a.(*net.IPNet); ok && !LocalTarget(n.IP.String()) {
+			t.Errorf("%s, an address of this machine, is taken for a public address", n.IP)
 		}
 	}
 	for _, host := range []string{"example.com", "93.184.216.34", "2606:2800:220:1::1", "localhost.example.com"} {

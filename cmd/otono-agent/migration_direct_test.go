@@ -62,10 +62,9 @@ func TestDirectSource(t *testing.T) {
 			t.Errorf("accepted the fingerprint %q", fingerprint)
 		}
 	}
-	// The administrator's own choice to take any key.
-	open, err := newDirectSource(map[string]any{"host": "old.example.com", "cpanelUser": "joe", "password": "x", "insecure": true})
-	if err != nil || !strings.Contains(strings.Join(open.options(), " "), "StrictHostKeyChecking=no") {
-		t.Errorf("insecure: %v", err)
+	// "Accept an untrusted certificate" is about port 2087: the SSH key is confirmed all the same.
+	if _, err := newDirectSource(map[string]any{"host": "old.example.com", "cpanelUser": "joe", "password": "x", "insecure": true}); err == nil {
+		t.Error("insecure: the password would go to an unconfirmed SSH key")
 	}
 	for key, value := range map[string]string{"host": "-oProxyCommand=id", "cpanelUser": "joe;id", "sshPort": "22 -v", "password": "a\nb"} {
 		bad := map[string]any{"host": "old.example.com", "cpanelUser": "joe", "password": "x", "sshSha256": keys[0].SHA256}

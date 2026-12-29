@@ -279,40 +279,94 @@ func withoutComments(s string, quotes bool) string {
 // passedSenders remembers, for an hour, the mail with a From at a hosted domain that came from that
 // domain's own account. A Sieve redirect hands the same mail to sendmail as the user who redirects
 // it: when that is another account, it looks like a forgery and is told apart only by this.
+// Mail with such a From that came from another server is remembered too (outside): a redirect of it
+// does not pass, since anyone can send that from outside, but nobody here wrote it.
 var passedSenders = struct {
 	sync.Mutex
-	seen map[[sha256.Size]byte]time.Time
-}{seen: map[[sha256.Size]byte]time.Time{}}
+	seen map[[sha256.Size]byte]passedMail
+}{seen: map[[sha256.Size]byte]passedMail{}}
 
-// mailPrint is the fingerprint of a message: who it claims to be from, its id and date, and its
-// body. A redirect changes none of them.
-func mailPrint(message string) [sha256.Size]byte {
-	h, _ := scanHeaders(message)
-	end := headerEnd(message)
-	return sha256.Sum256([]byte(h["from"] + "\n" + h["message-id"] + "\n" + h["date"] + "\n" + strings.ReplaceAll(message[end:], "\r", "")))
+type passedMail struct {
+	at      time.Time
+	outside bool
 }
 
-func notePassedSender(message string, now time.Time) {
+// life: an hour for mail that may pass as a redirect. Mail from outside is only known, never
+// passed, and is known for six hours: longer than Postfix waits between two tries of a deferred
+// mail (maximal_backoff_time, 4000s).
+func (m passedMail) life() time.Duration {
+	if m.outside {
+		return 6 * time.Hour
+	}
+	return time.Hour
+}
+
+// outsideWaits: the mail came from another server, so a redirect of it is not dropped when the
+// kept mail is full. Each try keeps it known for the next one.
+// shortcut: in memory, so a restart of the agent ends the wait and the next try drops the mail
+// as any other; keep the fingerprints in a file when that matters.
+func outsideWaits(message string, now time.Time) bool {
+	seen, outside := passedSender(message, now)
+	if seen && outside {
+		notePassedSender(message, true, now)
+	}
+	return seen && outside
+}
+
+// printHeaders: what a reader sees of a mail and what says how its body is read.
+var printHeaders = map[string]bool{"from": true, "sender": true, "reply-to": true, "to": true, "cc": true, "subject": true, "date": true,
+	"message-id": true, "mime-version": true, "content-type": true, "content-transfer-encoding": true}
+
+// mailPrint is the fingerprint of a message: the headers a reader sees (printHeaders, every one of
+// a name: a second Subject must not ride along) and its body. A redirect changes none of them; a
+// copy with another subject or recipient is another mail.
+func mailPrint(message string) [sha256.Size]byte {
+	end := headerEnd(message)
+	var print strings.Builder
+	keep := false
+	for _, line := range strings.Split(strings.ReplaceAll(message[:end], "\r", ""), "\n") {
+		if line != "" && (line[0] == ' ' || line[0] == '\t') {
+			if keep {
+				print.WriteString(" " + strings.TrimSpace(line))
+			}
+			continue
+		}
+		name, value, _ := strings.Cut(line, ":")
+		name = strings.ToLower(strings.TrimSpace(name))
+		if keep = printHeaders[name]; keep {
+			print.WriteString("\n" + name + ":" + strings.TrimSpace(value))
+		}
+	}
+	print.WriteString("\n\n" + strings.ReplaceAll(message[end:], "\r", ""))
+	return sha256.Sum256([]byte(print.String()))
+}
+
+func notePassedSender(message string, outside bool, now time.Time) {
 	passedSenders.Lock()
 	defer passedSenders.Unlock()
 	if len(passedSenders.seen) >= 50000 { // bounded: the oldest hour goes, and with nothing that old, everything
-		for print, at := range passedSenders.seen {
-			if now.Sub(at) > time.Hour {
+		for print, mail := range passedSenders.seen {
+			if now.Sub(mail.at) > mail.life() {
 				delete(passedSenders.seen, print)
 			}
 		}
 		if len(passedSenders.seen) >= 50000 {
-			passedSenders.seen = map[[sha256.Size]byte]time.Time{}
+			passedSenders.seen = map[[sha256.Size]byte]passedMail{}
 		}
 	}
-	passedSenders.seen[mailPrint(message)] = now
+	print := mailPrint(message)
+	if had := passedSenders.seen[print]; outside && !had.outside && now.Sub(had.at) <= time.Hour {
+		return // a copy from outside does not undo what the owner's own account sent
+	}
+	passedSenders.seen[print] = passedMail{at: now, outside: outside}
 }
 
-func passedSender(message string, now time.Time) bool {
+// passedSender: the mail was seen within the hour; outside, when it came from another server.
+func passedSender(message string, now time.Time) (seen, outside bool) {
 	passedSenders.Lock()
 	defer passedSenders.Unlock()
-	at, ok := passedSenders.seen[mailPrint(message)]
-	return ok && now.Sub(at) <= time.Hour
+	mail, ok := passedSenders.seen[mailPrint(message)]
+	return ok && now.Sub(mail.at) <= mail.life(), mail.outside
 }
 
 // otherSenderKeep is the mail filter's part: it keeps a message whose envelope sender or From header
@@ -352,7 +406,17 @@ func otherSenderKeep(payload map[string]any, sender, recipient, message string) 
 	log.Printf("sender check: mail from %s to %s names a domain of the account %s: kept for %s (%s)", sender, recipient, wrong, account, reason)
 	outholdMu.Lock()
 	defer outholdMu.Unlock()
+	// A redirect of mail that came from another server: nobody here wrote it, so with the kept
+	// mail full it waits in Postfix's queue instead of being dropped.
+	if outholdFull(account, len(message)) && outsideWaits(message, time.Now()) {
+		return true, fmt.Errorf("sender check: the kept mail of %s is full", account)
+	}
 	return true, outholdSpoolOrDrop(account, sender, recipient, message, reason)
+}
+
+// hostedFrom: a From header of message names a mail domain of this server.
+func hostedFrom(owners map[string]string, message string) bool {
+	return slices.ContainsFunc(fromDomains(message), func(domain string) bool { return owners[domain] != "" })
 }
 
 // wrongSender names the account that sent the message ("" when only the envelope sender's account is
@@ -364,6 +428,9 @@ func wrongSender(owners map[string]string, payload map[string]any, sender, messa
 	}
 	login, ip := strings.ToLower(str(client, "sasl")), str(client, "address")
 	if login == "" && !localOrigin(ip) {
+		if hostedFrom(owners, message) {
+			notePassedSender(message, true, now) // for a redirect of it (otherSenderKeep)
+		}
 		return "", "" // from another server: its sender is SPF's and DMARC's matter
 	}
 	proven := true
@@ -398,15 +465,12 @@ func wrongSender(owners map[string]string, payload map[string]any, sender, messa
 		}
 	}
 	if wrong == "" {
-		for _, domain := range froms {
-			if owners[domain] != "" {
-				notePassedSender(message, now)
-				break
-			}
+		if hostedFrom(owners, message) {
+			notePassedSender(message, false, now)
 		}
 		return account, ""
 	}
-	if login == "" && passedSender(message, now) {
+	if seen, outside := passedSender(message, now); login == "" && seen && !outside {
 		return account, "" // a redirect of mail that its own account sent
 	}
 	return account, wrong

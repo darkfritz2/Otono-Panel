@@ -34,8 +34,8 @@ func sendMailMessage(to, subject, body string) error {
 // Every command is audited.
 func (s *Server) accountTerminal(w http.ResponseWriter, r *http.Request) {
 	// A shell gives the whole account: the owner, or an extra user with the terminal area (access.go).
-	if u := currentUser(r); u == nil || u.Role != "account" {
-		writeError(w, 403, "forbidden", "The terminal is for the account owner")
+	if u := currentUser(r); u == nil || u.Role != "account" || sessionFrom(r) == nil {
+		writeError(w, 403, "forbidden", "The terminal is for the account owner's panel session")
 		return
 	}
 	accountID, ok := s.requireAccountFeature(w, r, "browser_terminal")

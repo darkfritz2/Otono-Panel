@@ -113,7 +113,7 @@ func (s *Server) createMigrationBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The agent refuses as well; here the administrator gets the answer before 500 jobs fail with it.
-	if body.direct() && !body.UseExisting && !body.Insecure && body.SSHSHA256 == "" {
+	if body.direct() && !body.UseExisting && body.SSHSHA256 == "" {
 		writeError(w, 400, "ssh_key_unconfirmed", "Confirm the fingerprint of the server's SSH key first: root's password is sent only to that key")
 		return
 	}

@@ -3895,12 +3895,11 @@ function chooseMigrationAccounts(login, accounts, packages, nodes, ssh) {
   // A direct copy signs in over SSH as root: the administrator compares the key first.
   const direct = login.whmUser === 'root' && login.password && !login.token;
   const sshKey = (ssh.keys || [])[0];
-  const sshStep =
-    !direct || login.insecure
-      ? ''
-      : sshKey
-        ? `<div class="alert small"><strong>SSH key of the cPanel server</strong> <span>${esc(login.host)}</span><br><code>${esc(sshKey.sha256)}</code> <span>(${esc(sshKey.type)})</span><br>On that server, this command prints the fingerprint of its key:<br><code>ssh-keygen -lf /etc/ssh/ssh_host_${sshKey.type.includes('ed25519') ? 'ed25519' : sshKey.type.includes('ecdsa') ? 'ecdsa' : 'rsa'}_key.pub</code><br>Compare the two. Root's password is sent only to this key.<br><label><input type="checkbox" name="sshOk"> The fingerprint is the same</label></div>`
-        : `<div class="alert small">The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.<br><span>${esc(ssh.error || '')}</span></div>`;
+  const sshStep = !direct
+    ? ''
+    : sshKey
+      ? `<div class="alert small"><strong>SSH key of the cPanel server</strong> <span>${esc(login.host)}</span><br><code>${esc(sshKey.sha256)}</code> <span>(${esc(sshKey.type)})</span><br>On that server, this command prints the fingerprint of its key:<br><code>ssh-keygen -lf /etc/ssh/ssh_host_${sshKey.type.includes('ed25519') ? 'ed25519' : sshKey.type.includes('ecdsa') ? 'ecdsa' : 'rsa'}_key.pub</code><br>Compare the two. Root's password is sent only to this key.<br><label><input type="checkbox" name="sshOk"> The fingerprint is the same</label></div>`
+      : `<div class="alert small">The server's SSH key could not be read. Without it, tick “Use the newest backup already in each home”.<br><span>${esc(ssh.error || '')}</span></div>`;
   openModal(
     `Accounts on ${login.host}`,
     (direct

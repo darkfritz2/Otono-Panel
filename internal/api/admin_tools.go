@@ -606,14 +606,14 @@ func brandingAllowed(ip string) bool { return publicAllowed("branding", ip, bran
 
 // publicLimit answers 429 when the caller's address asked for this public answer too often, or all
 // addresses together more than all (0: no such limit). An address over its own limit does not count
-// against the others. The machine itself is never counted: the updater, the deploy script and the
-// nodes' checks ask from it.
+// against the others. The machine itself has no limit of its own: the updater, the deploy script and
+// the nodes' checks ask from it. It counts towards all, though: a web server in front (NGINX for the
+// mail setup files) passes everyone's requests on from 127.0.0.1, with its own limit per address.
 func publicLimit(w http.ResponseWriter, r *http.Request, what string, perMinute, all int) bool {
 	ip := clientIP(r)
-	if parsed := net.ParseIP(ip); parsed != nil && parsed.IsLoopback() {
-		return true
-	}
-	if publicAllowed(what, ip, perMinute) && (all <= 0 || publicAllAllowed(what, all)) {
+	parsed := net.ParseIP(ip)
+	local := parsed != nil && parsed.IsLoopback()
+	if (local || publicAllowed(what, ip, perMinute)) && (all <= 0 || publicAllAllowed(what, all)) {
 		return true
 	}
 	w.Header().Set("Retry-After", "60")

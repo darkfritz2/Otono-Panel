@@ -33,12 +33,28 @@ var inside = []netip.Prefix{
 func localAddr(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() || addr.IsUnspecified() {
+		addr.IsMulticast() || addr.IsUnspecified() || ownAddr(addr) {
 		return true
 	}
 	for _, p := range inside {
 		if p.Contains(addr) {
 			return true
+		}
+	}
+	return false
+}
+
+// ownAddr: a public address of this machine. A service that the firewall closes to the outside
+// still answers the machine itself there.
+// shortcut: the addresses on the interfaces only, so not the public address of a server behind NAT
+// and not the other servers of the panel; add a list from the nodes table when that matters.
+func ownAddr(addr netip.Addr) bool {
+	list, _ := net.InterfaceAddrs()
+	for _, a := range list {
+		if n, ok := a.(*net.IPNet); ok {
+			if own, ok := netip.AddrFromSlice(n.IP); ok && own.Unmap() == addr {
+				return true
+			}
 		}
 	}
 	return false
@@ -72,8 +88,9 @@ func guardDial(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// transport is for both clients. No proxy from the environment: the check must see the real target.
-var transport = &http.Transport{
+// Transport is for every client that posts to an address a user gave (the two here, and the alert
+// webhook in notify). No proxy from the environment: the check must see the real target.
+var Transport = &http.Transport{
 	DialContext:           (&net.Dialer{Timeout: 10 * time.Second, Control: guardDial}).DialContext,
 	TLSHandshakeTimeout:   10 * time.Second,
 	ResponseHeaderTimeout: 10 * time.Second,
